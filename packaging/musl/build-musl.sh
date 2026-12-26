@@ -8,7 +8,7 @@
 # Makes alsa-lib as a static library (Alpine has no static one), then
 # `cargo build --release --locked -p anyway-route-cli --target <arch>-unknown-linux-musl`
 # with no `pipewire` feature, and writes OUTDIR/anyway-route (static, no interpreter) and
-# OUTDIR/THIRD-PARTY-NOTICES.txt (the crates' notices, and alsa-lib's licence).
+# OUTDIR/THIRD-PARTY-NOTICES.txt (the crates' notices, musl's and alsa-lib's licences).
 # CARGO_TARGET_DIR is honoured; RUST_TOOLCHAIN (default stable; release.yml gives the
 # release's pinned version) is what rustup installs. alsa-lib's source and rustup's installer
 # are each downloaded by version and refused unless they have the SHA-256 written here.

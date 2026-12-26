@@ -165,8 +165,7 @@ pub struct Snapshot {
     /// What the sound devices count.
     pub card: CardCounts,
     /// Alerts raised now and since the start, in the order of [`AlertKind::ALL`].
-    pub alerts_now: [u64; AlertKind::ALL.len()],
-    pub alerts_raised: [u64; AlertKind::ALL.len()],
+    pub alerts: Vec<(AlertKind, [u64; 2])>,
     pub healthy: bool,
     /// The received audio of all streams, in bytes, and the most it may take.
     pub audio_bytes: [u64; 2],
@@ -267,10 +266,11 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
         ],
         ..Snapshot::default()
     };
-    for (i, kind) in AlertKind::ALL.into_iter().enumerate() {
-        snap.alerts_now[i] = health.alerts().iter().filter(|a| a.kind == kind).count() as u64;
-        snap.alerts_raised[i] = health.raised_total(kind);
-    }
+    let counts = |kind| {
+        let now = health.alerts().iter().filter(|a| a.kind == kind).count() as u64;
+        (kind, [now, health.raised_total(kind)])
+    };
+    snap.alerts = AlertKind::ALL.into_iter().map(counts).collect();
     snap
 }
 
@@ -837,11 +837,11 @@ pub fn format(snap: &Snapshot) -> String {
         "gauge",
         "Alerts raised now, by kind and level.",
     );
-    for (i, kind) in AlertKind::ALL.into_iter().enumerate() {
+    for (kind, [now, _]) in &snap.alerts {
         o.sample(
             "anyway_route_alerts",
             &format!("kind=\"{}\",level=\"{}\"", kind.name(), kind.level().name()),
-            snap.alerts_now[i],
+            *now,
         );
     }
     o.family(
@@ -849,11 +849,11 @@ pub fn format(snap: &Snapshot) -> String {
         "counter",
         "Alerts raised since the engine started, by kind.",
     );
-    for (i, kind) in AlertKind::ALL.into_iter().enumerate() {
+    for (kind, [_, raised]) in &snap.alerts {
         o.sample(
             "anyway_route_alerts_raised_total",
             &format!("kind=\"{}\"", kind.name()),
-            snap.alerts_raised[i],
+            *raised,
         );
     }
     o.family(

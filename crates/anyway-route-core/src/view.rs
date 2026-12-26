@@ -26,7 +26,8 @@ use anyway_control_face::numbers::{caps, clock_role, st};
 use anyway_control_face::transport::no_stream_mode;
 use anyway_control_face::wire::{
     AlertEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
-    FoundDeviceEntry, HealthEntry, HistoryEntry, SendStateEntry, StateEntry, StreamSeenEntry,
+    FoundDeviceEntry, HealthEntry, HistoryEntry, OutputGroupEntry, SendStateEntry, StateEntry,
+    StreamSeenEntry,
 };
 
 pub mod alerts;
@@ -42,6 +43,7 @@ pub mod replaced;
 mod sorted;
 pub mod status;
 pub mod streams;
+pub mod take;
 pub mod trace;
 pub mod trace_view;
 pub mod tree;
@@ -198,7 +200,9 @@ pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
 /// A refusal by an engine in words (the page's `refusalText`), one short line.
 pub fn refusal_text(status: OcaStatus) -> String {
     match status {
-        OcaStatus::ParameterOutOfRange => "the engine refused it (out of range)".to_string(),
+        OcaStatus::ParameterOutOfRange => {
+            "the engine no longer has it, or does not take that value".to_string()
+        }
         OcaStatus::ParameterError => "the engine refused it (a bad name or value)".to_string(),
         OcaStatus::BufferOverflow => "the engine has no room for another subscription".to_string(),
         OcaStatus::DeviceError => "the engine could not save its patch".to_string(),
@@ -240,6 +244,9 @@ pub struct Device {
     pub role: Option<String>,
     pub info: Option<DeviceInfoEntry>,
     pub ports: Option<Vec<OcaPort>>,
+    /// Which sound device of its computer each output is of (AnywayEngine's OutputGroups, class
+    /// version 4), the card's among them; none for an engine with one, or an older one.
+    pub output_groups: Vec<OutputGroupEntry>,
     pub endpoints: Option<Vec<OcaMediaStreamEndpoint>>,
     /// The endpoints changed and are being read again.
     pub endpoints_stale: bool,
@@ -306,6 +313,15 @@ impl Device {
             .find(|n| !is_blank(n))
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The sound device output `index` is of, where its computer has several.
+    pub fn output_group(&self, index: u16) -> Option<&OutputGroupEntry> {
+        let of = |g: &&OutputGroupEntry| {
+            let at = index.checked_sub(g.first);
+            at.is_some_and(|at| at < g.channels)
+        };
+        self.output_groups.iter().find(of)
     }
 
     fn is_engine(&self) -> bool {
@@ -739,87 +755,60 @@ fn readable(d: &Device) -> Result<&[OcaMediaStreamEndpoint], String> {
 /// held the output before (another stream's) loses it, after; left with no output, it is
 /// removed. Off: the entry is taken out; a subscription left with no output is removed. A route
 /// on an output the engine no longer has is left out of the map given and kept by the engine.
-pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -> Plan {
+///
+/// `to`: where the stream goes, which tells it from another of its name ("" when it is not known:
+/// refused, when the engine hears two).
+pub fn route_plan(
+    d: &Device,
+    (name, to): (&str, &str),
+    channel: u16,
+    output: u16,
+    on: bool,
+) -> Plan {
+    route_planned(d, (name, to, false), channel, output, on).map(|p| p.0)
+}
+
+/// [`route_plan`], and the names of the other outputs that begin to play with it ("" for none):
+/// those of a stopped subscription, which is started whole. `shared`: some device knows another
+/// stream of the name.
+pub fn route_planned(
+    d: &Device,
+    (name, to, shared): (&str, &str, bool),
+    channel: u16,
+    output: u16,
+    on: bool,
+) -> Result<(Vec<Call>, String), String> {
     if let Some(p) = name_problem(name) {
         return Err(p.to_string());
     }
-    readable(d)?;
-    if !(1..=MAX_STREAM_CHANNEL).contains(&channel) {
-        return Err("no such channel".into());
-    }
-    let (outputs, _) = ports_of(d);
-    if !outputs.iter().any(|o| o.index == output) {
-        return Err("this engine has no such output".into());
-    }
-    let have: sorted::SortedSet<u16> = outputs.iter().map(|o| o.index).inserted();
-    let subs = subscriptions_of(d);
-    let at = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == output;
-    let missing = |e: &(u16, OcaPortID)| is_output(&e.1) && !have.contains(&e.1.index);
-    let any_missing = |map: &[(u16, OcaPortID)]| map.iter().any(missing);
-    let without = |map: &[(u16, OcaPortID)]| -> Vec<(u16, OcaPortID)> {
-        map.iter()
-            .filter(|e| !at(e) && !missing(e))
-            .cloned()
-            .collect()
+    let of = match on {
+        true => Some(take::stream_of(d, name, to, channel, shared)?),
+        false => None,
     };
-    let exact = |s: &Sub| s.map.iter().any(|e| e.0 == channel && at(e));
-    let set_map = |s: &Sub, rest: Vec<(u16, OcaPortID)>| Call::SetMap {
-        id: s.id,
-        map: rest,
-        kept: s.map.iter().filter(|e| missing(e)).cloned().collect(),
+    let k = take::Known::new(std::slice::from_ref(d));
+    let (calls, mut also) = take::planned(&k, d, &[(output, of)])?;
+    // Its own channel alone is taken off: nothing is, when another plays there. Another is one the
+    // subscription asks for and this engine hears; else a screen that knows more than the engine
+    // may well draw it as this one, and what is drawn can be taken off.
+    let one = to.is_empty() || !(shared || k.shared(name));
+    let heard = |to: &str| {
+        let seen = d.streams_seen.iter();
+        let mut seen = seen
+            .filter(|s| s.name == name)
+            .map(|s| s.destination.as_str());
+        let sends = sends_of(d);
+        let mut own = sends.iter().filter(|s| s.name == name);
+        seen.any(|x| x == to) || own.any(|s| s.destination == to)
     };
-    let shrink = |s: &Sub, rest: Vec<(u16, OcaPortID)>| {
-        if !rest.is_empty() || any_missing(&s.map) {
-            set_map(s, rest)
-        } else {
-            Call::Delete { id: s.id }
-        }
+    let there = |s: &Sub| {
+        let at = |e: &(u16, OcaPortID)| e.0 == channel && is_output(&e.1) && e.1.index == output;
+        let its = one || s.destination == to || !heard(&s.destination);
+        s.name == name && s.map.iter().any(at) && its
     };
-    if !on {
-        let Some(s) = subs.iter().find(|x| x.name == name && exact(x)) else {
-            return Err("that route is not there".into());
-        };
-        let rest = s
-            .map
-            .iter()
-            .filter(|e| !(e.0 == channel && at(e)) && !missing(e))
-            .cloned()
-            .collect();
-        return Ok(vec![shrink(s, rest)]);
+    if !on && !subscriptions_of(d).iter().any(there) {
+        return Err("that route is not there".into());
     }
-    let holder = subs.iter().find(|s| s.map.iter().any(at));
-    if let Some(h) = holder {
-        if h.name == name && exact(h) && h.on {
-            return Ok(Vec::new());
-        }
-    }
-    let target = match holder {
-        Some(h) if h.name == name => Some(h),
-        _ => {
-            let mine: Vec<&Sub> = subs.iter().filter(|s| s.name == name).collect();
-            mine.iter().find(|s| s.on).or(mine.first()).copied()
-        }
-    };
-    let mut ops = Vec::new();
-    match target {
-        Some(t) => {
-            let mut map = without(&t.map);
-            map.push(to_output(channel, output));
-            ops.push(set_map(t, map));
-            if !t.on {
-                ops.push(Call::Start { id: t.id });
-            }
-        }
-        None => ops.push(Call::Add {
-            endpoint: new_subscription(name, vec![to_output(channel, output)], free_set_id(d)),
-        }),
-    }
-    if let Some(h) = holder {
-        if target.map(|t| t.id) != Some(h.id) {
-            ops.push(shrink(h, without(&h.map)));
-        }
-    }
-    Ok(ops)
+    Ok((calls, also.pop().unwrap_or_default().1))
 }
 
 /// Why a send's map cannot be given again as it stands: the channels of it, other than `k`,
@@ -1221,20 +1210,19 @@ pub fn feed_plan(
     let list = engines(devices);
     let i = list.iter().position(|e| e.id == d.id)?;
     let r = routing(&list);
-    let name_of = |key: &str| {
-        r.streams
-            .iter()
-            .find(|s| s.key == key)
-            .map(|s| s.name.clone())
-            .or_else(|| stream_name(key))
+    let plan = |key: &str, channel, on| {
+        let (to, name) = key.split_once('|')?;
+        let same = |s: &&KnownStream| s.name == name && !s.missing;
+        let shared = r.streams.iter().filter(same).count() > 1;
+        Some(route_planned(d, (name, to, shared), channel, output, on).map(|p| p.0))
     };
-    Some(match option {
-        Some(o) => route_plan(d, &name_of(&o.stream)?, o.channel, output, true),
+    match option {
+        Some(o) => plan(&o.stream, o.channel, true),
         None => match r.routes.get(&(i, output)) {
-            None => Ok(Vec::new()),
-            Some((key, ch)) => route_plan(d, &name_of(key)?, *ch, output, false),
+            None => Some(Ok(Vec::new())),
+            Some((key, ch)) => plan(key, *ch, false),
         },
-    })
+    }
 }
 
 /// The label of a stream's channel, as the page's phone list gives it.

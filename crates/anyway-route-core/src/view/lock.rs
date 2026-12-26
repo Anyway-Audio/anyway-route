@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The lock: what a tap means. Unlocked, a crossing patches (a [`Plan`] for its engine) and a
-//! device's fields can be changed; locked, a crossing opens its trace and nothing changes. A
-//! value (a route's state, a send, a receive, a clock, an alert) opens what it comes from in
-//! either mode. The phone opens locked, the desktop unlocked.
+//! The lock: what a tap means. Locked, a crossing opens its trace and nothing changes; in Edit it
+//! is planned, for TAKE to carry out ([`super::take`]); in Direct it patches at once (a [`Plan`]
+//! for its engine). A device's fields can be changed in Edit and in Direct, at once. A value (a
+//! route's state, a send, a receive, a clock, an alert) opens what it comes from in every mode.
+//! Every screen opens locked.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,37 +14,22 @@ use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
+    display_name, ports_of, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
 
-/// Locked (a tap only looks) or Unlocked (a tap may change).
+/// Locked (a tap only looks), Edit (a tap plans) or Direct (a tap changes at once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     Locked,
-    Unlocked,
-}
-
-/// The screen a controller draws on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Screen {
-    Phone,
-    Desktop,
+    Edit,
+    Direct,
 }
 
 impl Mode {
-    /// How a screen opens: the phone locked, the desktop unlocked.
-    pub fn default_for(s: Screen) -> Mode {
-        match s {
-            Screen::Phone => Mode::Locked,
-            Screen::Desktop => Mode::Unlocked,
-        }
-    }
-
     /// Whether fields can be changed.
     pub fn editable(self) -> bool {
-        self == Mode::Unlocked
+        self != Mode::Locked
     }
 }
 
@@ -110,7 +96,11 @@ pub enum Tap {
     Plan {
         device: String,
         plan: Plan,
+        /// The other outputs it starts, with a stopped subscription, by their names.
+        also: String,
     },
+    /// Plan it: [`super::take::Take::edit`].
+    Edit,
     Open {
         open: Open,
     },
@@ -131,16 +121,20 @@ fn nothing() -> Tap {
 
 /// A crossing: the row's stream channel and the column's engine output, and whether the route
 /// is on.
-struct Cross {
-    name: String,
-    destination: String,
-    channel: u16,
-    device: String,
-    output: u16,
-    on: bool,
+pub(super) struct Cross {
+    pub name: String,
+    pub destination: String,
+    pub channel: u16,
+    pub device: String,
+    pub output: u16,
+    pub on: bool,
+    /// Another stream has its name.
+    pub shared: bool,
+    /// The engine that sends it ("" when none does).
+    pub from: String,
 }
 
-fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> {
+pub(super) fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> {
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
     Some(Cross {
@@ -150,6 +144,11 @@ fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> 
         channel: r.channel,
         device,
         output,
+        shared: r.shared,
+        from: match r.kind {
+            RowKind::Engine => r.device,
+            _ => String::new(),
+        },
     })
 }
 
@@ -165,7 +164,8 @@ pub struct Crossing {
     pub state: String,
     pub then: String,
     pub label: String,
-    /// "{send} {n} → {receiver} {output}".
+    /// "{channel} → {receiver} {output}": the channel's input by its name, "{send} {n}" when it has
+    /// none.
     pub short: String,
     /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
     /// still routable: a loopback).
@@ -200,12 +200,13 @@ pub fn crossing(
             Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
             None => "let go to trace".to_string(),
         },
+        Tap::Edit => "Edits wait for TAKE".to_string(),
         Tap::Plan { plan: Ok(_), .. } if route.is_some() => "let go to disconnect".to_string(),
         Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
-    let short = format!("{send} {n} → {to}");
-    let label = label_words(&short, route);
+    let label = label_words(&format!("{send} {n} → {to}"), route);
+    let short = format!("{} → {to}", super::take::row_words(devices, &r).1);
     Some(Crossing {
         from: format!("{} · {send} · {channel}", r.device_name),
         to: format!("→ {to}"),
@@ -218,7 +219,7 @@ pub fn crossing(
 }
 
 /// A receive in words: "{receiver} {output}".
-fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
+pub(super) fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
     let out_name = receiver
@@ -326,10 +327,33 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             let Some(d) = devices.iter().find(|d| d.id == c.device) else {
                 return nothing();
             };
+            if mode == Mode::Edit {
+                return Tap::Edit;
+            }
+            // Picked and gone: another of its name would play in its place.
+            let gone = |x: &&Device| x.id == c.from && !x.reachable;
+            if let Some(x) = devices.iter().find(gone).filter(|_| c.shared && !c.on) {
+                return Tap::Plan {
+                    plan: Err(format!("{} is not reachable", x.name)),
+                    also: String::new(),
+                    device: c.device,
+                };
+            }
             // The phone's Listen L/R columns, when they join the matrix, answer here with the
             // phone's own listen in place of an engine's plan.
+            let (plan, also) = match route_planned(
+                d,
+                (&c.name, &c.destination, c.shared),
+                c.channel,
+                c.output,
+                !c.on,
+            ) {
+                Ok((calls, also)) => (Ok(calls), also),
+                Err(why) => (Err(why), String::new()),
+            };
             Tap::Plan {
-                plan: route_plan(d, &c.name, c.channel, c.output, !c.on),
+                plan,
+                also,
                 device: c.device,
             }
         }

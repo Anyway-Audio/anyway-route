@@ -263,7 +263,7 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
             }
         })
         .collect();
-    lines.sort_by(|a, b| {
+    super::sort_with(&mut lines, |a, b| {
         (order(a.state), a.name.to_lowercase(), &a.name).cmp(&(
             order(b.state),
             b.name.to_lowercase(),

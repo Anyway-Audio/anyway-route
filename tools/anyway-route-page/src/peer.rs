@@ -21,8 +21,8 @@ use anyway_control_device::model::{
 use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{
     AlertEntry, ClockEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
-    FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry, SendStateEntry, SourceEntry,
-    StateEntry, StreamSeenEntry, WireTime,
+    FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry, OutputGroupEntry, SendStateEntry,
+    SourceEntry, StateEntry, StreamSeenEntry, WireTime,
 };
 use anyway_route_core::view::status::{CounterEntry, CounterRead};
 use anyway_route_core::view::{new_subscription, Access, Device};
@@ -436,6 +436,7 @@ struct Snapshot {
     found_name: String,
     role: Option<String>,
     ports: Option<Vec<Port>>,
+    output_groups: Vec<OutputGroupEntry>,
     endpoints: Option<Vec<Endpoint>>,
     endpoints_stale: bool,
     statuses: Vec<(u32, OcaMediaStreamEndpointStatus)>,
@@ -630,6 +631,16 @@ members!(lenient ClockPointEntry {
     "jitterNs" => jitter_ns: int,
     "leader" => leader: text,
 });
+members!(lenient OutputGroupEntry {
+    "first" => first: num,
+    "channels" => channels: num,
+    "kind" => kind: num,
+    "name" => name: text,
+    "now" => now: text,
+    "state" => state: num,
+    "next" => next: text,
+    "nextId" => next_id: text,
+});
 members!(lenient DeviceStateEntry { "code" => code: num, "text" => text: text });
 members!(lenient CounterRead as "CounterReadIn", {
     "at" => at_ms: num,
@@ -673,6 +684,7 @@ members!(lenient Snapshot {
     "history" => history: |v| list(v, record::<HistoryEntry>),
     "clockHistory" => clock_history: |v| list(v, record::<ClockPointEntry>),
     "unsupported" => unsupported: |v| list(v, string),
+    "outputGroups" => output_groups: |v| list(v, record::<OutputGroupEntry>),
 });
 
 impl Snapshot {
@@ -696,6 +708,7 @@ impl Snapshot {
                     })
                     .collect()
             }),
+            output_groups: self.output_groups,
             endpoints: self
                 .endpoints
                 .map(|v| v.into_iter().filter_map(Endpoint::model).collect()),

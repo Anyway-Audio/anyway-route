@@ -8,7 +8,8 @@
 //! connected to it one step away.
 //!
 //! Fold keys are the page's: rows `r:{device}`, `r:{device}\u{1}{group}` and
-//! `r:{location key}`; columns `c:{device}` and `c:{location key}`.
+//! `r:{location key}`; columns `c:{device}` and `c:{location key}`. One key opens rather than
+//! folds, [`more_key`]: a computer's other sound outputs are behind a fold until it is there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,6 +69,15 @@ pub enum DrawnColumn {
     Folded {
         key: String,
         device: String,
+        fold: Vec<String>,
+    },
+    /// The fold of a device's other sound outputs, always there where it has some: `fold` the
+    /// columns it stands for, none while it is open (they follow it then), `count` the devices.
+    More {
+        key: String,
+        device: String,
+        count: usize,
+        open: bool,
         fold: Vec<String>,
     },
     /// One channel, in block `block`.
@@ -158,6 +168,11 @@ pub fn drawn_rows(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnRow> {
     out
 }
 
+/// The key that opens the fold of `device`'s other sound outputs.
+pub fn more_key(device: &str) -> String {
+    format!("c:{device}\u{1}more")
+}
+
 /// The columns as drawn: a folded location or engine is one column standing for all of its
 /// own; an engine with no channels is one empty column. An open location has no column of its
 /// own (its header spans its engines').
@@ -189,7 +204,23 @@ pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
                     fold: all,
                 });
             } else {
-                for b in &d.blocks {
+                let key = more_key(&d.key);
+                let open = folds.contains(&key);
+                let more = || d.blocks.iter().filter(|b| b.more);
+                for (i, b) in d.blocks.iter().enumerate() {
+                    if b.more && (i == 0 || !d.blocks[i - 1].more) {
+                        let all = more().filter(|_| !open).flat_map(|b| &b.channels);
+                        out.push(DrawnColumn::More {
+                            key: key.clone(),
+                            device: d.key.clone(),
+                            count: more().count(),
+                            open,
+                            fold: all.map(|c| c.key.clone()).collect(),
+                        });
+                    }
+                    if b.more && !open {
+                        continue;
+                    }
                     for c in &b.channels {
                         out.push(DrawnColumn::Channel {
                             key: c.key.clone(),

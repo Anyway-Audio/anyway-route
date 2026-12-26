@@ -142,8 +142,8 @@ user:
        grep ANYWAY_ROUTE_ARGS ~/.config/anyway-route/service.env    # --card virtual
        wpctl status | grep -i 'anyway route'            # the card's output and input
 
-4. If you had set up `pw-loopback` by hand to hear the engine on the speakers, stop it (the
-   engine does that itself now, "network to speakers"):
+4. If you had set up `pw-loopback` by hand to hear the engine on the speakers, stop it (route the
+   stream to Speakers in the matrix instead):
 
        pkill pw-loopback
 

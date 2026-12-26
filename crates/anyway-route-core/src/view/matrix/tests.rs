@@ -761,3 +761,102 @@ fn not_grouped_the_device_connected_to_is_first_and_an_unknown_one_changes_nothi
         );
     }
 }
+
+/// A computer's sound outputs are groups of columns: the Speakers, the card (App) and the others,
+/// each by its own numbers; another computer's card is behind the fold with the others.
+#[test]
+fn a_computers_sound_outputs_are_groups_of_columns() {
+    let ds = [
+        with_outputs("b", 1),
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+    ];
+    let of = |home: Option<&str>| {
+        let o = MatrixOptions {
+            split_kind: true,
+            home: home.map(str::to_string),
+            ..MatrixOptions::default()
+        };
+        let m = matrix(&ds, &o);
+        let booth = receives_of(&m).into_iter().find(|d| d.key == "b").unwrap();
+        let block = |b: &ColBlock| {
+            let short: Vec<&str> = b.channels.iter().map(|c| c.short.as_str()).collect();
+            let more = if b.more { " (more)" } else { "" };
+            format!("{}: {}{more}", b.name, short.join(" "))
+        };
+        booth.blocks.iter().map(block).collect::<Vec<_>>()
+    };
+    let others = ["USB: 1 2 (more)", "TV: Lobby 2 (more)"];
+    let here = ["Speakers: 1 2", "APP: 1 2"];
+    assert_eq!(of(Some("b")), [&here[..], &others[..]].concat());
+    let away = ["Speakers: 1 2", "APP: 1 2 (more)"];
+    assert_eq!(of(Some("s")), [&away[..], &others[..]].concat());
+}
+
+/// What is routed to an output that is gone is red and says why, and nothing else of the stream is.
+#[test]
+fn a_route_to_an_output_that_is_gone_is_a_problem() {
+    let ds = |usb| {
+        [
+            with_outputs("b", usb),
+            sender("s", "Stagebox A", "239.0.0.1:5004"),
+        ]
+    };
+    let at = |m: &Matrix, ch, output| {
+        let row = row_key("Stagebox A", "239.0.0.1:5004", ch);
+        m.route(&row, &col_key("b", output)).unwrap().clone()
+    };
+    let m = flat(&ds(1));
+    assert_eq!(at(&m, 1, 257).kind, StatusKind::Playing);
+    assert_eq!(at(&m, 2, 514).kind, StatusKind::Playing);
+    for (state, why) in [(2, "USB is not here"), (3, "USB could not be opened")] {
+        let m = flat(&ds(state));
+        assert_eq!(at(&m, 1, 257).kind, StatusKind::Playing);
+        let usb = at(&m, 2, 514);
+        assert_eq!(
+            (usb.kind, usb.words.as_str()),
+            (StatusKind::NoSound, "Silent")
+        );
+        assert_eq!(usb.reason, why);
+        let blocks = &receives_of(&m)
+            .into_iter()
+            .find(|d| d.key == "b")
+            .unwrap()
+            .blocks;
+        let gone: Vec<&str> = blocks
+            .iter()
+            .filter(|b| b.gone)
+            .map(|b| b.name.as_str())
+            .collect();
+        assert_eq!(gone, ["USB"]);
+        assert_eq!(blocks[0].words, "now Laptop");
+    }
+    let mut speakers = with_outputs("b", 1);
+    speakers.output_groups[1].state = 2;
+    let why = output_fault(&speakers.output_groups[1]);
+    assert_eq!(why, "Speakers: Laptop is not here");
+    speakers.output_groups[1].now.clear();
+    let why = output_fault(&speakers.output_groups[1]);
+    assert_eq!(why, "Speakers: no output chosen");
+}
+
+/// A device that came back with fewer outputs is one block still: what is routed to one it lacks
+/// is silent, and the rest plays.
+#[test]
+fn an_output_its_device_lacks_is_silent() {
+    let mut d = with_outputs("b", 1);
+    let mut rest = d.output_groups[2].clone();
+    d.output_groups[2].channels = 1;
+    (rest.first, rest.channels, rest.state) = (514, 1, 2);
+    d.output_groups.insert(3, rest);
+    let m = flat(&[d, sender("s", "Stagebox A", "239.0.0.1:5004")]);
+    let row = row_key("Stagebox A", "239.0.0.1:5004", 2);
+    let usb = m.route(&row, &col_key("b", 514)).unwrap();
+    assert_eq!(usb.kind, StatusKind::NoSound);
+    assert_eq!(usb.reason, "USB has only 1 output now");
+    let all = receives_of(&m);
+    let blocks = &all.iter().find(|d| d.key == "b").unwrap().blocks;
+    let usb = blocks.iter().find(|b| b.name == "USB").unwrap();
+    assert_eq!((blocks.len(), usb.gone), (4, false));
+    let short: Vec<&str> = usb.channels.iter().map(|c| c.short.as_str()).collect();
+    assert_eq!(short, ["1", "2"]);
+}

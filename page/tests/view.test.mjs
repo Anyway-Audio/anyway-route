@@ -12,12 +12,10 @@ import {
   loadAlertBook,
   alertSections,
   trustedLeaders,
-  Reader,
   DEVICE,
   ENGINE,
   KNOWN,
   NO_AID,
-  TAI_UTC_S,
   ROUTE_MODEL,
   buildView,
   clockRole,
@@ -33,7 +31,6 @@ import {
   orphanPlan,
   extraEngines,
   readCounterSet,
-  readPage,
   pageParams,
   sourceText,
   counterRises,
@@ -126,23 +123,22 @@ const writeSeen = (w, s) =>
 // --- reading
 
 
-test("a string counts characters, not bytes", () => {
-  const w = new Writer().string("Küche \u{1F50A}").u8(7);
-  const r = new Reader(w.bytes());
-  assert.equal(r.string(), "Küche \u{1F50A}");
-  assert.equal(r.u8(), 7);
+test("a string counts characters, not bytes, and what follows it is read from its end", () => {
+  const w = new Writer().list([1, 2], (x, n) => x.u16(n).string("Küche \u{1F50A}"));
+  const text = "Küche \u{1F50A}";
+  assert.deepEqual(decodeAnswer(w.bytes(), "deviceStates"), [{ code: 1, text }, { code: 2, text }]);
 });
 
 test("an answer that ends early is refused, not read past", () => {
-  const w = new Writer().u16(3).u8(65);
-  assert.throws(() => new Reader(w.bytes()).string(), /ends early/);
-  assert.throws(() => new Reader([0, 1, 0xff]).string(), /not UTF-8/);
+  assert.throws(() => decodeAnswer(new Writer().u16(3).u8(65).bytes(), "text"));
+  assert.throws(() => decodeAnswer([0, 1, 0xff], "text"));
+  assert.throws(() => decodeAnswer(undefined, "text"));
 });
 
 test("a u64 past 2^53 is kept exact as text", () => {
-  const r = new Reader(new Writer().u64("18446744073709551615").u64(42).bytes());
-  assert.equal(r.u64(), "18446744073709551615");
-  assert.equal(r.u64(), 42);
+  const seq = (n) => decodeAnswer(new Writer().list([n], (w, x) => w.u64(x).string("")).bytes(), "acknowledgedAlerts")[0].seq;
+  assert.equal(seq("18446744073709551615"), "18446744073709551615");
+  assert.equal(seq(42), 42);
 });
 
 test("the states of GetStates are read in their order", () => {
@@ -155,7 +151,7 @@ test("the states of GetStates are read in their order", () => {
       writeState,
     )
     .bytes();
-  const states = decodeAnswer(bytes, DEVICE.states.read);
+  const states = decodeAnswer(bytes, "states");
   assert.equal(states.length, 2);
   assert.deepEqual(
     { ...states[0], delay: Math.round(states[0].delay * 10) / 10 },
@@ -174,7 +170,7 @@ test("an engine's real GetStreamsSeen answer is read", () => {
     57, 46, 50, 53, 49, 46, 53, 55, 58, 53, 48, 48, 52, 0, 2, 0, 3, 76, 50, 52, 0, 0, 187, 128, 0, 0, 3, 232, 1,
   ];
   // The entries are a page's items now (GetStreamsSeen is paged); their layout is unchanged.
-  const seen = decodeAnswer(bytes, (r) => r.list(ENGINE.streamsSeen.read));
+  const seen = decodeAnswer([0, 0, 0, 0, 0, 0, 0, 0, ...bytes], "streamsSeen", true).items;
   assert.equal(seen.length, 2);
   assert.deepEqual(seen[0], {
     name: "fedora",
@@ -193,7 +189,7 @@ test("an engine's real GetStreamsSeen answer is read", () => {
 
 test("a GetClock answer with nothing known is read", () => {
   // The clock (39 bytes with empty identities), then priority1, priority2 and never lead.
-  const clock = decodeAnswer(new Array(42).fill(0), DEVICE.clock.read);
+  const clock = decodeAnswer(new Array(42).fill(0), "clock");
   assert.equal(clock.role, 0);
   assert.equal(clock.known, 0);
   assert.equal(clock.leader.identity, "");
@@ -223,7 +219,7 @@ test("a clock state is read field by field", () => {
     .u8(128)
     .u8(127)
     .bool(true);
-  const c = decodeAnswer(w.bytes(), DEVICE.clock.read);
+  const c = decodeAnswer(w.bytes(), "clock");
   assert.equal(c.role, 2);
   assert.equal(c.locked, true);
   assert.equal(c.leader.identity, "00-1D-C1-FF-FE-12-34-56");
@@ -881,6 +877,13 @@ test("an engine not read yet, or being read again, is not planned for", () => {
   assert.match(pickPlan(stale, 1, 1, 1).error, /being read again/);
 });
 
+test("of two sends of one name, one the engine has not heard is not asked for by name", () => {
+  const p = engine("ws://a/", "A");
+  const row = { name: "S", destination: "239.1.1.1:5004", channel: 1, output: 1 };
+  assert.equal(routePlan(p, row, true).ops.length, 1);
+  assert.match(routePlan(p, { ...row, shared: true }, true).error, /another send is called S/);
+});
+
 test("a route the engine would refuse is not tried", () => {
   assert.match(routePlan(engine("ws://a/", "A"), { name: "a\tb", channel: 1, output: 1 }, true).error, /control character/);
   assert.match(routePlan(engine("ws://a/", "A"), { name: "S", channel: 1, output: 3 }, true).error, /no such output/);
@@ -1094,7 +1097,7 @@ test("the health, alerts and events are read as the engine writes them", () => {
     .u64(2)
     .list([{ id: 3, grade: 2, known: 1, lost: 7, headroomMs: 1.5 }], writeLink)
     .bytes();
-  const h = decodeAnswer(health, ENGINE.health.read);
+  const h = decodeAnswer(health, "health");
   assert.equal(h.pathDelayNs, 31_000);
   assert.equal(h.leaderChanges, 2);
   assert.deepEqual(h.links[0], {
@@ -1113,7 +1116,7 @@ test("the health, alerts and events are read as the engine writes them", () => {
   const alerts = new Writer()
     .list([1], (w) => time(w.u64(4).u8(3).u8(2).u32(3), 1_700_000_000, 250_000_000).string("silence: no packets"))
     .bytes();
-  assert.deepEqual(decodeAnswer(alerts, ENGINE.alerts.read), [
+  assert.deepEqual(decodeAnswer(alerts, "alerts"), [
     { seq: 4, kind: 3, level: 2, id: 3, since: 1_700_000_000_250, text: "silence: no packets" },
   ]);
   const source = (w, s) => w.u8(s.kind).string(s.principal).string(s.name).u8(s.via).string(s.peer);
@@ -1123,7 +1126,7 @@ test("the health, alerts and events are read as the engine writes them", () => {
     .u32(6)
     .list([1], (w) => source(time(w.u64(9), 1_700_000_000).u8(1).u16(3).u32(3), ctl).string("subscription \"Desk\": added"))
     .bytes();
-  const page = decodeAnswer(events, readPage(ENGINE.events.read));
+  const page = decodeAnswer(events, "events", true);
   assert.equal(page.total, 40);
   assert.equal(page.generation, 6);
   const e = page.items[0];
@@ -1145,11 +1148,11 @@ test("the health, alerts and events are read as the engine writes them", () => {
 test("a time is read as ms since 1970 by its source, and a source as its name or its kind", () => {
   const t = (negative, seconds, ns, src) => {
     const w = new Writer().list([1], (x) => x.u64(1).u8(1).u8(1).u32(0).bool(negative).u64(seconds).u32(ns).u8(src).string(""));
-    return decodeAnswer(w.bytes(), ENGINE.alerts.read)[0].since;
+    return decodeAnswer(w.bytes(), "alerts")[0].since;
   };
   assert.equal(t(false, 1_700_000_000, 5_000_000, 2), 1_700_000_000_005);
   // PTP time is TAI: the page shows UTC.
-  assert.equal(t(false, 1_700_000_000 + TAI_UTC_S, 0, 1), 1_700_000_000_000);
+  assert.equal(t(false, 1_700_000_000 + 37, 0, 1), 1_700_000_000_000);
   // Not set, or negative: not known.
   assert.equal(t(false, 1_700_000_000, 0, 0), 0);
   assert.equal(t(true, 5, 0, 2), 0);
@@ -1193,7 +1196,7 @@ test("a device found and the device's facts are read, the device ID as 32 hex di
     x.u32(0b11011);
   });
   const page = new Writer().u32(1).u32(3).bytes().concat(w.bytes());
-  const found = decodeAnswer(page, readPage(ENGINE.devicesFound.read));
+  const found = decodeAnswer(page, "devicesFound", true);
   assert.deepEqual(found, {
     total: 1,
     generation: 3,
@@ -1210,7 +1213,7 @@ test("a device found and the device's facts are read, the device ID as 32 hex di
   const info = new Writer().u16(1);
   for (let i = 0; i < 16; i++) info.u8(0);
   info.u32(0b10011).u32(2).u32(9).u32(1).u64(3600).bool(false).u64(1_700_000_000).u32(0).u8(2).u16(4).u16(8).u16(8).u16(32);
-  const d = decodeAnswer(info.bytes(), DEVICE.deviceInfo.read);
+  const d = decodeAnswer(info.bytes(), "deviceInfo");
   assert.equal(d.aid, NO_AID);
   assert.equal(d.caps, 0b10011);
   assert.equal(d.time, 1_700_000_000_000);
@@ -1459,21 +1462,21 @@ test("the drawn rows and the summary come from the core", () => {
   );
   const keys = rows.filter((r) => r.type === "channel").map((r) => r.key);
   const cols = JSON.parse(v.core.columns("[]")).map((c) => c.key);
-  assert.deepEqual(JSON.parse(v.core.summary(JSON.stringify(keys), JSON.stringify(cols))), { on: true, problem: true }); // fine 1: no sound arriving
+  assert.deepEqual(JSON.parse(v.core.summaries(JSON.stringify([keys]), JSON.stringify([cols]))), [[0, 0, true]]); // fine 1: no sound arriving
   // A whole draw's answers are those of one cell at a time.
   const labels = JSON.parse(v.core.labels(JSON.stringify([...keys, ""]), JSON.stringify([...cols, ""])));
   assert.deepEqual([labels.length, labels[0].length], [keys.length + 1, cols.length + 1]);
   labels.forEach((row, i) =>
     row.forEach((x, j) => {
-      const one = JSON.parse(v.core.crossing("unlocked", keys[i] ?? "", cols[j] ?? ""));
+      const one = JSON.parse(v.core.crossing("direct", keys[i] ?? "", cols[j] ?? ""));
       assert.deepEqual(x, one && [one.label, one.own]);
     }),
   );
   const cells = JSON.parse(v.core.summaries(JSON.stringify(keys.map((k) => [k])), JSON.stringify([...cols.map((c) => [c]), cols, []])));
   const said = keys.flatMap((k, i) =>
     [...cols.map((c) => [c]), cols, []].flatMap((c, j) => {
-      const one = JSON.parse(v.core.summary(JSON.stringify([k]), JSON.stringify(c)));
-      return one.on ? [[i, j, one.problem]] : [];
+      const [one] = JSON.parse(v.core.summaries(JSON.stringify([[k]]), JSON.stringify([c])));
+      return one ? [[i, j, one[2]]] : [];
     }),
   );
   assert.ok(said.length > 0);

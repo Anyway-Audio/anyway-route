@@ -94,7 +94,7 @@ at this step). Then, with Binaryen 133:
 2. Every function it did not keep is named to `wasm-split --split-funcs`, which moves them to a
    second module, `anyway_control_web_rest.wasm`. The first module keeps the name
    `anyway_control_web_bg.wasm`, so wasm-bindgen's glue loads it unchanged.
-3. `--no-placeholders`: the first module imports nothing new. The six exports of `REST_EXPORTS`
+3. `--no-placeholders`: the first module imports nothing new. The exports of `REST_EXPORTS`
    stay exported from it, as stubs that call through a table whose slots are empty until the
    second module is instantiated.
 
@@ -107,7 +107,7 @@ await WebAssembly.instantiateStreaming(fetch("anyway_control_web_rest.wasm"), { 
 ```
 
 **What is in the second part** (`REST_EXPORTS`): the device page (`RouteView::devicePage`), the
-trace (`RouteView::traceView`, `RouteView::trace`), and the Location field's editing
+trace (`RouteView::traceView`), the list of what waits for TAKE (`Lock::list`), and the Location field's editing
 (`locationParse`, `locationQuestion`, `locationSuggest`). 374 functions.
 
 **What stays in the first load, and why.** The matrix and the tree are the first view. The

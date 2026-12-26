@@ -61,16 +61,10 @@ and `node.nick` the same; here for an engine named "studio"):
   `false`, and properties are strings): for it the nodes also say `device.routes = 1`, which
   its volume store passes over (it keeps only device nodes with no routes, whose volumes
   nothing else keeps); WirePlumber 0.5's store passes them over the same way, as
-  `state.restore-props = false` already has it do, and PipeWire does not read it. The speakers'
-  capture side (below) carries `state.restore-props = false` too; it is a stream, which
-  WirePlumber 0.4 gives its remembered volume all the same, so the engine watches that
-  stream's volume and puts it back at 1.0 whenever it is not, on every version: a change a
-  person makes to "Anyway Route (studio): network to speakers input" in the sound settings
-  is undone at once (it is the card's own path to the speakers; how loud the speakers play
-  is the playing side's volume, "network to speakers", which is a person's). Checked by
+  `state.restore-props = false` already has it do, and PipeWire does not read it. Checked by
   `scripts/test-pipewire-card.sh` on PipeWire 1.6.12 with WirePlumber 0.5.19 and on PipeWire
   0.3.65 with WirePlumber 0.4.13, whose WirePlumber is made to remember 40 % for both nodes
-  and the speakers' capture side (in each version's own store): all three are at 1.0; one
+  (in each version's own store): both are at 1.0; one
   turned to 0.5 stays at 0.5, and is at 1.0 when made again. (Checked are the nodes'
   `channelVolumes` and `softVolumes`, not a level on the wire.) The nodes also say
   `session.suspend-timeout-seconds = 0` (never suspended when idle: they always process, and
@@ -86,75 +80,10 @@ and `node.nick` the same; here for an engine named "studio"):
 - **A direction with no channels has no node.** Changing a count takes that node away and
   makes it again with the new count; the programs using it are disconnected, and connect
   again as they do when a sound device is plugged in.
-- **Also to the speakers.** By default the outputs are also played to a sound output of the
-  machine, as the engine played on the sound device before the card: the engine loads
-  PipeWire's loopback module (what `pw-loopback` loads) beside the outputs node, once that node
-  is in the graph. Its capture side, `anyway_route.speakers.capture`, takes the card's first two
-  outputs (its one, for a card of one) and only the card's node: it is never moved to another
-  source, at first or when the node goes, so it cannot play a microphone. Its playing side,
-  `anyway_route.speakers` ("Anyway Route (studio): network to speakers"), plays to:
-  1. the default output, when it is not one of Route's own nodes (any node named
-     `anyway_route.*`, such as the card's "to network" sink, `anyway_route.inputs`);
-  2. else the output chosen before the card's sink was made the default (the latest default
-     output that was not Route's own and is still there);
-  3. else the real sink WirePlumber ranks highest (`priority.session`; the oldest of equals);
-  4. else nowhere: with no sound output but the card's own, the stream is not made, and a
-     line on standard error says so once.
-
-  **It never plays to the card itself.** It used to follow the default output, so making the
-  card's own "to network" sink the default output linked the outputs into the card's inputs:
-  what the engine received was sent back to the network (a loop if a route brings it back),
-  and nothing played on the speakers. The engine now watches PipeWire's registry and its
-  `default` metadata from the outputs' thread, names the sink it picked in the stream's
-  `target.object`, and loads the loopback again when the pick changes: the default output
-  changes, or a sink comes or goes (a short gap in what the speakers play, only then).
-  WirePlumber never links the stream anywhere else, not even for a moment: the stream says
-  `node.dont-fallback` (WirePlumber 0.5 waits for its sink instead of falling back to the
-  default output, which may be the card's sink; `node.linger` keeps it from destroying the
-  stream meanwhile) and `node.dont-reconnect` (WirePlumber 0.4 has no `node.dont-fallback`,
-  and linked the stream to the default output for under a millisecond once its sink went;
-  with it WirePlumber destroys the stream instead, and the engine loads it again for its
-  next pick). The playing side also says `state.restore-target = false` (WirePlumber does
-  not give it a target it remembers). A line on standard error names each sink it plays to.
-  **To hear it on another output, choose that one as the default output**: the stream follows.
-  The sound settings cannot move this stream by itself: PipeWire's PulseAudio server refuses
-  it for a stream that says `node.dont-reconnect` (tried with `pactl move-sink-input` on
-  PipeWire 1.6.12; so in every release with this stream). For another output than the default,
-  name it in PipeWire's own metadata: `pw-metadata <the stream's id> target.object <the
-  output's node.name>`; the engine sees that and loads the stream again there, until
-  that output goes or the default output changes. Moved into the card that way, the move is
-  undone and the stream loaded afresh; and the stream says `node.dont-move`, as WirePlumber 0.5
-  otherwise links a moved stream to the new output beside the old one and leaves that link when
-  the move is undone. The card's other paths
-  form no loop: neither of its nodes is linked by WirePlumber on its own (they are not
-  connected with `AUTOCONNECT`), the capture side is held on the outputs, and nothing of the
-  engine records the card's "to network" sink or its monitor.
-
-  Its capture side is at unity gain as the card's nodes are
-  (`state.restore-props = false`; on WirePlumber 0.4 put back by the engine); its playing side's volume is a person's, as any program's
-  is: WirePlumber gives it its default for streams (100 % unless changed in its settings,
-  `node.stream.default-playback-volume`) the first time and remembers what a person sets. The engine renders once and the loopback copies it, so the outputs
-  are not played twice and programs recording them are not affected. It goes and comes with the
-  outputs node (a count changed, PipeWire restarting), and is taken down first.
-  `anyway-route run --no-speakers` (not saved: in `service.env` for the service) leaves it out;
-  the start-up lines say which. Needs PipeWire 0.3.64 or later (the first with
-  `target.object`); on an older one it is left out, and a line on standard error says so
-  (as it does if the module cannot be loaded). The loopback is loaded in a PipeWire context
-  of its own, with a connection of its own: in the engine's context it used the engine's
-  connection and, when taken down, left two listeners on it in freed memory (PipeWire's
-  module-loopback removes them only from a connection it made; read in its source, 0.3.65 to
-  1.6), which the next error of that connection, or its closing, would have read. Checked on a private PipeWire 1.6 with
-  WirePlumber 0.5: a tone played into the inputs, sent, received into the outputs, and
-  recorded at the default sink at the same level (not doubled), left and right in place, for
-  1, 2 and 4 outputs; with `--no-speakers` silence there; on stop no link to another source.
-  And by `scripts/test-pipewire-card.sh` (PipeWire 1.6.12 with WirePlumber 0.5.19, and
-  PipeWire 0.3.65 with WirePlumber 0.4.13; links read with `pw-link`, and watched with
-  `pw-link -m` for links too brief to see): with the card's sink made the default output the
-  stream stays on the sink before it; a new sink, and the one played to going, moves it to
-  the new one; with no real sink it is not made; a move into the card is undone, one to
-  another sink is followed, and a default output chosen after it wins; and at no moment does
-  a link join two of the card's nodes but the outputs to the capture side. Without
-  `node.dont-reconnect`, the watch sees WirePlumber 0.4 link the stream into the card's sink.
+- **Not to the speakers by itself.** Until 0.1.0-beta.6 the card's first two outputs were also
+  played to the default output. The machine's outputs are in the matrix now, beside the card
+  ([The computer's sound outputs](#the-computers-sound-outputs)): what is routed to the card is for
+  programs, what is routed to the Speakers is heard.
 - **PipeWire stopping or restarting** is seen by the engine, which takes the card away and
   makes it again once PipeWire is back (it tries every few seconds; the history says so).
 - **Needs** libpipewire 0.3.49 or later to run (every desktop that has PipeWire as its sound
@@ -216,8 +145,67 @@ does, and so only one of the two can run it at a time.
   attaching it again after Core Audio restarts (tried every 100 ms) run on a second thread.
 
 **Not done yet.** The device is named "Anyway Card", not after the engine; its channels show
-no names; the card's outputs are not also played to the speakers (Linux's `--no-speakers`
-has no Mac counterpart yet).
+no names.
+
+## The computer's sound outputs
+
+Beside its card the engine plays on the computer's own sound outputs: on Linux with PipeWire, on
+macOS and on Windows. Each is a group of columns in the matrix, and a stream is routed to it as to
+any other output. `--no-speakers` offers none of them, nor does the null card.
+
+- **The Speakers** (outputs 257 and 258) are the output the computer uses. Somebody who picks
+  another one in the system's sound settings moves them there, about a second later. **A device
+  that is pulled out does not move them**, though the system then uses another: they are silent
+  and red until it is back, or until a person presses "Use" with an output's name at the alert.
+  While their device is away no change of the system's output ends that, as nobody can tell what
+  brought it about, but for one: their sound card is there all the while, nothing was unplugged
+  from it, and the system uses another output of that card (Linux: another profile, analog or HDMI,
+  picked in the sound settings). They follow that. An output may stay listed as its plug is pulled
+  out (HDMI): if PipeWire says that nothing is plugged in and the system turns to another, that
+  counts as pulled out too. Where PipeWire doesn't know, the change is followed. *How a card tells of
+  its plugs was read on one laptop and tried with made-up ones; pulling a cable out of a real
+  computer was never tried.* After a start of the computer they are what it uses, once
+  that has stood for a second. After a start of the engine alone they are what they were
+  (`speakers.toml`, beside the patch file). Where the computer uses Route's own card, or none, they
+  are silent, "no output chosen", until a person presses "Use" or chooses one in the system; but
+  for the one they were before, if that is there.
+- **Each other output** has its own columns by its system's name, with all its channels, from output
+  513 on, 256 numbers each. It keeps its numbers for good: pulled out and back, renamed. At most 30
+  are remembered, with 1,024 channels.
+- **A spare.** The device is gone for 5 s or longer, and exactly one other has its name (another one
+  of its make, or the same in another socket): that one plays in its place, "(spare)" stands after
+  its name, and alert 38 says so. Not one that has columns of its own already, as two that were
+  plugged in together do; nor any where two have the name. When the first one is back it has
+  columns of its own and nothing moves; "Use the first one" at the alert routes everything there.
+  Listed are those that are there or have something routed to them, and for a minute any that went.
+- **Pulled out**, an output is silent and what is routed to it stays: nothing is played anywhere
+  else. The stream is received on, so it sounds again as soon as the device is back. Alert 35 says
+  which are away, 36 which could not be opened.
+- **Back with fewer channels**: what is routed to the others is silent and red, and alert 35 says
+  how many it has now.
+- **Two devices with one ID** (cheap ones of one make) are shown as one, "(two with one ID)", in red,
+  and can't be routed to: the system can't be told which is meant. With one of them pulled out the
+  other works.
+- **Open only while needed**: from the first route to 10 s after the last. At most 8 at once. Each is
+  opened and closed on a thread of its own, so one that takes its time holds up no other.
+- **In step?** Each output finds its own delay: two on one computer can be some milliseconds apart.
+- **Never Route's own card**, nor on macOS an aggregate or multi-output device that has it inside.
+
+**Linux.** The outputs are PipeWire's `Audio/Sink` nodes (`anyway_route.*` left out), known by their
+`node.name`; their channels are read from `audio.channels` and `audio.position`, and one that says
+neither is stereo. The engine makes one playback stream for each output it plays on:
+`anyway_route.speakers` ("Anyway Route (studio): Speakers", stereo, its volume a person's) and
+`anyway_route.out.2` and on (channel for channel, at unity gain each time it is made). Each names its
+output in `target.object` and says `node.dont-fallback`, `node.dont-reconnect`, `node.dont-move`,
+`node.linger` and `state.restore-target = false`, so that no session manager links it anywhere else.
+Moved with `pw-metadata`, the move is taken back. Needs PipeWire 0.3.64 or later (the first with
+`target.object`). `scripts/test-pipewire-card.sh` checks it on PipeWire 1.6.12 with WirePlumber
+0.5.19 and on 0.3.65 with 0.4.13, on made-up devices: what is heard on each channel, every link made
+(`pw-link -m`) while devices come, go, are chosen and streams are moved.
+
+**macOS and Windows.** Through Anyway Stream's list of outputs, asked every 0.5 s (Windows: 2 s) on a
+thread of its own. A device is opened by its ID, never as "the default", which both systems move by
+themselves. **Compiled and checked there, not yet tried on a real Mac or Windows computer.**
 
 ## Windows
 

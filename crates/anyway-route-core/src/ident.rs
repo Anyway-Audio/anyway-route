@@ -20,6 +20,19 @@ pub fn random_u64() -> u64 {
     RandomState::new().hash_one((n, t))
 }
 
+/// Which run of the program this is: 16 random bytes, drawn at the first call and the same until
+/// the program ends (GetInstance). It tells one engine at two addresses from two with one
+/// device ID. In memory only: never in a file (it would be copied with it) nor in a log.
+pub fn instance() -> [u8; 16] {
+    static DRAWN: std::sync::OnceLock<[u8; 16]> = std::sync::OnceLock::new();
+    *DRAWN.get_or_init(|| {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&random_u64().to_be_bytes());
+        bytes[8..].copy_from_slice(&random_u64().to_be_bytes());
+        bytes
+    })
+}
+
 /// The file beside the patch file that keeps the engine's device ID.
 pub const DEVICE_ID_FILE: &str = "device-id";
 

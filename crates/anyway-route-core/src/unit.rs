@@ -38,6 +38,9 @@ pub struct Unit {
     /// It fell silent because it could not be told who sends: until that is settled no sender is
     /// known, and a lone one waits.
     pub disputed: bool,
+    /// Another device was at its address and is not played (rule 22 of the resolver): an engine
+    /// started again goes on refusing it, until DNS-SD has said who is there now.
+    pub refused: bool,
     /// What it is known by.
     pub by: Option<By>,
 }
@@ -88,11 +91,12 @@ impl Unit {
             session: now.session.or(self.session),
             last: now.last.or(self.last),
             disputed: now.disputed,
+            refused: now.refused,
             by: now.by.or(self.by),
         }
     }
 
-    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>;by=<announcement|person>;disputed`,
+    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>;by=<announcement|person>;disputed;refused`,
     /// each part only when known.
     pub fn to_text(&self) -> String {
         let mut parts = Vec::new();
@@ -117,6 +121,9 @@ impl Unit {
         if self.disputed {
             parts.push("disputed".to_string());
         }
+        if self.refused {
+            parts.push("refused".to_string());
+        }
         parts.join(";")
     }
 
@@ -137,6 +144,7 @@ impl Unit {
                 Some(("by", "announcement")) => unit.by = Some(By::Announcement),
                 Some(("by", "person")) => unit.by = Some(By::Person),
                 None if part == "disputed" => unit.disputed = true,
+                None if part == "refused" => unit.refused = true,
                 _ => {}
             }
         }
@@ -190,6 +198,7 @@ mod tests {
             session: Some((at, session)),
             last: None,
             disputed: false,
+            refused: false,
             by: Some(By::Announcement),
         }
     }

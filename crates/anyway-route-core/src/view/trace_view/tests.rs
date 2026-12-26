@@ -331,7 +331,7 @@ fn the_alert_a_trace_links_opens_the_alert_itself_even_when_locked() {
             }
         }
     );
-    for mode in [Mode::Locked, Mode::Unlocked] {
+    for mode in [Mode::Locked, Mode::Edit, Mode::Direct] {
         assert!(matches!(
             tap(&m, &ds, mode, &target),
             Tap::Open { open: Open::Alert { ref device, ref id } } if device == "amp" && id == "amp#5"

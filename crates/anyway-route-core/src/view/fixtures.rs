@@ -679,3 +679,39 @@ pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
     );
     (m, ds)
 }
+
+/// An engine with a virtual card (`App`, two outputs) whose computer has the Speakers, a USB
+/// device in state `usb` and a television; it plays Stagebox A's (two channels) first on
+/// Speakers 1 and its second on USB 2.
+pub(crate) fn with_outputs(id: &str, usb: u8) -> Device {
+    let group = |first, kind, name: &str, now: &str, state| OutputGroupEntry {
+        first,
+        channels: 2,
+        kind,
+        name: name.into(),
+        now: now.into(),
+        state,
+        next: if kind == 1 { "TV" } else { "" }.into(),
+        next_id: if kind == 1 { "id tv" } else { "" }.into(),
+    };
+    let map = vec![to_output(1, 257), to_output(2, 514)];
+    let mut d = with(engine(id, "Booth Mac"), vec![sub(1, "Stagebox A", map)]);
+    d.states = vec![state(1, 3, "Stagebox A")];
+    let named = [
+        (513, "USB 1"),
+        (514, "USB 2"),
+        (769, "Lobby"),
+        (770, "TV 2"),
+    ];
+    let mut ports = vec![out(1), out(2)];
+    ports.push(out_named(257, "Speakers 1"));
+    ports.push(out_named(258, "Speakers 2"));
+    ports.extend(named.map(|(i, name)| out_named(i, name)));
+    d.output_groups = vec![
+        group(1, 0, "App", "", 1),
+        group(257, 1, "Speakers", "Laptop", 1),
+        group(513, 2, "USB", "", usb),
+        group(769, 2, "TV", "", 0),
+    ];
+    card(with_ports(d, ports), true)
+}

@@ -82,6 +82,7 @@ fn columns_are_each_output_a_folded_engine_one_and_an_engine_with_none_empty() {
             DrawnColumn::Folded { key, fold, .. } => format!("{key}={}", fold.len()),
             DrawnColumn::Empty { key, .. } => key.clone(),
             DrawnColumn::Location { key, .. } => key.clone(),
+            DrawnColumn::More { key, .. } => key.clone(),
         })
         .collect();
     assert_eq!(keys, ["c:c=2", "o\u{1}s\u{1}1", "o\u{1}s\u{1}2", "e:z"]);
@@ -236,4 +237,49 @@ fn the_summaries_of_a_draw_are_each_cells_own() {
         }
     }
     assert!(problems > 0 && all.len() > problems);
+}
+
+/// The others stay behind one narrow column until it is pressed; then they follow it, so that
+/// nothing left of it moves. Its cell stands for what is routed inside.
+#[test]
+fn the_other_outputs_are_behind_a_fold() {
+    let ds = [
+        with_outputs("b", 2),
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+    ];
+    let o = MatrixOptions {
+        home: Some("b".into()),
+        ..MatrixOptions::default()
+    };
+    let m = matrix(&ds, &o);
+    let columns = |folds: &[String]| -> Vec<String> {
+        let all = drawn_columns(&m, &folds.iter().cloned().collect());
+        let of = |c: &DrawnColumn| match c {
+            DrawnColumn::Channel { key, device, .. } if device == "b" => {
+                Some(key.rsplit('\u{1}').next().unwrap().to_string())
+            }
+            DrawnColumn::More {
+                count, open, fold, ..
+            } => Some(format!("{count} {open} {}", fold.len())),
+            _ => None,
+        };
+        all.iter().filter_map(of).collect()
+    };
+    let stand = ["257", "258", "1", "2"];
+    assert_eq!(columns(&[]), [&stand[..], &["2 false 4"]].concat());
+    let open = [&stand[..], &["2 true 0", "513", "514", "769", "770"]].concat();
+    assert_eq!(columns(&[more_key("b")]), open);
+    // Red: what is routed inside is not heard.
+    let inside = drawn_columns(&m, &BTreeSet::new());
+    let inside = inside.into_iter().find_map(|c| match c {
+        DrawnColumn::More { fold, .. } => Some(fold),
+        _ => None,
+    });
+    let rows: Vec<String> = m.routes.keys().cloned().collect();
+    let sum = summary(&m, &rows, &inside.unwrap());
+    assert_eq!((sum.on, sum.problem), (true, true));
+    // A device with its card alone has no such column.
+    let one = matrix(&two_engines_one_route(), &MatrixOptions::default());
+    let all = drawn_columns(&one, &BTreeSet::new());
+    assert!(!all.iter().any(|c| matches!(c, DrawnColumn::More { .. })));
 }
