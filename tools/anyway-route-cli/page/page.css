@@ -1021,26 +1021,29 @@ table {
 }
 
 /* Over few columns the name would be cut after a letter or two: it stands on end, as a device's
-   does. A phone's head stays low: there it is cut. */
-body:not(.phone) .matrix .h-loc th.onend > .fold {
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  width: calc(2 * var(--u));
-  min-width: 0;
-}
+   does. That makes the head some 80 px taller, and the rows scroll under it: on a phone and in a low
+   window the name is cut. */
+@media (min-height: 800px) {
+  body:not(.phone) .matrix .h-loc th.onend > .fold {
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: calc(2 * var(--u));
+    min-width: 0;
+  }
 
-body:not(.phone) .matrix .h-loc th.onend > .fold .chev {
-  order: 2;
-  margin: 0;
-}
+  body:not(.phone) .matrix .h-loc th.onend > .fold .chev {
+    order: 2;
+    margin: 0;
+  }
 
-body:not(.phone) .matrix .h-loc th.onend > .fold .fold-name {
-  order: 1;
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-  max-height: calc(15 * var(--u));
-  line-height: calc(2 * var(--u));
+  body:not(.phone) .matrix .h-loc th.onend > .fold .fold-name {
+    order: 1;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    max-height: calc(15 * var(--u));
+    line-height: calc(2 * var(--u));
+  }
 }
 
 .matrix .h-loc .chev {
