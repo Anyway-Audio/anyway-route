@@ -1,0 +1,79 @@
+The sentences the engine sends with a number (src/words.rs): number, key, places, the
+sentence, an example. Once released, a number never changes its meaning or its places.
+
+1000 clock.unlocked
+  the PTP clock is not locked
+  the PTP clock is not locked
+
+1001 clock.leader_changed
+  0 from: 2 literal
+  1 to: 2 literal
+  the PTP leader changed: from {from} to {to}
+  the PTP leader changed: from 00-1D-C1-FF-FE-12-34-56 to AC-DE-48-FF-FE-00-00-01
+
+1002 clock.leader_thrashing
+  0 changes: 3 count
+  1 span: 4 duration
+  2 clocks: 2 literal, a list
+  PTP leader thrashing: {changes} changes in {span:min0}, between {clocks}
+  PTP leader thrashing: 3 changes in 10 min, between 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01
+
+1003 clock.master_contested
+  0 master: 2 literal
+  PTP leader contested: another host sends as it: {master}: one numbering with two contents, or two at once; the time may be pulled
+  PTP leader contested: another host sends as it: 00-1D-C1-FF-FE-12-34-56/1: one numbering with two contents, or two at once; the time may be pulled
+
+1004 clock.leader_stepped
+  0 by: 4 duration
+  1 leader: 2 literal
+  PTP leader's time jumped: by {by:ms1}, same leader {leader}
+  PTP leader's time jumped: by -120.5 ms, same leader 00-1D-C1-FF-FE-12-34-56
+
+1005 clock.leader_stepped_several
+  0 by: 4 duration
+  1 leader: 2 literal
+  2 count: 3 count
+  3 last: 4 duration
+  4 last_leader: 2 literal
+  PTP leader's time jumped: by {by:ms1}, leader {leader} (the largest of {count} steps; last {last:ms1}, leader {last_leader})
+  PTP leader's time jumped: by 200.0 ms, leader 00-1D-C1-FF-FE-12-34-56 (the largest of 2 steps; last 1.5 ms, leader AC-DE-48-FF-FE-00-00-01)
+
+1006 clock.path_delay_jumped
+  0 from: 4 duration
+  1 to: 4 duration
+  2 leader: 2 literal
+  PTP path delay jumped: {from:us0} to {to:us0}, leader {leader}
+  PTP path delay jumped: 25 µs to 2025 µs, leader 00-1D-C1-FF-FE-12-34-56
+
+1007 clock.path_delay_jumped_several
+  0 from: 4 duration
+  1 to: 4 duration
+  2 leader: 2 literal
+  3 count: 3 count
+  4 low: 4 duration
+  5 high: 4 duration
+  PTP path delay jumped: {from:us0} to {to:us0}, leader {leader} ({count} changes, between {low:us0} and {high:us0})
+  PTP path delay jumped: 2025 µs to 400 µs, leader 00-1D-C1-FF-FE-12-34-56 (2 changes, between 400 µs and 2025 µs)
+
+1008 clock.sync_rate
+  0 rate: 5 decimal
+  1 stated: 5 decimal
+  PTP traffic beyond what the leader states: Syncs from the leader at {rate:d1} a second, {stated:d1} stated
+  PTP traffic beyond what the leader states: Syncs from the leader at 64.0 a second, 8.0 stated
+
+1009 clock.management_refused
+  0 count: 3 count
+  1 span: 4 duration
+  PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span:s0}
+  PTP traffic beyond what the leader states: 300 management messages refused for their rate in 10 s
+
+1010 clock.step_held
+  0 by: 4 duration
+  1 domain: 2 literal
+  PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by {by:ms1}, domain {domain}
+  PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by 200.0 ms, domain 0
+
+1011 clock.leader_refused
+  0 clocks: 2 literal, a list
+  PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}
+  PTP leader refused: not in the trusted-leader list, so it is not followed: 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01

@@ -56,6 +56,11 @@
 //!   it one late packet more is a gap; 2 ms, two packets, is a clear margin again, and the gap
 //!   between them keeps a link that sits at the edge from raising and clearing by turns.
 //!
+//! **What an alert says.** Its English, always; and for the clock's alerts the message's number and
+//! details it was made from ([`crate::words`]), for a screen in another language. The two are set
+//! together, and only when the English changes: a step of 1.50001 ms after one of 1.5 ms reads the
+//! same, so it is no change.
+//!
 //! **Cost.** Each subscription keeps HISTORY_POINTS points of 32 bytes (about 9.4 KiB); the
 //! clock keeps HISTORY_POINTS of 80 bytes (about 23.4 KiB) once. A point is taken once a second,
 //! and costs one step for each subscription.
@@ -65,6 +70,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::dropouts::Counts;
 use crate::network::{ClockRole, ClockState};
 use crate::resolve::{Fine, Flags};
+use crate::words::Said;
 
 /// How often a point is taken.
 pub const SAMPLE_MS: u64 = 1_000;
@@ -556,9 +562,52 @@ pub struct Alert {
     pub since_unix_ms: u64,
     /// For people.
     pub text: String,
+    /// What `text` was made from; `None` for an alert whose sentence has no number yet.
+    pub said: Option<Said>,
+}
+
+/// What an alert says: its English, and what that was made from.
+#[derive(Clone, Debug)]
+struct Says {
+    text: String,
+    said: Option<Said>,
+}
+
+impl Says {
+    /// A sentence of the table's.
+    fn numbered(kind: AlertKind, said: Said) -> Says {
+        match said.english() {
+            Some(text) => Says {
+                text,
+                said: Some(said),
+            },
+            // Not reached: the constructors fill every place. The headline alone is still true.
+            None => Says::plain(kind, ""),
+        }
+    }
+
+    /// A sentence without a number yet: the kind's words, and `detail` if there is one.
+    fn plain(kind: AlertKind, detail: &str) -> Says {
+        let mut text = kind.words().to_string();
+        if !detail.is_empty() {
+            text = format!("{text}: {detail}");
+        }
+        Says { text, said: None }
+    }
 }
 
 impl Alert {
+    /// Says `says` from now on; whether that reads otherwise than before. While the text is the
+    /// same the alert is the same, its details too.
+    fn say(&mut self, says: Says) -> bool {
+        let news = self.text != says.text;
+        if news {
+            self.text = says.text;
+            self.said = says.said;
+        }
+        news
+    }
+
     pub fn level(&self) -> Level {
         self.kind.level()
     }
@@ -625,19 +674,18 @@ pub enum ClockEvent {
 impl ClockEvent {
     /// Its words for people, as its alert says it.
     pub fn text(&self) -> String {
-        let (kind, detail) = self.alert();
-        format!("{}: {detail}", kind.words())
+        let (kind, said) = self.alert();
+        Says::numbered(kind, said).text
     }
 
-    fn alert(&self) -> (AlertKind, String) {
+    fn alert(&self) -> (AlertKind, Said) {
         match self {
-            ClockEvent::Contested { master } => (
-                AlertKind::MasterContested,
-                format!("{master}: one numbering with two contents, or two at once; the time may be pulled"),
-            ),
+            ClockEvent::Contested { master } => {
+                (AlertKind::MasterContested, Said::master_contested(master))
+            }
             ClockEvent::Stepped { leader, by_ns } => (
                 AlertKind::LeaderStepped,
-                format!("by {} ms, same leader {leader}", ms_text(*by_ns)),
+                Said::leader_stepped(*by_ns, leader),
             ),
             ClockEvent::PathDelayChanged {
                 leader,
@@ -645,24 +693,10 @@ impl ClockEvent {
                 to_ns,
             } => (
                 AlertKind::PathDelayJumped,
-                format!(
-                    "{} µs to {} µs, leader {leader}",
-                    us_text(*from_ns),
-                    us_text(*to_ns)
-                ),
+                Said::path_delay_jumped(*from_ns, *to_ns, leader),
             ),
         }
     }
-}
-
-/// Nanoseconds as whole microseconds, rounded (half away from zero), not cut toward zero.
-fn us_text(ns: i64) -> String {
-    format!("{}", (ns as f64 / 1e3).round() as i64)
-}
-
-/// Nanoseconds as milliseconds with one decimal.
-fn ms_text(ns: i64) -> String {
-    format!("{:.1}", ns as f64 / 1e6)
 }
 
 /// The path-delay changes said while the PathDelayJumped alert stands.
@@ -975,7 +1009,10 @@ impl Health {
             CLOCK_UNLOCKED_RAISE_MS,
             CLOCK_UNLOCKED_CLEAR_MS,
         ) {
-            Some(true) => self.raise(AlertKind::ClockUnlocked, 0, unix_ms, String::new(), out),
+            Some(true) => {
+                let says = Says::numbered(AlertKind::ClockUnlocked, Said::unlocked());
+                self.raise(AlertKind::ClockUnlocked, 0, unix_ms, says, out);
+            }
             Some(false) => self.clear(AlertKind::ClockUnlocked, 0, out),
             None => {}
         }
@@ -987,21 +1024,11 @@ impl Health {
                 self.leader_changes += 1;
                 self.leader_changed_ms = Some(now_ms);
                 out.push(Change::LeaderChanged { from, to: Some(to) });
-                let text = format!(
-                    "from {} to {}",
-                    from.map(|f| identity_text(&f)).unwrap_or_default(),
-                    identity_text(&to)
-                );
-                if let Some(a) = self
-                    .alerts
-                    .iter_mut()
-                    .find(|a| a.kind == AlertKind::LeaderChanged)
-                {
-                    // Still raised: it says the newest change and holds again.
-                    a.text = format!("{}: {text}", AlertKind::LeaderChanged.words());
-                } else {
-                    self.raise(AlertKind::LeaderChanged, 0, unix_ms, text, out);
-                }
+                let from = from.map(|f| identity_text(&f)).unwrap_or_default();
+                let said = Said::leader_changed(&from, &identity_text(&to));
+                // Still raised: it says the newest change and holds again.
+                let says = Says::numbered(AlertKind::LeaderChanged, said);
+                self.raise_or_say(AlertKind::LeaderChanged, unix_ms, says, out);
             }
             if self.leader.is_some_and(|from| from != to) {
                 self.thrashing(now_ms, unix_ms, self.leader, to, out);
@@ -1122,7 +1149,7 @@ impl Health {
         }
         for (kind, up) in steps {
             if up {
-                self.raise(kind, l.id, unix_ms, String::new(), out);
+                self.raise(kind, l.id, unix_ms, Says::plain(kind, ""), out);
             } else {
                 self.clear(kind, l.id, out);
             }
@@ -1133,7 +1160,7 @@ impl Health {
     /// patch file's alerts, which no point clears.
     pub fn stand(&mut self, kind: AlertKind, unix_ms: u64, detail: String) -> Change {
         let mut out = Vec::with_capacity(1);
-        self.raise(kind, 0, unix_ms, detail, &mut out);
+        self.raise(kind, 0, unix_ms, Says::plain(kind, &detail), &mut out);
         out.remove(0)
     }
 
@@ -1161,16 +1188,23 @@ impl Health {
         detail: String,
     ) -> (Vec<Change>, bool) {
         let mut out = Vec::new();
-        let text = format!("{}: {detail}", kind.words());
         let standing = self
             .alerts
             .iter_mut()
             .find(|a| a.kind == kind && a.endpoint == endpoint);
         match (on, standing) {
-            (true, None) => self.raise(kind, endpoint, unix_ms, detail, &mut out),
-            (true, Some(a)) if a.text != text => {
-                a.text = text;
-                return (out, true);
+            (true, None) => {
+                self.raise(
+                    kind,
+                    endpoint,
+                    unix_ms,
+                    Says::plain(kind, &detail),
+                    &mut out,
+                );
+            }
+            (true, Some(a)) => {
+                let text = format!("{}: {detail}", kind.words());
+                return (out, a.say(Says { text, said: None }));
             }
             (false, Some(_)) => self.clear(kind, endpoint, &mut out),
             _ => {}
@@ -1213,33 +1247,21 @@ impl Health {
                 clocks.push(text);
             }
         }
-        let detail = format!(
-            "{changes} changes in {} min, between {}",
-            THRASHING_SPAN_MS / 60_000,
-            clocks.join(", ")
-        );
-        self.raise_or_say(AlertKind::LeaderThrashing, unix_ms, detail, out);
+        let said = Said::leader_thrashing(changes as u64, THRASHING_SPAN_MS, &clocks);
+        let says = Says::numbered(AlertKind::LeaderThrashing, said);
+        self.raise_or_say(AlertKind::LeaderThrashing, unix_ms, says, out);
     }
 
-    /// Raises `kind` about the engine, or, while it stands, says `detail` in its text.
-    fn raise_or_say(
-        &mut self,
-        kind: AlertKind,
-        unix_ms: u64,
-        detail: String,
-        out: &mut Vec<Change>,
-    ) {
-        let text = format!("{}: {detail}", kind.words());
+    /// Raises `kind` about the engine, or, while it stands, `says` is what it says now.
+    fn raise_or_say(&mut self, kind: AlertKind, unix_ms: u64, says: Says, out: &mut Vec<Change>) {
         if let Some(a) = self
             .alerts
             .iter_mut()
             .find(|a| a.kind == kind && a.endpoint == 0)
         {
-            if a.text != text {
-                a.text = text;
-            }
+            a.say(says);
         } else {
-            self.raise(kind, 0, unix_ms, detail, out);
+            self.raise(kind, 0, unix_ms, says, out);
         }
     }
 
@@ -1250,10 +1272,10 @@ impl Health {
         kind: AlertKind,
         hold_ms: u64,
         unix_ms: u64,
-        detail: String,
+        says: Says,
     ) -> Vec<Change> {
         let mut out = Vec::new();
-        self.raise_or_say(kind, unix_ms, detail, &mut out);
+        self.raise_or_say(kind, unix_ms, says, &mut out);
         self.held.insert(kind, (hold_ms, None));
         out
     }
@@ -1280,7 +1302,7 @@ impl Health {
     /// largest step, how many there were and the last, so a large step followed by a small one
     /// (a relock just over the slew limit) still reads as the large one.
     pub fn clock_event(&mut self, unix_ms: u64, event: &ClockEvent) -> Vec<Change> {
-        let (kind, mut detail) = event.alert();
+        let (kind, mut said) = event.alert();
         if let ClockEvent::Stepped { leader, by_ns } = event {
             if !self.standing(kind) {
                 self.steps = None;
@@ -1296,15 +1318,20 @@ impl Health {
             };
             let count = count + 1;
             if count > 1 {
-                detail = format!(
-                    "by {} ms, leader {largest_leader} (the largest of {count} steps; last {} ms, leader {leader})",
-                    ms_text(largest),
-                    ms_text(*by_ns)
+                said = Said::leader_stepped_several(
+                    (largest, &largest_leader),
+                    count,
+                    (*by_ns, leader),
                 );
             }
             self.steps = Some((largest, largest_leader, *by_ns, count));
         }
-        if let ClockEvent::PathDelayChanged { from_ns, to_ns, .. } = event {
+        if let ClockEvent::PathDelayChanged {
+            leader,
+            from_ns,
+            to_ns,
+        } = event
+        {
             let news = self.is_news(event);
             if !self.standing(kind) {
                 self.path = None;
@@ -1324,15 +1351,15 @@ impl Health {
                 p.logged_high_ns = p.logged_high_ns.max(*from_ns).max(*to_ns);
             }
             if p.count > 1 {
-                detail = format!(
-                    "{detail} ({} changes, between {} µs and {} µs)",
+                said = Said::path_delay_jumped_several(
+                    (*from_ns, *to_ns),
+                    leader,
                     p.count,
-                    us_text(p.low_ns),
-                    us_text(p.high_ns)
+                    (p.low_ns, p.high_ns),
                 );
             }
         }
-        self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, detail)
+        self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, Says::numbered(kind, said))
     }
 
     /// What the PTP clock counts now (`None` while no clock runs), read each pass (ER 1009 5.4
@@ -1397,29 +1424,20 @@ impl Health {
         let stated = stated_rate(log);
         self.sync_ratio = stated.map(|stated| rate / stated);
         let refused = p.management_rate_limited - w.limited;
-        let detail = match (self.sync_ratio, stated) {
-            (Some(ratio), Some(stated)) if ratio > PTP_EXCESS_RATIO => Some(format!(
-                "Syncs from the leader at {rate:.1} a second, {stated:.1} stated"
-            )),
-            _ if refused > 0 => Some(format!(
-                "{refused} management messages refused for their rate in {seconds:.0} s"
-            )),
+        let said = match (self.sync_ratio, stated) {
+            (Some(ratio), Some(stated)) if ratio > PTP_EXCESS_RATIO => {
+                Some(Said::sync_rate(rate, stated))
+            }
+            _ if refused > 0 => Some(Said::management_refused(refused, span_ms)),
             _ => None,
         };
-        let bad = detail.is_some();
-        match self.excess.step(now_ms, Some(bad), 0, PTP_EXCESS_CLEAR_MS) {
-            Some(true) => self.raise_or_say(
-                AlertKind::PtpExcessTraffic,
-                unix_ms,
-                detail.unwrap_or_default(),
-                &mut out,
-            ),
-            Some(false) => self.clear(AlertKind::PtpExcessTraffic, 0, &mut out),
-            None => {
-                if let (true, Some(detail)) = (self.excess.raised, detail) {
-                    self.raise_or_say(AlertKind::PtpExcessTraffic, unix_ms, detail, &mut out);
-                }
-            }
+        let bad = said.is_some();
+        let turned = self.excess.step(now_ms, Some(bad), 0, PTP_EXCESS_CLEAR_MS);
+        if turned == Some(false) {
+            self.clear(AlertKind::PtpExcessTraffic, 0, &mut out);
+        } else if let (true, Some(said)) = (self.excess.raised, said) {
+            let says = Says::numbered(AlertKind::PtpExcessTraffic, said);
+            self.raise_or_say(AlertKind::PtpExcessTraffic, unix_ms, says, &mut out);
         }
         out
     }
@@ -1443,16 +1461,15 @@ impl Health {
             }
         }
         for &(domain, by_ns) in held {
-            let detail = format!("by {} ms, domain {domain}", ms_text(by_ns));
-            let text = format!("{}: {detail}", AlertKind::StepHeld.words());
+            let says = Says::numbered(AlertKind::StepHeld, Said::step_held(by_ns, domain));
             match self.held_steps.get(&domain) {
                 Some(seq) => {
                     if let Some(a) = self.alerts.iter_mut().find(|a| a.seq == *seq) {
-                        a.text = text;
+                        a.say(says);
                     }
                 }
                 None => {
-                    self.raise(AlertKind::StepHeld, 0, unix_ms, detail, &mut out);
+                    self.raise(AlertKind::StepHeld, 0, unix_ms, says, &mut out);
                     self.held_steps.insert(domain, self.next_seq - 1);
                 }
             }
@@ -1469,16 +1486,12 @@ impl Health {
             self.clear(AlertKind::LeaderRefused, 0, &mut out);
             return out;
         }
-        let detail = refused.join(", ");
-        let text = format!("{}: {detail}", AlertKind::LeaderRefused.words());
-        match self
-            .alerts
-            .iter_mut()
-            .find(|a| a.kind == AlertKind::LeaderRefused && a.endpoint == 0)
-        {
-            Some(a) => a.text = text,
-            None => self.raise(AlertKind::LeaderRefused, 0, unix_ms, detail, &mut out),
-        }
+        let kind = AlertKind::LeaderRefused;
+        let says = match Said::leader_refused(refused) {
+            Some(said) => Says::numbered(kind, said),
+            None => Says::plain(kind, &refused.join(", ")),
+        };
+        self.raise_or_say(kind, unix_ms, says, &mut out);
         out
     }
 
@@ -1531,7 +1544,7 @@ impl Health {
             AlertKind::ClockRoleChanged,
             ROLE_CHANGED_HOLD_MS,
             unix_ms,
-            detail,
+            Says::plain(AlertKind::ClockRoleChanged, &detail),
         )
     }
 
@@ -1540,20 +1553,16 @@ impl Health {
         kind: AlertKind,
         endpoint: u32,
         unix_ms: u64,
-        detail: String,
+        says: Says,
         out: &mut Vec<Change>,
     ) {
-        let text = if detail.is_empty() {
-            kind.words().to_string()
-        } else {
-            format!("{}: {detail}", kind.words())
-        };
         let alert = Alert {
             seq: self.next_seq,
             kind,
             endpoint,
             since_unix_ms: unix_ms,
-            text,
+            text: says.text,
+            said: says.said,
         };
         self.next_seq += 1;
         *self.raised.entry(kind).or_default() += 1;
