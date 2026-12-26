@@ -7,6 +7,7 @@
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::lock::{Target, ValueOf};
+use crate::view::to_output;
 use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{AlertEntry, DeviceInfoEntry, StateEntry, WireTime};
 
@@ -331,4 +332,72 @@ fn alerts_alike_in_level_and_time_keep_the_engines_name_order() {
         list.iter().map(|a| a.engine.as_str()).collect::<Vec<_>>(),
         ["Alpha", "Zulu"]
     );
+}
+
+/// Where the Speakers are silent the alert has a press that names where they go; not while they
+/// work, not for another output, and not where there is nowhere to go.
+#[test]
+fn the_press_that_sends_the_speakers_on_names_where() {
+    let with = |kind: u8, state: u8, next: bool| {
+        let mut d = with_outputs("b", 2);
+        d.output_groups[1].state = state;
+        if !next {
+            d.output_groups[1].next_id.clear();
+        }
+        d.alerts = vec![AlertEntry {
+            kind,
+            level: 2,
+            ..AlertEntry::default()
+        }];
+        alert_list(&[d])[0].moves_speakers.clone()
+    };
+    let to = Some(MovesTo {
+        id: "id tv".into(),
+        words: "Use TV".into(),
+        ops: Vec::new(),
+    });
+    assert_eq!((with(35, 2, true), with(36, 3, true)), (to.clone(), to));
+    for none in [with(35, 1, true), with(35, 2, false), with(34, 2, true)] {
+        assert_eq!(none, None);
+    }
+}
+
+/// The first device is back beside its spare: one press makes the routes on its own outputs, and
+/// takes nothing from what is routed there.
+#[test]
+fn the_press_that_gives_a_spares_routes_back() {
+    let offered = |kind: u8, first: u8, taken: bool| {
+        let mut d = with_outputs("b", 1);
+        d.output_groups[2].name = "USB (spare)".into();
+        d.output_groups[3].name = "USB".into();
+        d.output_groups[3].state = first;
+        if taken {
+            let map = vec![to_output(1, 769)];
+            d = with(
+                d,
+                vec![
+                    sub(1, "Stagebox A", vec![to_output(2, 514)]),
+                    sub(2, "B", map),
+                ],
+            );
+        }
+        d.alerts = vec![AlertEntry {
+            kind,
+            level: 0,
+            ..AlertEntry::default()
+        }];
+        alert_list(&[d])[0].moves_speakers.clone()
+    };
+    for kind in [35, 38] {
+        let to = serde_json::to_value(offered(kind, 0, false).unwrap()).unwrap();
+        let map = serde_json::json!([
+            [1, { "Direction": 2, "Index": 257 }],
+            [2, { "Direction": 2, "Index": 770 }]
+        ]);
+        let op = serde_json::json!({ "method": "SetEndpointChannelMap", "args": [1, map] });
+        let want = serde_json::json!({ "id": "", "words": "Use the first one", "ops": [op] });
+        assert_eq!(to, want);
+    }
+    assert_eq!(offered(38, 2, false), None, "it is not back");
+    assert_eq!(offered(38, 0, true), None, "it has routes of its own");
 }

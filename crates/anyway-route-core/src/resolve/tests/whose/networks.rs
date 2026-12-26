@@ -29,6 +29,8 @@ pub struct Tally {
     log: BTreeMap<&'static str, String>,
     total: BTreeMap<&'static str, u64>,
     own_ms: u64,
+    /// How often a session that had failed was joined at once for a new map.
+    anew: u64,
 }
 impl Tally {
     fn add(&mut self, class: &'static str, ms: u64, seed: u64, at: u64, log: &[String]) {
@@ -93,8 +95,17 @@ fn is_said(r: &Resolver) -> bool {
             .iter()
             .any(|a| its(a) && claims(a).any(|c| c == b))
     });
+    // It is the very announcement that its unit is known by.
+    let its_own = second.zip(at[1]).is_some_and(|(b, at)| {
+        let its = |a: &Source| a.stream.name == s.name && is_at(a, at);
+        let known = |a: &Source| unit.session == Some((a.stream.origin, a.stream.session_id));
+        r.sources
+            .iter()
+            .any(|a| its(a) && known(a) && claims(a).any(|c| c == b))
+    });
     device
         || (given && !unit.is_known())
+        || (its_own && !unit.disputed)
         // Or it is the address the unit known sends from.
         || (second.is_some() && unit.from == second && !unit.disputed)
         || s.state.flags.unit_replaced
@@ -104,6 +115,15 @@ fn is_said(r: &Resolver) -> bool {
 }
 
 pub fn run(seed: u64, secs: u64, t: &mut Tally) {
+    run_with(seed, secs, t, false);
+}
+
+/// `edits`: a person routes it to other outputs all the while, and at times it cannot be played on
+/// those it has (the session fails), so that it is joined again at once with a new map (rule 11).
+fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
+    // Of its own, so that the network is the one it is without.
+    let mut hand = edits.then(|| Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1));
+    let mut fails = false;
     let mut rng = Rng(seed.wrapping_mul(0xd134_2543_de82_ef95) | 1);
     let proxy = rng.one_in(3); // one computer announces for all the units
     let mut n = 10u8;
@@ -342,7 +362,7 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
                 units
                     .iter()
                     .filter(|u| u.on && u.dev.is_some())
-                    .map(|u| (host(u.from), u.dev.clone()))
+                    .map(|u| (host(u.from), u.dev.iter().cloned().collect()))
                     .collect(),
             );
         }
@@ -386,7 +406,38 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
             }
         }
         let plays = got[0].or(got[1]);
-        if at[0].is_some() {
+        if let Some(hand) = &mut hand {
+            if hand.one_in(200) {
+                fails = !fails;
+                log.push(format!("{now:>8} the outputs fail: {fails}"));
+            }
+            if hand.one_in(60) {
+                // Another than it had.
+                let had = patch.map[0].output;
+                patch.map[0].output = 1 + (had + hand.below(63) as u16) % 64;
+                log.push(format!("{now:>8} routed to {}", patch.map[0].output));
+                let was = r.subs[&1].joined.as_ref();
+                let failed = was.is_some_and(|j| j.retry_at_ms.is_some());
+                let a = r.upsert(now, &patch);
+                if failed {
+                    // At once: joined, or left when its address is known to be another's by now.
+                    // Of whom is judged below, as at every join.
+                    let moves =
+                        |a: &Action| matches!(a, Action::Join { .. } | Action::Leave { .. });
+                    assert!(a.iter().any(moves), "seed {seed} at {now}: {a:?}");
+                    t.anew += 1;
+                }
+                take(a, &mut patch, &mut log, now);
+            }
+        }
+        let plays = plays.filter(|_| !fails);
+        if at[0].is_some() && fails {
+            let mut rep = playing();
+            (rep.playing, rep.packet_age_ms) = (false, None);
+            rep.failed = Some("output 7 is not on this device, which has 2".into());
+            let a = r.report(now, 1, rep);
+            take(a, &mut patch, &mut log, now);
+        } else if at[0].is_some() {
             let mut rep = playing();
             rep.playing = plays.is_some();
             rep.packet_age_ms = if plays.is_some() {
@@ -423,6 +474,13 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
                     }),
                 };
             }
+            rep.beside = r.beside(1).map(|at| Window {
+                number: now,
+                heard: (units.iter().enumerate())
+                    .filter(|(_, u)| u.on && address(&info(u)) == at)
+                    .map(|(i, u)| sends(host(u.from), i as u32, now))
+                    .collect(),
+            });
             let a = r.report(now, 1, rep);
             take(a, &mut patch, &mut log, now);
         }
@@ -568,6 +626,53 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
     }
 }
 
+/// What must not be: the classes of `run` that no network may show.
+fn never(t: &Tally) {
+    let never = [
+        "WRONG announced, by the very sender",
+        "WRONG announced, sender not given, NO alert",
+        "WRONG announced, sender not given, alert 29",
+        "UNSAID: not confirmed, no alert",
+    ];
+    for c in never {
+        let log = t.log.get(c).cloned().unwrap_or_default();
+        assert!(!t.total.contains_key(c), "{c}:\n{log}");
+    }
+}
+
+/// Networks in which a spare played with alert 24 gone once DNS-SD found the unit it stands in for
+/// somewhere else, and two in which only the second path played, told by its own announcement.
+#[test]
+fn a_spare_is_still_said_when_the_unit_it_replaced_turns_up() {
+    let mut t = Tally::default();
+    for seed in [443, 5255, 8562, 10_267, 3_622, 12_294] {
+        run(seed, 1_800, &mut t);
+    }
+    never(&t);
+}
+
+/// The same networks, routed elsewhere all the while, also as the outputs fail: whoever it may play
+/// is as before, and a new map is tried at once. RV_FROM and RV_SEEDS as below.
+#[test]
+fn a_new_map_never_brings_another_unit() {
+    let of = |n: &str, d| {
+        let given = std::env::var(n).ok().and_then(|v| v.parse().ok());
+        given.unwrap_or(d)
+    };
+    let mut t = Tally::default();
+    let first = of("RV_FROM", 1);
+    for seed in first..first + of("RV_SEEDS", 40) {
+        run_with(seed, 1_800, &mut t, true);
+    }
+    println!(
+        "{} joined at once; its own played for {} s",
+        t.anew,
+        t.own_ms / 1_000
+    );
+    assert!(t.anew > 0 && t.own_ms > 0);
+    never(&t);
+}
+
 #[test]
 fn audio_announced_as_another_names_in_time_is_never_played() {
     // By hand: RV_FROM=1 RV_SEEDS=1500 cargo test --release -p anyway-route-core networks -- --nocapture
@@ -591,14 +696,5 @@ fn audio_announced_as_another_names_in_time_is_never_played() {
         println!("\n#### {c}\n{l}");
     }
     assert!(t.own_ms > 0);
-    let never = [
-        "WRONG announced, by the very sender",
-        "WRONG announced, sender not given, NO alert",
-        "WRONG announced, sender not given, alert 29",
-        "UNSAID: not confirmed, no alert",
-    ];
-    for c in never {
-        let log = t.log.get(c).cloned().unwrap_or_default();
-        assert!(!t.total.contains_key(c), "{c}:\n{log}");
-    }
+    never(&t);
 }

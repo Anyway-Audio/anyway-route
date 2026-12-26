@@ -33,7 +33,7 @@ fails, or a malformed allow-list stops the scan with status 2.
     - mail addresses, except no-reply forms and documentation domains
       (example.com/.net/.org, .example, .test, .invalid, .localhost).
     Binary files (any NUL byte) are scanned as text, byte for byte, and
-    listed by name.
+    listed by name. A gzip file (name.gz) is scanned as what it holds.
 (b) An optional private deny-list: a file of fixed strings, one per line
     (`#` starts a comment), matched without regard to case. Its path is
     given in ANYWAY_ROUTE_PRIVACY_DENYLIST (CIELO_PRIVACY_DENYLIST, its old name,
@@ -56,6 +56,7 @@ use, or a usage error.
 """
 
 import fnmatch
+import gzip
 import os
 import re
 import subprocess
@@ -359,6 +360,13 @@ def main(argv):
 
     for rel in scan:
         data = read_file(root, rel)
+        if rel.endswith(".gz") and data[:2] == b"\x1f\x8b":
+            # What the compressed file holds is what counts: chance bytes of the compression
+            # are no address. One that is not whole gzip is scanned as it is.
+            try:
+                data = gzip.decompress(data)
+            except (OSError, EOFError):
+                pass
         if b"\0" in data:
             binaries.append(rel)
         scan_text(rel, data.decode("latin-1"))  # byte for byte, as `grep -a`

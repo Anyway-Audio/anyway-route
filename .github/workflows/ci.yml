@@ -449,6 +449,10 @@ jobs:
       # library only.
       - name: The scan's own tests
         run: scripts/test-privacy-scan.sh
+      - name: The licence notices script's own tests
+        run: python3 -I scripts/test-third-party-notices.py
+      - name: The Windows installer never restarts the computer
+        run: python3 -I scripts/test-msi.py
       - name: Tracked files
         run: scripts/privacy-scan.sh
       - name: Every source file carries the licence header

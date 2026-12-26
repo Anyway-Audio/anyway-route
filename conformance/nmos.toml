@@ -28,7 +28,7 @@ answer = "https://github.com/Anyway-Audio/anyway-route/issues"
 
 [[identification]]
 item = "Implementation and version"
-answer = "Anyway Route 0.1.0-beta.6: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.12"
+answer = "Anyway Route 0.1.0-beta.7: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.13"
 
 [[identification]]
 item = "Systems"
@@ -40,6 +40,7 @@ answer = "AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; IS-08 v1.0; IS-09 v1.0 (as a nod
 
 [[section]]
 clause = "IS-04 APIs"
+document = "IS-04 v1.3"
 title = "The Node API, v1.3"
 
 [[section.statement]]
@@ -105,6 +106,7 @@ note = "Answers 501, as v1.3 allows"
 
 [[section]]
 clause = "IS-04 Data Model"
+document = "IS-04 v1.3"
 title = "Resources"
 
 [[section.statement]]
@@ -174,6 +176,7 @@ value = "`clk0`, PTP while a grandmaster is known; `clk1`, the engine's own"
 
 [[section]]
 clause = "IS-04 Registered operation"
+document = "IS-04 v1.3"
 title = "Finding a registry and registering"
 
 [[section.statement]]
@@ -259,6 +262,7 @@ note = "It unregisters at the version that the 409 names; a registry that goes o
 
 [[section]]
 clause = "IS-04 Peer to peer"
+document = "IS-04 v1.3"
 title = "With no registry"
 
 [[section.statement]]
@@ -298,6 +302,7 @@ note = "Within about 250 ms of registering. AMWA's tool looks at that moment: in
 
 [[section]]
 clause = "IS-05 APIs"
+document = "IS-05 v1.1 and v1.2"
 title = "The Connection API, v1.1 and v1.2"
 
 [[section.statement]]
@@ -350,6 +355,7 @@ evidence = ["run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-t
 
 [[section]]
 clause = "IS-05 Behaviour"
+document = "IS-05 v1.1 and v1.2"
 title = "Activations"
 
 [[section.statement]]
@@ -412,6 +418,7 @@ value = "answered once the send has opened again, 0.5 s at most"
 
 [[section]]
 clause = "IS-05 RTP"
+document = "IS-05 v1.1 and v1.2"
 title = "RTP parameters"
 
 [[section.statement]]
@@ -495,6 +502,7 @@ note = "Not built"
 
 [[section]]
 clause = "IS-08 APIs"
+document = "IS-08 v1.0"
 title = "The Channel Mapping API, v1.0"
 
 [[section.statement]]
@@ -540,6 +548,7 @@ note = "As 4-API-d. The tool's run had every page listed"
 
 [[section]]
 clause = "IS-08 Behaviour"
+document = "IS-08 v1.0"
 title = "Inputs, outputs, the map and its activations"
 
 [[section.statement]]
@@ -682,6 +691,7 @@ note = "On Linux yes, where the kernel or the system's list has the offset"
 
 [[section]]
 clause = "IS-08 Interoperability"
+document = "IS-08 v1.0"
 title = "With IS-04"
 
 [[section.statement]]
@@ -706,6 +716,7 @@ evidence = [
 
 [[section]]
 clause = "IS-09 Discovery"
+document = "IS-09 v1.0"
 title = "Finding a System API"
 
 [[section.statement]]
@@ -729,6 +740,7 @@ note = "HTTP only: one that asks for HTTPS or authorization is left out"
 
 [[section]]
 clause = "IS-09 Behaviour"
+document = "IS-09 v1.0"
 title = "What the node does with it"
 
 [[section.statement]]
@@ -763,6 +775,7 @@ note = "Not taken: nothing proves who runs a System API. A PTP domain that is no
 
 [[section]]
 clause = "IS-12, MS-05-02"
+document = "IS-12 v1.0 with MS-05-02 v1.0"
 title = "The Control Protocol and the device model, v1.0"
 
 [[section.statement]]
@@ -831,6 +844,7 @@ evidence = [
 
 [[section]]
 clause = "BCP-008-01"
+document = "BCP-008-01 v1.0"
 title = "Receiver status monitoring, v1.0"
 
 [[section.statement]]
@@ -984,6 +998,7 @@ evidence = [
 
 [[section]]
 clause = "BCP-008-02"
+document = "BCP-008-02 v1.0"
 title = "Sender status monitoring, v1.0"
 
 [[section.statement]]
@@ -1133,6 +1148,7 @@ evidence = [
 
 [[section]]
 clause = "BCP-002"
+document = "BCP-002"
 title = "Grouping and asset information"
 
 [[section.statement]]
@@ -1164,8 +1180,9 @@ evidence = ["test:ids_are_the_device_cores_and_survive_restarts_renames_and_form
 note = "The instance is the Node ID, so a copy of the `device-id` file on another computer breaks it, as 4-DM-a says"
 
 [[section]]
-clause = "BCP-003-01, IS-10"
-title = "Security"
+clause = "BCP-003-01"
+document = "BCP-003-01"
+title = "Security: TLS"
 note = "NMOS is off unless `--nmos` is given. With it, anyone on an allowed network can read the node and change its connections."
 
 [[section.statement]]
@@ -1174,6 +1191,11 @@ level = "shall"
 feature = "TLS (BCP-003-01)"
 answer = "no"
 departures = ["nmos.bcp-003-01"]
+
+[[section]]
+clause = "IS-10"
+document = "IS-10"
+title = "Security: authorization"
 
 [[section.statement]]
 id = "10-a"

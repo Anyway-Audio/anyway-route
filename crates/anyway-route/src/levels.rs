@@ -24,6 +24,7 @@ use anyway_stream::ring::RingReader;
 use anyway_stream::send_session::PacketSource;
 
 use crate::source::SendFeed;
+use anyway_route_core::patch::BLOCK_OUTPUTS;
 
 /// The sum of squares is kept in steps of 2^-36 of full scale squared: a 64-bit count of them
 /// wraps after more than an hour at full scale, and is only ever read as a difference.
@@ -278,6 +279,8 @@ pub struct ReceivePoint {
 pub struct Points {
     pub inputs: Option<(u64, InputPoint)>,
     pub outputs: Option<Arc<Levels>>,
+    /// Those of the other sound outputs, by block.
+    pub others: Vec<(usize, Arc<Levels>)>,
     pub sends: Vec<(u32, Arc<Levels>)>,
     pub receives: Vec<(u32, u64, ReceivePoint)>,
 }
@@ -479,6 +482,7 @@ pub struct LevelReader {
     hub: Arc<LevelHub>,
     inputs: Option<Follow<CaptureReader>>,
     outputs: Option<Taken>,
+    others: BTreeMap<usize, Taken>,
     sends: BTreeMap<u32, Taken>,
     receives: BTreeMap<u32, Follow<RingReader>>,
     scratch: Vec<f32>,
@@ -491,6 +495,7 @@ impl LevelReader {
             hub,
             inputs: None,
             outputs: None,
+            others: BTreeMap::new(),
             sends: BTreeMap::new(),
             receives: BTreeMap::new(),
             scratch: Vec::new(),
@@ -523,6 +528,13 @@ impl LevelReader {
             }
             Some(_) => {}
         }
+        self.others
+            .retain(|block, _| points.others.iter().any(|(b, _)| b == block));
+        for (block, l) in &points.others {
+            if !same(self.others.get(block), l) {
+                self.others.insert(*block, Taken::new(l.clone()));
+            }
+        }
         self.sends
             .retain(|id, _| points.sends.iter().any(|(s, _)| s == id));
         for (id, l) in &points.sends {
@@ -547,6 +559,7 @@ impl LevelSource for LevelReader {
         if !on {
             self.inputs = None;
             self.outputs = None;
+            self.others.clear();
             self.sends.clear();
             self.receives.clear();
             self.hub.set_points(Points::default());
@@ -576,6 +589,11 @@ impl LevelSource for LevelReader {
         let mut frame = MeterFrame::default();
         frame.inputs = fit(inputs, plan.inputs);
         frame.outputs = fit(self.outputs.as_mut().and_then(Taken::read), plan.outputs);
+        for (first, n) in &plan.more {
+            let block = usize::from(first / BLOCK_OUTPUTS);
+            let levels = self.others.get_mut(&block).and_then(Taken::read);
+            frame.outputs.extend(fit(levels, *n));
+        }
         frame.receives = plan
             .receives
             .iter()

@@ -20,8 +20,9 @@ use crate::labels::{self, LabelOf, Labels};
 use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen};
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Follow, Format,
-    MapEntry, MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream, Subscription,
-    DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
+    KnownOutput, MapEntry, MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream,
+    Subscription, BLOCK_OUTPUTS, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, OUTPUTS_VERSION, SEND_PORT,
+    SPEAKERS_BLOCK,
 };
 use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
@@ -30,7 +31,8 @@ use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
 };
-use crate::store::{Loaded, Mode, Store};
+use crate::speakers::{self, SpeakersWere};
+use crate::store::{Loaded, Mode, Store, OLDER_KEPT};
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
@@ -197,9 +199,14 @@ struct HeldBack {
 
 pub struct Core {
     patch: Patch,
+    /// The sound outputs beside the engine's card, as they are now.
+    outputs: outputs::Outputs,
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
     send_name: String,
     resolver: Resolver,
+    /// The address its streams are sent from, as the program last told: this device is not among
+    /// those it finds.
+    own_address: Option<Ipv4Addr>,
     /// What each send should do and what state it is in.
     sends: SendMachine,
     history: History,
@@ -289,12 +296,17 @@ pub struct Core {
     face_states: Vec<FaceDeviceState>,
     /// The device's ID and capability bits, as the program set them (`Core::set_identity`).
     identity: Identity,
+    /// Which run of the program this is, as the program set it (`Core::set_instance`).
+    instance: Option<[u8; 16]>,
     /// When the core was opened (now_ms), for the device's uptime.
     opened_ms: u64,
     /// The Labels set over AES70 on the face's objects, and the file beside the patch file
     /// that keeps them (`labels`).
     labels: Labels,
     labels_path: PathBuf,
+    /// What is remembered of the Speakers beside the patch, and where it is kept.
+    speakers: SpeakersWere,
+    speakers_path: PathBuf,
     /// Raised by one each time the streams seen, or the devices found, may have changed: the
     /// generations AnywayEngine's paged lists carry.
     seen_generation: u32,
@@ -734,6 +746,11 @@ impl Core {
         if let Some(line) = labels_unread {
             say(&mut history, line);
         }
+        let speakers_path = speakers::path_beside(store.path());
+        let (speakers, speakers_unread) = speakers::load(&speakers_path);
+        if let Some(line) = speakers_unread {
+            say(&mut history, line);
+        }
         let guards_path = guards::path_beside(store.path());
         let (guards, guards_unread) = guards::load(&guards_path);
         if let Some(line) = guards_unread {
@@ -793,13 +810,18 @@ impl Core {
             who: FaceSource::device(),
             unicast_for: BTreeMap::new(),
             face_states: Vec::new(),
+            own_address: None,
             identity: Identity {
                 aid: [0; 16],
                 caps: ENGINE_CAPS,
             },
+            instance: None,
             opened_ms: now_ms,
+            outputs: Default::default(),
             labels,
             labels_path,
+            speakers,
+            speakers_path,
             seen_generation: 0,
             found_generation: 0,
             sap: SapDirectory::default(),
@@ -1133,11 +1155,36 @@ impl Core {
         Ok(())
     }
 
+    /// The alert that the patch file is not being written, and why; None: it is.
+    fn not_saved(&mut self, unix_ms: u64, why: Option<String>) {
+        let (kind, on) = (AlertKind::PatchNotSaved, why.is_some());
+        let (changes, moved) = self.health.hold(kind, on, unix_ms, why.unwrap_or_default());
+        self.take_held(unix_ms, changes, moved);
+    }
+
     /// A save worked: if the last ones had failed, say the file is being written again.
     fn note_saved(&mut self, unix_ms: u64) {
+        self.not_saved(unix_ms, None);
         if self.save_failing {
             self.save_failing = false;
             self.say(unix_ms, 0, "the patch file is being saved again");
+        }
+        if let Some((version, kept)) = self.store.take_raised() {
+            // Said for the one an update writes by itself: nobody asked for it.
+            if version == OUTPUTS_VERSION {
+                let head = format!("the patch file is version {version} now, which an Anyway Route before 0.1.0-beta.7 does not read");
+                let line = match kept {
+                    Some(kept) => {
+                        let copy = kept.file_name().unwrap_or_default().to_string_lossy();
+                        format!(
+                            "{head}. The file as it was is kept as {}. To go back to an older Anyway Route: stop this one, copy {copy} over patch.toml, and start the older one; changes made since are lost",
+                            kept.display()
+                        )
+                    }
+                    None => format!("{head}. The file as it was is not kept: there are {OLDER_KEPT} older ones beside it"),
+                };
+                self.say(unix_ms, 0, line);
+            }
         }
     }
 
@@ -1161,6 +1208,16 @@ impl Core {
         let acts = self.resolver.upsert_set(now_ms, &sub);
         self.apply(now_ms, unix_ms, acts);
         self.run_others(now_ms, unix_ms, waiting);
+    }
+
+    /// Whether the announcement under this key (discovery's) is held.
+    pub fn is_announced_under(&self, key: &str) -> bool {
+        self.resolver.is_held(key)
+    }
+
+    /// The announcements (discovery's keys) that may describe what subscription `id` receives.
+    pub fn described_by(&self, id: u32) -> Vec<&str> {
+        self.resolver.described_by(id)
     }
 
     /// The streams subscription `id` is joined on now: its first path's, and its second's if
@@ -1278,7 +1335,19 @@ impl Core {
                 let name = &s.name;
                 format!("{other} is announced at the address {name} plays from; if {name} stops, it is not played again until one of them has another address")
             });
+            let another = state.and_then(|st| st.elsewhere).map(|(from, at)| {
+                let name = &s.name;
+                format!("{name} plays from {from} as a new session: another device may have that address now, or its own has two addresses and started again. {}{at}", crate::health::FOUND_AT)
+            });
+            let gone = state.filter(|st| !st.not_sent.is_empty()).map(|st| {
+                let are = if st.not_sent.len() == 1 { "is" } else { "are" };
+                let gone = crate::resolve::channels_words(&st.not_sent);
+                let name = &s.name;
+                format!("{name} is sent with fewer channels than are used here: {gone} {are} not there, and the outputs on it are silent. Its channels may have moved up: check what the others play")
+            });
             for (kind, detail) in [
+                (AlertKind::ChannelsMissing, gone),
+                (AlertKind::MayBeAnother, another),
                 (AlertKind::AddressTaken, taken),
                 (AlertKind::UnitReplaced, replaced),
                 (AlertKind::AddressShared, shared),
@@ -1314,11 +1383,12 @@ impl Core {
         match self.store.save(&self.patch) {
             Ok(()) => self.note_saved(unix_ms),
             // Said once per streak of failures, not on every remembered value.
-            Err(e) if !self.save_failing => {
-                self.save_failing = true;
-                self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+            Err(e) => {
+                self.not_saved(unix_ms, Some(e.to_string()));
+                if !std::mem::replace(&mut self.save_failing, true) {
+                    self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+                }
             }
-            Err(_) => {}
         }
     }
 
@@ -1520,9 +1590,11 @@ impl Core {
     ) -> Result<(), Refused> {
         // A virtual card's channel removed is not a port, so a controller cannot name it: the
         // subscription's route there is kept, missing, whatever map it is given.
+        // Nor can it name another sound output's while that isn't listed.
         let mut map = map;
-        if let (Some(card), Some(s)) = (self.patch.card, self.patch.get(id)) {
-            for m in s.map.iter().filter(|m| m.output > card.outputs) {
+        if let Some(s) = self.patch.get(id) {
+            let gone = |m: &&MapEntry| !self.lists_output(m.output);
+            for m in s.map.iter().filter(gone) {
                 if !map.iter().any(|n| n.output == m.output) {
                     map.push(*m);
                 }
@@ -2111,6 +2183,27 @@ impl Core {
         if name.is_empty() {
             return Err(PatchError::EmptyName.into());
         }
+        // Alert 33 answered: a description sent from where its device is found says that this is the
+        // one meant. The patch keeps its stream; its name alone says that what plays is right.
+        let found = self.state(id).and_then(|s| s.elsewhere).map(|(_, to)| to);
+        let same = self.patch.get(id).is_some_and(|s| s.name == name);
+        let meant = sdp.as_deref().filter(|_| found.is_some() && same);
+        let meant = meant.and_then(|t| {
+            anyway_stream_proto::sdp::Sdp::parse(t)
+                .ok()?
+                .streams()
+                .into_iter()
+                .next()
+        });
+        let to = |s: &anyway_stream_proto::sdp::StreamInfo| (s.destination, s.port);
+        let at = self.resolver.joined(id).map(|(s, _)| to(s));
+        let meant = meant.filter(|s| at == Some(to(s)));
+        if meant.is_some_and(|s| found == Some(s.source.unwrap_or(s.origin))) {
+            if let Some(acts) = self.resolver.change_over(now_ms, id) {
+                self.apply(now_ms, unix_ms, acts);
+                return Ok(());
+            }
+        }
         // One silent because of another name at its address stays by a name: the one a person saw
         // there may have gone meanwhile, and another come.
         let taken = self.state(id).is_some_and(|s| s.taken.is_some());
@@ -2328,15 +2421,15 @@ impl Core {
         name: String,
     ) -> Result<(), Refused> {
         let kind = if output { "output" } else { "input" };
-        let names = if output {
-            &self.patch.outputs
-        } else {
-            &self.patch.inputs
-        };
-        let Some(i) = usize::from(index)
-            .checked_sub(1)
-            .filter(|i| *i < names.len())
-        else {
+        fn slot(patch: &mut Patch, output: bool, index: u16) -> Option<&mut String> {
+            let input = usize::from(index).checked_sub(1);
+            match output {
+                true => patch.output_name_mut(index),
+                false => patch.inputs.get_mut(input?),
+            }
+        }
+        let mut copy = self.patch.clone();
+        let Some(slot) = slot(&mut copy, output, index) else {
             let unknown = if output {
                 PatchError::UnknownOutput(index)
             } else {
@@ -2344,19 +2437,13 @@ impl Core {
             };
             return Err(unknown.into());
         };
-        if names[i] == name {
+        if *slot == name {
             return Ok(());
         }
         if name.trim().is_empty() {
             return Err(PatchError::EmptyText(kind).into());
         }
         check_text(kind, &name)?;
-        let mut copy = self.patch.clone();
-        let slot = if output {
-            &mut copy.outputs[i]
-        } else {
-            &mut copy.inputs[i]
-        };
         let old = std::mem::replace(slot, name.clone());
         self.commit(unix_ms, copy)?;
         self.notices.push(Notice::Ports);
@@ -2454,6 +2541,65 @@ impl Core {
             self.sends_changed();
         }
         Ok(())
+    }
+
+    /// The engine plays on the output the computer uses, beside its card: the Speakers, which get
+    /// outputs of their own for good ([`SPEAKERS_BLOCK`]). `copied`: until now they played what
+    /// the card's first two outputs did, so each route on those is made on them too, once, when
+    /// they are first known: nobody loses sound. Nothing when they are known already.
+    ///
+    /// Asked by the engine at its start, not by a person: with a pinned patch it holds in memory.
+    pub fn offer_speakers(&mut self, now_ms: u64, unix_ms: u64, copied: bool) {
+        let known = &self.patch.known_outputs;
+        if known.iter().any(|k| k.block == SPEAKERS_BLOCK) {
+            return;
+        }
+        let speakers = KnownOutput {
+            block: SPEAKERS_BLOCK,
+            id: String::new(),
+            name: "Speakers".to_string(),
+            was: None,
+            outputs: vec!["Speakers 1".to_string(), "Speakers 2".to_string()],
+        };
+        let first = speakers.first();
+        if !self.room_for_speakers(speakers.outputs.len()) {
+            return;
+        }
+        self.card_within_its_block(now_ms, unix_ms);
+        let copied = copied && self.speakers.app_heard;
+        let card = self.patch.active_outputs().len();
+        self.patch.known_outputs.push(speakers);
+        let mut changed = Vec::new();
+        for s in self.patch.subscriptions.iter_mut().filter(|_| copied) {
+            let channel = |output: u16| s.map.iter().find(|e| e.output == output);
+            // A card of one output was heard on both sides.
+            let right = if card == 1 { 1 } else { 2 };
+            let copies = [(first, 1), (first + 1, right)].map(|(output, of)| {
+                let entry = channel(of).filter(|_| usize::from(of) <= card)?;
+                let channel = entry.channel;
+                Some(MapEntry { output, channel })
+            });
+            let had = s.map.len();
+            s.map.extend(copies.into_iter().flatten());
+            if s.map.len() > had {
+                changed.push(s.id);
+            }
+        }
+        self.patch.version = self.patch.file_version();
+        self.save_remembered(now_ms, unix_ms);
+        self.notices.push(Notice::Ports);
+        if !changed.is_empty() {
+            self.notices.push(Notice::Endpoints);
+            self.say(
+                unix_ms,
+                0,
+                "the speakers have outputs of their own now: what plays on the card's outputs 1 and 2 was routed to Speakers 1 and 2 too, so it is heard as before",
+            );
+        }
+        for id in changed {
+            self.upsert(now_ms, unix_ms, id);
+        }
+        self.look_at_outputs(now_ms, unix_ms);
     }
 
     /// One more output (or input) on the virtual card, after the last; answers its number. An
@@ -2593,6 +2739,9 @@ impl Core {
         for n in &names {
             check_text("output", n)?;
         }
+        // The numbers after its block are other sound outputs'.
+        let mut names = names;
+        names.truncate(usize::from(BLOCK_OUTPUTS));
         let count = names.len();
         let mut copy = self.patch.clone();
         copy.outputs = names;
@@ -2768,6 +2917,7 @@ impl Core {
         }
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
+        self.look_at_outputs(now_ms, unix_ms);
         self.health_tick(now_ms, unix_ms);
     }
 
@@ -2789,6 +2939,10 @@ impl Core {
                     enabled: s.enabled,
                     fine: state.map_or(Fine::Missing, |st| st.fine),
                     flags: state.map(|st| st.flags).unwrap_or_default(),
+                    explained: state.is_some_and(|st| {
+                        use crate::resolve::Stranger::{Another, Left, Moved};
+                        matches!(st.stranger, Some(Moved(_) | Left(_) | Another(_)))
+                    }),
                     since_start: self
                         .dropouts
                         .counters(s.id)
@@ -2977,11 +3131,11 @@ impl Core {
             Some((name, channel)) => format!("{name:?} channel {channel}"),
             None => "nothing".to_string(),
         };
-        let name = usize::from(output)
-            .checked_sub(1)
-            .and_then(|i| self.patch.outputs.get(i))
-            .cloned()
-            .unwrap_or_default();
+        let name = self
+            .patch
+            .output_name(output)
+            .unwrap_or_default()
+            .to_string();
         let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
         if let Some(held) = &mut self.held_back {
             held.any = true;
@@ -3121,6 +3275,28 @@ impl Core {
         (page, total)
     }
 
+    /// Whose packets a subscription's session takes, per path.
+    #[cfg(test)]
+    pub fn resolver_takes(&self, id: u32) -> [Option<Ipv4Addr>; 2] {
+        self.resolver.takes(id)
+    }
+
+    /// The address its streams are sent from, once its identity is set: a stream of its own that
+    /// it plays is known by its device ID, as another device's is, also at another address.
+    pub fn set_own_address(&mut self, address: Ipv4Addr) {
+        self.own_address = Some(address);
+        let own = self.own_device().map(|(at, id)| (at, [id].into()));
+        self.resolver.set_devices(own.collect());
+    }
+
+    fn own_device(&self) -> impl Iterator<Item = (Ipv4Addr, String)> + use<> {
+        let aid = self.identity.aid;
+        let at = self
+            .own_address
+            .filter(|a| aid != [0; 16] && !a.is_unspecified());
+        at.map(|a| (a, crate::network::device_id(&aid))).into_iter()
+    }
+
     /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
     /// The first [`crate::profile::Profile::engines`] are listed; while more are found, an alert says how
     /// many (at least, when the browser's table is full too).
@@ -3128,9 +3304,12 @@ impl Core {
         let profile = self.patch.profile;
         let most = profile.engines();
         let found = engines.len();
-        // Who is at each address, for the resolver's rules 21 and 22 (weighed at the next report).
-        self.resolver
-            .set_devices(crate::network::devices_by_address(&engines));
+        // Who is at each address, for the resolver's rules 21 to 24 (weighed at the next report).
+        let mut devices = crate::network::devices_by_address(&engines);
+        for (at, id) in self.own_device() {
+            devices.entry(at).or_default().insert(id);
+        }
+        self.resolver.set_devices(devices);
         // Those that state this device's ID: the engine is never in its own list. Two systems
         // from one image, which only a person can tell from one another.
         let own = self.identity.aid;
@@ -3143,6 +3322,7 @@ impl Core {
             })
             .collect();
         engines.truncate(most);
+        engines.iter_mut().for_each(|e| e.addresses.clear());
         if engines != self.engines {
             self.engines = engines;
             self.found_generation = self.found_generation.wrapping_add(1);
@@ -3531,6 +3711,16 @@ impl Core {
         self.identity = identity;
     }
 
+    /// Which run of the program this is ([`crate::ident::instance`]), for GetInstance; until it
+    /// is set, that answers NotImplemented.
+    pub fn set_instance(&mut self, instance: [u8; 16]) {
+        self.instance = Some(instance);
+    }
+
+    pub fn instance(&self) -> Option<[u8; 16]> {
+        self.instance
+    }
+
     pub fn identity(&self) -> Identity {
         self.identity
     }
@@ -3807,6 +3997,9 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     }
     Some(match state.stranger.as_ref()? {
         Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. {ROUTE_AGAIN}", crate::resolve::NEWCOMER_MS / 1000),
+        Stranger::Moved(a) => format!("{name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device (its address may have changed): not played. {ROUTE_AGAIN}"),
+        Stranger::Left(a) => format!("{a} sends to {name}'s address, but the device that sent {name} is found at another address: not played. {ROUTE_AGAIN}"),
+        Stranger::Another(a) => format!("{a} sends to {name}'s address, but it is another device than the one that sent {name}: not played. {ROUTE_AGAIN}"),
         Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
         Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
         Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told: not played"),
@@ -3814,6 +4007,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     })
 }
 
+pub mod outputs;
 #[cfg(test)]
 mod tests;
 
