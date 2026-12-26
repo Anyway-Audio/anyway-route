@@ -111,7 +111,7 @@ export class Engine {
     /**
      * `new Engine(now, options?)`: options `{keepAliveMs, commandTimeoutMs,
      * firstRetryMs, maxRetryMs, connectTimeoutMs, reconnect, seed,
-     * maxObjects, maxTotalBytes, readLabels, recheckMs, maxEvents,
+     * maxObjects, maxTotalBytes, readLabels, recheckMs, quietRecheckMs, maxEvents,
      * maxChanges}`, all optional;
      * without `seed`, the jitter is seeded from `crypto.getRandomValues`.
      * @param {any} now
@@ -2141,4 +2141,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "7d7cb4f8d88a6c52";
+export const PAGE_ID = "f1a8268df4beafa9";

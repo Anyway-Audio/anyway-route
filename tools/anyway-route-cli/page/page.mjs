@@ -1059,13 +1059,17 @@ export function normalUrl(url) {
 export function refusalText(error) {
   return core.refusalText(String(error ?? ""));
 }
+export function nameOnEnd(name, columns) {
+  const room = columns * 24 - 20;
+  return room < 120 && [...name].length * 9 > room;
+}
 let core = null;
 export const REST_EXPORTS = Object.freeze(["lock_list", "routeview_devicePage", "routeview_linesPanel", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
 export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "7d7cb4f8d88a6c52";
+export const PAGE_ID = "f1a8268df4beafa9";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -3246,6 +3250,7 @@ function start() {
       lh.scope = "colgroup";
       if (v.byLocation) {
         lh.title = first.loc.name;
+        lh.classList.toggle("onend", nameOnEnd(first.loc.name, inLoc.length));
         lh.append(foldButton(`c:${first.loc.key}`, first.loc.name, first.loc.name));
       }
       h0.append(lh);

@@ -1020,6 +1020,29 @@ table {
   white-space: nowrap;
 }
 
+/* Over few columns the name would be cut after a letter or two: it stands on end, as a device's
+   does. A phone's head stays low: there it is cut. */
+body:not(.phone) .matrix .h-loc th.onend > .fold {
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: calc(2 * var(--u));
+  min-width: 0;
+}
+
+body:not(.phone) .matrix .h-loc th.onend > .fold .chev {
+  order: 2;
+  margin: 0;
+}
+
+body:not(.phone) .matrix .h-loc th.onend > .fold .fold-name {
+  order: 1;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  max-height: calc(15 * var(--u));
+  line-height: calc(2 * var(--u));
+}
+
 .matrix .h-loc .chev {
   color: var(--mute);
   font-weight: 400;
@@ -1625,7 +1648,7 @@ button.small,
 
 .ln {
   display: grid;
-  grid-template-columns: calc(4 * var(--u)) minmax(0, 3fr) minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 6fr) calc(8 * var(--u));
+  grid-template-columns: calc(4 * var(--u)) minmax(0, 3fr) minmax(0, 2fr) minmax(0, 2fr) minmax(calc(10 * var(--u)), 1fr) minmax(0, 6fr) calc(8 * var(--u));
   column-gap: var(--u);
   align-items: baseline;
   border-bottom: 1px solid var(--line);
