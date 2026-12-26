@@ -248,16 +248,17 @@ impl Rechoose {
         Rechoose::default()
     }
 
-    /// One look at `now_ms`: the interface in use (`current`, `current_wired` while it holds
-    /// an address) and [`choose`]'s pick now (`best`, `best_wired`). Some(the pick) to move to.
+    /// One look at `now_ms`: the interface in use (`current`; `held`: its address while it has
+    /// one, and whether it is wired) and [`choose`]'s pick now (`best`, `best_wired`). Some(the pick) to move to.
     pub fn look(
         &mut self,
         now_ms: u64,
         current: &str,
-        current_wired: Option<bool>,
+        held: Option<(Ipv4Addr, bool)>,
         best: Option<(String, Ipv4Addr)>,
         best_wired: bool,
     ) -> Option<(String, Ipv4Addr)> {
+        let current_wired = held.map(|(_, wired)| wired);
         match current_wired {
             Some(_) => self.missing_since = None,
             None => {
@@ -448,15 +449,30 @@ mod tests {
         assert_eq!(choose(&[], |_| true, None), None);
     }
 
+    /// A wired port with nothing on it, or with no DHCP there, has a link-local address only.
     #[test]
-    fn a_wired_interface_comes_first_then_the_default_route_then_routable() {
+    fn a_real_address_comes_first_then_wired_then_the_default_route() {
         let c = Ipv4Addr::new(198, 51, 100, 7);
         let l = listing(&[("wlan0", B), ("eth0", LL), ("eth1", A), ("docker0", c)]);
         let wired = |a: Ipv4Addr| a == A || a == LL;
-        // Two wired: the default route's, else the routable one.
-        assert_eq!(choose(&l, wired, Some(LL)), Some(("eth0".into(), LL)));
-        assert_eq!(choose(&l, wired, Some(B)), Some(("eth1".into(), A)));
-        assert_eq!(choose(&l, wired, None), Some(("eth1".into(), A)));
+        for route in [Some(LL), Some(B), None] {
+            assert_eq!(choose(&l, wired, route), Some(("eth1".into(), A)));
+        }
+        // A laptop on Wi-Fi with an idle port, and a computer whose only real address is there.
+        let l = listing(&[("eth0", LL), ("wlan0", B)]);
+        for route in [Some(LL), Some(B), None] {
+            assert_eq!(choose(&l, wired, route), Some(("wlan0".into(), B)));
+        }
+        // Two computers on one cable, with no DHCP: a virtual card's address is none.
+        let l = listing(&[("docker0", c), ("eth0", LL)]);
+        assert_eq!(choose(&l, wired, Some(c)), Some(("eth0".into(), LL)));
+        // Only link-local ones: the wired one.
+        let other = Ipv4Addr::from_bits(0xA9FE_0101);
+        let l = listing(&[("wlan0", other), ("eth0", LL)]);
+        assert_eq!(choose(&l, wired, None), Some(("eth0".into(), LL)));
+        // Two wired: the default route's.
+        let l = listing(&[("eth1", A), ("eth2", B)]);
+        assert_eq!(choose(&l, |_| true, Some(B)), Some(("eth2".into(), B)));
         // None wired (a laptop on Wi-Fi): the default route's.
         let l = listing(&[("wlan0", B), ("wlan1", c)]);
         assert_eq!(choose(&l, |_| false, Some(c)), Some(("wlan1".into(), c)));
@@ -470,19 +486,43 @@ mod tests {
         let eth = Some(("eth0".to_string(), A));
         // On Wi-Fi, the pick is Wi-Fi itself: nothing to do.
         assert_eq!(
-            r.look(0, "wlan0", Some(false), Some(("wlan0".into(), B)), false),
+            r.look(
+                0,
+                "wlan0",
+                Some((B, false)),
+                Some(("wlan0".into(), B)),
+                false
+            ),
             None
         );
         // A cable: the first look waits, the second moves.
-        assert_eq!(r.look(2_000, "wlan0", Some(false), eth.clone(), true), None);
-        assert_eq!(r.look(4_000, "wlan0", Some(false), eth.clone(), true), eth);
-        // On a wired one, another wired one is no reason to move.
         assert_eq!(
-            r.look(6_000, "eth0", Some(true), Some(("eth1".into(), B)), true),
+            r.look(2_000, "wlan0", Some((B, false)), eth.clone(), true),
             None
         );
         assert_eq!(
-            r.look(8_000, "eth0", Some(true), Some(("eth1".into(), B)), true),
+            r.look(4_000, "wlan0", Some((B, false)), eth.clone(), true),
+            eth
+        );
+        // On a wired one, another wired one is no reason to move.
+        assert_eq!(
+            r.look(
+                6_000,
+                "eth0",
+                Some((A, true)),
+                Some(("eth1".into(), B)),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            r.look(
+                8_000,
+                "eth0",
+                Some((A, true)),
+                Some(("eth1".into(), B)),
+                true
+            ),
             None
         );
     }
@@ -495,12 +535,86 @@ mod tests {
         assert_eq!(r.look(10_000, "eth0", None, wifi.clone(), false), None);
         // Back in time: the wait starts again.
         assert_eq!(
-            r.look(12_000, "eth0", Some(true), wifi.clone(), false),
+            r.look(12_000, "eth0", Some((A, true)), wifi.clone(), false),
             None
         );
         assert_eq!(r.look(14_000, "eth0", None, wifi.clone(), false), None);
         assert_eq!(r.look(44_000, "eth0", None, wifi.clone(), false), None);
         assert_eq!(r.look(46_000, "eth0", None, wifi.clone(), false), wifi);
+    }
+
+    /// `auto` on `(name, address)`, looked at every 2 s until `until`: `at` gives the machine's
+    /// interfaces at a time. When it moved, and where to.
+    fn moves(
+        on: (&str, Ipv4Addr),
+        until: u64,
+        at: impl Fn(u64) -> Vec<(String, Ipv4Addr)>,
+    ) -> Vec<(u64, String)> {
+        let (mut name, mut address) = (on.0.to_string(), on.1);
+        let wired =
+            |l: &[(String, Ipv4Addr)], a| l.iter().any(|(n, x)| *x == a && n.starts_with("eth"));
+        let (mut r, mut out) = (Rechoose::new(), Vec::new());
+        for now in (0..=until).step_by(2_000) {
+            let l = at(now);
+            let held = pick(Some(address), &addresses_of(&name, &l));
+            let best = choose(&l, |a| wired(&l, a), None);
+            let best_wired = best.as_ref().is_some_and(|(_, a)| wired(&l, *a));
+            let held = held.map(|a| (a, wired(&l, a)));
+            if let Some(to) = r.look(now, &name, held, best, best_wired) {
+                out.push((now, to.0.clone()));
+                (name, address) = to;
+                r = Rechoose::new();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn auto_moves_to_a_cable_once_it_has_a_real_address() {
+        let wifi = ("wlan0", B);
+        // The port is listed all the while; a cable at 10 s, DHCP's address at 14 s.
+        let at = |now| match now {
+            0..14_000 => listing(&[("eth0", LL), wifi]),
+            _ => listing(&[("eth0", A), wifi]),
+        };
+        assert_eq!(moves(wifi, 60_000, at), [(16_000, "eth0".to_string())]);
+        // No DHCP there: Wi-Fi stays.
+        let at = |_| listing(&[("eth0", LL), wifi]);
+        assert_eq!(moves(wifi, 300_000, at), []);
+    }
+
+    /// Wi-Fi without an address for some seconds (another access point): an idle port is not
+    /// taken for that. After 30 s it is, and left again 30 s after Wi-Fi is back.
+    #[test]
+    fn auto_takes_a_link_local_port_only_when_the_real_address_stays_away() {
+        let wifi = ("wlan0", B);
+        let gone = |from: u64, to: u64| {
+            move |now: u64| match (from..to).contains(&now) {
+                true => listing(&[("eth0", LL)]),
+                false => listing(&[("eth0", LL), wifi]),
+            }
+        };
+        assert_eq!(moves(wifi, 120_000, gone(10_000, 30_000)), []);
+        let to = |at, name: &str| (at, name.to_string());
+        assert_eq!(
+            moves(wifi, 200_000, gone(10_000, 100_000)),
+            [to(42_000, "eth0"), to(132_000, "wlan0")]
+        );
+    }
+
+    /// Started before Wi-Fi was there, on the idle port: it does not stay on it.
+    #[test]
+    fn auto_leaves_a_link_local_port_for_a_real_address() {
+        let at = |now| match now {
+            0..6_000 => listing(&[("eth0", LL)]),
+            _ => listing(&[("eth0", LL), ("wlan0", B)]),
+        };
+        let to = [(38_000, "wlan0".to_string())];
+        assert_eq!(moves(("eth0", LL), 200_000, at), to);
+        // On one cable with another computer, a second idle port: it stays where it is.
+        let other = Ipv4Addr::from_bits(0xA9FE_0101);
+        let at = |_| listing(&[("eth1", other), ("eth0", LL)]);
+        assert_eq!(moves(("eth0", LL), 200_000, at), []);
     }
 
     #[test]

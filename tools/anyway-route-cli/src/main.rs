@@ -3134,7 +3134,7 @@ fn session(
                     if let Some((to_name, to)) = rechoose.look(
                         clock.now_ms(),
                         name,
-                        held.map(wired),
+                        held.map(|a| (a, wired(a))),
                         best,
                         best_wired,
                     ) {
