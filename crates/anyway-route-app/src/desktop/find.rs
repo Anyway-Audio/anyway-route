@@ -72,12 +72,15 @@ fn is_lan(n: &Nic) -> bool {
 }
 
 /// What a found device may be connected at: on a network of `nics`; `loopback` too when asked.
+/// fe80::/64 is none: every interface has it, one that leads nowhere too (the system's list names
+/// it with Anyway Base 0.1.0-beta.15 and later).
 pub fn reach_of(nics: &[Nic], loopback: bool) -> Reach {
     let lan = || nics.iter().filter(|n| is_lan(n));
     let mut zones: Vec<u32> = lan().filter_map(|n| n.index).filter(|i| *i != 0).collect();
     zones.sort_unstable();
     zones.dedup();
-    let mut own: Vec<(IpAddr, u8)> = lan().map(|n| (n.ip, n.prefix)).collect();
+    let own = lan().filter(|n| !matches!(n.ip, IpAddr::V6(v6) if v6.is_unicast_link_local()));
+    let mut own: Vec<(IpAddr, u8)> = own.map(|n| (n.ip, n.prefix)).collect();
     own.sort_unstable();
     own.dedup();
     Reach {
@@ -291,6 +294,23 @@ mod tests {
             assert_eq!(reach_of(std::slice::from_ref(&n), false).own, [], "{n:?}");
             assert_eq!(own_hosts(&[n], false), [Ipv4Addr::LOCALHOST; 0]);
         }
+    }
+
+    #[test]
+    fn a_link_local_address_is_no_network() {
+        let link = nic("eth0", "fe80::5", 64);
+        let there = "[fe80::9]:65000".parse().unwrap();
+        // The only one: this computer is on no network.
+        let r = reach_of(std::slice::from_ref(&link), false);
+        assert_eq!(r.own, []);
+        assert!(!r.takes_found(there));
+        // Beside others: those count.
+        let global = nic("eth0", "2001:db8:5::5", 64);
+        let r = reach_of(&[link, nic("eth0", "192.0.2.5", 24), global], false);
+        assert_eq!(r.own.len(), 2);
+        assert!(!r.takes_found(there));
+        assert!(r.takes_found("192.0.2.9:65000".parse().unwrap()));
+        assert!(r.takes_found("[2001:db8:5::9]:65000".parse().unwrap()));
     }
 
     #[test]
