@@ -505,8 +505,17 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
     // Not "being read again": the pick is planned and made.
     core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
-    let d = core.device(id.clone()).unwrap();
-    assert_eq!(d.outputs[0].current.as_ref(), Some(&option));
+    let shown = || core.device(id.clone()).unwrap().outputs;
+    let at_once = shown();
+    if at_once[0].current.as_ref() != Some(&option) {
+        // Seen once (12-25), not explained: does it come right, and what does the engine hold?
+        std::thread::sleep(Duration::from_secs(5));
+        let held = lock(&face.core).patch().subscriptions.clone();
+        panic!(
+            "shown: {at_once:?}\n5 s later: {:?}\nthe engine: {held:?}",
+            shown()
+        );
+    }
 }
 
 /// A device that answers every command "not implemented", subscriptions included, and answers
