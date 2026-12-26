@@ -348,16 +348,34 @@ impl Said {
     /// message's. One pass over the sentence: what a detail holds is never looked at again, so a
     /// device named `{by}` reads as that.
     pub fn english(&self) -> Option<String> {
-        self.line().map(String::from)
+        let mut out = String::new();
+        self.pieces(|_, text| out.push_str(text))?;
+        Some(out)
     }
 
     /// The same as a line of the log: the names, identities and addresses in it are marked.
     pub fn line(&self) -> Option<Line> {
+        let mut line = Line::ours("");
+        self.pieces(|kind, text| {
+            let piece = match kind {
+                Some(k) if k == Kind::Name as u8 => entry!(Info, Engine, "{}", line::name(text)),
+                // A PTP domain is a literal too, and nobody's.
+                Some(k) if k == Kind::Literal as u8 && text.parse::<u8>().is_err() => {
+                    entry!(Info, Engine, "{}", line::id(text))
+                }
+                _ => Line::ours(text),
+            };
+            line = std::mem::replace(&mut line, Line::ours("")).followed_by(piece);
+        })?;
+        Some(line)
+    }
+
+    /// Gives the sentence to `put` piece by piece, each detail with its kind.
+    fn pieces(&self, mut put: impl FnMut(Option<u8>, &str)) -> Option<()> {
         let m = message(self.message)?;
         if !m.takes(&self.details) {
             return None;
         }
-        let mut out = Line::ours("");
         let mut rest = m.english;
         while let Some((before, after)) = rest.split_once('{') {
             let (place, after) = after.split_once('}')?;
@@ -367,25 +385,18 @@ impl Said {
             if !how.suits(m.places[slot].kind) {
                 return None;
             }
-            out = out.followed_by(Line::ours(before));
+            put(None, before);
             let here = self.details.iter().filter(|d| usize::from(d.slot) == slot);
             for (i, d) in here.enumerate() {
                 if i > 0 {
-                    out = out.followed_by(Line::ours(", "));
+                    put(None, ", ");
                 }
-                let text = how.write(d);
-                out = out.followed_by(match d.kind {
-                    k if k == Kind::Name as u8 => entry!(Info, Engine, "{}", line::name(text)),
-                    // A PTP domain is a literal too, and nobody's.
-                    k if k == Kind::Literal as u8 && text.parse::<u8>().is_err() => {
-                        entry!(Info, Engine, "{}", line::id(text))
-                    }
-                    _ => Line::ours(&text),
-                });
+                put(Some(d.kind), &how.write(d));
             }
             rest = after;
         }
-        Some(out.followed_by(Line::ours(rest)))
+        put(None, rest);
+        Some(())
     }
 
     fn new(message: u16) -> Said {
