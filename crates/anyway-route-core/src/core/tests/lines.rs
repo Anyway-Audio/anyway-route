@@ -12,7 +12,7 @@ use crate::dante::line::{ReceiverState, SourceState, GONE_MS, LEADER_FIRST_MS, L
 use crate::dante::store::DANTE_FILE;
 use crate::network::{ClockState, FoundEngine, CAP_DANTE_FOUND};
 use crate::resolve::{Heard, Look, StreamClockWhy, LISTEN_MS};
-use crate::send_state::{Feed, Listening, SendSpec, LINE_WATCH_MS};
+use crate::send_state::{Carried, Feed, Listening, SendSpec, LINE_WATCH_MS};
 
 const HOST: u8 = 200;
 const OWN: Id = Id([0x5a; 16]);
@@ -81,6 +81,22 @@ impl Unit {
     }
 }
 
+/// What becomes of the audio that a line is to send on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Relay {
+    Goes,
+    Late,
+    Lost,
+    NotHeld,
+    NoTap,
+    /// The runner says nothing of the channels.
+    NoWord,
+    /// One packet in fifty is late.
+    SomeLate,
+    /// It stays with the source it had.
+    Old,
+}
+
 struct Session {
     at: Ipv4Addr,
     from: Option<Ipv4Addr>,
@@ -117,6 +133,11 @@ struct Rig {
     broken: bool,
     /// The path of the lines leaves from an address the engine was not given.
     odd_address: bool,
+    relay: Relay,
+    /// The channels of each open line, as the runner counts them.
+    carried: BTreeMap<u32, Vec<Carried>>,
+    /// Why no session can run.
+    failed: Option<String>,
 }
 
 fn start(d: &Dir, now: u64, device: bool, aid: Id) -> Core {
@@ -130,11 +151,6 @@ fn start(d: &Dir, now: u64, device: bool, aid: Id) -> Core {
         now,
         now,
     );
-    c.set_identity(Identity {
-        aid: aid.0,
-        caps: ENGINE_CAPS,
-    });
-    c.set_own_address(host(HOST));
     c.set_clock(ClockState {
         locked: true,
         leader: Some("02-00-00-FF-FE-00-00-01".into()),
@@ -142,7 +158,11 @@ fn start(d: &Dir, now: u64, device: bool, aid: Id) -> Core {
     });
     c.send_link(now, now, LinkKind::Wired);
     c.send_clock(now, now, PtpState::Following);
-    c.carry_lines(now, now);
+    let identity = Identity {
+        aid: aid.0,
+        caps: ENGINE_CAPS,
+    };
+    c.carry_lines(now, now, identity, host(HOST));
     c
 }
 
@@ -173,6 +193,9 @@ impl Rig {
             deaf: false,
             broken: false,
             odd_address: false,
+            relay: Relay::Goes,
+            carried: BTreeMap::new(),
+            failed: None,
         };
         for u in units {
             r.come(u.clone());
@@ -261,6 +284,12 @@ impl Rig {
             match act {
                 SendAction::Open { spec } => {
                     self.opened += 1;
+                    self.routes.remove(&spec.id);
+                    let Feed::Line { channels, .. } = spec.feed else {
+                        panic!("no line");
+                    };
+                    let none = vec![Carried::default(); channels.into()];
+                    self.carried.insert(spec.id, none);
                     self.open.insert(spec.id, (spec, 0));
                 }
                 SendAction::Close { id, .. } => {
@@ -365,11 +394,13 @@ impl Rig {
                     number: self.looks,
                     paths: [self.heard_at(at), Vec::new()],
                 },
+                failed: self.failed.clone(),
                 ..heard(0)
             };
             self.c.report(now, now, id, report);
             self.take();
         }
+        self.relay();
         for (id, (spec, sent)) in &mut self.open {
             *sent += if self.broken { 0 } else { 100 };
             let report = SendReport {
@@ -413,6 +444,56 @@ impl Rig {
         }
         self.c.tick(now, now);
         self.take();
+    }
+
+    /// 100 ms of each open line's channels.
+    fn relay(&mut self) {
+        const FRAMES: u64 = 4_800;
+        let lines: Vec<(u32, u64)> = self
+            .open
+            .iter()
+            .map(|(i, (s, _))| (*i, s.generation))
+            .collect();
+        for (id, generation) in lines {
+            let routes = self.routes.get(&id).cloned().unwrap_or_default();
+            let audio = self.audio(id);
+            let Some(all) = self.carried.get_mut(&id) else {
+                continue;
+            };
+            for (n, c) in all.iter_mut().enumerate() {
+                let to = routes.get(n).copied().flatten();
+                c.no_tap = None;
+                if self.relay == Relay::Old && c.from.is_some() {
+                    c.audio += FRAMES;
+                    continue;
+                }
+                c.from = to;
+                if to.is_none() {
+                    continue;
+                }
+                match self.relay {
+                    Relay::Late => c.late += FRAMES,
+                    Relay::Lost => c.lost += FRAMES,
+                    Relay::NoTap => {
+                        c.from = None;
+                        c.no_tap = Some("its session is not timed by PTP yet".into());
+                    }
+                    _ if audio.get(n).copied().flatten().is_none()
+                        || self.relay == Relay::NotHeld =>
+                    {
+                        c.not_held += FRAMES;
+                    }
+                    Relay::SomeLate => {
+                        c.late += FRAMES / 50;
+                        c.audio += FRAMES - FRAMES / 50;
+                    }
+                    _ => c.audio += FRAMES,
+                }
+            }
+            if self.relay != Relay::NoWord {
+                self.c.line_carries(self.now, id, generation, all);
+            }
+        }
     }
 
     fn run(&mut self, ms: u64) {
@@ -1054,12 +1135,11 @@ fn a_pinned_engine_changes_no_line() {
         0,
         0,
     );
-    c.set_identity(Identity {
+    let identity = Identity {
         aid: OWN.0,
         caps: ENGINE_CAPS,
-    });
-    c.set_own_address(host(HOST));
-    c.carry_lines(0, 0);
+    };
+    c.carry_lines(0, 0, identity, host(HOST));
     assert_eq!(c.lines().unwrap().why_not, None, "it carries what is there");
     let t = 100_000;
     assert_eq!(c.remove_line(t, t, uid), Err(Refused::Pinned));
@@ -1378,6 +1458,7 @@ fn network(seed: u64) -> (u64, Vec<String>) {
 mod apart;
 mod found;
 mod pair;
+mod runner;
 mod second;
 
 #[test]

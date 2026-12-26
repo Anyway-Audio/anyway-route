@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! What the core tells the runner of the lines, and what it makes of the runner's word: "Sent" means
+//! that audio goes out.
+
+use super::found::{doc_of, give};
+use super::second::{all_alerts, more, since};
+use super::*;
+use crate::dante::document::tests::computer;
+use crate::dropouts::Sample;
+use crate::profile::Profile;
+
+fn playing(tag: &str) -> (Rig, Id) {
+    let mut r = Rig::new(tag, &[Unit::new("Mic", 1), Unit::new("Desk", 2)]);
+    let uid = r.add(1);
+    r.route(uid, 1, Some(("Mic", 1)));
+    r.run(5_000);
+    assert_eq!(r.word(uid, 1), (SourceState::Sent, None));
+    (r, uid)
+}
+
+/// The source arrived, and nothing of it went out: "Sent", for good, and no alert.
+#[test]
+fn what_arrives_and_does_not_go_out_is_not_sent() {
+    let cases = [
+        (Relay::Late, "too late for a delay of 5 ms: choose 10 ms"),
+        (Relay::Lost, "lost on their way"),
+        (Relay::NotHeld, "none of its audio is there"),
+        (Relay::NoTap, "its session is not timed by PTP yet"),
+        (Relay::NoWord, "the engine does not say"),
+    ];
+    for (n, (relay, why)) in cases.into_iter().enumerate() {
+        let (mut r, uid) = playing(&format!("runner-relay-{n}"));
+        r.relay = relay;
+        r.run(1_500);
+        let (state, word) = r.word(uid, 1);
+        assert_eq!(state, SourceState::NotSent, "{relay:?}");
+        let word = word.unwrap();
+        assert!(
+            word.starts_with("Mic arrives, and is not sent: ") && word.contains(why),
+            "{word}"
+        );
+        r.run(8_000);
+        let said = r.alert(AlertKind::LineSilent).unwrap_or_default();
+        assert!(
+            said.contains("Anyway Out 1, channel 1: Mic") && said.contains(why),
+            "{said}"
+        );
+        r.relay = Relay::Goes;
+        r.run(6_000);
+        assert_eq!(r.word(uid, 1).0, SourceState::Sent);
+        assert_eq!(all_alerts(&r), "");
+        // What was missing stays readable until 10 s have gone by without it.
+        r.run(20_000);
+        assert_eq!(r.word(uid, 1), (SourceState::Sent, None));
+    }
+    // At 10 ms there is no longer one to choose.
+    let (mut r, uid) = playing("runner-relay-10");
+    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    r.take();
+    r.relay = Relay::Late;
+    r.run(3_000);
+    let word = r.word(uid, 1).1.unwrap();
+    assert!(
+        word.contains("too late even for a delay of 10 ms"),
+        "{word}"
+    );
+}
+
+/// Some of it too late: it is sent, and that is there to be read, with no alert.
+#[test]
+fn what_goes_out_in_part_says_so() {
+    let (mut r, uid) = playing("runner-some");
+    r.relay = Relay::SomeLate;
+    r.run(25_000);
+    let (state, word) = r.word(uid, 1);
+    assert_eq!(state, SourceState::Sent);
+    let word = word.unwrap();
+    assert!(
+        word.contains("came too late for a delay of 5 ms in the last 10 s"),
+        "{word}"
+    );
+    assert_eq!(all_alerts(&r), "");
+    r.relay = Relay::Goes;
+    r.run(25_000);
+    assert_eq!(r.word(uid, 1), (SourceState::Sent, None));
+}
+
+/// The old source goes on until the new one is taken over: that is not the new one's audio.
+#[test]
+fn a_channel_that_still_carries_another_is_not_sent() {
+    let (mut r, uid) = playing("runner-old");
+    r.relay = Relay::Old;
+    r.route(uid, 1, Some(("Desk", 1)));
+    r.run(5_000);
+    assert_eq!(r.word(uid, 1).0, SourceState::NotSent);
+    r.relay = Relay::Goes;
+    r.run(500);
+    assert_eq!(r.word(uid, 1), (SourceState::Sent, None));
+}
+
+/// A line opened again began with silence, and nobody told the runner what it carries.
+#[test]
+fn what_a_line_carries_is_told_right_after_each_open() {
+    let (mut r, uid) = playing("runner-routes");
+    let now = r.now;
+    let told = |r: &mut Rig| -> Vec<&'static str> {
+        let acts = r.c.take_send_actions();
+        let all =
+            acts.iter().filter_map(|a| match a {
+                SendAction::Open { .. } => Some("open"),
+                SendAction::Close { .. } => Some("close"),
+                SendAction::Routes(l) => {
+                    assert_eq!(l.channels[1], None);
+                    assert!(
+                        l.channels[0].is_some_and(|(id, from)| from == 1 && r.c.is_line_source(id))
+                    );
+                    Some("routes")
+                }
+                _ => None,
+            });
+        all.collect()
+    };
+    r.c.set_line_delay(now, now, 10).unwrap();
+    assert_eq!(told(&mut r), ["close", "open", "routes"]);
+    // After a loss of the clock too, at the window that opens it.
+    r.c.send_clock(now, now, PtpState::Unlocked);
+    assert_eq!(told(&mut r), ["close"]);
+    r.c.send_clock(now, now, PtpState::Following);
+    let id = *r.listens.keys().next().unwrap();
+    r.c.line_heard(now + 600, now, id, &[]);
+    assert_eq!(told(&mut r), ["open", "routes"]);
+    // One that carries nothing is told nothing.
+    r.c.route_line(now, now, uid, 1, None).unwrap();
+    r.c.take_send_actions();
+    r.c.set_line_delay(now, now, 5).unwrap();
+    assert_eq!(told(&mut r), ["close", "open"]);
+}
+
+#[test]
+fn the_runner_can_tell_what_is_for_a_line() {
+    let (mut r, _) = playing("runner-whose");
+    let source = *r.sessions.keys().next().unwrap();
+    let line = r.line();
+    assert!(r.c.is_line_source(source) && !r.c.is_line_source(line) && !r.c.is_line_source(1));
+    assert!(r.c.sends_lines());
+    // Without its lines it needs no clock for them.
+    let other = vec![Computer {
+        id: computer(9),
+        name: "Rack".into(),
+    }];
+    r.c.set_line_carriers(r.now, r.now, other).unwrap();
+    assert!(!r.c.sends_lines());
+    let d = Dir::new("runner-none");
+    let none = Core::open(
+        Store::at(d.file()),
+        None,
+        "A",
+        None,
+        Vec::new(),
+        false,
+        0,
+        0,
+    );
+    assert!(!none.sends_lines() && !none.is_line_source(1));
+    assert_eq!(none.audio_limit(), Profile::Ordinary.audio_bytes());
+}
+
+/// The runner's words of a line's source went to an endpoint that does not exist, its counts nowhere,
+/// and a session that could not start read "no packets".
+#[test]
+fn what_is_said_of_a_lines_source_reaches_a_person() {
+    let (mut r, uid) = playing("runner-words");
+    let (source, line) = (*r.sessions.keys().next().unwrap(), r.line());
+    let seq = r.c.history().last_seq();
+    r.c.say(r.now, source, "joined on PTP");
+    r.c.say(r.now, line, "opened late");
+    let all = r.c.history().since(seq);
+    let all: Vec<(u32, &str)> = all
+        .iter()
+        .map(|e| (e.subscription, e.line.as_str()))
+        .collect();
+    let want = [
+        (0, "for the Dante lines, Mic: joined on PTP"),
+        (0, "Anyway Out 1: opened late"),
+    ];
+    assert_eq!(all, want);
+    for n in 0..3u64 {
+        let sample = Sample {
+            session: 1,
+            packets: 1_000 * n,
+            lost: 7 * n,
+            rate: 48_000,
+            packet_frames: 48,
+            ..Sample::default()
+        };
+        r.c.sample(r.now + n, r.now, source, &sample);
+    }
+    assert_eq!(r.c.counters(source).map(|c| c.since_start.lost), Some(14));
+    // Counted no more once it is received no more.
+    r.failed = Some("too many open files".into());
+    r.units[0].on = false;
+    r.run(15_000);
+    let said = r.alert(AlertKind::LineSilent).unwrap();
+    assert!(
+        said.contains("Mic cannot be received: too many open files"),
+        "{said}"
+    );
+    r.route(uid, 1, None);
+    assert_eq!(r.c.counters(source), None);
+    assert!(r
+        .c
+        .history()
+        .newest(200)
+        .iter()
+        .all(|e| e.subscription == 0));
+}
+
+/// The lines' audio was counted nowhere: 160 MB of 128, and a person's own stream was held for it.
+#[test]
+fn the_lines_have_a_share_of_the_memory_and_no_more() {
+    let units: Vec<Unit> = (1..=4).map(|n| Unit::new(&format!("Box {n}"), n)).collect();
+    let mut r = Rig::new("runner-memory", &units);
+    r.c.patch.profile = Profile::Small;
+    let small = Profile::Small;
+    assert_eq!(
+        r.c.audio_limit(),
+        small.audio_bytes() + small.line_audio_bytes()
+    );
+    let uids: Vec<Id> = (1..=4)
+        .map(|n| r.c.add_line(r.now, r.now, receiver(n), 8).unwrap())
+        .collect();
+    let mut refused = None;
+    let mut taken = 0;
+    'all: for (n, uid) in uids.iter().enumerate() {
+        for c in 1..=8 {
+            let to = Some(source(&format!("Box {}", n + 1), c));
+            match r.c.route_line(r.now, r.now, *uid, c, to) {
+                Ok(()) => taken += 1,
+                Err(e) => {
+                    refused = Some(e.to_string());
+                    break 'all;
+                }
+            }
+        }
+    }
+    // 0.5 MB for each of four sources and 0.25 MB for a channel.
+    assert_eq!(taken, 24);
+    let refused = refused.unwrap();
+    assert!(
+        refused.contains("would take 8.3 MB, and this computer has 8 MB for it"),
+        "{refused}"
+    );
+    assert!(doc_of(&r).audio_bytes() <= small.line_audio_bytes());
+    // One used already costs nothing more, and one that is taken away makes room.
+    r.route(uids[3], 8, Some(("Box 1", 1)));
+    r.take();
+    // A document that asks for more is refused as an edit is.
+    let mut d = doc_of(&r);
+    let new = more(&mut d, computer(2), 20, 8, 900);
+    let gone = d.lines.iter().find(|l| l.uid == uids[3]).unwrap().uid;
+    d.remove_line(gone).unwrap();
+    for c in 1..=8 {
+        let from = Some(source("Box 4", c + 8));
+        d.set_route(computer(2), new, c, from, 99).unwrap();
+    }
+    let seq = r.c.history().last_seq();
+    let refused = give(&mut r, &d).unwrap_err().to_string();
+    assert!(refused.contains("has 8 MB for it: use fewer"), "{refused}");
+    assert!(since(&r, seq).contains(&refused));
+    // Each kind has its own share, whoever joins first.
+    r.run(1_000);
+    let source = *r.sessions.keys().next().unwrap();
+    assert_eq!(r.c.audio_share(source), small.line_audio_bytes());
+    assert_eq!(r.c.audio_share(1), small.audio_bytes());
+}

@@ -14,8 +14,8 @@
 //! changes what they hear. (What a subscription has learned of a silence, of a device refused, lives
 //! in it alone: were it shared, switching the person's off would put the refused device on the line.)
 //! (They are in a resolver of their own for the same reason.)
-//! The price: a stream used by both is received twice, 1.5 MB more for a stereo one, within what the
-//! profile counts for the lines; and of two devices with one name each may play another, as two
+//! The price: a stream used by both is received twice, 1 MB more for a stereo one, out of a share that
+//! is the lines' own ([`crate::profile::Profile::line_audio_bytes`]); and of two devices with one name each may play another, as two
 //! subscriptions may.
 //!
 //! **Silent is said.** [`Core::remarks`] is the one place that knows, for every line of the document,
@@ -25,7 +25,7 @@
 use super::*;
 use crate::dante::document::{
     is_another_unit, is_line_name, session_of, Avoid, Computer, Document, Holds, Id, Line,
-    LineError, Most, Receiver, Session, Source as LineSource, MAX_BEFORE, RULES,
+    LineError, Most, Receiver, Route, Session, Source as LineSource, MAX_BEFORE, RULES,
 };
 use crate::dante::line::{
     names_another_leader, names_our_leader, seen, source_state, LineClock, Received, ReceiverState,
@@ -34,7 +34,9 @@ use crate::dante::line::{
 use crate::dante::store::{DanteStore, Loaded as LinesLoaded};
 use crate::patch::PathEntry;
 use crate::resolve::{Heard, OnLine, StreamClockWhy};
-use crate::send_state::{LineRoutes, LineWhy, Listening, SendClock, LINE_PACKET_US, LINE_WATCH_MS};
+use crate::send_state::{
+    Carried, Goes, LineWhy, Listening, SendClock, LINE_PACKET_US, LINE_WATCH_MS,
+};
 use crate::unit::Unit;
 
 /// How long a line, or a routed channel, is silent before that is an alert: a source that has just
@@ -78,6 +80,8 @@ struct Watch {
 /// What a source is received by, and its clock as its session says.
 #[derive(Clone, Debug, Default)]
 struct SourceClock {
+    /// Why its session cannot run.
+    failed: Option<String>,
     ptp: Option<bool>,
     why: Option<StreamClockWhy>,
     /// Its description may be an old one, and when it was last asked for again.
@@ -142,8 +146,6 @@ pub(super) struct Lines {
     leader: Option<[u8; 8]>,
     leader_since_ms: Option<u64>,
     last_id: u32,
-    /// What the runner was last told of each line's channels.
-    told: BTreeMap<u32, Vec<Option<(u32, u16)>>>,
     /// What each line's channels do.
     channels: BTreeMap<Id, Vec<SourceState>>,
     receivers: BTreeMap<Id, SeenReceiver>,
@@ -359,10 +361,20 @@ impl Core {
         done
     }
 
-    /// Carries Dante lines from here on, as `dante.toml` beside the patch file says. To be called
-    /// once the engine has its device ID ([`Core::set_identity`]).
-    pub fn carry_lines(&mut self, now_ms: u64, unix_ms: u64) {
-        let own = Id(self.identity.aid);
+    /// Carries Dante lines from here on, as `dante.toml` beside the patch file says. They go by the
+    /// engine's device ID (are they this computer's to send?) and by the address that they leave from
+    /// (which of the packets on their groups are its own?), so both are given here; a later change of
+    /// address with [`Core::set_own_address`].
+    pub fn carry_lines(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        identity: Identity,
+        address: Ipv4Addr,
+    ) {
+        self.set_identity(identity);
+        self.set_own_address(address);
+        let own = Id(identity.aid);
         let mut l = Box::new(Lines {
             own,
             store: DanteStore::beside(self.store.path(), self.store.store_mode()),
@@ -377,7 +389,6 @@ impl Core {
             leader: None,
             leader_since_ms: None,
             last_id: u32::MAX,
-            told: BTreeMap::new(),
             channels: BTreeMap::new(),
             receivers: BTreeMap::new(),
             remarks: BTreeMap::new(),
@@ -558,6 +569,7 @@ impl Core {
         source: Option<LineSource>,
     ) -> Result<(), Refused> {
         let most = self.patch.profile.line_sources();
+        let audio = self.patch.profile.line_audio_bytes();
         // Any of the lines, whatever it is announced as.
         if let Some(s) = &source {
             let mut at = self.resolver.announced_as(&s.stream);
@@ -584,7 +596,15 @@ impl Core {
             let had = doc.line(uid).and_then(|l| l.route(channel));
             let had = had.map(|r| (r.stream.clone(), r.from));
             again = given.is_some_and(|s| had == Some((s.stream, s.from)));
-            doc.set_route(own, uid, channel, source.clone(), most)
+            let had = doc.audio_bytes();
+            let changed = doc.set_route(own, uid, channel, source.clone(), most)?;
+            match doc.audio_bytes() {
+                needs if needs > audio.max(had) => {
+                    let most = audio;
+                    Err(LineError::NoRoom { needs, most })
+                }
+                _ => Ok(changed),
+            }
         })?;
         if !changed {
             return Ok(());
@@ -760,6 +780,10 @@ impl Core {
                 let of = most.line_sources();
                 return Err(LineError::SourcesPast { sources, of });
             }
+            let (needs, most) = (doc.audio_bytes(), most.line_audio_bytes());
+            if comes && needs > most {
+                return Err(LineError::NoRoom { needs, most });
+            }
             doc.set_chain(own, computers)
         });
         self.said(unix_ms, "who carries the Dante lines was not changed", done)?;
@@ -789,6 +813,7 @@ impl Core {
             return Err(Refused::Pinned);
         }
         let most = Most {
+            audio: self.patch.profile.line_audio_bytes(),
             sources: self.patch.profile.line_sources(),
             lines: self.patch.profile.lines(),
             bytes: self.patch.profile.document_bytes(),
@@ -831,10 +856,18 @@ impl Core {
         for (name, s) in &l.sources {
             let given = doc.known_of(name).0;
             let unit = given.as_deref().and_then(Unit::parse);
-            let its = unit.and_then(|u| self.resolver.announced_by_unit(name, &u));
+            let its = unit
+                .as_ref()
+                .and_then(|u| self.resolver.announced_by_unit(name, u));
             let had = l.doc.as_ref().and_then(|d| d.known_session(name));
             let elsewhere = its.is_some_and(|i| had.is_some_and(|h| h != (i.origin, i.session_id)));
-            let picked = elsewhere && given != s.unit;
+            // Picked there by its description, and heard by nobody yet: not announced here either, so
+            // the one that plays goes on, and is known for another.
+            let unheard = unit.as_ref().is_some_and(|u| {
+                let bare = u.device.is_none() && u.from.is_none();
+                bare && u.session.is_some() && u.session != had
+            });
+            let picked = (elsewhere || unheard) && given != s.unit;
             if picked || is_another_unit(given.as_deref(), s.unit.as_deref()) {
                 let sdp = its.map(|s| s.to_sdp());
                 l.unsaved |= doc.learn_source(name, None, sdp.as_deref());
@@ -858,6 +891,43 @@ impl Core {
         }
         self.follow_lines(now_ms, unix_ms);
         Ok(holds)
+    }
+
+    /// Whether the audio of subscription `id` is for the Dante lines: it has no place in the patch, no
+    /// map and no player.
+    pub fn is_line_source(&self, id: u32) -> bool {
+        self.line_sources.contains_key(&id)
+    }
+
+    /// Whether this engine has Dante lines to send, now or as soon as it may: it needs a PTP clock for
+    /// them as for an enabled send, and no input device.
+    pub fn sends_lines(&self) -> bool {
+        !self.line_names.is_empty()
+    }
+
+    /// The memory received audio may take in the whole program: the patch's share, and the lines' as
+    /// soon as the program carries any ([`Core::carry_lines`]).
+    pub fn audio_limit(&self) -> u64 {
+        let profile = self.patch.profile;
+        let lines = self.lines.as_ref().map(|_| profile.line_audio_bytes());
+        profile.audio_bytes() + lines.unwrap_or(0)
+    }
+
+    /// The share of it that subscription `id` is in: a join that would take all of its kind past it
+    /// has no room ([`Report::no_room`]), however much the other kind leaves. Edits are refused before
+    /// that. Where a file asks for more from the start, the lines' sources are joined first, then the
+    /// patch's in its order.
+    pub fn audio_share(&self, id: u32) -> u64 {
+        match self.is_line_source(id) {
+            true => self.patch.profile.line_audio_bytes(),
+            false => self.patch.profile.audio_bytes(),
+        }
+    }
+
+    /// What each channel of an open line puts on the network, once a pass and before the pass's
+    /// [`Core::send_report`]: without it no channel of it counts as sent.
+    pub fn line_carries(&mut self, now_ms: u64, id: u32, generation: u64, channels: &[Carried]) {
+        self.sends.line_carries(now_ms, id, generation, channels);
     }
 
     #[cfg(test)]
@@ -888,10 +958,14 @@ impl Core {
             let route = line.route(c);
             let why = route.and_then(|r| match state {
                 SourceState::Sent => {
-                    let doubt = self.in_doubt(l, &r.stream);
+                    let some = match self.goes(l, line, r) {
+                        Goes::Out(some) => some,
+                        _ => None,
+                    };
+                    let doubt = self.in_doubt(l, &r.stream).or(some);
                     doubt.or_else(|| self.of_two(l, &r.stream))
                 }
-                _ => self.why_silent(l, &r.stream, r.from, state),
+                _ => self.why_silent(l, line, r, state),
             });
             (state, why)
         });
@@ -1032,7 +1106,7 @@ impl Core {
             let Some(r) = line.route(channel) else {
                 continue;
             };
-            let Some(why) = self.why_silent(l, &r.stream, r.from, *state) else {
+            let Some(why) = self.why_silent(l, line, r, *state) else {
                 continue;
             };
             out.push(Remark {
@@ -1061,10 +1135,23 @@ impl Core {
             .then(|| format!("this computer sends {most} Dante lines, the most: remove some"))
     }
 
-    /// Why a line's channel whose source is `stream` is silent.
-    fn why_silent(&self, l: &Lines, stream: &str, from: u16, s: SourceState) -> Option<String> {
+    /// Whether the audio of route `r` of a line goes out, by the runner's word.
+    fn goes(&self, l: &Lines, line: &Line, r: &Route) -> Goes {
+        let ids = l.ids.get(&line.uid).zip(l.sources.get(&r.stream));
+        ids.map_or(Goes::NoLine, |(id, source)| {
+            let now = l.passed_ms.unwrap_or(l.since_ms);
+            self.sends
+                .line_goes(now, *id, r.channel, (source.id, r.from))
+        })
+    }
+
+    /// Why the channel of a line that `r` is for is silent.
+    fn why_silent(&self, l: &Lines, line: &Line, r: &Route, s: SourceState) -> Option<String> {
+        let (stream, from) = (r.stream.as_str(), r.from);
         let sub = l.sources.get(stream);
         let state = sub.and_then(|s| self.resolver_of(s.id).state(s.id));
+        let clock = sub.and_then(|s| l.clocks.get(&s.id));
+        let failed = clock.and_then(|c| c.failed.as_ref());
         Some(match s {
             SourceState::Unknown | SourceState::None | SourceState::Sent => return None,
             SourceState::NoChannel => format!("{stream} has no channel {from} now"),
@@ -1080,6 +1167,10 @@ impl Core {
                     None => format!("{stream} is not timed by PTP"),
                 }
             }
+            SourceState::NotSent => match self.goes(l, line, r) {
+                Goes::Not(why) => format!("{stream} arrives, and is not sent: {why}"),
+                Goes::Out(_) | Goes::NoLine => return None,
+            },
             SourceState::Loop => format!("{stream} is a Dante line itself: route what that line carries"),
             SourceState::Silent => match state {
                 None => format!(
@@ -1089,7 +1180,11 @@ impl Core {
                 Some(st) => not_played(stream, st).unwrap_or_else(|| match st.fine {
                     Fine::Conflict => format!("two sources are named {stream}: route the right one again, or give one of them another name"),
                     Fine::FormatMismatch => format!("{stream}: format mismatch"),
-                    Fine::Held => format!("{stream}: this computer has no room for its audio"),
+                    Fine::Held => format!("{stream}: this computer has no room for its audio: use fewer channels of the lines' sources"),
+                    _ if failed.is_some() => {
+                        let why = failed.map_or("", String::as_str);
+                        format!("{stream} cannot be received: {why}")
+                    }
                     _ if self.resolver.announced_as(stream).next().is_none() => {
                         format!("{stream} is not announced on the network, and nothing comes from it")
                     }
@@ -1190,6 +1285,7 @@ impl Core {
     pub(super) fn line_source_report(&mut self, id: u32, report: &Report) {
         if let Some(c) = self.lines.as_mut().and_then(|l| l.clocks.get_mut(&id)) {
             (c.ptp, c.why) = (report.ptp, report.stream_clock_why);
+            c.failed.clone_from(&report.failed);
         }
     }
 
@@ -1239,13 +1335,13 @@ impl Core {
             l.doc.iter_mut().for_each(|d| d.own_id = Some(own));
             self.notices.push(Notice::Lines);
         }
-        self.learn_sources(&mut l, unix_ms);
+        self.learn_sources(&mut l, now_ms, unix_ms);
         let sent: Vec<Line> = self.lines_sent(&mut l);
         self.watch_no_more(&mut l);
         self.follow_sends(&mut l, &sent, now_ms, unix_ms);
         self.watch(&mut l);
         self.follow_sources(&mut l, &sent, now_ms, unix_ms);
-        self.learn_sources(&mut l, unix_ms);
+        self.learn_sources(&mut l, now_ms, unix_ms);
         self.follow_routes(&mut l, &sent, now_ms);
         self.follow_receivers(&mut l, now_ms, unix_ms);
         self.follow_remarks(&mut l, now_ms);
@@ -1357,7 +1453,7 @@ impl Core {
             let acts = self.sends.end_line(id, !all.contains(&uid));
             self.apply_sends(unix_ms, acts);
             self.line_names.remove(&id);
-            l.told.remove(&id);
+            self.line_routes.remove(&id);
         }
         l.ids.retain(|uid, _| all.contains(uid));
         l.receivers.retain(|uid, _| all.contains(uid));
@@ -1423,7 +1519,7 @@ impl Core {
             };
             l.sources.insert(name.to_string(), source);
             l.clocks.insert(id, SourceClock::default());
-            self.line_sources.insert(id);
+            self.line_sources.insert(id, name.to_string());
             if self.line_resolver.is_none() {
                 self.line_resolver = Some(Box::new(self.resolver.for_lines()));
             }
@@ -1442,6 +1538,9 @@ impl Core {
     /// A line's source is received no more.
     fn end_source(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
         self.on_lines(now_ms, unix_ms, |r| r.remove(now_ms, id));
+        for line in self.dropouts.remove(now_ms, unix_ms, id) {
+            self.say(unix_ms, id, line);
+        }
         self.line_sources.remove(&id);
         if self.line_sources.is_empty() {
             self.line_resolver = None;
@@ -1453,7 +1552,7 @@ impl Core {
     }
 
     /// Writes what the resolver learned of the sources into their routes.
-    fn learn_sources(&mut self, l: &mut Lines, unix_ms: u64) {
+    fn learn_sources(&mut self, l: &mut Lines, now_ms: u64, unix_ms: u64) {
         for act in std::mem::take(&mut self.source_acts) {
             match act {
                 Action::Remember {
@@ -1470,12 +1569,21 @@ impl Core {
                     }
                 }
                 Action::Say { id, line } => {
-                    if let Some(n) = l.name_of(id) {
-                        let line = format!("for the Dante lines, {n}: {line}");
-                        self.say(unix_ms, 0, line);
+                    if l.name_of(id).is_some() {
+                        self.say(unix_ms, id, line);
                     }
                 }
-                Action::Changed { .. } => self.notices.push(Notice::Lines),
+                Action::Changed { id, .. } => {
+                    self.notices.push(Notice::Lines);
+                    let fine = self.resolver_of(id).state(id).map(|s| s.fine);
+                    let fine = fine.filter(|_| self.is_line_source(id));
+                    for line in fine
+                        .map(|f| self.dropouts.state(now_ms, unix_ms, id, f))
+                        .unwrap_or_default()
+                    {
+                        self.say(unix_ms, id, line);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1515,6 +1623,7 @@ impl Core {
             match its {
                 None => {
                     *c = SourceClock {
+                        failed: c.failed.take(),
                         asked_ms: c.asked_ms,
                         ..SourceClock::default()
                     }
@@ -1542,7 +1651,7 @@ impl Core {
             true => BTreeSet::new(),
             false => self.sessions_of(l.doc.as_ref()),
         };
-        let mut told = Vec::new();
+        let (mut told, mut changed) = (Vec::new(), Vec::new());
         let mut now = BTreeMap::new();
         for line in sent {
             let mut states = Vec::new();
@@ -1578,7 +1687,17 @@ impl Core {
                             .map(|t| now_ms.saturating_sub(t)),
                     };
                     let (s, on) = source_state(&received, r.from, clock, &|a| groups.contains(&a));
-                    (s, id.filter(|_| on).map(|id| (id, r.from)))
+                    let carried = id.filter(|_| on).map(|id| (id, r.from));
+                    // Received is not sent: that it goes out, the runner says.
+                    let goes = carried.filter(|_| s == SourceState::Sent);
+                    let line = l.ids[&line.uid];
+                    let goes = goes.map(|c| self.sends.line_goes(now_ms, line, channel, c));
+                    let s = match goes {
+                        None | Some(Goes::Out(_)) => s,
+                        Some(Goes::Not(_)) => SourceState::NotSent,
+                        Some(Goes::NoLine) => SourceState::Unknown,
+                    };
+                    (s, carried)
                 });
                 let (state, carried) = of.unwrap_or((SourceState::None, None));
                 states.push(state);
@@ -1586,10 +1705,10 @@ impl Core {
             }
             let id = l.ids[&line.uid];
             // Silent at first: that needs no telling.
-            let was = l.told.get(&id);
+            let was = self.line_routes.get(&id);
             let silent = was.is_none() && carries.iter().all(Option::is_none);
             if !silent && was != Some(&carries) {
-                l.told.insert(id, carries.clone());
+                changed.push((id, carries.clone()));
                 told.push(SendAction::Routes(LineRoutes {
                     line: id,
                     channels: carries,
@@ -1598,6 +1717,7 @@ impl Core {
             now.insert(line.uid, states);
         }
         self.send_actions.append(&mut told);
+        self.line_routes.extend(changed);
         if now != l.channels {
             l.channels = now;
             self.notices.push(Notice::Lines);
@@ -1884,9 +2004,9 @@ impl Core {
     }
 
     /// The engine stops: what was learned is saved.
-    pub(super) fn lines_stopping(&mut self, unix_ms: u64) {
+    pub(super) fn lines_stopping(&mut self, now_ms: u64, unix_ms: u64) {
         if let Some(mut l) = self.lines.take() {
-            self.learn_sources(&mut l, unix_ms);
+            self.learn_sources(&mut l, now_ms, unix_ms);
             l.saved_ms = None;
             self.save_learned(&mut l, 0, unix_ms);
             self.lines = Some(l);

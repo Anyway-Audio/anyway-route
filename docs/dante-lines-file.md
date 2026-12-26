@@ -120,7 +120,8 @@ removed. Copies of two systems (`system`) never mix, but for a computer that has
 A document given is refused as a whole, and nothing changes, when it would
 
 - change what never changes (above);
-- bring more lines, or more different sources, than this computer sends, where it carries the lines
+- bring more lines, more different sources, or sources whose audio takes more memory, than this computer
+  has room for, where it carries the lines
   before or after, or two lines at one address: nothing that is on the air is silenced by a document. So
   a computer may refuse the document that gives its lines to another; it then goes on sending, and the
   other stands by;
@@ -145,6 +146,8 @@ gets the lines takes, of two that are announced, the one with that device ID, el
 
 16 lines (4 with `--profile small`) beside the patch's sends, and 32 sources (4) beside its
 subscriptions: a line's sources are received for the lines alone, also where a subscription of the
-patch is to the same stream. A document may hold up to 256 lines on a computer that does not carry
+patch is to the same stream. Their received audio has a share of the memory of its own, 64 MB (8 MB),
+beside the patch's 128 MB (8 MB): 0.5 MB for a source and 0.25 MB for each channel of it that is used, at
+48 kHz. A route past it is refused. A document may hold up to 256 lines on a computer that does not carry
 them. Of a file that has more than are sent, the first are, and the others are said (alert 41).
 The last 1,024 lines removed are remembered; an old copy could bring back one removed before those.

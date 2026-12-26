@@ -15,7 +15,7 @@ fn one(id: Id, name: &str) -> Vec<Computer> {
 }
 
 /// A line made on computer `by`, which was apart.
-fn more(d: &mut Document, by: Id, n: u8, channels: u16, seed: u64) -> Id {
+pub(super) fn more(d: &mut Document, by: Id, n: u8, channels: u16, seed: u64) -> Id {
     let avoid = Avoid {
         groups: BTreeSet::new(),
         sessions: Vec::new(),
@@ -26,13 +26,13 @@ fn more(d: &mut Document, by: Id, n: u8, channels: u16, seed: u64) -> Id {
         .unwrap()
 }
 
-fn all_alerts(r: &Rig) -> String {
+pub(super) fn all_alerts(r: &Rig) -> String {
     let all = r.c.health().alerts().iter();
     let all = all.map(|a| format!("{} {}", a.kind.number(), a.text));
     all.collect::<Vec<_>>().join("\n")
 }
 
-fn since(r: &Rig, seq: u64) -> String {
+pub(super) fn since(r: &Rig, seq: u64) -> String {
     let all = r.c.history().since(seq);
     let all = all.iter().map(|e| e.line.clone());
     all.collect::<Vec<_>>().join("\n")
@@ -60,7 +60,7 @@ impl Rig {
         self.take();
         done
     }
-    fn word(&self, uid: Id, channel: usize) -> (SourceState, Option<String>) {
+    pub(super) fn word(&self, uid: Id, channel: usize) -> (SourceState, Option<String>) {
         let now = self.c.lines().unwrap();
         let line = now.lines.iter().find(|l| l.line.uid == uid).unwrap();
         line.channels[channel - 1].clone()
@@ -323,6 +323,34 @@ fn one_picked_on_another_computer_is_the_one_here() {
     r.run(3_000);
     assert_eq!(r.on(uid), Some((1, 1)));
     assert_eq!(all_alerts(&r), "");
+}
+
+/// Picked there while this computer does not see it: the first goes on here, and that is said.
+#[test]
+fn one_picked_elsewhere_that_is_not_seen_here_is_said() {
+    let mut r = Rig::new("second-unseen", &[Unit::new("X", 1)]);
+    let uid = r.add(1);
+    r.pick(uid, 1, 0).unwrap();
+    r.run(3_000);
+    let mut there = doc_of(&r);
+    let mut s = source("X", 1);
+    s.sdp = Some(Unit::new("X", 2).stream().to_sdp());
+    there.set_route(computer(2), uid, 1, Some(s), 32).unwrap();
+    assert_eq!(give(&mut r, &there), Ok(Holds::Given));
+    r.run(3_000);
+    assert_eq!(r.on(uid), Some((0, 1)));
+    let said = r.alert(AlertKind::LineSource).unwrap_or_default();
+    assert!(said.contains("on Anyway Out 1, X: "), "{said}");
+    // Another change there, which says nothing of the source, is no reason to begin again.
+    r.route(uid, 1, Some(("X", 1)));
+    r.run(3_000);
+    assert_eq!(all_alerts(&r), "");
+    let joins = r.joins;
+    let mut there = doc_of(&r);
+    there.set_delay(computer(2), 10).unwrap();
+    give(&mut r, &there).unwrap();
+    r.run(3_000);
+    assert_eq!((r.joins, all_alerts(&r)), (joins, String::new()));
 }
 
 /// After a power cut nothing is withdrawn, and the announcement stands for 5 minutes: it took 342 s

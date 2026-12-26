@@ -27,8 +27,8 @@ use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
 use crate::running::{audio_of, channels_used, NewlyHeld, Running};
 use crate::send_state::{
-    Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
-    SendRules, SendState,
+    Announced, ClockChange, DeviceState, LineRoutes, LinkKind, PtpState, SendAction, SendMachine,
+    SendReport, SendRules, SendState,
 };
 use crate::store::{Loaded, Mode, Store};
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
@@ -317,7 +317,9 @@ pub struct Core {
     /// The lines sent, by their sends' IDs.
     line_names: BTreeMap<u32, String>,
     /// The subscriptions held for them, and what the resolver said of those.
-    line_sources: BTreeSet<u32>,
+    line_sources: BTreeMap<u32, String>,
+    /// What the runner was last told of each line's channels.
+    line_routes: BTreeMap<u32, Vec<Option<(u32, u16)>>>,
     /// The resolver they are in; None while there is none.
     line_resolver: Option<Box<Resolver>>,
     source_acts: Vec<Action>,
@@ -826,7 +828,8 @@ impl Core {
             sap: SapDirectory::default(),
             lines: None,
             line_names: BTreeMap::new(),
-            line_sources: BTreeSet::new(),
+            line_sources: BTreeMap::new(),
+            line_routes: BTreeMap::new(),
             line_resolver: None,
             source_acts: Vec::new(),
         };
@@ -912,6 +915,16 @@ impl Core {
                 SendAction::Device { .. } => {
                     self.face_states = face_states(self.sends.device_states());
                     self.notices.push(Notice::Device);
+                }
+                SendAction::Open { spec } => {
+                    let line = spec.id;
+                    self.send_actions.push(SendAction::Open { spec });
+                    // A line begins with silence: what it carries is told at once.
+                    let channels = self.line_routes.get(&line).cloned();
+                    let channels = channels.filter(|c| c.iter().any(Option::is_some));
+                    self.send_actions.extend(
+                        channels.map(|c| SendAction::Routes(LineRoutes { line, channels: c })),
+                    );
                 }
                 for_runner => self.send_actions.push(for_runner),
             }
@@ -1221,7 +1234,7 @@ impl Core {
     fn resolver_of(&self, id: u32) -> &Resolver {
         let lines = self.line_resolver.as_deref();
         lines
-            .filter(|_| self.line_sources.contains(&id))
+            .filter(|_| self.line_sources.contains_key(&id))
             .unwrap_or(&self.resolver)
     }
 
@@ -1251,7 +1264,7 @@ impl Core {
                 | Action::FollowName { id }
                 | Action::Changed { id, .. }
                 | Action::Say { id, .. }
-                    if self.line_sources.contains(&id) =>
+                    if self.line_sources.contains_key(&id) =>
                 {
                     self.source_acts.push(act)
                 }
@@ -2833,12 +2846,12 @@ impl Core {
             }
         }
         self.audio.insert(id, report.audio_bytes);
-        if report.change_waits && !self.line_sources.contains(&id) {
+        if report.change_waits && !self.line_sources.contains_key(&id) {
             self.change_waits.insert(id);
         } else {
             self.change_waits.remove(&id);
         }
-        if self.line_sources.contains(&id) {
+        if self.line_sources.contains_key(&id) {
             self.line_source_report(id, &report);
             return self.on_lines(now_ms, unix_ms, |r| r.report(now_ms, id, report));
         }
@@ -2847,8 +2860,15 @@ impl Core {
     }
 
     /// What a subscription's session and player count now (give it before the pass's report):
-    /// a dropout that ended is said.
+    /// a dropout that ended is said. Of a Dante line's source too, which has no player: what is
+    /// played of it is what the lines put on the network.
     pub fn sample(&mut self, now_ms: u64, unix_ms: u64, id: u32, sample: &Sample) {
+        if self.line_sources.contains_key(&id) {
+            for line in self.dropouts.sample(now_ms, unix_ms, id, sample) {
+                self.say(unix_ms, id, line);
+            }
+            return;
+        }
         if self.patch.get(id).is_none() {
             return;
         }
@@ -2876,7 +2896,7 @@ impl Core {
         if !self.remember_waiting.is_empty() {
             self.save_remembered(now_ms, unix_ms);
         }
-        self.lines_stopping(unix_ms);
+        self.lines_stopping(now_ms, unix_ms);
         for (id, line) in self.dropouts.stop(now_ms, unix_ms) {
             self.say(unix_ms, id, line);
         }
@@ -2888,11 +2908,11 @@ impl Core {
         let acts = self.resolver.tick(now_ms);
         self.apply(now_ms, unix_ms, acts);
         // A stop the rate limit held back is said once its time is up.
-        let patch = &self.patch;
+        let (patch, sources) = (&self.patch, &self.line_sources);
         let name = |id: u32| {
-            patch
-                .get(id)
-                .map_or_else(|| format!("stream {id}"), |s| s.name.clone())
+            let own = patch.get(id).map(|s| &s.name);
+            let its = own.or_else(|| sources.get(&id));
+            its.map_or_else(|| format!("stream {id}"), String::clone)
         };
         for (id, line) in self.dropouts.tick(now_ms, unix_ms, &name) {
             self.say(unix_ms, id, line);
@@ -3128,8 +3148,17 @@ impl Core {
         self.say(unix_ms, 0, line);
     }
 
-    /// A history line; 0 is the engine.
+    /// A history line; 0 is the engine. One of a Dante line, or of a line's source, whose IDs are the
+    /// runner's and this core's alone, is the engine's and begins with the name.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
+        if let Some(name) = self.line_names.get(&id) {
+            let line = format!("{name}: {}", line.into());
+            return self.say(unix_ms, 0, line);
+        }
+        if let Some(name) = self.line_sources.get(&id) {
+            let line = format!("for the Dante lines, {name}: {}", line.into());
+            return self.say(unix_ms, 0, line);
+        }
         if let Some(held) = &mut self.held_back {
             held.lines.push((unix_ms, id, line.into()));
             return;

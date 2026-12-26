@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ident::session_id_from;
 use crate::patch::{check_sdp, check_text, MAX_ROUTE_CHANNEL, SEND_PORT};
+use crate::profile::{audio_bytes, in_mb};
 use crate::unit::{By, Likeness, Unit};
 
 /// The version of the document's form this program writes, and the newest it reads.
@@ -119,7 +120,7 @@ pub type Changes = BTreeMap<Id, u64>;
 
 /// The mark of one version: the changes that led to it, and a number made of what it says and what it
 /// came from. The same change made to the same version has the same mark. Short, as a version names
-/// [`MAX_BEFORE`] of them: with 16 lines changed that often the document still fits what a small
+/// 256 of them: with 16 lines changed that often the document still fits what a small
 /// device passes on ([`crate::profile::Profile::document_bytes`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mark {
@@ -340,6 +341,11 @@ pub enum LineError {
         sources: usize,
         of: usize,
     },
+    /// The audio of the lines' sources would take `needs` bytes on this computer, and it has `most`.
+    NoRoom {
+        needs: u64,
+        most: u64,
+    },
     /// Of two devices of this name, a line carries the other one already: that line, the name, and
     /// where that device is.
     Namesake {
@@ -412,6 +418,12 @@ impl std::fmt::Display for LineError {
                 f,
                 "the Dante lines would carry {sources} different sources, and this computer receives {of} for them: take {} away first, or let another computer carry them",
                 sources.saturating_sub(*of)
+            ),
+            LineError::NoRoom { needs, most } => write!(
+                f,
+                "the audio of the Dante lines' sources would take {} MB, and this computer has {} MB for it: use fewer of their channels, or let another computer carry the lines",
+                in_mb(*needs),
+                in_mb(*most)
             ),
             LineError::Namesake { line, stream, at } => write!(
                 f,
@@ -501,6 +513,8 @@ pub enum Holds {
 /// What this computer takes at most of a document it is given.
 #[derive(Clone, Copy, Debug)]
 pub struct Most {
+    /// Bytes that the received audio of its sources takes, where it carries the lines.
+    pub audio: u64,
     /// Different sources, where it carries the lines.
     pub sources: usize,
     /// Lines, where it carries them.
@@ -1015,7 +1029,9 @@ impl Document {
             return Err(LineError::Newer(why));
         }
         let on_air = here.filter(|d| d.is_carried_by(own));
-        let had = on_air.map_or((0, 0), |d| (d.lines.len(), d.streams().len()));
+        let had = on_air.map_or((0, 0, 0), |d| {
+            (d.lines.len(), d.streams().len(), d.audio_bytes())
+        });
         // One with no line left is no system any more.
         let here = here.filter(|d| d.system == given.system || !d.lines.is_empty());
         let (doc, holds) = match here {
@@ -1047,6 +1063,11 @@ impl Document {
             if sources > most.sources.max(had.1) {
                 let of = most.sources;
                 return Err(LineError::SourcesPast { sources, of });
+            }
+            let needs = doc.audio_bytes();
+            if needs > most.audio.max(had.2) {
+                let most = most.audio;
+                return Err(LineError::NoRoom { needs, most });
             }
         }
         // One that shares an address here already loses nothing by it.
@@ -1152,6 +1173,21 @@ impl Document {
     pub fn streams(&self) -> BTreeSet<&str> {
         let routes = self.lines.iter().flat_map(|l| &l.routes);
         routes.map(|r| r.stream.as_str()).collect()
+    }
+
+    /// What the received audio of its sources takes on the computer that carries the lines: each once,
+    /// with the channels of it that are used; at 48 kHz where nothing describes it here.
+    pub fn audio_bytes(&self) -> u64 {
+        let mut used: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
+        for r in self.lines.iter().flat_map(|l| &l.routes) {
+            used.entry(&r.stream).or_default().insert(r.from);
+        }
+        let of = |(stream, channels): (&&str, &BTreeSet<u16>)| {
+            let sdp = self.known_of(stream).1.and_then(|t| Sdp::parse(&t).ok());
+            let rate = sdp.and_then(|s| s.streams().first().map(|s| s.sample_rate));
+            audio_bytes(rate.unwrap_or(48_000), channels.len() as u16)
+        };
+        used.iter().map(of).sum()
     }
 
     /// Whether a stream, described so, is at the address of one of the lines.

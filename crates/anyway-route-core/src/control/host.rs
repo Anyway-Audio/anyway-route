@@ -95,7 +95,8 @@ fn line_refused(e: LineError) -> FaceRefused {
         LineError::TooManyLines { .. }
         | LineError::TooManySources { .. }
         | LineError::LinesPast { .. }
-        | LineError::SourcesPast { .. } => FaceRefused::TooMany,
+        | LineError::SourcesPast { .. }
+        | LineError::NoRoom { .. } => FaceRefused::TooMany,
         LineError::NotSaved(_) => FaceRefused::NotSaved,
         LineError::UnknownLine | LineError::UnknownChannel(_) => FaceRefused::Unknown,
         LineError::BadChannels(_)

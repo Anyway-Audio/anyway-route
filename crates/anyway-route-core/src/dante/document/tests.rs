@@ -705,6 +705,7 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
 }
 
 pub(crate) const MOST: Most = Most {
+    audio: u64::MAX,
     sources: 32,
     lines: 16,
     bytes: 512 * 1024,

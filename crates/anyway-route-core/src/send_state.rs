@@ -116,6 +116,10 @@ pub const LINE_LISTEN_MS: u64 = 500;
 /// it. Short, unlike [`RETRY_MS`]: its receiver is silent meanwhile, and should the other one only
 /// have paused, one of the two gives way again.
 pub const COPY_GONE_MS: u64 = 1_000;
+/// S10: a channel whose audio has not gone out for this long is not sent. (A pass is far shorter.)
+pub const NOT_CARRIED_MS: u64 = 1_000;
+/// S10: over how long it is counted how much of a channel's audio came too late.
+const SOME_LATE_MS: u64 = 10_000;
 /// S10: how often a computer that does not carry the lines listens whether they are sent.
 pub const LINE_WATCH_MS: u64 = 5_000;
 /// S10: the packet time of a line, and of whoever sends there steadily.
@@ -292,6 +296,37 @@ pub struct SendReport {
     pub generation: u64,
 }
 
+/// S10: what one channel of a line really puts on the network, as the runner sees it
+/// (`Core::line_carries`, once a pass while the line is open). The counts are frames since the open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// What is given to the relay for it, as [`LineRoutes`] named it: the source before goes on until
+    /// the new one is taken over. None: nothing.
+    pub from: Option<(u32, u16)>,
+    /// Why the channel routed has no tap, in words that go on after "Mic: ".
+    pub no_tap: Option<String>,
+    /// Sent with their audio.
+    pub audio: u64,
+    /// Silent: their packets had not arrived when they were needed.
+    pub late: u64,
+    /// Silent: never arrived, though later packets did.
+    pub lost: u64,
+    /// Silent: not there for another reason (not timed by PTP, its channel not kept, no packet).
+    pub not_held: u64,
+}
+
+/// S10: what a line does with a channel's source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Goes {
+    /// Its audio goes out; and what is amiss with some of it.
+    Out(Option<String>),
+    /// Nothing of it does, and why.
+    Not(String),
+    /// The line itself is not sent now: [`SendMachine::line_why_not`] and
+    /// [`SendMachine::line_who`] say why.
+    NoLine,
+}
+
 /// How a send is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Close {
@@ -336,7 +371,7 @@ pub struct Announced {
 /// **A missing window** says that nothing listens: an ear that cannot be opened, or has died, tells
 /// none, never an empty one. Without a window a line that is not sent is not opened, and that is
 /// said after 7 s; one that stands by, or whose address was taken, no longer knows whether the other
-/// still sends ([`LINE_SETTLE_MS`]), and says so; one that is sent goes on, as nobody would be
+/// still sends after 3 s, and says so; one that is sent goes on, as nobody would be
 /// helped by its silence.
 ///
 /// **Who listens:** every computer that has the lines' document. The one that carries them, to each
@@ -375,7 +410,8 @@ pub enum SendAction {
         at: Option<(Ipv4Addr, u16)>,
         how: Listening,
     },
-    /// S10: what a line's channels carry changed.
+    /// S10: what a line's channels carry changed; also told right after each `Open` of a line that
+    /// carries something, which begins with silence.
     Routes(LineRoutes),
     /// The state shown changed.
     Changed {
@@ -441,6 +477,77 @@ struct LineSend {
     who: OnLine,
     /// S6: why it failed last.
     failed: String,
+    /// What its channels put on the network, since it was opened.
+    flows: Vec<Flow>,
+    /// When the runner last said so.
+    flows_ms: u64,
+}
+
+/// S10: one channel of an open line.
+#[derive(Clone, Debug, Default)]
+struct Flow {
+    now: Carried,
+    /// When its audio last went out, and the counts then.
+    audio_ms: Option<u64>,
+    then: Carried,
+    /// The count that began [`SOME_LATE_MS`] or less ago, and what came of the one before.
+    began_ms: u64,
+    began: Carried,
+    some: Option<String>,
+}
+
+impl Flow {
+    fn told(&mut self, now_ms: u64, c: &Carried, delay_ms: u32) {
+        let rose = c.audio > self.now.audio;
+        if c.from != self.now.from {
+            // Another source is judged by its own audio.
+            (self.audio_ms, self.some) = (None, None);
+            (self.began_ms, self.began) = (now_ms, c.clone());
+            self.then = self.now.clone();
+        }
+        if rose {
+            (self.audio_ms, self.then) = (Some(now_ms), c.clone());
+        }
+        self.now = c.clone();
+        if now_ms.saturating_sub(self.began_ms) >= SOME_LATE_MS {
+            let ms = |now: u64, then: u64| now.saturating_sub(then).div_ceil(48);
+            let late = ms(c.late, self.began.late);
+            let lost = ms(c.lost, self.began.lost);
+            let span = SOME_LATE_MS / 1_000;
+            self.some = match (late, lost) {
+                (0, 0) => None,
+                (late, lost) if late >= lost => Some(format!(
+                    "{late} ms of its audio came too late for a delay of {delay_ms} ms in the last {span} s"
+                )),
+                (_, lost) => Some(format!("{lost} ms of its audio were lost in the last {span} s")),
+            };
+            (self.began_ms, self.began) = (now_ms, c.clone());
+        }
+    }
+
+    /// Why nothing of it goes out, though its source arrives.
+    fn why_not(&self, delay_ms: u32) -> String {
+        let since = |f: fn(&Carried) -> u64| f(&self.now).saturating_sub(f(&self.then));
+        let (late, lost) = (since(|c| c.late), since(|c| c.lost));
+        let not_held = since(|c| c.not_held);
+        if let Some(why) = &self.now.no_tap {
+            return why.clone();
+        }
+        match late.max(lost).max(not_held) {
+            0 => "nothing of it goes out".to_string(),
+            n if n == late && delay_ms <= 5 => format!(
+                "its packets come too late for a delay of {delay_ms} ms: choose 10 ms"
+            ),
+            n if n == late => format!(
+                "its packets come too late even for a delay of {delay_ms} ms: look at the network between it and this computer"
+            ),
+            n if n == lost => {
+                "its packets are lost on their way: look at the network between it and this computer"
+                    .to_string()
+            }
+            _ => "none of its audio is there when it is to be sent".to_string(),
+        }
+    }
 }
 
 /// S10: [`Stands`], by when it began.
@@ -468,12 +575,24 @@ impl LineSend {
             stands: Standing::Waits,
             who: OnLine::Ours,
             failed: String::new(),
+            flows: Vec::new(),
+            flows_ms: 0,
         }
+    }
+
+    /// The whole delay to a Dante receiver's output that its audio is sent for.
+    fn delay_ms(&self) -> u32 {
+        let shift = match self.feed {
+            Feed::Line { shift_frames, .. } => shift_frames,
+            Feed::Inputs(_) => 0,
+        };
+        shift / 48 + u32::from(DANTE_AES67_LATENCY_MS)
     }
 
     /// The path is opened: from here on it holds its place, though no report says so yet. (Were
     /// that waited for, two that opened together would each hear the other first and both close.)
     fn opened(&mut self, now: u64) {
+        (self.flows, self.flows_ms) = (Vec::new(), now);
         if self.stands == Standing::Waits {
             self.stands = Standing::New { since_ms: now };
         }
@@ -1140,6 +1259,49 @@ impl SendMachine {
         }
         evaluate(send, &self.world, now_ms, &mut acts);
         self.finish(acts)
+    }
+
+    /// S10: what each channel of an open line puts on the network. `generation`: the open it is about.
+    pub fn line_carries(&mut self, now_ms: u64, id: u32, generation: u64, all: &[Carried]) {
+        let Some(send) = self.sends.get_mut(&id) else {
+            return;
+        };
+        let open = send.open.as_ref().map(|o| o.spec.generation);
+        let Some(line) = send.line.as_mut().filter(|_| open == Some(generation)) else {
+            return;
+        };
+        let delay = line.delay_ms();
+        line.flows.resize(all.len(), Flow::default());
+        for (flow, c) in line.flows.iter_mut().zip(all) {
+            flow.told(now_ms, c, delay);
+        }
+        line.flows_ms = now_ms;
+    }
+
+    /// S10: whether channel `channel` (from 1) of a line puts the audio of `from` on the network.
+    pub(crate) fn line_goes(&self, now_ms: u64, id: u32, channel: u16, from: (u32, u16)) -> Goes {
+        let send = self.sends.get(&id);
+        let send = send.filter(|s| s.open.is_some() && s.state.fine == SendFine::Sending);
+        let Some(line) = send.and_then(|s| s.line.as_ref()) else {
+            return Goes::NoLine;
+        };
+        let old = |t: u64| now_ms.saturating_sub(t) >= NOT_CARRIED_MS;
+        if old(line.flows_ms) {
+            return Goes::Not(
+                "whether it goes out is not known: the engine does not say".to_string(),
+            );
+        }
+        let Some(flow) = line.flows.get(usize::from(channel).wrapping_sub(1)) else {
+            return Goes::Not("it is being connected".to_string());
+        };
+        if flow.now.from != Some(from) {
+            let why = flow.now.no_tap.clone();
+            return Goes::Not(why.unwrap_or_else(|| "it is being connected".to_string()));
+        }
+        match flow.audio_ms {
+            Some(t) if !old(t) => Goes::Out(flow.some.clone()),
+            _ => Goes::Not(flow.why_not(line.delay_ms())),
+        }
     }
 
     /// S10: who else sends to a line's address.

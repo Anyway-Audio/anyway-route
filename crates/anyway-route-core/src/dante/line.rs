@@ -37,8 +37,11 @@ pub enum SourceState {
     Unknown,
     /// No source is chosen: silence.
     None,
-    /// Its source arrives and is sent on.
+    /// Its audio goes out: not only does its source arrive, the runner sends it on
+    /// (`SendMachine::line_goes`).
     Sent,
+    /// Silence: its source arrives, and nothing of it goes out.
+    NotSent,
     /// Silence: its source is not received, or not told to be its own.
     Silent,
     /// Silence: the stream has no such channel now.

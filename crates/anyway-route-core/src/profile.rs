@@ -62,6 +62,12 @@ impl Profile {
         self.of(128 << 20, 8 << 20)
     }
 
+    /// The same for the streams received for Dante lines: a share of its own, so that neither they nor
+    /// the patch's take the other's room.
+    pub fn line_audio_bytes(self) -> u64 {
+        self.of(64 << 20, 8 << 20)
+    }
+
     /// Announced streams held, to follow a name by and to draw.
     pub fn announced(self) -> usize {
         self.of(MAX_ANNOUNCED, 256)
