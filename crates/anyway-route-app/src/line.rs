@@ -18,6 +18,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
@@ -28,16 +29,23 @@ use tokio::net::TcpStream;
 
 /// The stream, until it is cut; its connection's task and every [`Link`] share it.
 #[derive(Clone)]
-struct Line(Arc<Mutex<Option<TcpStream>>>);
+struct Line {
+    stream: Arc<Mutex<Option<TcpStream>>>,
+    /// The bytes that came, all told.
+    heard: Arc<AtomicU64>,
+}
 
 impl Line {
     fn new(stream: TcpStream) -> io::Result<Line> {
         stream.set_zero_linger()?;
-        Ok(Line(Arc::new(Mutex::new(Some(stream)))))
+        Ok(Line {
+            stream: Arc::new(Mutex::new(Some(stream))),
+            heard: Arc::default(),
+        })
     }
 
     fn held(&self) -> MutexGuard<'_, Option<TcpStream>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.stream.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Ends the connection now: once this returns, nothing written to it is sent any more.
@@ -62,7 +70,11 @@ impl AsyncRead for Line {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.poll(|s| s.poll_read(cx, buf))
+        let before = buf.filled().len();
+        let read = self.poll(|s| s.poll_read(cx, buf));
+        let came = buf.filled().len() - before;
+        self.heard.fetch_add(came as u64, Ordering::Relaxed);
+        read
     }
 }
 
@@ -91,6 +103,8 @@ impl AsyncWrite for Line {
 pub(crate) struct Link {
     client: Client,
     line: Line,
+    /// How many questions the device has left without an answer.
+    silences: Arc<AtomicU64>,
 }
 
 impl Link {
@@ -103,7 +117,23 @@ impl Link {
         Ok(Link {
             client: connect_stream(line.clone(), limits),
             line,
+            silences: Arc::default(),
         })
+    }
+
+    /// How many bytes have come from the device.
+    pub(crate) fn heard(&self) -> u64 {
+        self.line.heard.load(Ordering::Relaxed)
+    }
+
+    /// How many questions the device has left without an answer ([`Link::silent`]).
+    pub(crate) fn silences(&self) -> u64 {
+        self.silences.load(Ordering::Relaxed)
+    }
+
+    /// The device has left a question without an answer.
+    pub(crate) fn silent(&self) {
+        self.silences.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Ends the connection (in place of [`Client::close`]): what has not reached the device by

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyway_control_client::model::OcaIODirection;
+use anyway_control_client::model::{MethodId, OcaIODirection};
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
 use anyway_route_app::control::Control;
@@ -32,6 +32,12 @@ use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::send_session::{SendConfig, SendSession, Tone};
+
+/// OcaMediaTransportApplication's GetEndpoints.
+const GET_ENDPOINTS: MethodId = MethodId {
+    level: 3,
+    index: 21,
+};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -548,6 +554,12 @@ struct Way {
     port: u16,
     /// How many of the phone's messages still pass; None: all.
     passes: Arc<(Mutex<Option<usize>>, std::sync::Condvar)>,
+    /// Cut at the phone's next change: what it asks before it passes, and it does not.
+    at_change: Arc<AtomicBool>,
+    /// This many more endpoints in every answer that lists an engine's: a large one.
+    more: Arc<std::sync::atomic::AtomicUsize>,
+    /// The most bytes the engine's answers come through with in 100 ms; 0: no limit.
+    narrow: Arc<std::sync::atomic::AtomicUsize>,
     /// How long everything takes, in ms, each way.
     takes: Arc<std::sync::atomic::AtomicU64>,
     /// How the phone's connections ended, in turn.
@@ -562,10 +574,15 @@ impl Way {
         let way = Way {
             port: listener.local_addr().unwrap().port(),
             passes: Arc::default(),
+            at_change: Arc::default(),
+            more: Arc::default(),
+            narrow: Arc::default(),
             takes: Arc::default(),
             ended: Arc::default(),
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
+        let (at_change, more) = (way.at_change.clone(), way.more.clone());
+        let narrow = way.narrow.clone();
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -599,22 +616,42 @@ impl Way {
                 let _ = (phone.set_nodelay(true), engine.set_nodelay(true));
                 let asked = read(phone.try_clone().unwrap(), Some(ended.clone()));
                 let answered = read(engine.try_clone().unwrap(), None);
+                // The questions for the engine's endpoints not yet answered.
+                let lists = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+                let (asked_for, more, narrow) = (lists.clone(), more.clone(), narrow.clone());
                 std::thread::spawn(move || {
-                    for (due, said) in answered {
+                    let mut framer = Framer::new(1 << 20);
+                    'way: for (due, said) in answered {
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                        if phone.write_all(&said).is_err() {
-                            break;
+                        framer.push(&said);
+                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                            let pdu = swollen(&pdu, &asked_for, more.load(Ordering::Relaxed));
+                            let most = match narrow.load(Ordering::Relaxed) {
+                                0 => pdu.len(),
+                                most => most,
+                            };
+                            for piece in pdu.chunks(most) {
+                                if phone.write_all(piece).is_err() {
+                                    break 'way;
+                                }
+                                if piece.len() < pdu.len() {
+                                    std::thread::sleep(Duration::from_millis(100));
+                                }
+                            }
                         }
                     }
                     let _ = phone.shutdown(std::net::Shutdown::Both);
                 });
-                let of = passes.clone();
+                let (of, at_change) = (passes.clone(), at_change.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     for (due, said) in asked {
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
+                            if changes(&pdu, &lists) && at_change.swap(false, Ordering::Relaxed) {
+                                *of.0.lock().unwrap() = Some(0);
+                            }
                             let left = of.0.lock().unwrap();
                             let mut left = of.1.wait_while(left, |l| *l == Some(0)).unwrap();
                             *left = left.map(|l| l - 1);
@@ -635,6 +672,11 @@ impl Way {
     fn cut_after(&self, passes: Option<usize>) {
         *self.passes.0.lock().unwrap() = passes;
         self.passes.1.notify_all();
+    }
+
+    /// Cut when the phone's next change comes: the engine does not get it.
+    fn cut_at_change(&self) {
+        self.at_change.store(true, Ordering::Relaxed);
     }
 
     /// From now on an answer takes `ms` at least: half of it there, half back.
@@ -669,6 +711,61 @@ impl Way {
         });
         (face, way, core, id)
     }
+}
+
+/// Whether `pdu`, the phone's, changes something (a rename, a route, a send): not a question.
+/// Those for the engine's endpoints are noted in `lists`.
+fn changes(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>) -> bool {
+    use anyway_control_client::ocp1::{decode_pdu, Pdu};
+    use anyway_control_face::numbers::objects;
+    let Ok(Pdu::Commands { messages, .. }) = decode_pdu(pdu).map(|d| d.pdu) else {
+        return false;
+    };
+    for m in &messages {
+        // OcaMediaTransportApplication's GetEndpoints.
+        if m.target == objects::STREAMS && m.method == GET_ENDPOINTS {
+            lists.lock().unwrap().insert(m.handle);
+        }
+    }
+    let here = |target| target == 1 || target == objects::STREAMS;
+    messages.iter().any(|m| here(m.target) && m.param_count > 0)
+}
+
+/// `pdu`, the engine's, with `more` streams played on no output in an answer to one of `lists`.
+fn swollen(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>, more: usize) -> Vec<u8> {
+    use anyway_control_client::model::OcaMediaStreamEndpoint;
+    use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Params, Pdu};
+    let Ok(Pdu::Responses(mut said)) = decode_pdu(pdu).map(|d| d.pdu) else {
+        return pdu.to_vec();
+    };
+    let mut lists = lists.lock().unwrap();
+    let mut grown: Vec<Option<Vec<u8>>> = Vec::new();
+    for r in &said {
+        let list = lists.remove(&r.handle) && more > 0 && r.status == 0;
+        grown.push(list.then(|| {
+            let (mut all,) =
+                <(Vec<OcaMediaStreamEndpoint>,)>::decode_params(r.param_count, r.params).unwrap();
+            for n in 0..more as u32 {
+                let name = format!("One of the many streams of a large system {n}");
+                let mut e = anyway_route_core::view::new_subscription(&name, Vec::new(), 0);
+                // With a description, as an engine keeps it: some 700 bytes in all.
+                e.adaptation_data.extend_from_slice(&[b'x'; 500]);
+                e.id_internal = 1_000_000 + n;
+                all.push(e);
+            }
+            let mut out = Vec::new();
+            (all,).encode_params(&mut out).unwrap();
+            out
+        }));
+    }
+    for (r, grown) in said.iter_mut().zip(&grown) {
+        if let Some(params) = grown {
+            r.params = params;
+        }
+    }
+    let mut out = Vec::new();
+    encode_pdu(&Pdu::Responses(said), &mut out).unwrap();
+    out
 }
 
 /// What is said of a change that went to the engine and had no answer.
@@ -724,9 +821,9 @@ fn a_pick_said_not_to_be_made_is_not_made_later() {
 fn after_a_pick_without_an_answer_the_engine_is_read_anew() {
     let dir = Folder::new("moment");
     let (face, way, core, id) = Way::mirrored(&dir);
-    // What it asks first passes, and no more.
+    // What it asks first passes, and the change does not.
     let cell = first_crossing(&core, &id, 1);
-    way.cut_after(Some(1));
+    way.cut_at_change();
     assert_eq!(core.act("unlocked".into(), cell), unanswered());
     let up = |core: &MobileCore| core.devices().iter().any(|r| r.id == id && r.reachable);
     until("the connection is ended", || !up(&core));
@@ -773,7 +870,7 @@ fn a_name_without_an_answer_is_said_and_not_sent_again() {
         until("the way is there", || edit(&core, id.clone()).is_ok());
         // What the phone reads on the engine's notice of it is through.
         std::thread::sleep(Duration::from_millis(500));
-        way.cut_after(Some(1));
+        way.cut_at_change();
         assert_eq!(edit(&core, id.clone()), unanswered(), "{tag}");
         way.end_seen();
         way.cut_after(None);
@@ -813,6 +910,7 @@ fn quick_picks_on_a_slow_way_are_all_made_on_one_connection() {
     let before = connection(&core, &id);
     way.there_and_back(300);
     let said = presses(&core, &id, 6, 400);
+    println!("six picks, 400 ms apart, 300 ms there and back: {said:?}");
     assert!(said.iter().all(|(r, _)| r.is_ok()), "{said:?}");
     assert_eq!(connection(&core, &id), before);
     assert!(way.none_ended());
@@ -891,6 +989,32 @@ fn a_send_to_the_phone_is_ended_even_when_the_way_was_cut() {
     stop.store(true, Ordering::Relaxed);
 }
 
+/// The phone reads what changes by itself, too. Such a read under way as the way goes does not
+/// end the connection, and with it what plays on the phone and a yes given for it: it is asked
+/// again, for as long as the keep-alives take to say that the way is gone.
+#[test]
+fn a_read_of_its_own_without_an_answer_ends_no_connection() {
+    let dir = Folder::new("ownread");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = connection(&core, &id);
+    way.cut_after(Some(0));
+    // Its notice reaches the phone; what the phone then asks does not reach the engine.
+    {
+        let mut c = lock(&face.core);
+        let id = c.patch().subscriptions[0].id;
+        c.remove(5_000, 6_000, id).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(way.none_ended());
+    assert!(shown_on(&core, &id, 1).is_some(), "the way is cut");
+    way.cut_after(None);
+    until("the change is read", || shown_on(&core, &id, 1).is_none());
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+}
+
 /// The way goes in the moment the phone asks to listen: what is said tells the person to try
 /// again (what the engine may have opened goes with the connection), and nothing is sent again.
 #[test]
@@ -909,7 +1033,7 @@ fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
                 .device(id.clone())
                 .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
     });
-    way.cut_after(Some(1));
+    way.cut_at_change();
     let said = core.set_listen(both_ears(&stream, 1));
     assert!(
         matches!(&said, Err(CoreError::Refused { reason })
@@ -933,19 +1057,285 @@ fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
     stop.store(true, Ordering::Relaxed);
 }
 
+/// Presses the stream of engine `id` for `output`, to be `on`.
+fn want(core: &MobileCore, id: &str, output: u16, on: bool) -> Result<(), CoreError> {
+    let cell = first_crossing(core, id, output);
+    core.act_to("unlocked".into(), cell, on).map(|_| ())
+}
+
+/// Output `output`'s stream as the phone shows it.
+fn shown_on(core: &MobileCore, id: &str, output: usize) -> Option<String> {
+    let d = core.device(id.into()).unwrap();
+    d.outputs[output - 1].current.clone().map(|c| c.label)
+}
+
+/// Presses with `press` while the way is cut and `there` is done at the engine, unheard of by
+/// the phone; the way is back `away` ms after.
+fn meanwhile(
+    way: &Way,
+    core: &Arc<MobileCore>,
+    away: u64,
+    there: impl FnOnce(),
+    press: impl FnOnce(&MobileCore) -> Result<(), CoreError> + Send + 'static,
+) -> Result<(), CoreError> {
+    way.cut_after(Some(0));
+    there();
+    let press = {
+        let core = core.clone();
+        std::thread::spawn(move || press(&core))
+    };
+    std::thread::sleep(Duration::from_millis(away));
+    way.cut_after(None);
+    press.join().unwrap()
+}
+
+/// The stream is on outputs 1 and 2. While the way is away somebody takes it off 1, and the
+/// phone takes it off 2: both are off then, and the phone shows it. So for a toggle, too.
+#[test]
+fn a_pick_does_not_undo_what_somebody_else_has_set() {
+    for (away, toggle) in [(300, false), (1_000, false), (2_000, false), (300, true)] {
+        let dir = Folder::new(&format!("others-{away}-{toggle}"));
+        let (face, way, core, id) = Way::mirrored(&dir);
+        want(&core, &id, 1, true).unwrap();
+        want(&core, &id, 2, true).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let (engine, cell) = (face.core.clone(), first_crossing(&core, &id, 2));
+        let off_one = || {
+            let mut c = lock(&engine);
+            let id = c.patch().subscriptions[0].id;
+            let left = vec![MapEntry {
+                output: 2,
+                channel: 1,
+            }];
+            c.set_map(5_000, 6_000, id, left).unwrap();
+        };
+        let said = meanwhile(&way, &core, away, off_one, move |core| {
+            let on = (!toggle).then_some(false);
+            match on {
+                Some(on) => core.act_to("unlocked".into(), cell, on),
+                None => core.act("unlocked".into(), cell),
+            }
+            .map(|_| ())
+        });
+        assert_eq!(said, Ok(()));
+        assert_eq!(played_on(&face, 1), [""; 0], "put back on 1 ({away} ms)");
+        assert_eq!(played_on(&face, 2), [""; 0]);
+        assert_eq!(
+            (shown_on(&core, &id, 1), shown_on(&core, &id, 2)),
+            (None, None)
+        );
+    }
+}
+
+/// Somebody has put another stream on the output, or taken this one off it, by the time of the
+/// press: the output is as the person pressed, and nothing else is touched.
+#[test]
+fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
+    let other = |id, output| Subscription {
+        id,
+        label: "Other".into(),
+        name: "Other".into(),
+        identity: None,
+        follow: None,
+        enabled: true,
+        last_ptp: false,
+        redundant_set: 0,
+        map: vec![MapEntry { output, channel: 1 }],
+        paths: vec![PathEntry {
+            endpoint: id,
+            sdp: None,
+        }],
+    };
+    // (on before, pressed, plays another now) -> what outputs 1 and 2 play after.
+    for (before, on, another, after) in [
+        // Another stream is there now: pressed on, this one is; pressed off, the other stays.
+        (false, true, true, (vec!["Slow"], vec!["Other"])),
+        (true, false, true, (vec!["Other"], vec!["Other"])),
+        // This one was taken off already, or put on.
+        (true, false, false, (vec![], vec![])),
+        (true, true, false, (vec!["Slow"], vec![])),
+    ] {
+        let tag = format!("{before}-{on}-{another}");
+        let dir = Folder::new(&format!("source-{tag}"));
+        let (face, way, core, id) = Way::mirrored(&dir);
+        want(&core, &id, 1, before).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let (engine, at) = (face.core.clone(), id.clone());
+        let there = || {
+            let mut c = lock(&engine);
+            if let Some(s) = c.patch().subscriptions.first().map(|s| s.id) {
+                c.remove(5_000, 6_000, s).unwrap();
+            }
+            if another {
+                let mut s = other(40, 1);
+                s.map.push(MapEntry {
+                    output: 2,
+                    channel: 2,
+                });
+                c.add(5_000, 6_000, s).unwrap();
+            }
+        };
+        let said = meanwhile(&way, &core, 300, there, move |core| want(core, &at, 1, on));
+        assert_eq!(said, Ok(()), "{tag}");
+        let plays = (played_on(&face, 1), played_on(&face, 2));
+        assert_eq!((plays.0, plays.1), (own(&after.0), own(&after.1)), "{tag}");
+        for output in [1u16, 2] {
+            let shown = shown_on(&core, &id, output.into()).is_some();
+            assert_eq!(shown, !played_on(&face, output).is_empty(), "{tag}: shown");
+        }
+    }
+    fn own(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+}
+
+/// Listening asks for the inputs the stream carries now, not for those it carried when the
+/// phone last heard.
+#[test]
+fn listening_asks_for_what_the_stream_carries_now() {
+    let dir = Folder::new("inputsnow");
+    let (face, stream) = stage_engine(&dir, vec![2, 1]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", way.port);
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(id.clone())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let engine = face.core.clone();
+    let swapped = || {
+        let mut c = lock(&engine);
+        let send = c
+            .patch()
+            .sends
+            .iter()
+            .find(|s| s.name == "Stage")
+            .unwrap()
+            .id;
+        c.set_send_sources(5_000, 6_000, send, vec![1, 2]).unwrap();
+    };
+    let said = meanwhile(&way, &core, 300, swapped, move |core| {
+        core.set_listen(both_ears(&stream, 1))
+    });
+    assert_eq!(said, Ok(()));
+    let opened = opened.lock().unwrap();
+    let mine = opened
+        .opens
+        .iter()
+        .find(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST);
+    assert_eq!(mine.unwrap().3, [1, 2]);
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Where the engine does not answer the pick whose turn it is, the picks waiting behind it are
+/// not made either, long after their press: nothing is sent, and that is said at once. One
+/// pressed after that is made.
+#[test]
+fn picks_waiting_behind_one_without_an_answer_fail_with_it() {
+    let dir = Folder::new("behind");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    way.cut_after(Some(0));
+    let all = {
+        let (core, id) = (core.clone(), id.clone());
+        std::thread::spawn(move || presses(&core, &id, 4, 200))
+    };
+    std::thread::sleep(Duration::from_secs(5));
+    way.cut_after(None);
+    for (said, after) in all.join().unwrap() {
+        assert_eq!(said, Err(CoreError::Unreachable));
+        assert!(after < Duration::from_millis(3_500), "{after:?}");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(played_on(&face, 1).is_empty() && played_on(&face, 2).is_empty());
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    assert!(way.none_ended());
+}
+
+/// A large answer that takes longer than an engine has for an answer is waited for as long as it
+/// is coming in: the engine is there.
+#[test]
+fn a_pick_on_a_large_engine_on_a_narrow_way_is_made() {
+    let dir = Folder::new("narrow");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    let before = connection(&core, &id);
+    way.more.store(1_024, Ordering::Relaxed);
+    way.narrow.store(16_384, Ordering::Relaxed);
+    let began = Instant::now();
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    println!("on a narrow way: {:?}", began.elapsed());
+    assert!(began.elapsed() > Duration::from_secs(6), "not narrow");
+    assert_eq!(played_on(&face, 1), ["Slow"]);
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+}
+
+/// `scripts/test-late-change.sh` runs it too: a pick on an engine with 1,024 more streams than
+/// the one it is for, 300 ms away, over real TCP.
+#[test]
+#[ignore = "slows the loopback of its network namespace: scripts/test-late-change.sh"]
+fn a_pick_on_a_large_engine_far_away_over_real_tcp() {
+    for more in [0, 32, 1_024] {
+        let dir = Folder::new(&format!("large-{more}"));
+        let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+        let way = Way::to(face.port);
+        way.more.store(more, Ordering::Relaxed);
+        // Between the phone and the way only, in packets of the size a network carries.
+        let mut mtu = std::process::Command::new("ip");
+        let mtu = mtu.args(["link", "set", "lo", "mtu", "1500"]).status();
+        assert!(mtu.unwrap().success());
+        tc("qdisc add dev lo root handle 1: prio");
+        tc("qdisc add dev lo parent 1:3 handle 30: netem delay 150ms limit 100000");
+        for end in ["dport", "sport"] {
+            let port = way.port;
+            tc(&format!(
+                "filter add dev lo parent 1: protocol ip u32 match ip {end} {port} 0xffff flowid 1:3"
+            ));
+        }
+        let core = phone(&dir);
+        add_live(&core, "127.0.0.1", way.port);
+        let id = format!("127.0.0.1:{}", way.port);
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(40)
+            && !core
+                .device(id.clone())
+                .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("{more} more streams: read after {:?}", began.elapsed());
+        std::thread::sleep(Duration::from_secs(3));
+        let before = connection(&core, &id);
+        for (presses_, gap) in [(1, 0), (4, 400)] {
+            let said = presses(&core, &id, presses_, gap);
+            println!("{more} more streams, {presses_} picks {gap} ms apart: {said:?}");
+            assert!(said.iter().all(|(r, _)| r.is_ok()));
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        assert_eq!(connection(&core, &id), before);
+        assert!(way.none_ended());
+        tc("qdisc del dev lo root");
+    }
+}
+
+/// Changes the network of the namespace the test runs in.
+fn tc(args: &str) {
+    let mut tc = std::process::Command::new("tc");
+    let done = tc.args(args.split(' ')).status().unwrap();
+    assert!(done.success(), "{args}");
+}
+
 /// For `scripts/test-late-change.sh` (Linux, a network namespace of its own): real TCP, the way
 /// cut with netem at another moment of the pick each run, for longer than the phone waits. No
 /// change said not to be answered, or not to be sent, is made once the way is back.
 #[test]
 #[ignore = "cuts the loopback of its network namespace: scripts/test-late-change.sh"]
 fn no_change_is_made_late_over_real_tcp() {
-    fn tc(args: &str) {
-        let mut tc = std::process::Command::new("tc");
-        assert!(
-            tc.args(args.split(' ')).status().unwrap().success(),
-            "{args}"
-        );
-    }
     /// The phone's connections to `port` that are over for it and go on in the system.
     fn left(port: u16) -> u64 {
         let mut ss = std::process::Command::new("ss");
@@ -1083,38 +1473,59 @@ impl Refuser {
 /// What [`Gate`] does with the engine's answers to the phone.
 #[derive(Default)]
 struct GateState {
-    /// Set by the test: once the next notice has gone to the phone, the next two commands from
-    /// the phone are marked.
+    /// Set by the test: once the next notice has gone to the phone, two of its commands are
+    /// marked.
     armed: bool,
     marking: bool,
-    /// The handles of the commands marked since it was armed.
-    marked: Vec<u32>,
-    /// Every answer to the phone is held (from the first command marked).
-    hold_all: bool,
-    /// Notices to the phone are put aside (from the first command marked until let go): no
-    /// read is asked for after the one marked until the write is let go.
+    /// The handles of the commands marked: [`READ`], [`CHANGE`].
+    marked: [Option<u32>; 2],
+    /// The answers to them, put aside each until it is let go.
+    aside: [Vec<Vec<u8>>; 2],
+    let_go: [bool; 2],
+    /// Notices to the phone are put aside (from the first command marked until the change is let
+    /// go): no read is asked for after the one marked but the write's own.
     hold_notices: bool,
-    /// Answers to the second command marked are put aside until let go.
-    held: Option<u32>,
-    aside: Vec<Vec<u8>>,
-    let_go: bool,
+    notices: Vec<Vec<u8>>,
+}
+
+impl GateState {
+    /// Marks what `pdu`, the phone's, holds of the two commands.
+    fn mark(&mut self, pdu: &[u8]) {
+        use anyway_control_client::ocp1::{decode_pdu, Pdu};
+        use anyway_control_face::numbers::objects;
+        let Ok(Pdu::Commands { messages, .. }) = decode_pdu(pdu).map(|d| d.pdu) else {
+            return;
+        };
+        for m in messages.iter().filter(|m| m.target == objects::STREAMS) {
+            let which = match (m.method, m.param_count) {
+                (GET_ENDPOINTS, _) => READ,
+                (_, 1..) => CHANGE,
+                _ => continue,
+            };
+            if self.marking && self.marked[which].is_none() {
+                self.marked[which] = Some(m.handle);
+                self.hold_notices = true;
+            }
+        }
+    }
 }
 
 /// An OCP.1 connection between the phone and an engine's face, passed through as it is, but
-/// for what the test asks of it: once armed, and a notice has gone to the phone, the answers to
-/// the phone's next command are held back until [`Gate::open`], and those to the command after
-/// it until [`Gate::let_go`].
+/// for what the test asks of it: once armed, and a notice has gone to the phone, the answer to
+/// the phone's next question for the endpoints is held back until [`Gate::let_go`] of [`READ`],
+/// and that to its next change until that of [`CHANGE`].
 struct Gate {
     port: u16,
     state: Arc<(Mutex<GateState>, std::sync::Condvar)>,
     to_phone: Arc<Mutex<Option<std::net::TcpStream>>>,
 }
 
+const READ: usize = 0;
+const CHANGE: usize = 1;
+
 impl Gate {
     fn start(engine_port: u16) -> Gate {
-        use anyway_control_client::model::OcaStatus;
-        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Command, Framer, Pdu, Response};
-        use anyway_control_face::numbers::{engine::GET_WEB_URL, objects};
+        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Framer, Pdu};
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1132,55 +1543,15 @@ impl Gate {
                 };
                 *tp.lock().unwrap() = phone.try_clone().ok();
                 // The phone's commands: marked once armed, and passed on.
-                let (st2, tp2) = (st.clone(), tp.clone());
+                let st2 = st.clone();
                 let mut to_engine = engine.try_clone().unwrap();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut buf = [0u8; 8192];
-                    loop {
-                        let n = match phone.read(&mut buf) {
-                            Ok(0) | Err(_) => return,
-                            Ok(n) => n,
-                        };
+                    while let Ok(n @ 1..) = phone.read(&mut buf) {
                         framer.push(&buf[..n]);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
-                            if let Ok(d) = decode_pdu(&pdu) {
-                                if let Pdu::Commands { messages, .. } = d.pdu {
-                                    let mut g = st2.0.lock().unwrap();
-                                    // The question before a write (GetWebUrl) is no part of it:
-                                    // answered here, with a refusal, which is an answer too.
-                                    let asks = |m: &Command| {
-                                        (m.target, m.method) == (objects::ENGINE, GET_WEB_URL)
-                                    };
-                                    if g.marking && messages.iter().all(asks) {
-                                        let refused = |m: &Command| Response {
-                                            handle: m.handle,
-                                            status: OcaStatus::NotImplemented as u8,
-                                            param_count: 0,
-                                            params: &[],
-                                        };
-                                        let all = messages.iter().map(refused).collect();
-                                        let mut out = Vec::new();
-                                        encode_pdu(&Pdu::Responses(all), &mut out).unwrap();
-                                        let mut w = tp2.lock().unwrap();
-                                        w.as_mut().unwrap().write_all(&out).unwrap();
-                                        continue;
-                                    }
-                                    for m in &messages {
-                                        if g.marking {
-                                            g.marked.push(m.handle);
-                                            match g.marked.len() {
-                                                1 => (g.hold_all, g.hold_notices) = (true, true),
-                                                _ => {
-                                                    g.held = Some(m.handle);
-                                                    g.marking = false;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    st2.1.notify_all();
-                                }
-                            }
+                            st2.0.lock().unwrap().mark(&pdu);
                             if to_engine.write_all(&pdu).is_err() {
                                 return;
                             }
@@ -1188,57 +1559,49 @@ impl Gate {
                     }
                 });
                 // The engine's answers and notices: passed on, but for what is held.
-                let (st3, tp3) = (st.clone(), tp.clone());
                 let mut framer = Framer::new(1 << 20);
                 let mut buf = [0u8; 8192];
-                loop {
-                    let n = match engine.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
+                while let Ok(n @ 1..) = engine.read(&mut buf) {
                     framer.push(&buf[..n]);
                     while let Ok(Some(pdu)) = framer.next_pdu() {
-                        let (lock, wake) = &*st3;
-                        let mut g = wake
-                            .wait_while(lock.lock().unwrap(), |g| g.hold_all)
-                            .unwrap();
-                        let mut out = pdu.clone();
-                        if g.armed
-                            && decode_pdu(&pdu).is_ok_and(|d| {
-                                matches!(d.pdu, Pdu::Notifications1(_) | Pdu::Notifications2(_))
-                            })
-                        {
-                            (g.armed, g.marking) = (false, true);
-                        }
-                        if g.hold_notices
-                            && decode_pdu(&pdu).is_ok_and(|d| {
-                                matches!(d.pdu, Pdu::Notifications1(_) | Pdu::Notifications2(_))
-                            })
-                        {
-                            g.aside.push(std::mem::take(&mut out));
-                        } else if let (Some(h), false) = (g.held, g.let_go) {
-                            if let Ok(d) = decode_pdu(&pdu) {
-                                if let Pdu::Responses(rs) = d.pdu {
-                                    let (mine, rest): (Vec<_>, Vec<_>) =
-                                        rs.into_iter().partition(|r| r.handle == h);
-                                    if !mine.is_empty() {
-                                        let mut aside = Vec::new();
-                                        encode_pdu(&Pdu::Responses(mine), &mut aside).unwrap();
-                                        g.aside.push(aside);
-                                        out.clear();
-                                        if !rest.is_empty() {
-                                            encode_pdu(&Pdu::Responses(rest), &mut out).unwrap();
+                        let mut g = st.0.lock().unwrap();
+                        let mut out = Vec::new();
+                        match decode_pdu(&pdu).map(|d| d.pdu) {
+                            Ok(Pdu::Notifications1(_) | Pdu::Notifications2(_)) => {
+                                if g.armed {
+                                    (g.armed, g.marking) = (false, true);
+                                }
+                                if g.hold_notices {
+                                    g.notices.push(pdu);
+                                    continue;
+                                }
+                                out = pdu;
+                            }
+                            Ok(Pdu::Responses(all)) => {
+                                let mut pass = Vec::new();
+                                for r in all {
+                                    let mark = g.marked.iter().position(|m| *m == Some(r.handle));
+                                    match mark {
+                                        Some(n) if !g.let_go[n] => {
+                                            let mut held = Vec::new();
+                                            encode_pdu(&Pdu::Responses(vec![r]), &mut held)
+                                                .unwrap();
+                                            g.aside[n].push(held);
                                         }
+                                        _ => pass.push(r),
                                     }
                                 }
+                                if !pass.is_empty() {
+                                    encode_pdu(&Pdu::Responses(pass), &mut out).unwrap();
+                                }
                             }
+                            _ => out = pdu,
                         }
                         drop(g);
-                        if !out.is_empty() {
-                            let mut w = tp3.lock().unwrap();
-                            if w.as_mut().is_none_or(|w| w.write_all(&out).is_err()) {
-                                break;
-                            }
+                        st.1.notify_all();
+                        let mut w = tp.lock().unwrap();
+                        if w.as_mut().is_none_or(|w| w.write_all(&out).is_err()) {
+                            break;
                         }
                     }
                 }
@@ -1255,35 +1618,31 @@ impl Gate {
         self.state.0.lock().unwrap().armed = true;
     }
 
-    /// Waits until `n` commands are marked.
-    fn marked(&self, n: usize) {
+    /// Waits until the answer to the command marked `n` is held.
+    fn held(&self, n: usize) {
         let (lock, wake) = &*self.state;
-        let (g, timeout) = wake
-            .wait_timeout_while(lock.lock().unwrap(), PATIENCE, |g| g.marked.len() < n)
+        let held = |g: &mut GateState| g.aside[n].is_empty();
+        let (_g, timeout) = wake
+            .wait_timeout_while(lock.lock().unwrap(), PATIENCE, held)
             .unwrap();
-        assert!(
-            !timeout.timed_out(),
-            "{n} commands marked: not in time ({:?})",
-            g.marked
-        );
+        assert!(!timeout.timed_out(), "nothing held of {n} in time");
     }
 
-    /// The answers held back go on (but for those put aside).
-    fn open(&self) {
-        self.state.0.lock().unwrap().hold_all = false;
-        self.state.1.notify_all();
-    }
-
-    /// The answers put aside go on, and nothing more is.
-    fn let_go(&self) {
-        let aside = {
+    /// The answer held back of the command marked `n` goes on; of the change: the notices too.
+    fn let_go(&self, n: usize) {
+        let mut on = {
             let mut g = self.state.0.lock().unwrap();
-            (g.let_go, g.hold_notices) = (true, false);
-            std::mem::take(&mut g.aside)
+            g.let_go[n] = true;
+            std::mem::take(&mut g.aside[n])
         };
+        if n == CHANGE {
+            let mut g = self.state.0.lock().unwrap();
+            g.hold_notices = false;
+            on.append(&mut g.notices);
+        }
         let mut w = self.to_phone.lock().unwrap();
         let w = w.as_mut().expect("the phone is connected");
-        for pdu in aside {
+        for pdu in on {
             use std::io::Write;
             w.write_all(&pdu).unwrap();
         }
@@ -1293,10 +1652,10 @@ impl Gate {
 /// A read of an engine's endpoints asked for before a write began is not kept, even when it
 /// answers while the write is under way and before the write's own read back: what it found is
 /// older than the write. Here a change made in the engine (a subscription of its own, and a
-/// stream it now sees) is read on its notice; that read is held back until the phone's write
-/// has begun, then answered while the write's first call is held. The stream seen shows that
-/// read was applied; its endpoints are not kept (the subscription is not shown) until the
-/// write's read back, which is.
+/// stream it now sees) is read on its notice, and that answer is held back; the subscription is
+/// taken away again, which the write reads before it plans. The old answer comes while the
+/// write's change is held. The stream seen shows that it was applied; its endpoints are not kept
+/// (the subscription is not shown).
 #[test]
 fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_write() {
     let dir = Folder::new("beforewrite");
@@ -1352,21 +1711,21 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
         )
         .unwrap();
     }
-    // The read on the notice has asked; its answers are held.
-    gate.marked(1);
+    // The read on the notice has its answer, which is held; then the subscription goes.
+    gate.held(READ);
+    lock(&face.core).remove(0, 2_000, 40).unwrap();
     let writer = {
         let core = core.clone();
         std::thread::spawn(move || core.act("unlocked".into(), cell))
     };
-    // The write has begun: its first call is made, and its answer will be put aside.
-    gate.marked(2);
-    gate.open();
+    // The write has begun: its change is made, and the answer held.
+    gate.held(CHANGE);
+    gate.let_go(READ);
     // Until the read asked for before the write is applied (the stream seen shows it), for a
     // second at most: the write must end within WRITE_WAIT. The engine's notices are put aside
-    // meanwhile, so no read asked for after the write began comes in: only a read asked for
-    // before it can show the subscription now. (Should the notices have come in two bursts and
-    // the first held read not carry the stream seen, this waits its second and checks all the
-    // same.)
+    // meanwhile, so only that read can show the subscription now. (Should the notices have come
+    // in two bursts and the read held not carry the stream seen, this waits its second and
+    // checks all the same.)
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(1)
         && !core.streams().iter().any(|s| s.id.ends_with("|Elsewhere"))
@@ -1378,14 +1737,11 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
         None,
         "the endpoints read before the write began were kept"
     );
-    gate.let_go();
+    gate.let_go(CHANGE);
     writer.join().unwrap().expect("the write is made");
-    // The write's read back: what the engine now holds, the subscription made there included.
+    // What the engine now holds.
     let d = core.device(id.clone()).unwrap();
-    assert!(d.outputs[0]
-        .current
-        .as_ref()
-        .is_some_and(|c| c.label == "Desk 2"));
+    assert_eq!(d.outputs[0].current, None);
     assert!(d.outputs[1].current.is_some());
 }
 

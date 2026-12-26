@@ -7,22 +7,27 @@
 //!
 //! Each device has a task of its own: it connects (3 s at most), reads the members the page
 //! reads, subscribes to their objects' property changes and reads an object again when it
-//! says it changed, with a keep-alive every 10 s; when the connection is lost the device is
+//! says it changed (again and again while it has no answer: only the keep-alives say that a
+//! device is lost), with a keep-alive every 10 s; when the connection is lost the device is
 //! unreachable and the task connects again after a wait that doubles from 1 s to 30 s. Every
 //! engine's DevicesFound adds the AES70 devices it lists (Dante devices are listed from it as
 //! they are, without a connection).
 //!
 //! A write waits for the device's writes before it (one plan at a time per device, as the page
-//! queues them), plans from the mirror, makes the calls, and reads the engine's endpoints again
-//! before it ends, so the next plan starts from what the engine now holds. The wait for the
-//! writes before it is [`TURN_WAIT`] at most; from its turn on, the engine has [`WRITE_WAIT`] for
-//! each answer, so a slow way is not taken for one that is gone.
+//! queues them), reads the engine's endpoints, plans from that answer, makes the calls, and reads
+//! the endpoints again before it ends. So what somebody else has set by then is seen, and is not
+//! undone from an old picture; between that answer and the change there is one way there and back,
+//! in which it still could be. The wait for the writes before it is [`TURN_WAIT`] at most; from
+//! its turn on, the engine has [`WRITE_WAIT`] for each answer, and longer for a large one that is
+//! coming in (`answered`), so a slow way is not taken for one that is gone. A write whose
+//! engine gives no answer fails with every write that waits behind it: they would be made long
+//! after their press.
 //!
 //! **A change the phone has given up is not made later by itself.** What was written to a TCP
 //! connection is sent again and again while the way is gone, and would be carried out when it is
 //! back, over what somebody has set since. So a change is sent only to an engine that has just
-//! answered a question (`answers`): without that answer nothing was sent, and the engine is
-//! unreachable. Where the change itself then has no answer, its connection is ended at once
+//! answered a question (that read, or `answers`): without that answer nothing was sent, and the
+//! engine is unreachable. Where the change itself then has no answer, its connection is ended at once
 //! (`src/line.rs`): what had not arrived never does. What had arrived may be carried out, so
 //! that is said ([`UNANSWERED`]), and what the engine holds is read anew on the next connection.
 //! The one exception is the end of the phone's own send ([`Control::delete_endpoint`]), which is
@@ -102,6 +107,13 @@ impl Default for Settings {
 /// How long an engine may take to answer: the question before a change, and each call of the
 /// change.
 pub const WRITE_WAIT: Duration = Duration::from_secs(3);
+
+/// How long an answer may take that is coming in all the while: the endpoints of a large engine
+/// on a slow way.
+const ANSWER_MOST: Duration = Duration::from_secs(10);
+
+/// The bytes in [`WRITE_WAIT`] that say so: more than keep-alives and notices are.
+const COMING_IN: u64 = 1_000;
 
 /// How long a write waits for the ones before it on its device; past it nothing is sent.
 pub const TURN_WAIT: Duration = Duration::from_secs(10);
@@ -2410,6 +2422,19 @@ impl Control {
         kept
     }
 
+    /// Reads engine `id`'s endpoints over `link` before a change to them is planned, and keeps
+    /// what it finds: the mirror is as new as that answer, or newer.
+    async fn read_now(&self, id: &str, link: &Link) -> Result<(), CoreError> {
+        let ticket = self.ticket(id);
+        let transport = asked(link, answered(link, read_transport_at_once(link)).await)?;
+        let read = Read {
+            transport: Some(transport),
+            ..Read::default()
+        };
+        self.apply_read(id, ticket, read, |d| d.endpoints_stale = false);
+        Ok(())
+    }
+
     /// Changes what device `id`'s mirror holds, and says so.
     fn update(&self, id: &str, f: impl FnOnce(&mut Device)) {
         self.update_with_reads(id, |d, _| f(d));
@@ -2549,25 +2574,23 @@ impl Control {
         Ok((client, inner.writing[id].clone(), conn))
     }
 
-    /// Plans with `plan` from the mirror of engine `id` and carries it out (see the module).
+    /// Reads engine `id`'s endpoints, plans with `plan` and carries it out (see the module).
+    /// `plan` is given the devices as the phone held them before that read, which is what the
+    /// person saw, and as they are now.
     pub fn write(
         &self,
         id: &str,
-        plan: impl FnOnce(&[Device], &Device) -> Result<model::Plan, CoreError>,
+        plan: impl FnOnce(&[Device], &[Device]) -> Result<model::Plan, CoreError>,
     ) -> Result<(), CoreError> {
         self.not_dante(id, "a Dante device is patched in Dante Controller")?;
         let (client, writing) = self.engine(id)?;
         let this = self.clone();
         let id = id.to_string();
         self.block(async move {
-            let _turn = turn(&writing).await?;
-            answers(&client).await?;
-            let devices = this.mirrors();
-            let d = devices
-                .iter()
-                .find(|d| d.id == id)
-                .ok_or(CoreError::NotFound)?;
-            let calls = plan(&devices, d)?.map_err(CoreError::refused)?;
+            let _turn = turn(&writing, &client).await?;
+            let seen = this.mirrors();
+            this.read_now(&id, &client).await?;
+            let calls = plan(&seen, &this.mirrors())?.map_err(CoreError::refused)?;
             if calls.is_empty() {
                 return Ok(());
             }
@@ -2608,7 +2631,7 @@ impl Control {
             }
             // What the engine holds now, whatever happened.
             let ticket = this.ticket(&id);
-            if let Ok(transport) = read_transport_at_once(&client).await {
+            if let Ok(transport) = answered(&client, read_transport_at_once(&client)).await {
                 let read = Read {
                     transport: Some(transport),
                     ..Read::default()
@@ -2711,7 +2734,7 @@ impl Control {
         }
         let (client, writing) = self.engine(id)?;
         self.block(async {
-            let _turn = turn(&writing).await?;
+            let _turn = turn(&writing, &client).await?;
             answers(&client).await?;
             if part == Part::Transport {
                 // Endpoint reads asked for before this are older than it (see the module).
@@ -2728,18 +2751,20 @@ impl Control {
 }
 
 impl Control {
-    /// Asks engine `id` for `endpoint` (a send to the phone, see `phone_send`); the
-    /// endpoint as the engine made it.
+    /// Asks engine `id` for the endpoint `make` gives for the engine as it is now (a send to the
+    /// phone, see `phone_send`); the endpoint as the engine made it.
     pub fn ask_send(
         &self,
         id: &str,
-        endpoint: anyway_control_client::model::OcaMediaStreamEndpoint,
+        make: &dyn Fn(&Device) -> anyway_control_client::model::OcaMediaStreamEndpoint,
     ) -> Result<(anyway_control_client::model::OcaMediaStreamEndpoint, u64), CoreError> {
         // Listening, which any device may be used for: no yes (only the phone's own send).
         let (client, writing, conn) = Self::engine_in(&lock(&self.inner), id, false)?;
-        let made = self.block(async move {
-            let _turn = turn(&writing).await?;
-            answers(&client).await?;
+        let made = self.block(async {
+            let _turn = turn(&writing, &client).await?;
+            self.read_now(id, &client).await?;
+            let now = self.mirrors();
+            let endpoint = make(now.iter().find(|d| d.id == id).ok_or(CoreError::NotFound)?);
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
             let add = app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running);
             change(&client, SEND_UNANSWERED, add).await
@@ -2757,8 +2782,7 @@ impl Control {
         let (client, _) = self.engine_for(id, false)?;
         self.block(async move {
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
-            let read = tokio::time::timeout(WRITE_WAIT, app.get_endpoint(endpoint)).await;
-            let read = read.unwrap_or(Err(Error::Timeout));
+            let read = answered(&client, app.get_endpoint(endpoint)).await;
             read.map(|e| e.adaptation_data).map_err(refusal)
         })
     }
@@ -2783,39 +2807,77 @@ impl Control {
             // Not asked first, and no connection ended for it: late is better than never, since
             // an engine that did not hear of it sends to the phone for as long as they are
             // connected. It is in the way of no plan, so its turn matters little.
-            let _turn = turn(&writing).await;
+            let _turn = tokio::time::timeout(TURN_WAIT, writing.lock()).await;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
-            let ended = tokio::time::timeout(WRITE_WAIT, app.delete_endpoint(endpoint)).await;
-            ended.unwrap_or(Err(Error::Timeout)).map_err(refusal)
+            let ended = answered(&client, app.delete_endpoint(endpoint)).await;
+            ended.map_err(refusal)
         })
     }
 }
 
-/// A write's turn on its device, once the ones before it are done.
-async fn turn(
-    writing: &tokio::sync::Mutex<()>,
-) -> Result<tokio::sync::MutexGuard<'_, ()>, CoreError> {
+/// A write's turn on its device, once the ones before it are done. Unreachable, with nothing
+/// sent, when the engine left one of them without an answer.
+async fn turn<'a>(
+    writing: &'a tokio::sync::Mutex<()>,
+    link: &Link,
+) -> Result<tokio::sync::MutexGuard<'a, ()>, CoreError> {
+    let silences = link.silences();
     let turn = tokio::time::timeout(TURN_WAIT, writing.lock()).await;
-    turn.map_err(|_| CoreError::refused(TURN_MISSED))
-}
-
-/// Whether the engine answers now: one harmless question, before anything is changed. Without an
-/// answer nothing was sent that could be carried out later. Its page's address, which it is
-/// asked for, comes from the engine itself: a role would be told by its AES70 side alone, while
-/// the engine behind it stands still.
-async fn answers(client: &Client) -> Result<(), CoreError> {
-    let asked = client.call(get::<String>(objects::ENGINE, en::GET_WEB_URL));
-    match tokio::time::timeout(WRITE_WAIT, asked).await {
-        Err(_) | Ok(Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded)) => {
-            Err(CoreError::Unreachable)
-        }
-        // A refusal is an answer too.
-        Ok(_) => Ok(()),
+    let turn = turn.map_err(|_| CoreError::refused(TURN_MISSED))?;
+    if link.silences() != silences {
+        return Err(CoreError::Unreachable);
     }
+    Ok(turn)
 }
 
-/// Makes `call`, which changes something on the engine at `link`. Without an answer in
-/// [`WRITE_WAIT`] the connection is ended at once, so that the change is not made later by
+/// The answer to `call` from the engine at `link`: a timeout after [`WRITE_WAIT`], or, while a
+/// large answer is coming in (this one, or one before it), after [`ANSWER_MOST`].
+async fn answered<T>(
+    link: &Link,
+    call: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let in_time = async {
+        tokio::pin!(call);
+        loop {
+            let heard = link.heard();
+            match tokio::time::timeout(WRITE_WAIT, &mut call).await {
+                Ok(answer) => return answer,
+                Err(_) if link.heard() - heard < COMING_IN => return Err(Error::Timeout),
+                Err(_) => {}
+            }
+        }
+    };
+    let answer = tokio::time::timeout(ANSWER_MOST, in_time).await;
+    answer.unwrap_or(Err(Error::Timeout))
+}
+
+/// What a question before a change came to: Unreachable without an answer (nothing was sent
+/// that could be carried out later), and the writes behind it are told so ([`turn`]).
+fn asked<T>(link: &Link, answer: Result<T, Error>) -> Result<T, CoreError> {
+    if let Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded) = answer {
+        link.silent();
+    }
+    answer.map_err(refusal)
+}
+
+/// Whether the engine answers now: one harmless question, before a change that is planned from
+/// nothing the engine holds (a name). Its page's address, which it is asked for, comes from the
+/// engine itself: a role would be told by its AES70 side alone, while the engine behind it stands
+/// still.
+async fn answers(link: &Link) -> Result<(), CoreError> {
+    let ask = link.call(get::<String>(objects::ENGINE, en::GET_WEB_URL));
+    // A refusal is an answer too.
+    asked(
+        link,
+        answered(link, ask)
+            .await
+            .map(|_| ())
+            .or_else(|e| soft::<()>(e).map(|_| ())),
+    )
+}
+
+/// Makes `call`, which changes something on the engine at `link`. Without an answer in time
+/// ([`answered`]) the connection is ended at once, so that the change is not made later by
 /// itself, and `unanswered` is said: it may have been made already.
 async fn change<T>(
     link: &Link,
@@ -2832,11 +2894,11 @@ async fn change<T>(
         }
     }
     let mut open = Open(Some(link));
-    match tokio::time::timeout(WRITE_WAIT, call).await {
-        Err(_) | Ok(Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded)) => {
+    match answered(link, call).await {
+        Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded) => {
             Err(CoreError::refused(unanswered))
         }
-        Ok(answer) => {
+        answer => {
             open.0 = None;
             answer.map_err(refusal)
         }
@@ -2902,7 +2964,7 @@ pub async fn answers_as_engine(id: &str, wait: Duration) -> bool {
 fn limits(keep_alive_ms: u32) -> Limits {
     let mut l = Limits::default();
     l.keep_alive_ms = keep_alive_ms;
-    l.command_timeout_ms = WRITE_WAIT.as_millis() as u64;
+    l.command_timeout_ms = ANSWER_MOST.as_millis() as u64;
     l
 }
 
@@ -3231,10 +3293,8 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
         tokio::select! {
             _ = client.closed() => break,
             _ = poll.tick(), if !unheard.is_empty() => {
-                let ticket = control.ticket(id);
-                match read_parts(client, &unheard, page).await {
-                    Ok(read) => control.apply_read(id, ticket, read, |_| {}),
-                    Err(_) => break,
+                if !read_changed(control, id, client, &unheard).await {
+                    break;
                 }
             }
             part = rx.recv(), if hearing => {
@@ -3252,10 +3312,8 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
                         parts.push(p);
                     }
                 }
-                let ticket = control.ticket(id);
-                match read_parts(client, &parts, page).await {
-                    Ok(read) => control.apply_read(id, ticket, read, |_| {}),
-                    Err(_) => break,
+                if !read_changed(control, id, client, &parts).await {
+                    break;
                 }
             }
         }
@@ -3264,6 +3322,26 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
         f.abort();
     }
     true
+}
+
+/// Reads `parts` of device `id`, which changed. Asked again while there is no answer, for as long
+/// as the keep-alives take to say that the device is lost: a way that is gone for less ends no
+/// connection, and with it the phone's sends and a yes given for it. False: the session is over.
+async fn read_changed(control: &Control, id: &str, client: &Client, parts: &[Part]) -> bool {
+    let settings = &control.settings;
+    let most = Duration::from_millis(3 * u64::from(settings.keep_alive_ms));
+    let began = Instant::now();
+    loop {
+        let ticket = control.ticket(id);
+        match read_parts(client, parts, settings.web_page).await {
+            Ok(read) => {
+                control.apply_read(id, ticket, read, |_| {});
+                return true;
+            }
+            Err(Error::Timeout) if began.elapsed() < most => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// The tickets of one device's endpoint reads (see the module).
