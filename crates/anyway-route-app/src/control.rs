@@ -1462,14 +1462,17 @@ impl Inner {
         self.changed();
     }
 
-    /// The list to write now that task `number` of device `id` has reached it: only the
-    /// person's own is saved, and only while its mirror is there. None: nothing to write.
+    /// The list to write as task `number` of device `id` has reached it, before that is shown:
+    /// only the person's own is saved, and only while its mirror is there. None: nothing to
+    /// write.
     fn reached(&mut self, id: &str, number: u64) -> Option<crate::known::Note> {
         if !self.is_task(id, number) || !self.found.is_own(id) {
             return None;
         }
-        let last = self.known.as_mut()?.note(id);
-        self.answering().or(last)
+        let known = self.known.as_mut()?;
+        let last = known.note(id);
+        let answered = known.answered([id], unix_s());
+        self.answering().or(answered).or(last)
     }
 
     /// Notes that the person's own that answer now do. The list to write, when one of them is
@@ -3432,17 +3435,7 @@ async fn session(control: &Control, id: &str, (number, conn): (u64, u64), client
         return false;
     };
     client.has_read();
-    control.apply_read(id, ticket, read, |d| {
-        d.engine = Some(engine);
-        d.reachable = true;
-    });
-    let _vigil = Vigil(tokio::spawn(vigil(
-        control.clone(),
-        id.to_string(),
-        (number, conn),
-        client.clone(),
-        engine,
-    )));
+    // Saved before it is shown as reached: an app closed in that instant would have forgotten it.
     // Written after the lock is let go: the screens' reads wait on it.
     let note = {
         let mut inner = lock(&control.inner);
@@ -3454,6 +3447,17 @@ async fn session(control: &Control, id: &str, (number, conn): (u64, u64), client
     if let Some(note) = note {
         note.write();
     }
+    control.apply_read(id, ticket, read, |d| {
+        d.engine = Some(engine);
+        d.reachable = true;
+    });
+    let _vigil = Vigil(tokio::spawn(vigil(
+        control.clone(),
+        id.to_string(),
+        (number, conn),
+        client.clone(),
+        engine,
+    )));
     let mut hearing = !forwarders.is_empty();
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

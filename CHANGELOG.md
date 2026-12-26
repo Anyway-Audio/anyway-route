@@ -47,6 +47,8 @@ listed at its end.
   of somebody else's to the same stream or output just as a pick is made: which of the two holds
   is to be seen.
 - A pick ends 20 s after its turn at the latest, and waits 10 s at most for the picks before it.
+- A device a person added is saved before it is shown as reached: an app closed in that instant
+  did not find it again.
 - **The phone keeps every device a person added.** Only IPv4 addresses that had answered once
   were saved: one typed by its host name, paired by an IPv6 address or never reached did not
   come back after a restart. Each is now saved the moment it is added, as it was typed; a name
