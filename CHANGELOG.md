@@ -194,11 +194,13 @@ listed at its end.
   other. Started on such a port, the engine moves to the card that gets a real address, after 30 s;
   a cable that brings a real address is changed over to at once, as before.
 
-### Fixed: the phone app, a pick after one that got no answer
+### Fixed: the phone app, a pick after one that got no answer, and a device just added
 
 - When an engine did not answer a pick in time, the next pick could be taken by the engine and still
   not be heard: it was made from what the app had read before. Now the app reads first what the
   engine holds.
+- A device you added is saved before it is shown as reached. An app closed in that instant did not
+  find it again.
 
 ### New: a computer's sound outputs in the matrix
 
