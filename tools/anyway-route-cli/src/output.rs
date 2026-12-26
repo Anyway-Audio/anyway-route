@@ -280,8 +280,28 @@ pub fn last(line: String) {
     if output.runs {
         return output.line(To::Err, Class::Last, line);
     }
-    // No thread was to be had. There is no engine left to hold.
-    let _ = std::io::stderr().write_all(format!("{line}\n").as_bytes());
+    // No thread was to be had. The program's end may not wait for a reader either.
+    if takes_a_line() {
+        let _ = std::io::stderr().write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+/// Whether stderr takes a line without a wait, within [`LAST`]: a pipe does with a page free.
+#[cfg(unix)]
+fn takes_a_line() -> bool {
+    let mut stderr = libc::pollfd {
+        fd: libc::STDERR_FILENO,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: poll(2) on one pollfd of this function's own.
+    let ready = unsafe { libc::poll(&mut stderr, 1, LAST.as_millis() as libc::c_int) };
+    ready > 0 && stderr.revents & libc::POLLOUT != 0
+}
+
+#[cfg(not(unix))]
+fn takes_a_line() -> bool {
+    true
 }
 
 /// Waits until all is written, for `most` at most: before the program ends.
