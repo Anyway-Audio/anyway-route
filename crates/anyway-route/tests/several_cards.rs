@@ -38,7 +38,11 @@ struct Sender {
 
 impl Sender {
     fn start(n: u8) -> Option<Sender> {
-        let mut config = SendConfig::new(format!("several cards {n}"), 8);
+        Sender::of(n, 8)
+    }
+
+    fn of(n: u8, channels: u16) -> Option<Sender> {
+        let mut config = SendConfig::new(format!("several cards {n}"), channels);
         config.destination = Some(Ipv4Addr::new(239, 69, 246, n));
         config.port = 5374;
         let model = ClockModel::fixed(local_now_ns(), system_tai_ns());
@@ -49,7 +53,7 @@ impl Sender {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         std::thread::spawn(move || {
-            let mut tone = Tone::new(1_000.0, -20.0, 48_000, 8);
+            let mut tone = Tone::new(1_000.0, -20.0, 48_000, usize::from(channels));
             while !stopping.load(Ordering::Relaxed) {
                 send.send_next(&mut tone);
             }
@@ -643,4 +647,81 @@ fn a_stream_for_outputs_a_device_lacks_is_only_silent() {
     }
     assert!(silent < 40, "{silent} blocks of 10 ms until it sounds");
     rig.runner.stop_all();
+}
+
+/// A send that has fewer channels now, played on two devices: the outputs on those that are not
+/// there are silent, on whichever device, and the others play on with no break; a device with none
+/// left has no feed, and nothing has failed. With its channels again, all play.
+#[test]
+fn a_send_that_loses_channels_is_silent_only_on_their_outputs() {
+    let _turn = turn();
+    let (Some(eight), Some(two)) = (Sender::start(10), Sender::of(11, 2)) else {
+        return;
+    };
+    // The resolver joins the send as it is announced now over what plays.
+    let over = |stream: &StreamInfo| match join(stream) {
+        Action::Join {
+            id,
+            stream,
+            second,
+            wait_for_ptp_ms,
+            stream_clock,
+            listen,
+            watch,
+            from,
+            ..
+        } => Action::Join {
+            id,
+            stream,
+            second,
+            wait_for_ptp_ms,
+            stream_clock,
+            listen,
+            watch,
+            from,
+            over_running: true,
+        },
+        other => other,
+    };
+    for second in [[Some(2), Some(0)], [Some(2), None]] {
+        let mut rig = Rig::new(Some(Card::new(48_000)));
+        let all = map([Some(0), Some(5)], second);
+        rig.runner.apply(&join(&eight.stream), all.clone()).unwrap();
+        rig.run(1_000);
+        let (from, there) = (rig.first.now(), rig.second().now());
+        rig.runner.apply(&over(&two.stream), all.clone()).unwrap();
+        rig.run(1_000);
+        rig.silent(
+            rig.first.silent_ms(0, from),
+            0,
+            "its channel is still there",
+        );
+        let tail = rig.first.now() - 24_000;
+        assert!(rig.first.silent_ms(1, tail) >= 499, "channel 6 is not");
+        let tail = rig.second().now() - 24_000;
+        assert!(rig.second().silent_ms(0, tail) >= 499, "nor is channel 3");
+        if second[1].is_some() {
+            rig.silent(rig.second().silent_ms(1, there), 0, "the other device's");
+        } else {
+            assert_eq!(rig.second().sink.feeds(), 0);
+        }
+        assert_eq!(rig.runner.take_notes(), [], "nothing to say of it");
+        // Another map meanwhile, with one that is there and one that is not.
+        let to = map([Some(1), Some(6)], [Some(1), Some(7)]);
+        rig.runner.apply(&CHANGE, to).unwrap();
+        rig.run(600);
+        let (one, other) = (rig.first.now() - 4_800, rig.second().now() - 4_800);
+        rig.silent(rig.first.silent_ms(0, one), 0, "channel 2 here");
+        rig.silent(rig.second().silent_ms(0, other), 0, "and on the other");
+        assert!(rig.first.silent_ms(1, one) >= 99 && rig.second().silent_ms(1, other) >= 99);
+        // It has them all again.
+        rig.runner.apply(&over(&eight.stream), all).unwrap();
+        rig.run(1_000);
+        let (one, other) = (rig.first.now() - 4_800, rig.second().now() - 4_800);
+        for output in 0..2 {
+            rig.silent(rig.first.silent_ms(output, one), 0, "all again");
+        }
+        rig.silent(rig.second().silent_ms(0, other), 0, "all again, there too");
+        rig.runner.stop_all();
+    }
 }

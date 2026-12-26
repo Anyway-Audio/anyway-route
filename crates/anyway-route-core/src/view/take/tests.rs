@@ -1821,3 +1821,104 @@ fn other_edits_that_count_are_waited_for() {
     assert!(!t.press("Take 1", 30_010, 30_010, true));
     assert!(t.press("Take 1", 30_000 + REST_MS, 31_000, true));
 }
+
+/// Booth Mac plays Stagebox A's first on Speakers 1; its USB device and its television could not be
+/// opened, with nothing routed to them.
+fn booth() -> Vec<Device> {
+    let mut b = with_outputs("b", 3);
+    b.output_groups.last_mut().unwrap().state = 3;
+    b.endpoints = Some(vec![sub(1, "Stagebox A", vec![to_output(1, 257)])]);
+    vec![b, card(sender("s", "Stagebox A", "239.0.0.1:5004"), false)]
+}
+
+/// An edit to an output that failed with nothing routed to it is refused as it is made; to its
+/// others, off it, and to one that something plays on, never.
+#[test]
+fn an_edit_to_an_output_that_failed_is_refused() {
+    let mut ds = booth();
+    let m = redraw(&ds);
+    let mut t = edit();
+    let row = row_of(&m, "Stagebox A", 1);
+    let said = t.edit(&m, &ds, &row, &col_key("b", 513));
+    assert_eq!(said, "Booth Mac: USB could not be opened");
+    assert_eq!(t.word(), "Edit");
+    let d = &ds[0];
+    let why = Err("USB could not be opened".to_string());
+    assert_eq!(take_plan(d, &[(513, by("Stagebox A", 1))]), why);
+    // Both of its outputs at once: neither is a route it had before.
+    let two = [(513, by("Stagebox A", 1)), (514, by("Stagebox A", 2))];
+    assert_eq!(take_plan(d, &two), why);
+    assert_eq!(take_plan(d, &[(513, None)]), Ok(vec![]), "off is never");
+    // Something plays there: it is tried, also with the line that takes that away.
+    let map = vec![to_output(1, 257), to_output(2, 514)];
+    ds[0].endpoints = Some(vec![sub(1, "Stagebox A", map)]);
+    let both = [(513, by("Stagebox A", 1)), (514, None)];
+    assert!(!take_plan(&ds[0], &both).unwrap().is_empty());
+    let mut t = edit();
+    let said = t.edit(&redraw(&ds), &ds, &row, &col_key("b", 513));
+    assert!(said.contains(" → "), "{said}");
+}
+
+/// One that fails while an edit waits for it leaves the count, and as TAKE is pressed is refused
+/// alone: the device's other lines are taken.
+#[test]
+fn an_output_that_fails_refuses_its_own_line_only() {
+    for late in [false, true] {
+        let mut ds = booth();
+        for g in &mut ds[0].output_groups {
+            g.state = 1;
+        }
+        let m = redraw(&ds);
+        let mut t = edit();
+        let (one, two) = (row_of(&m, "Stagebox A", 1), row_of(&m, "Stagebox A", 2));
+        t.edit(&m, &ds, &two, &col_key("b", 1));
+        t.edit(&m, &ds, &one, &col_key("b", 513));
+        t.edit(&m, &ds, &two, &col_key("b", 514));
+        t.edit(&m, &ds, &one, &col_key("b", 257));
+        assert_eq!(t.word(), "Take 4");
+        t.check(&m, &ds, 1_000, true);
+        let fail = |ds: &mut Vec<Device>| ds[0].output_groups[2].state = 3;
+        let mut at = 3_000;
+        if !late {
+            // As a device that is away: waited for, and then left out.
+            fail(&mut ds);
+            t.check(&redraw(&ds), &ds, at, true);
+            let bad = t.state(&redraw(&ds), at, true).bad;
+            assert_eq!(bad, "Booth Mac: USB could not be opened");
+            assert!(!t.press("Take 4", at, at, true));
+            at += LOST_MS;
+            t.check(&redraw(&ds), &ds, at, true);
+            assert_eq!(t.word(), "Take 2");
+            at += REST_MS;
+        }
+        assert!(t.press(&t.word(), at, at, true));
+        if late {
+            fail(&mut ds);
+        }
+        carry(&mut t, &mut ds, &[]);
+        t.check(&redraw(&ds), &ds, at + 100, true);
+        let plays = |o| now(&ds, "b", o);
+        assert_eq!(plays(1), [("Stagebox A".to_string(), 2)]);
+        assert_eq!(
+            [plays(257), plays(513), plays(514)],
+            [vec![], vec![], vec![]]
+        );
+        let red = t.list().steps.into_iter().filter(|s| !s.red.is_empty());
+        let red: Vec<_> = red.map(|s| (s.out, s.red)).collect();
+        assert_eq!(red.len(), 2, "{red:?}");
+        assert!(
+            red.iter().all(|r| r.1.contains("USB could not be opened")),
+            "{red:?}"
+        );
+        assert_eq!(t.list().title, "2 of 4 taken");
+        // Open again, those two are planned again and taken.
+        ds[0].output_groups[2].state = 0;
+        t.again(&redraw(&ds), &ds);
+        assert_eq!(t.word(), "Take 2");
+        t.check(&redraw(&ds), &ds, at + 20_000, true);
+        assert!(t.press("Take 2", at + 30_000, at + 30_000, true));
+        carry(&mut t, &mut ds, &[]);
+        assert_eq!(now(&ds, "b", 513), [("Stagebox A".to_string(), 1)]);
+        assert_eq!(now(&ds, "b", 514), [("Stagebox A".to_string(), 2)]);
+    }
+}

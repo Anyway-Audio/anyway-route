@@ -1194,7 +1194,10 @@ fn the_view_s_sort_is_stable() {
 fn an_output_that_cannot_be_chosen_is_not_routed_to() {
     let mut d = with_outputs("b", 3);
     let why = Err("USB could not be opened".to_string());
-    assert!(route_plan(&d, ("Stagebox A", ""), 1, 513, true).is_ok(), "in use");
+    assert!(
+        route_plan(&d, ("Stagebox A", ""), 1, 513, true).is_ok(),
+        "in use"
+    );
     let tv = d.output_groups.last_mut().unwrap();
     (tv.state, tv.name) = (3, "TV (two with one ID)".into());
     let no = Err("TV (two with one ID) could not be opened".to_string());
