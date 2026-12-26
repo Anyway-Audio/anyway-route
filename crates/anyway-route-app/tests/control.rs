@@ -987,7 +987,10 @@ fn no_change_is_made_late_over_real_tcp() {
             without += 1;
             unsent += left(face.port);
         }
-        std::thread::sleep(Duration::from_secs(8));
+        // The way is back sooner or later after the phone has given up.
+        std::thread::sleep(Duration::from_millis(
+            [700, 2_000, 4_000, 8_000][run as usize % 4],
+        ));
         let there = !played_on(&face, 1).is_empty();
         tc("qdisc change dev lo root netem delay 1ms loss 0% limit 100000");
         // Longer than the system waits between two tries by now.
