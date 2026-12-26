@@ -231,6 +231,7 @@ impl Lock {
     }
 
     /// Whether a press drawn in `mode` still means that: a look always does.
+    #[cfg(feature = "listen")]
     pub(crate) fn stands(&self, mode: Mode) -> Result<(), CoreError> {
         if mode == Mode::Locked || mode == self.take().mode() {
             Ok(())
