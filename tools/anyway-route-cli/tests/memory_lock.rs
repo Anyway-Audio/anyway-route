@@ -149,7 +149,10 @@ fn start_with(
         std::fs::write(&file, patch()).unwrap();
     }
     prepare(&dir);
-    let log = std::fs::File::create(dir.join("log")).unwrap();
+    // Through a pipe: a file as its output does not get the history.
+    let mut log = std::fs::File::create(dir.join("log")).unwrap();
+    let (mut said, out) = std::io::pipe().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut said, &mut log));
     // Another program than cargo's, on another machine.
     let program = std::env::var("ANYWAY_ROUTE_BIN")
         .unwrap_or_else(|_| env!("CARGO_BIN_EXE_anyway-route").to_string());
@@ -161,8 +164,8 @@ fn start_with(
         .args(["--port", &free_port().to_string()])
         .args(["--patch", file.to_str().unwrap()])
         .args(args)
-        .stdout(Stdio::from(log.try_clone().unwrap()))
-        .stderr(Stdio::from(log));
+        .stdout(Stdio::from(out.try_clone().unwrap()))
+        .stderr(Stdio::from(out));
     let procs = group.map(|g| g.join("cgroup.procs"));
     let procs = procs.map(|p| std::fs::File::options().write(true).open(p).unwrap());
     // SAFETY: between fork and exec only system calls are made, on what is ready before.

@@ -7,6 +7,19 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Fixed: an output that cannot be written ended the engine, or kept a hung one alive
+
+- With the output on a full disk the engine ended at its next line; with one that nobody read it stood
+  still, and the watchdog could not end it. Now what cannot be printed is left out, and counted. On a Mac
+  both could come from one full disk.
+- **Changed:** when the output goes to a file, as on a Mac and with the Windows installer, the file gets
+  the start lines, alerts and faults, no longer every event. From 4 MB on it gets only the routing page's
+  address and why the program ends. The events are in the history log beside the patch file, as before;
+  while none is written (`--read-only`, `--pinned`, a full disk) they go into the file.
+- One connection from another network ended control and the page the same way.
+
 ## 0.1.0-beta.7 (2026-12-26)
 
 What a user notices first:
