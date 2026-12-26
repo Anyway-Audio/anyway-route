@@ -30,6 +30,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -53,6 +54,20 @@ def ip(host):
 
 def run(*args):
     subprocess.run([str(a) for a in args], check=True)
+
+
+def kept(command, path):
+    """Starts it; what it says comes through a pipe that is always read, and is kept in the file."""
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def copy():
+        with open(path, "ab", buffering=0) as file:
+            while said := os.read(p.stdout.fileno(), 65536):
+                file.write(said)
+
+    p.copies = threading.Thread(target=copy, daemon=True)
+    p.copies.start()
+    return p
 
 
 class Net:
@@ -84,8 +99,7 @@ class Net:
         run(*self.enter(host), *args)
 
     def start(self, name, host, *args):
-        log = open(self.dir / f"{name}.log", "ab")
-        p = subprocess.Popen(self.enter(host) + [str(a) for a in args], stdout=log, stderr=log)
+        p = kept(self.enter(host) + [str(a) for a in args], self.dir / f"{name}.log")
         self.running[name] = p
         return p
 
@@ -94,6 +108,7 @@ class Net:
         if p:
             p.send_signal(how)
             p.wait()
+            p.copies.join(5)
 
     def link(self, host, up):
         run("ip", "link", "set", f"v-{host}", "up" if up else "down")
@@ -586,7 +601,7 @@ def pi(args):
         print(f"Anyway Out {n}: {group}:{port}, {channels} channels. Subscribe a receiver to it once, in Dante Controller")
     command = [str(ENGINE), "run", "--interface", args.interface, "--domain", str(args.domain), "--card", "null",
                "--patch", str(state / "patch.toml"), "--no-web"] + (["--profile", "small"] if args.small else [])
-    engine = subprocess.Popen(command, stdout=open(state / "engine.log", "ab"), stderr=subprocess.STDOUT)
+    engine = kept(command, state / "engine.log")
     try:
         time.sleep(10)
         took, end = Took(engine.pid), time.time() + args.seconds
