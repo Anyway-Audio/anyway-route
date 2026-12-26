@@ -5,6 +5,8 @@
 //! other to a browser, some 4 % smaller than `gzip -9`. No name and no time in it, and the same
 //! bytes on every Linux machine (tried with glibc and musl; not on a Mac: zopfli weighs with the
 //! system's own log2).
+//!
+//! `page-gzip --no-comments FILE`: writes the module FILE to standard output without its comments.
 
 use std::process::ExitCode;
 
@@ -16,7 +18,22 @@ fn gzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
 }
 
 fn main() -> ExitCode {
-    for file in std::env::args().skip(1) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [how, file] = &args[..] {
+        if how == "--no-comments" {
+            return match std::fs::read_to_string(file) {
+                Ok(text) => {
+                    print!("{}", page_gzip::without_comments(&text));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {file}: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+    }
+    for file in args {
         let done = std::fs::read(&file)
             .and_then(|data| gzip(&data))
             .and_then(|packed| std::fs::write(format!("{file}.gz"), packed));

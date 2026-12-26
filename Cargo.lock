@@ -319,6 +319,7 @@ dependencies = [
  "ctrlc",
  "if-addrs 0.13.4",
  "libc",
+ "page-gzip",
  "qrcodegen",
  "rqrr",
  "serde",

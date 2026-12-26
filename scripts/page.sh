@@ -8,7 +8,8 @@
 # anyway-control-web's WebAssembly module and its wasm-bindgen glue
 # (anyway_control_web_bg.wasm, anyway_control_web.js; --target web), built
 # from tools/anyway-route-page; and a gzipped copy of each (name.gz,
-# tools/page-gzip), which the engine sends to a browser that takes gzip. Prints each file's size.
+# tools/page-gzip), which the engine sends to a browser that takes gzip. page.mjs is written
+# without its comments (tools/page-gzip). Prints each file's size.
 #
 # The module is split in two (docs/design/page-delivery.md): what the page
 # needs to open (anyway_control_web_bg.wasm, the first load), and the code
@@ -95,6 +96,7 @@ wasm_total_gzip_max=376000
 # Raised from 80,000 to 88,000 on 2026-12-22 (the press guard took it to 74,567; the link
 # sign and the levels follow): the limit that counts is the first load's. 83,211 since 2026-12-23
 # (zopfli). 84,611 since 2026-12-25, when the module took over the reading of answers (87,157 before).
+# Since 2026-12-26 the page is built without its comments.
 page_mjs_gzip_max=88000
 
 mode=build
@@ -370,7 +372,11 @@ fi
 mkdir -p -- "$out"
 for n in "${NAMES[@]}"; do rm -f -- "$out/$n" "$out/$n.gz"; done
 cp -- page/page.css page/favicon.svg "$out/"
-sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" page/page.mjs >"$out/page.mjs"
+# The workspace's own tool: page.mjs without its comments (31,000 bytes of its gzip copy), and the
+# gzip copies below.
+CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
+"$target_dir/release/page-gzip" --no-comments page/page.mjs |
+    sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" >"$out/page.mjs"
 sed "s/^<meta name=\"anyway-page\" content=\"\">\$/<meta name=\"anyway-page\" content=\"$page_id\">/" page/index.html >"$out/index.html"
 cp -- "$split/first.wasm" "$out/anyway_control_web_bg.wasm"
 cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
@@ -388,7 +394,6 @@ size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
 # The gzip copies: the workspace's own tool, so that they are the same bytes on every Linux
 # machine (tried with glibc and musl). Not tried on a Mac: zopfli weighs with the system's own
 # log2, which may differ in its last bit; --check on Linux is the reference.
-CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
 "$target_dir/release/page-gzip" "${NAMES[@]/#/$out/}"
 printf '%-28s %10s %10s\n' file raw gzip
 for n in "${NAMES[@]}"; do

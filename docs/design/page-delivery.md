@@ -301,6 +301,8 @@ Measured on 0.1.0-beta.5's page; gzipped, first load.
   any other, 4 % smaller than `gzip -9`, and the same bytes on every Linux machine (glibc and musl; a Mac is
   not tried: zopfli weighs with the system's own `log2`). So `--check` compares
   the gzipped copies byte for byte too.
+- **No comments** (2026-12-26): `page.mjs` is written without them, by the same tool. A test compares
+  the page built in with the source as that tool leaves it.
 - **Tried, and not better:** `opt-level = "s"` (35,500 heavier); moving more screens to the second
   part (at most 39,400 less at first, 1,200 more in all, and each press would wait for it).
 - **Left:** the tables of the AES70 classes our devices do not have (21,500; backlog
