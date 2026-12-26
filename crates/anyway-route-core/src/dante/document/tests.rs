@@ -337,7 +337,7 @@ fn text_that_contradicts_itself_is_refused() {
         ("too many versions", |d| {
             for n in 0..=MAX_KEPT as u64 {
                 let mut other = d.lines[0].clone();
-                other.past.mark.id += 1 + n;
+                other.past.mark.id += 1 + n as u32;
                 d.kept_lines.push(other);
             }
         }),
@@ -438,6 +438,10 @@ fn random_histories_come_to_one_document() {
         // cloned disk); in some, one line is changed far more often than its versions are named.
         let odd = seed.is_multiple_of(3);
         let long = seed.is_multiple_of(5);
+        let steps = match (long, seed.is_multiple_of(100)) {
+            (_, true) => 4_000,
+            (long, _) => 60 + 540 * u64::from(long),
+        };
         let computers = 2 + (random() % 4) as u8;
         let first = Document::new(own(), "Studio A", &mut random);
         let mut copies: Vec<Document> = (1..=computers)
@@ -454,11 +458,11 @@ fn random_histories_come_to_one_document() {
         let mut made: Vec<(Id, Id, u64)> = Vec::new();
         let mut next = 1u8;
         let mut backups: Vec<Vec<Document>> = vec![Vec::new(); usize::from(computers)];
-        for _ in 0..if long { 600 } else { 60 } {
+        for _ in 0..steps {
             let i = (random() % u64::from(computers)) as usize;
             // The first is seldom there, and only takes what the others have.
             let away = long && i == 0;
-            if away && !random().is_multiple_of(20) {
+            if away && !random().is_multiple_of(steps / 10) {
                 continue;
             }
             let me = match odd && i == 1 {
@@ -700,7 +704,8 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
     assert!(m.kept_chains.is_empty());
 }
 
-const MOST: Most = Most {
+pub(crate) const MOST: Most = Most {
+    sources: 32,
     lines: 16,
     bytes: 512 * 1024,
 };
@@ -791,7 +796,7 @@ fn a_document_given_changes_no_line_but_by_what_a_person_chose() {
     }
     assert_eq!(
         take(Some(&here), &more).unwrap_err(),
-        LineError::TooManyLines { of: 16 }
+        LineError::LinesPast { lines: 17, of: 16 }
     );
     let carried = Computer {
         id: computer(2),
@@ -870,4 +875,71 @@ fn a_second_route_of_a_source_knows_its_unit_and_routing_again_forgets_it_everyw
     route(&mut d, 2, "Stage box : 1", 3);
     assert_eq!(units(&d), [None, None]);
     assert!(d.lines[0].routes.iter().all(|r| r.sdp.is_some()));
+}
+
+/// Found by the second review: a change made on an old copy, or on a cloned disk, was lost without a
+/// word once the other side was 34 changes ahead.
+#[test]
+fn a_change_on_an_old_copy_is_kept_beside_hundreds_and_past_that_is_told() {
+    let named = MAX_BEFORE + 1;
+    for ahead in [1, 33, 34, 200, named, named + 1, 2 * MAX_BEFORE] {
+        let old = doc(1);
+        let uid = old.lines[0].uid;
+        let mut far = old.clone();
+        for k in 0..ahead {
+            set(&mut far, own(), uid, &format!("F{k}"));
+        }
+        let mut back = old.clone();
+        set(&mut back, own(), uid, "Newest");
+        for m in [back.merge(&far).unwrap(), far.merge(&back).unwrap()] {
+            let kept = m.kept_lines.len() == 1;
+            let (told, _) = back.overtaken(own(), &m);
+            assert_eq!((kept, told.is_empty()), (ahead <= named, kept), "{ahead}");
+        }
+    }
+    // An ordinary old copy has nothing to tell.
+    let mut a = doc(1);
+    let uid = a.lines[0].uid;
+    set(&mut a, own(), uid, "X");
+    let was = a.clone();
+    set(&mut a, own(), uid, "Y");
+    assert_eq!(was.overtaken(own(), &a), (Vec::new(), false));
+}
+
+/// Every line and the chain changed as often as is remembered: a small device can still pass it on.
+#[test]
+fn a_document_changed_hundreds_of_times_can_be_given_to_a_small_device() {
+    use crate::profile::Profile;
+    let mut random = numbers(9);
+    let mut d = Document::new(own(), "Studio A", &mut random);
+    let who = [computer(1), computer(2)];
+    for n in 1..=16 {
+        d.add_line(
+            own(),
+            HERE,
+            receiver(n),
+            8,
+            16,
+            &nothing_there(),
+            &mut random,
+        )
+        .unwrap();
+    }
+    let uids: Vec<Id> = d.lines.iter().map(|l| l.uid).collect();
+    let unit = "device=001dc1fffe0000010000000000000000;from=192.0.2.100;session=192.0.2.100/1766450000;last=192.0.2.100@239.69.200.200:5004;by=announcement";
+    for k in 0..MAX_BEFORE + 20 {
+        let by = who[k % 2];
+        for (n, uid) in uids.iter().enumerate() {
+            let c = (k % 8) as u16 + 1;
+            let s = source(&format!("Stage box {:02} : 1", (n * 8 + k % 8) % 32), c);
+            d.set_route(by, *uid, c, Some(s), 32).unwrap();
+        }
+        d.set_delay(by, DELAYS_MS[1 - k % 2]).unwrap();
+    }
+    for n in 0..32 {
+        d.learn_source(&format!("Stage box {n:02} : 1"), Some(unit), None);
+    }
+    let bytes = d.to_shared_text().unwrap().len();
+    let most = Profile::Small.document_bytes();
+    assert!(bytes < most, "{bytes} of {most}");
 }

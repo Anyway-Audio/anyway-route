@@ -92,7 +92,11 @@ struct EngineHost<'a> {
 
 fn line_refused(e: LineError) -> FaceRefused {
     match e {
-        LineError::TooManyLines { .. } | LineError::TooManySources { .. } => FaceRefused::TooMany,
+        LineError::TooManyLines { .. }
+        | LineError::TooManySources { .. }
+        | LineError::LinesPast { .. }
+        | LineError::SourcesPast { .. } => FaceRefused::TooMany,
+        LineError::NotSaved(_) => FaceRefused::NotSaved,
         LineError::UnknownLine | LineError::UnknownChannel(_) => FaceRefused::Unknown,
         LineError::BadChannels(_)
         | LineError::BadDelay(_)
@@ -114,6 +118,7 @@ fn line_refused(e: LineError) -> FaceRefused {
         | LineError::OtherSystem(_)
         | LineError::SameAddress(_)
         | LineError::NotCarrier(_)
+        | LineError::Namesake { .. }
         | LineError::Newer(_) => FaceRefused::Failed,
     }
 }

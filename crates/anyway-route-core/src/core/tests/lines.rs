@@ -12,7 +12,7 @@ use crate::dante::line::{ReceiverState, SourceState, GONE_MS, LEADER_FIRST_MS, L
 use crate::dante::store::DANTE_FILE;
 use crate::network::{ClockState, FoundEngine, CAP_DANTE_FOUND};
 use crate::resolve::{Heard, Look, StreamClockWhy, LISTEN_MS};
-use crate::send_state::{Feed, SendSpec};
+use crate::send_state::{Feed, Listening, SendSpec, LINE_WATCH_MS};
 
 const HOST: u8 = 200;
 const OWN: Id = Id([0x5a; 16]);
@@ -102,7 +102,9 @@ struct Rig {
     /// The sends that are open, with how many packets left.
     open: BTreeMap<u32, (SendSpec, u64)>,
     opened: usize,
-    listens: BTreeMap<u32, Ipv4Addr>,
+    listens: BTreeMap<u32, (Ipv4Addr, Listening)>,
+    /// Other computers that send a line: from where, to where, its SSRC.
+    others: Vec<(u8, Ipv4Addr, u32)>,
     routes: BTreeMap<u32, Vec<Option<(u32, u16)>>>,
     device: bool,
     looks: u64,
@@ -162,6 +164,7 @@ impl Rig {
             open: BTreeMap::new(),
             opened: 0,
             listens: BTreeMap::new(),
+            others: Vec::new(),
             routes: BTreeMap::new(),
             device: false,
             looks: 0,
@@ -263,10 +266,14 @@ impl Rig {
                 SendAction::Close { id, .. } => {
                     self.open.remove(&id);
                 }
-                SendAction::Listen { id, at: Some(at) } => {
-                    self.listens.insert(id, at.0);
+                SendAction::Listen {
+                    id,
+                    at: Some(at),
+                    how,
+                } => {
+                    self.listens.insert(id, (at.0, how));
                 }
-                SendAction::Listen { id, at: None } => {
+                SendAction::Listen { id, at: None, .. } => {
                     self.listens.remove(&id);
                 }
                 SendAction::Routes(r) => {
@@ -302,8 +309,10 @@ impl Rig {
         let units = units.filter(|(_, u)| u.on && group(u.group) == at);
         let units = units.map(|(i, u)| (host(u.host), i as u32));
         let others = self.strangers.iter().filter(|(_, g)| *g == at);
+        let copies = self.others.iter().filter(|(_, g, _)| *g == at);
         units
             .chain(others.map(|(h, _)| (host(*h), 1_000)))
+            .chain(copies.map(|(h, _, ssrc)| (host(*h), *ssrc)))
             .map(|(from, ssrc)| Heard {
                 from,
                 packets: LISTEN_MS as u32,
@@ -375,9 +384,17 @@ impl Rig {
             };
             self.c.send_report(now, now, *id, report);
         }
-        for (id, at) in self.listens.clone() {
+        for (id, (at, how)) in self.listens.clone() {
             if self.deaf {
                 break;
+            }
+            let every = match how {
+                Listening::Closely => 100,
+                Listening::Steadily => 1_000,
+                Listening::Seldom => LINE_WATCH_MS,
+            };
+            if !now.is_multiple_of(every) {
+                continue;
             }
             let mut heard = self.heard_at(at);
             if let Some((spec, _)) = self.open.get(&id) {
@@ -796,7 +813,16 @@ fn a_copied_folder_sends_nothing() {
     for now in [100, 1_000, 10_000] {
         c.tick(now, now);
     }
-    assert!(c.take_send_actions().is_empty() && c.take_actions().is_empty());
+    // It listens now and then whether the line is sent, and that is all.
+    let acts = c.take_send_actions();
+    let [SendAction::Listen {
+        at: Some(_), how, ..
+    }] = acts[..]
+    else {
+        panic!("{acts:?}");
+    };
+    assert_eq!(how, Listening::Seldom);
+    assert!(c.take_actions().is_empty());
     let now = c.lines().unwrap();
     assert_eq!(
         now.why_not.as_deref(),
@@ -862,7 +888,13 @@ fn a_change_that_cannot_be_saved_changes_nothing() {
     let before = r.c.lines().unwrap().document.cloned();
     fs::create_dir(r.d.0.join("dante.toml.tmp")).unwrap();
     let (now, s) = (r.now, Some(source("Stage : 1", 1)));
-    let not = |e: Result<(), Refused>| assert!(matches!(e, Err(Refused::NotSaved(_))), "{e:?}");
+    let not = |e: Result<(), Refused>| {
+        let why = e.unwrap_err().to_string();
+        assert!(
+            why.starts_with("the Dante lines could not be saved: "),
+            "{why}"
+        );
+    };
     not(r.c.route_line(now, now, uid, 1, s));
     not(r.c.remove_line(now, now, uid));
     not(r.c.set_line_delay(now, now, 10));
@@ -935,7 +967,7 @@ fn a_receiver_is_followed_by_identity_and_another_is_accepted_only_by_a_person()
     assert!(matches!(state, ReceiverState::OtherUnit { device: d, .. } if d == device(2)));
     let said = r.alert(AlertKind::LineReceiver).unwrap();
     assert!(
-        said.ends_with("Another unit answers to Left. Check its subscription"),
+        said.contains("Another unit answers to Left. Check its subscription. If it is the replacement, accept it"),
         "{said}"
     );
     r.run(120_000);
@@ -1346,6 +1378,7 @@ fn network(seed: u64) -> (u64, Vec<String>) {
 mod apart;
 mod found;
 mod pair;
+mod second;
 
 #[test]
 fn a_line_never_carries_anything_but_what_a_person_chose() {

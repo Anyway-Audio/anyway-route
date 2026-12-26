@@ -1575,7 +1575,7 @@ fn at(n: u8) -> Ipv4Addr {
 
 fn listens(acts: &[SendAction]) -> Vec<bool> {
     let all = acts.iter().filter_map(|a| match a {
-        SendAction::Listen { id, at } => {
+        SendAction::Listen { id, at, .. } => {
             assert_eq!(*id, LINE);
             Some(at.is_some())
         }
@@ -1672,11 +1672,66 @@ fn a_line_is_not_started_beside_another_and_starts_when_that_has_gone() {
     quiet(&sim.heard(&[]));
     sim.at(sim.now + 1_000);
     quiet(&sim.heard(&[9]));
-    sim.at(sim.now + RETRY_MS - 100);
-    quiet(&sim.heard(&[]));
-    sim.at(sim.now + 100);
+    for _ in 0..RETRY_MS / 1_000 - 1 {
+        sim.at(sim.now + 1_000);
+        quiet(&sim.heard(&[]));
+    }
+    sim.at(sim.now + 1_000);
     assert_eq!(opens(&sim.heard(&[])).len(), 1);
     assert_eq!(sim.who(), OnLine::Ours);
+}
+
+/// The contract of listening: an empty window is a word, a missing one is none.
+#[test]
+fn one_that_is_not_told_of_any_window_stands_by_for_nobody() {
+    for copy in [false, true] {
+        let mut sim = sim(&[]);
+        sim.link(LinkKind::Wired);
+        sim.clock(PtpState::Following);
+        sim.line(5);
+        sim.at(LINE_LISTEN_MS);
+        match copy {
+            true => sim.copies(&[9]),
+            false => sim.heard(&[9]),
+        };
+        assert_eq!(sim.fine(LINE), SendFine::Conflict);
+        sim.at(sim.now + LINE_SETTLE_MS - 1);
+        assert_eq!(sim.fine(LINE), SendFine::Conflict);
+        let acts = sim.at(sim.now + 1);
+        assert!(opens(&acts).is_empty(), "it is not sent for that");
+        assert_eq!(
+            (sim.fine(LINE), sim.who()),
+            (SendFine::Opening, OnLine::Ours)
+        );
+        sim.at(sim.now + 60_000);
+        let Some(LineWhy::It(why)) = sim.m.line_why_not(LINE) else {
+            panic!("nothing is said");
+        };
+        assert!(why.contains("nothing listens there"), "{why}");
+    }
+}
+
+/// How closely the runner is to listen is told where it changes, and only there.
+#[test]
+fn a_line_that_is_sent_alone_is_listened_to_less_closely() {
+    let how = |acts: &[SendAction]| -> Vec<Listening> {
+        let all = acts.iter().filter_map(|a| match a {
+            SendAction::Listen { how, .. } => Some(*how),
+            _ => None,
+        });
+        all.collect()
+    };
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    assert_eq!(how(&sim.line(5)), [Listening::Closely]);
+    sim.at(LINE_LISTEN_MS);
+    assert_eq!(how(&sim.heard(&[])), []);
+    sim.report(LINE, sent(1));
+    sim.packets(LINE_ALONE_MS);
+    assert_eq!(how(&sim.heard(&[10])), [Listening::Steadily]);
+    assert_eq!(how(&sim.heard(&[10])), []);
+    assert_eq!(how(&sim.copies(&[9])), [Listening::Closely], "both send");
 }
 
 #[test]

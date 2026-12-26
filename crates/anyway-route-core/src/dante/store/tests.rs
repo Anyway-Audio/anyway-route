@@ -158,7 +158,7 @@ fn a_file_cut_short_anywhere_is_not_taken_for_a_whole_one() {
         std::fs::write(&file, &text[..cut]).unwrap();
         match read(&file) {
             Read::Document(got) => assert!(*got == whole && cut >= last, "at {cut}"),
-            Read::Damaged(_) => other += 1,
+            Read::Damaged(..) => other += 1,
             _ => panic!("at {cut}"),
         }
     }

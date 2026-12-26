@@ -24,8 +24,8 @@
 
 use super::*;
 use crate::dante::document::{
-    is_another_unit, is_line_name, is_other_session, Avoid, Computer, Document, Holds, Id, Line,
-    LineError, Most, Receiver, Source as LineSource, RULES,
+    is_another_unit, is_line_name, session_of, Avoid, Computer, Document, Holds, Id, Line,
+    LineError, Most, Receiver, Session, Source as LineSource, MAX_BEFORE, RULES,
 };
 use crate::dante::line::{
     names_another_leader, names_our_leader, seen, source_state, LineClock, Received, ReceiverState,
@@ -34,7 +34,7 @@ use crate::dante::line::{
 use crate::dante::store::{DanteStore, Loaded as LinesLoaded};
 use crate::patch::PathEntry;
 use crate::resolve::{Heard, OnLine, StreamClockWhy};
-use crate::send_state::{LineRoutes, LineWhy, SendClock};
+use crate::send_state::{LineRoutes, LineWhy, Listening, SendClock, LINE_PACKET_US, LINE_WATCH_MS};
 use crate::unit::Unit;
 
 /// How long a line, or a routed channel, is silent before that is an alert: a source that has just
@@ -44,6 +44,9 @@ const LINE_SILENT_MS: u64 = 7_000;
 const LINE_SOUNDS_MS: u64 = 5_000;
 /// How long two computers send one line side by side before that is an alert: one gives way.
 const LINE_BESIDE_MS: u64 = 15_000;
+/// A computer that does not carry the lines says that nobody is heard sending one after this many
+/// windows in a row without it: 10 to 15 s after the last packet.
+const WATCHED_EMPTY: u32 = 3;
 /// How often a file that could not be read is tried again.
 const READ_AGAIN_MS: u64 = 30_000;
 /// How often a listing whose clock is in doubt is asked again.
@@ -56,6 +59,20 @@ struct SourceSub {
     id: u32,
     /// The unit it goes by, as it was given or has said last.
     unit: Option<String>,
+    /// It was known by a description when the subscription was made.
+    described: bool,
+}
+
+/// What a computer that does not carry the lines hears of one.
+struct Watch {
+    /// The line's ID with the runner.
+    id: u32,
+    ssrc: u32,
+    /// The last window, and how many without the line since it was heard.
+    window_ms: Option<u64>,
+    empty: u32,
+    /// It has been heard since this began.
+    heard: bool,
 }
 
 /// What a source is received by, and its clock as its session says.
@@ -131,14 +148,21 @@ pub(super) struct Lines {
     channels: BTreeMap<Id, Vec<SourceState>>,
     receivers: BTreeMap<Id, SeenReceiver>,
     remarks: BTreeMap<(Id, u16), Standing>,
+    /// The lines that another computer is to send.
+    watched: BTreeMap<Id, Watch>,
     /// When the remarks were last gone through.
     passed_ms: Option<u64>,
     /// The alerts that stand.
     alerts: BTreeMap<(AlertKind, u32), String>,
     /// What there is to say of the file, until a person changes something here.
     file: Option<String>,
-    /// What another computer's document took away, until a person changes something here.
-    taken_away: Option<String>,
+    /// What other computers' documents took away, one text for each, until a person changes something
+    /// here.
+    taken_away: Vec<String>,
+    /// What was changed here and is lost by a document that came, until a person changes something.
+    overtaken: Vec<String>,
+    /// The refusal said last, and when.
+    refused: Option<(String, u64)>,
     /// Learned and not saved yet; when the file was last written.
     unsaved: bool,
     saved_ms: Option<u64>,
@@ -225,6 +249,20 @@ impl Lines {
         };
     }
 
+    /// At a start: what a document took away before it, and nobody has looked at since.
+    fn look_before(&mut self) {
+        let Some((before, doc)) = self.store.load_before().zip(self.doc.as_ref()) else {
+            return;
+        };
+        let away = before.lines.iter().filter(|b| doc.line(b.uid).is_none());
+        let away: Vec<String> = away.map(|l| format!("{} removed", named(l))).collect();
+        if away.is_empty() {
+            return self.store.before_seen();
+        }
+        let text = format!("{}, by another computer's document", first_few(&away));
+        self.taken_away.push(text);
+    }
+
     fn name_of(&self, id: u32) -> Option<&String> {
         let mut all = self.sources.iter();
         all.find(|(_, s)| s.id == id).map(|(n, _)| n)
@@ -300,6 +338,27 @@ fn changed_by(was: Option<&Document>, now: &Document) -> (Vec<String>, Vec<Strin
 }
 
 impl Core {
+    /// A change of the lines that was refused leaves its reason in the history: the answer over AES70
+    /// has a number and no words. The same one again, not more than once in [`SET_AGAIN_MS`].
+    fn said<T>(
+        &mut self,
+        unix_ms: u64,
+        what: &str,
+        done: Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        let of = done.as_ref().err().zip(self.lines.as_mut());
+        let Some((e, l)) = of else {
+            return done;
+        };
+        let line = format!("{what}: {e}");
+        let again = |(was, t): &(String, u64)| *was == line && unix_ms.abs_diff(*t) < SET_AGAIN_MS;
+        if !l.refused.as_ref().is_some_and(again) {
+            l.refused = Some((line.clone(), unix_ms));
+            self.say(unix_ms, 0, line);
+        }
+        done
+    }
+
     /// Carries Dante lines from here on, as `dante.toml` beside the patch file says. To be called
     /// once the engine has its device ID ([`Core::set_identity`]).
     pub fn carry_lines(&mut self, now_ms: u64, unix_ms: u64) {
@@ -322,15 +381,22 @@ impl Core {
             channels: BTreeMap::new(),
             receivers: BTreeMap::new(),
             remarks: BTreeMap::new(),
+            watched: BTreeMap::new(),
             passed_ms: None,
             alerts: BTreeMap::new(),
             file: None,
-            taken_away: None,
+            taken_away: Vec::new(),
+            overtaken: Vec::new(),
+            refused: None,
             unsaved: false,
             saved_ms: None,
             save_failing: false,
         });
         l.load();
+        l.look_before();
+        for word in l.store.take_words() {
+            self.say(unix_ms, 0, word);
+        }
         if let Some(d) = l.doc.as_mut().filter(|d| d.own_id != Some(own)) {
             // The folder came from another computer: this one is not that one.
             let was = d.own_id.replace(own);
@@ -360,12 +426,15 @@ impl Core {
         let mut copy = l.doc.clone().ok_or(LineError::UnknownLine)?;
         let out = edit(&mut copy, l.own)?;
         if Some(&copy) != l.doc.as_ref() {
-            l.store
-                .save(&copy)
-                .map_err(|e| Refused::NotSaved(e.to_string()))?;
+            let saved = l.store.save(&copy);
+            saved.map_err(|e| LineError::NotSaved(e.to_string()))?;
             (l.doc, l.unsaved, l.saved_ms) = (Some(copy), false, Some(now_ms));
             // Whoever changes something has the lines before them.
-            (l.file, l.taken_away) = (None, None);
+            l.file = None;
+            l.overtaken.clear();
+            if !std::mem::take(&mut l.taken_away).is_empty() {
+                l.store.before_seen();
+            }
             self.notices.push(Notice::Lines);
             self.follow_lines(now_ms, unix_ms);
         }
@@ -376,6 +445,18 @@ impl Core {
     /// change. Not in the engine's first [`LOOK_FIRST_MS`], so that another system's numbers are
     /// heard first.
     pub fn add_line(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        receiver: Receiver,
+        channels: u16,
+    ) -> Result<Id, Refused> {
+        let what = format!("no Dante line was added for {}", receiver.name);
+        let made = self.make_line(now_ms, unix_ms, receiver, channels);
+        self.said(unix_ms, &what, made)
+    }
+
+    fn make_line(
         &mut self,
         now_ms: u64,
         unix_ms: u64,
@@ -438,7 +519,8 @@ impl Core {
     }
 
     pub fn remove_line(&mut self, now_ms: u64, unix_ms: u64, uid: Id) -> Result<(), Refused> {
-        let gone = self.edit_lines(now_ms, unix_ms, |doc, _| doc.remove_line(uid))?;
+        let gone = self.edit_lines(now_ms, unix_ms, |doc, _| doc.remove_line(uid));
+        let gone = self.said(unix_ms, "the Dante line was not removed", gone)?;
         self.say(unix_ms, 0, format!("{} removed", gone.name()));
         Ok(())
     }
@@ -446,7 +528,28 @@ impl Core {
     /// What a channel of a line carries from now on; None: silence. The source it has, given
     /// again, says that the unit found for it now is the right one, as routing a subscription again
     /// does ([`Resolver::accept`]). Another channel of it says nothing of that.
+    ///
+    /// Of two devices with one name the lines carry one: the other is refused while the first is
+    /// carried elsewhere and there. Where that one has gone, every channel that had it gets the one
+    /// picked, and each is said.
     pub fn route_line(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        uid: Id,
+        channel: u16,
+        source: Option<LineSource>,
+    ) -> Result<(), Refused> {
+        let doc = self.lines.as_ref().and_then(|l| l.doc.as_ref());
+        let what = match doc.and_then(|d| d.line(uid)) {
+            Some(l) => format!("{} channel {channel} was not changed", l.name()),
+            None => "a Dante line's channel was not changed".to_string(),
+        };
+        let done = self.change_route(now_ms, unix_ms, uid, channel, source);
+        self.said(unix_ms, &what, done)
+    }
+
+    fn change_route(
         &mut self,
         now_ms: u64,
         unix_ms: u64,
@@ -458,8 +561,11 @@ impl Core {
         // Any of the lines, whatever it is announced as.
         if let Some(s) = &source {
             let mut at = self.resolver.announced_as(&s.stream);
-            let groups = self.line_groups();
-            if at.any(|a| groups.contains(&a.destination)) {
+            let (groups, sessions) = (self.line_groups(), self.line_sessions());
+            let is = |a: &anyway_stream_proto::sdp::StreamInfo| {
+                groups.contains(&a.destination) || sessions.contains(&(a.origin, a.session_id))
+            };
+            if at.any(is) {
                 return Err(LineError::Loop.into());
             }
         }
@@ -469,10 +575,10 @@ impl Core {
         };
         let given = source.clone();
         // Of two devices with one name, a person picked the other one.
-        let doc = self.lines.as_ref().and_then(|l| l.doc.as_ref());
-        let other = doc.zip(source.as_ref()).is_some_and(|(d, s)| {
-            is_other_session(d.known_of(&s.stream).1.as_deref(), s.sdp.as_deref())
-        });
+        let (other, moved) = match &source {
+            Some(s) => self.another_picked(uid, channel, s)?,
+            None => (false, Vec::new()),
+        };
         let mut again = false;
         let changed = self.edit_lines(now_ms, unix_ms, |doc, own| {
             let had = doc.line(uid).and_then(|l| l.route(channel));
@@ -486,6 +592,9 @@ impl Core {
         self.say_line(unix_ms, uid, |l| {
             format!("{} channel {channel}: {words}", l.name())
         });
+        for line in moved {
+            self.say(unix_ms, 0, line);
+        }
         let stream = source.filter(|_| again || other).map(|s| s.stream);
         let sources = self.lines.as_mut().map(|l| &mut l.sources);
         let Some((name, sources)) = stream.zip(sources) else {
@@ -501,6 +610,60 @@ impl Core {
             self.on_lines(now_ms, unix_ms, |r| r.accept(now_ms, id));
         }
         Ok(())
+    }
+
+    /// Whether `s`, picked for a channel, is another device than the one of its name that the lines
+    /// have; and what is to be said of the other channels that get it too. Refused while the first
+    /// is there and carried on one of them.
+    fn another_picked(
+        &self,
+        uid: Id,
+        channel: u16,
+        s: &LineSource,
+    ) -> Result<(bool, Vec<String>), LineError> {
+        let lines = self.lines.as_ref();
+        let known = lines.and_then(|l| Some((l, l.doc.as_ref()?)));
+        let known = known.and_then(|(l, d)| Some((l, d, d.known_session(&s.stream)?)));
+        let picked = session_of(s.sdp.as_deref());
+        let Some(((l, doc, was), picked)) = known.zip(picked).filter(|(k, p)| k.2 != *p) else {
+            return Ok((false, Vec::new()));
+        };
+        let mut others: Vec<(&Line, u16)> = Vec::new();
+        for line in &doc.lines {
+            let its = line.routes.iter().filter(|r| r.stream == s.stream);
+            let its = its.map(|r| (line, r.channel));
+            others.extend(its.filter(|(line, c)| (line.uid, *c) != (uid, channel)));
+        }
+        // The one accepted, which is back after a spare; or the first one has gone, and is not heard
+        // either.
+        let unit = doc.known_of(&s.stream).0.and_then(|u| Unit::parse(&u));
+        let back = unit.is_some_and(|u| {
+            let its = self.resolver.announced_by_unit(&s.stream, &u);
+            u.session == Some(picked) || its.is_some_and(|a| (a.origin, a.session_id) == picked)
+        });
+        let mut announced = self.resolver.announced_as(&s.stream);
+        let there = announced.any(|a| (a.origin, a.session_id) == was);
+        let sent = |(line, c): &(&Line, u16)| {
+            let states = l.channels.get(&line.uid);
+            states.and_then(|s| s.get(usize::from(*c) - 1)) == Some(&SourceState::Sent)
+        };
+        if let Some((line, _)) = others.first().filter(|_| !back) {
+            if there || others.iter().any(sent) {
+                return Err(LineError::Namesake {
+                    line: line.number,
+                    stream: s.stream.clone(),
+                    at: was.0,
+                });
+            }
+        }
+        let say = |(line, c): &(&Line, u16)| {
+            let (name, stream) = (line.name(), &s.stream);
+            format!(
+                "{name} channel {c}: {stream} is the one at {} now, was the one at {}",
+                picked.0, was.0
+            )
+        };
+        Ok((true, others.iter().map(say).collect()))
     }
 
     /// The source a controller names: the stream of this name whose description has this origin and
@@ -548,13 +711,16 @@ impl Core {
         device: Id,
     ) -> Result<(), Refused> {
         let l = self.lines.as_ref().ok_or(LineError::NotHere)?;
-        let model = match l.receivers.get(&uid).map(|r| &r.state) {
-            Some(ReceiverState::OtherUnit { device: d, model }) if *d == device => model.clone(),
-            _ => return Err(LineError::NotThatOne.into()),
+        let done = match l.receivers.get(&uid).map(|r| &r.state) {
+            Some(ReceiverState::OtherUnit { device: d, model }) if *d == device => {
+                let model = model.clone();
+                self.edit_lines(now_ms, unix_ms, |doc, own| {
+                    doc.accept_receiver(own, uid, device, &model, unix_ms)
+                })
+            }
+            _ => Err(LineError::NotThatOne.into()),
         };
-        self.edit_lines(now_ms, unix_ms, |doc, own| {
-            doc.accept_receiver(own, uid, device, &model, unix_ms)
-        })?;
+        self.said(unix_ms, "the Dante line's receiver was not changed", done)?;
         // What was seen of the one before is not its.
         if let Some(l) = &mut self.lines {
             l.receivers.remove(&uid);
@@ -568,7 +734,8 @@ impl Core {
 
     /// The delay of every line, 5 or 10 ms: each is opened again, with a short gap.
     pub fn set_line_delay(&mut self, now_ms: u64, unix_ms: u64, ms: u16) -> Result<(), Refused> {
-        self.edit_lines(now_ms, unix_ms, |doc, own| doc.set_delay(own, ms))?;
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.set_delay(own, ms));
+        self.said(unix_ms, "the delay to Dante was not changed", done)?;
         self.say(unix_ms, 0, format!("delay to Dante: {ms} ms"));
         Ok(())
     }
@@ -581,14 +748,21 @@ impl Core {
         computers: Vec<Computer>,
     ) -> Result<(), Refused> {
         let name = computers.first().map(|c| c.name.clone());
-        let of = self.patch.profile.lines();
-        self.edit_lines(now_ms, unix_ms, |doc, own| {
+        let most = self.patch.profile;
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| {
             let comes = !doc.is_carried_by(own) && computers.iter().any(|c| c.id == own);
-            if comes && doc.lines.len() > of {
-                return Err(LineError::TooManyLines { of });
+            let (lines, sources) = (doc.lines.len(), doc.streams().len());
+            if comes && lines > most.lines() {
+                let of = most.lines();
+                return Err(LineError::LinesPast { lines, of });
+            }
+            if comes && sources > most.line_sources() {
+                let of = most.line_sources();
+                return Err(LineError::SourcesPast { sources, of });
             }
             doc.set_chain(own, computers)
-        })?;
+        });
+        self.said(unix_ms, "who carries the Dante lines was not changed", done)?;
         let name = name.unwrap_or_default();
         self.say(unix_ms, 0, format!("Dante lines are carried by {name}"));
         Ok(())
@@ -598,10 +772,24 @@ impl Core {
     /// changes is said, line by line, and lines that it takes away are an alert, with the document
     /// before it kept beside the file.
     pub fn take_lines(&mut self, now_ms: u64, unix_ms: u64, text: &str) -> Result<Holds, Refused> {
+        let from = remote_session(&self.who).unwrap_or_else(|| "another computer".to_string());
+        let done = self.take_document(now_ms, unix_ms, text, &from);
+        let what = format!("a document of the Dante lines from {from} was not taken");
+        self.said(unix_ms, &what, done)
+    }
+
+    fn take_document(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        text: &str,
+        from: &str,
+    ) -> Result<Holds, Refused> {
         if self.store.store_mode() == Mode::Pinned {
             return Err(Refused::Pinned);
         }
         let most = Most {
+            sources: self.patch.profile.line_sources(),
             lines: self.patch.profile.lines(),
             bytes: self.patch.profile.document_bytes(),
         };
@@ -615,34 +803,42 @@ impl Core {
         }
         let (mut said, away) = changed_by(l.doc.as_ref(), &doc);
         let kept = match away.is_empty() {
-            true => Ok(()),
+            true => Ok(false),
             false => l.store.keep_before(),
         };
-        kept.and_then(|()| l.store.save(&doc))
-            .map_err(|e| Refused::NotSaved(e.to_string()))?;
-        let from = remote_session(&self.who).unwrap_or_else(|| "another computer".to_string());
+        let saved = kept.and_then(|new| {
+            let saved = l.store.save(&doc);
+            if saved.is_err() && new {
+                l.store.drop_before();
+            }
+            saved
+        });
+        saved.map_err(|e| LineError::NotSaved(e.to_string()))?;
         (l.unsaved, l.saved_ms, l.file) = (false, Some(now_ms), None);
         if !away.is_empty() {
-            l.taken_away = Some(format!(
-                "{}, by a document from {from}. The lines as they were are in {}.before",
-                first_few(&away),
-                crate::dante::store::DANTE_FILE
-            ));
+            let text = format!("{}, by a document from {from}", first_few(&away));
+            l.taken_away.push(text);
         }
-        // A person accepted another unit there: its source is received anew, as that one's.
-        let another = l.sources.iter().filter(|(name, s)| {
-            let given = doc.known_of(name).0;
-            is_another_unit(given.as_deref(), s.unit.as_deref())
-        });
-        let another: Vec<String> = another.map(|(n, _)| n.clone()).collect();
+        for text in l.doc.iter().flat_map(|was| overtaken(was, &doc, l.own)) {
+            if !l.overtaken.contains(&text) {
+                l.overtaken.push(text);
+            }
+        }
+        // A person accepted another unit there, or picked the other device of its name: its source is
+        // received anew, as that one's; by its description, where it is announced.
         let mut doc = doc;
-        for name in &another {
-            // By its description, where it is announced: two may have the name now.
-            let its = doc.known_of(name).0.and_then(|t| Unit::parse(&t));
-            let its = its.and_then(|u| u.session);
-            let mut all = self.resolver.announced_as(name);
-            if let Some(s) = all.find(|s| Some((s.origin, s.session_id)) == its) {
-                l.unsaved |= doc.learn_source(name, None, Some(&s.to_sdp()));
+        let mut another = Vec::new();
+        for (name, s) in &l.sources {
+            let given = doc.known_of(name).0;
+            let unit = given.as_deref().and_then(Unit::parse);
+            let its = unit.and_then(|u| self.resolver.announced_by_unit(name, &u));
+            let had = l.doc.as_ref().and_then(|d| d.known_session(name));
+            let elsewhere = its.is_some_and(|i| had.is_some_and(|h| h != (i.origin, i.session_id)));
+            let picked = elsewhere && given != s.unit;
+            if picked || is_another_unit(given.as_deref(), s.unit.as_deref()) {
+                let sdp = its.map(|s| s.to_sdp());
+                l.unsaved |= doc.learn_source(name, None, sdp.as_deref());
+                another.push(name.clone());
             }
         }
         l.doc = Some(doc);
@@ -691,7 +887,10 @@ impl Core {
             let state = state.unwrap_or(SourceState::Unknown);
             let route = line.route(c);
             let why = route.and_then(|r| match state {
-                SourceState::Sent => self.in_doubt(l, &r.stream),
+                SourceState::Sent => {
+                    let doubt = self.in_doubt(l, &r.stream);
+                    doubt.or_else(|| self.of_two(l, &r.stream))
+                }
                 _ => self.why_silent(l, &r.stream, r.from, state),
             });
             (state, why)
@@ -750,13 +949,35 @@ impl Core {
             return Vec::new();
         };
         if let Some(why) = l.why_not() {
-            // Another computer's, which announces what it sends about every 30 s.
+            // Another computer's, which is heard sending it.
             let others = doc.chain.rules == RULES;
-            let own = self.own_address;
-            let mut senders = self.resolver.senders_at(line.group, line.session_id);
-            if others && senders.any(|a| Some(a) != own) {
-                return Vec::new();
-            }
+            let now = l.passed_ms.unwrap_or(l.since_ms);
+            let watch = l.watched.get(&line.uid).filter(|w| {
+                let told = w.window_ms.map(|t| now.saturating_sub(t));
+                told.is_some_and(|ms| ms <= 3 * LINE_WATCH_MS)
+            });
+            let after_ms = match watch.filter(|_| others) {
+                Some(w) if w.empty < WATCHED_EMPTY => return Vec::new(),
+                // At a start the computers of a system come up one after the other.
+                Some(w) => {
+                    let first = l.since_ms + LOOK_FIRST_MS + LINE_SILENT_MS;
+                    if !w.heard && now < first {
+                        return Vec::new();
+                    }
+                    0
+                }
+                // Nothing listens here: by its announcement, which comes about every 30 s, and
+                // stands for minutes after it has gone.
+                None if others => {
+                    let own = self.own_address;
+                    let mut senders = self.resolver.senders_at(line.group, line.session_id);
+                    if senders.any(|a| Some(a) != own) {
+                        return Vec::new();
+                    }
+                    LOOK_FIRST_MS + LINE_SILENT_MS
+                }
+                None => LINE_SILENT_MS,
+            };
             let mine = doc
                 .chain
                 .computers
@@ -765,11 +986,7 @@ impl Core {
             let why = match (others, mine) {
                 (false, _) => why,
                 (true, true) => format!("{why}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): choose this computer to carry them"),
-                (true, false) => format!("{why}, and it is not heard on the network"),
-            };
-            let after_ms = match others {
-                true => LOOK_FIRST_MS + LINE_SILENT_MS,
-                false => LINE_SILENT_MS,
+                (true, false) => format!("{why}, and it is not heard on the network: switch it on, or choose another computer to carry them"),
             };
             return vec![silent(why, true, after_ms)];
         }
@@ -782,12 +999,12 @@ impl Core {
         let mut out = Vec::new();
         match self.sends.line_who(id) {
             OnLine::Taken(a) => {
-                let why = format!("{a} already sends to {name}'s address, so {name} is not sent");
+                let why = format!("{a} already sends to {name}'s address, so {name} is not sent: switch the other one off, and it starts by itself");
                 return vec![shared(why, true, 0)];
             }
             OnLine::Standby(_) if doc.chain.computers.len() > 1 => return Vec::new(),
             OnLine::Standby(a) => {
-                let why = format!("{a} sends {name}, though only this computer is to: its folder or its disk is a copy of this one's. {name} is not sent beside it");
+                let why = format!("{a} sends {name}, though only this computer is to. Either it still has the lines as they were before this computer was chosen: choose this one there too. Or its folder or its disk is a copy of this one's: switch it off. {name} is not sent beside it");
                 return vec![shared(why, false, LINE_SILENT_MS)];
             }
             OnLine::Intruder(a) => {
@@ -863,16 +1080,19 @@ impl Core {
                     None => format!("{stream} is not timed by PTP"),
                 }
             }
-            SourceState::Loop => format!("{stream} is a Dante line itself"),
+            SourceState::Loop => format!("{stream} is a Dante line itself: route what that line carries"),
             SourceState::Silent => match state {
                 None => format!(
                     "{stream} is not received: the lines carry {} different sources already, the most",
                     self.patch.profile.line_sources()
                 ),
                 Some(st) => not_played(stream, st).unwrap_or_else(|| match st.fine {
-                    Fine::Conflict => format!("two sources are named {stream}"),
+                    Fine::Conflict => format!("two sources are named {stream}: route the right one again, or give one of them another name"),
                     Fine::FormatMismatch => format!("{stream}: format mismatch"),
                     Fine::Held => format!("{stream}: this computer has no room for its audio"),
+                    _ if self.resolver.announced_as(stream).next().is_none() => {
+                        format!("{stream} is not announced on the network, and nothing comes from it")
+                    }
                     _ => format!("{stream}: no packets"),
                 }),
             },
@@ -897,6 +1117,18 @@ impl Core {
             ),
             _ => format!("Different clocks: {stream}, {}", self.patch.name),
         }
+    }
+
+    /// Which of two devices of one name is sent on.
+    fn of_two(&self, l: &Lines, stream: &str) -> Option<String> {
+        let id = l.sources.get(stream)?.id;
+        let resolver = self.resolver_of(id);
+        let two = resolver.state(id)?.flags.name_conflict;
+        let its = resolver.described_by_sender(id).filter(|_| two)?;
+        let at = its.origin;
+        Some(format!(
+            "two devices are named {stream}: this is the one at {at}"
+        ))
     }
 
     /// What is in doubt of a source that is sent on: it may be another device.
@@ -925,6 +1157,16 @@ impl Core {
     /// address the engine was given ([`Core::set_own_address`]), which has to be the one the lines
     /// leave from. From another, they read as a second computer's.
     pub fn line_heard(&mut self, now_ms: u64, unix_ms: u64, id: u32, heard: &[Heard]) {
+        let own = self.own_address;
+        let watched = self.lines.iter_mut().flat_map(|l| l.watched.values_mut());
+        if let Some(w) = watched.into_iter().find(|w| w.id == id) {
+            let its = |h: &&Heard| h.ssrc == w.ssrc && h.is_steady(LINE_PACKET_US);
+            let sent = heard.iter().filter(its).any(|h| Some(h.from) != own);
+            w.window_ms = Some(now_ms);
+            w.heard |= sent;
+            w.empty = if sent { 0 } else { w.empty.saturating_add(1) };
+            return;
+        }
         let ours: Vec<Ipv4Addr> = self.own_address.into_iter().collect();
         let acts = self.sends.line_heard(now_ms, id, &ours, heard);
         self.apply_sends(unix_ms, acts);
@@ -959,6 +1201,20 @@ impl Core {
             .collect()
     }
 
+    /// The sessions of the lines, this system's and any other's that are announced: a stream of one of
+    /// them is that line, whatever name a gateway gives it.
+    fn line_sessions(&self) -> BTreeSet<Session> {
+        let doc = self.lines.as_ref().and_then(|l| l.doc.as_ref());
+        self.sessions_of(doc)
+    }
+
+    fn sessions_of(&self, doc: Option<&Document>) -> BTreeSet<Session> {
+        let mut all = self.resolver.line_sessions();
+        let own = doc.into_iter().flat_map(|d| &d.lines);
+        all.extend(own.map(|l| (l.origin, l.session_id)));
+        all
+    }
+
     fn say_line(&mut self, unix_ms: u64, uid: Id, words: impl FnOnce(&Line) -> String) {
         let doc = self.lines.as_ref().and_then(|l| l.doc.as_ref());
         if let Some(line) = doc.and_then(|d| d.line(uid)).map(words) {
@@ -977,13 +1233,17 @@ impl Core {
         if l.not_read.is_some() && now_ms >= l.read_again_ms {
             l.read_again_ms = now_ms + READ_AGAIN_MS;
             l.load();
+            // Said at the start.
+            l.store.take_words();
             let own = l.own;
             l.doc.iter_mut().for_each(|d| d.own_id = Some(own));
             self.notices.push(Notice::Lines);
         }
         self.learn_sources(&mut l, unix_ms);
         let sent: Vec<Line> = self.lines_sent(&mut l);
+        self.watch_no_more(&mut l);
         self.follow_sends(&mut l, &sent, now_ms, unix_ms);
+        self.watch(&mut l);
         self.follow_sources(&mut l, &sent, now_ms, unix_ms);
         self.learn_sources(&mut l, unix_ms);
         self.follow_routes(&mut l, &sent, now_ms);
@@ -1009,6 +1269,52 @@ impl Core {
         sent.truncate(self.patch.profile.lines());
         l.sent = sent.iter().map(|line| line.uid).collect();
         sent
+    }
+
+    /// The lines whose sending this engine is to listen for: another computer's.
+    fn to_watch(l: &Lines) -> &[Line] {
+        let doc = l.doc.as_ref();
+        let doc = doc.filter(|d| d.chain.rules == RULES && !d.is_carried_by(l.own));
+        doc.map_or(&[], |d| &d.lines)
+    }
+
+    /// The lines that are not another computer's any more; before this engine sends them.
+    fn watch_no_more(&mut self, l: &mut Lines) {
+        let over: Vec<Id> = {
+            let still = |uid: &Id| Self::to_watch(l).iter().any(|line| line.uid == *uid);
+            l.watched
+                .keys()
+                .filter(|uid| !still(uid))
+                .copied()
+                .collect()
+        };
+        for w in over.iter().filter_map(|uid| l.watched.remove(uid)) {
+            let (id, how) = (w.id, Listening::Seldom);
+            self.send_actions
+                .push(SendAction::Listen { id, at: None, how });
+        }
+    }
+
+    /// Those that are; after this engine has stopped to send them.
+    fn watch(&mut self, l: &mut Lines) {
+        let mut new = Vec::new();
+        for line in Self::to_watch(l) {
+            if !l.watched.contains_key(&line.uid) {
+                new.push((line.uid, line.ssrc(), (line.group, line.port)));
+            }
+        }
+        for (uid, ssrc, at) in new {
+            let (id, at, how) = (l.ids[&uid], Some(at), Listening::Seldom);
+            self.send_actions.push(SendAction::Listen { id, at, how });
+            let w = Watch {
+                id,
+                ssrc,
+                window_ms: None,
+                empty: 0,
+                heard: false,
+            };
+            l.watched.insert(uid, w);
+        }
     }
 
     /// An ID for a line or a source: from the top down, where the patch's, which count up from 1,
@@ -1060,19 +1366,27 @@ impl Core {
     /// One subscription for each stream that a channel of a line sent carries.
     fn follow_sources(&mut self, l: &mut Lines, sent: &[Line], now_ms: u64, unix_ms: u64) {
         let most = self.patch.profile.line_sources();
+        // A file may ask for more than an edit could. Those received already first: none that comes
+        // takes the place of one on the air.
         let mut wanted: BTreeSet<&str> = BTreeSet::new();
-        for r in sent.iter().flat_map(|line| &line.routes) {
-            // A document that was given may ask for more than an edit could.
-            if wanted.len() < most && !is_line_name(&r.stream) {
-                wanted.insert(&r.stream);
+        for there in [true, false] {
+            for r in sent.iter().flat_map(|line| &line.routes) {
+                let of_these = l.sources.contains_key(&r.stream) == there;
+                if of_these && wanted.len() < most && !is_line_name(&r.stream) {
+                    wanted.insert(&r.stream);
+                }
             }
         }
-        let over: Vec<String> = l
-            .sources
-            .keys()
-            .filter(|n| !wanted.contains(n.as_str()))
-            .cloned()
-            .collect();
+        // Silent since two have the name, and the unit that is known is announced by now: begun anew,
+        // with its description.
+        let told = |name: &str, s: &SourceSub| {
+            let state = self.resolver_of(s.id).state(s.id);
+            let conflict = state.is_some_and(|s| s.fine == Fine::Conflict);
+            conflict && !s.described && self.unit_announced(l, name).is_some()
+        };
+        let all = l.sources.iter();
+        let over = all.filter(|(n, s)| !wanted.contains(n.as_str()) || told(n, s));
+        let over: Vec<String> = over.map(|(n, _)| n.clone()).collect();
         for name in over {
             if let Some(s) = l.sources.remove(&name) {
                 l.clocks.remove(&s.id);
@@ -1087,6 +1401,9 @@ impl Core {
             let id = self.line_id(l);
             let doc = l.doc.as_ref();
             let (unit, sdp) = doc.map(|d| d.known_of(name)).unwrap_or_default();
+            // Another computer's document names the unit alone: of two that have the name, that one.
+            let sdp = sdp.or_else(|| self.unit_announced(l, name));
+            let described = sdp.is_some();
             let sub = Subscription {
                 id,
                 label: String::new(),
@@ -1099,7 +1416,12 @@ impl Core {
                 map: Vec::new(),
                 paths: vec![PathEntry { endpoint: id, sdp }],
             };
-            l.sources.insert(name.to_string(), SourceSub { id, unit });
+            let source = SourceSub {
+                id,
+                unit,
+                described,
+            };
+            l.sources.insert(name.to_string(), source);
             l.clocks.insert(id, SourceClock::default());
             self.line_sources.insert(id);
             if self.line_resolver.is_none() {
@@ -1107,6 +1429,14 @@ impl Core {
             }
             self.on_lines(now_ms, unix_ms, |r| r.upsert(now_ms, &sub));
         }
+    }
+
+    /// The description of a source as the unit the lines know it by announces it now.
+    fn unit_announced(&self, l: &Lines, name: &str) -> Option<String> {
+        let unit = l.doc.as_ref()?.known_of(name).0;
+        let unit = unit.as_deref().and_then(Unit::parse)?;
+        let its = self.resolver.announced_by_unit(name, &unit)?;
+        Some(its.to_sdp())
     }
 
     /// A line's source is received no more.
@@ -1202,6 +1532,17 @@ impl Core {
                 }
             }
         }
+        // Once a pass for each: it goes through everything announced.
+        let described: BTreeMap<u32, &anyway_stream_proto::sdp::StreamInfo> = l
+            .sources
+            .values()
+            .filter_map(|s| Some((s.id, self.resolver_of(s.id).described_by_sender(s.id)?)))
+            .collect();
+        let sessions = match described.is_empty() {
+            true => BTreeSet::new(),
+            false => self.sessions_of(l.doc.as_ref()),
+        };
+        let mut told = Vec::new();
         let mut now = BTreeMap::new();
         for line in sent {
             let mut states = Vec::new();
@@ -1219,7 +1560,10 @@ impl Core {
                     let stream = id
                         .and_then(|id| self.resolver_of(id).joined(id))
                         .map(|(s, _)| s);
-                    let its = id.and_then(|id| self.resolver_of(id).described_by_sender(id));
+                    let its = id.and_then(|id| described.get(&id).copied());
+                    if its.is_some_and(|s| sessions.contains(&(s.origin, s.session_id))) {
+                        return (SourceState::Loop, None);
+                    }
                     let received = Received {
                         fine: state.map_or(Fine::Missing, |s| s.fine),
                         stream: stream.filter(|_| !listens),
@@ -1246,13 +1590,14 @@ impl Core {
             let silent = was.is_none() && carries.iter().all(Option::is_none);
             if !silent && was != Some(&carries) {
                 l.told.insert(id, carries.clone());
-                self.send_actions.push(SendAction::Routes(LineRoutes {
+                told.push(SendAction::Routes(LineRoutes {
                     line: id,
                     channels: carries,
                 }));
             }
             now.insert(line.uid, states);
         }
+        self.send_actions.append(&mut told);
         if now != l.channels {
             l.channels = now;
             self.notices.push(Notice::Lines);
@@ -1443,8 +1788,16 @@ impl Core {
         let mut out = Vec::new();
         let file = l.file.iter().map(|t| (AlertKind::LinesFile, t.clone()));
         out.extend(file);
-        let away = l.taken_away.iter();
-        out.extend(away.map(|t| (AlertKind::LinesTakenAway, t.clone())));
+        if !l.taken_away.is_empty() {
+            let file = crate::dante::store::DANTE_FILE;
+            let text = format!(
+                "{}. To have the lines back as they were before, stop Anyway Route here and copy {file}.before over {file}. Any change of the lines here ends this alert",
+                l.taken_away.join("; ")
+            );
+            out.push((AlertKind::LinesTakenAway, text));
+        }
+        let lost = l.overtaken.iter();
+        out.extend(lost.map(|t| (AlertKind::LineVersions, t.clone())));
         let Some(doc) = l.doc.as_ref() else {
             return out;
         };
@@ -1454,7 +1807,8 @@ impl Core {
             let receiver = l.receivers.get(&line.uid).map(|r| &r.state);
             let other = receiver.filter(|s| matches!(s, ReceiverState::OtherUnit { .. }));
             if let Some(words) = other.and_then(|s| s.words(&line.receiver.name)) {
-                out.push((AlertKind::LineReceiver, format!("{name}: {words}")));
+                let text = format!("{name}: {words}. If it is the replacement, accept it for {name}, then subscribe it in Dante Controller");
+                out.push((AlertKind::LineReceiver, text));
             }
             let mut others = self.resolver.announced_as(&name);
             if let Some(s) = others.find(|s| !groups.contains(&s.destination)) {
@@ -1469,26 +1823,25 @@ impl Core {
                 );
                 out.push((AlertKind::LineNameTaken, text));
             }
-            for kept in doc.kept_lines.iter().filter(|k| k.uid == line.uid) {
-                let of = |v: &Line| {
-                    let all: Vec<String> = (1..=v.channels).map(|c| carries(v, c)).collect();
-                    all.join(", ")
-                };
+            // Where both chose the same there is nothing to settle.
+            let kept = doc.kept_lines.iter();
+            for kept in kept.filter(|k| k.uid == line.uid && !k.says_the_same(line)) {
                 let text = format!(
-                    "{name} was changed on two computers while they were apart. It carries {}; {} was to have carried {}. Route it as it should be",
-                    of(line),
-                    name_of(doc, kept.by),
-                    of(kept)
+                    "{name} was changed on two computers while they were apart. It carries {}; {} chose {}. Route any channel of it again, as it should be, to settle it",
+                    all_of(line),
+                    name_of(doc, kept.by, l.own),
+                    all_of(kept)
                 );
                 out.push((AlertKind::LineVersions, text));
             }
         }
-        if let Some(kept) = doc.kept_chains.first() {
+        let mut kept = doc.kept_chains.iter();
+        if let Some(kept) = kept.find(|k| !k.says_the_same(&doc.chain)) {
             let text = format!(
                 "who carries the Dante lines, or their delay, was changed on two computers while they were apart. It is {} and {} ms; {} chose {} and {} ms. Choose again",
                 carrier(doc),
                 doc.chain.delay_ms,
-                name_of(doc, kept.by),
+                name_of(doc, kept.by, l.own),
                 kept.computers.first().map_or("", |c| c.name.as_str()),
                 kept.delay_ms
             );
@@ -1498,7 +1851,7 @@ impl Core {
             if let Some(why) = self.in_doubt(l, name) {
                 let of = |line: &&Line| line.routes.iter().any(|r| r.stream == *name);
                 let on: Vec<String> = doc.lines.iter().filter(of).map(Line::name).collect();
-                let text = format!("on {}, {why}", first_few(&on));
+                let text = format!("on {}, {why}. If that is the right one, route it to the channel again; if not, route the right one", first_few(&on));
                 out.push((AlertKind::LineSource, text));
             }
         }
@@ -1541,9 +1894,45 @@ impl Core {
     }
 }
 
-/// A computer of the chain by its name, another by its ID.
-fn name_of(doc: &Document, id: Id) -> String {
+/// A computer of the chain by its name; of another only the ID is known, which tells nobody anything.
+fn name_of(doc: &Document, id: Id, own: Id) -> String {
     let its = doc.chain.computers.iter().find(|c| c.id == id);
     let its = its.map(|c| c.name.clone()).filter(|n| !n.is_empty());
-    its.unwrap_or_else(|| format!("the computer {id}"))
+    let other = match id == own {
+        true => "this computer",
+        false => "another computer",
+    };
+    its.unwrap_or_else(|| other.to_string())
+}
+
+/// What every channel of a line carries, in words.
+fn all_of(line: &Line) -> String {
+    let all: Vec<String> = (1..=line.channels).map(|c| carries(line, c)).collect();
+    all.join(", ")
+}
+
+/// What was changed on this computer and is lost by the document `now` that came: it is too many
+/// changes ahead to tell whether it knew of it.
+fn overtaken(was: &Document, now: &Document, own: Id) -> Vec<String> {
+    let (lines, chain) = was.overtaken(own, now);
+    let lines = lines.into_iter().filter_map(|uid| {
+        let (a, b) = (was.line(uid)?, now.line(uid)?);
+        Some(format!(
+            "{} carried {} here; a document more than {MAX_BEFORE} changes ahead came, and it carries {} now. Look whether that is right, and route any channel of it again",
+            b.name(),
+            all_of(a),
+            all_of(b)
+        ))
+    });
+    let mut out: Vec<String> = lines.collect();
+    if chain {
+        out.push(format!(
+            "{} was to carry the Dante lines at {} ms, as chosen here; a document more than {MAX_BEFORE} changes ahead came, and it is {} and {} ms now. Look whether that is right, and choose again",
+            carrier(was),
+            was.chain.delay_ms,
+            carrier(now),
+            now.chain.delay_ms
+        ));
+    }
+    out
 }

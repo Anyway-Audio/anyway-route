@@ -31,6 +31,8 @@ pub struct DanteStore {
     mode: Mode,
     /// Not this program's to write: a newer one's, or one that could not be read.
     left_alone: bool,
+    /// What the parser said of a damaged file: for the history, not for a person to act on.
+    words: Vec<String>,
 }
 
 /// What is said where the lines were lost, at each start until there are lines again.
@@ -54,7 +56,8 @@ pub enum Loaded {
 enum Read {
     Document(Box<Document>),
     Absent,
-    Damaged(String),
+    /// Why; and what the parser says of it, where it does not read.
+    Damaged(String, String),
     /// A newer program's.
     LeftAlone(String),
     /// Nothing is known of its bytes.
@@ -65,31 +68,35 @@ fn read(path: &Path) -> Read {
     let at = path.display();
     let len = std::fs::metadata(path).map(|m| m.len());
     if len.is_ok_and(|n| n > MAX_FILE_BYTES) {
-        return Read::Damaged(format!("{at} is larger than {MAX_FILE_BYTES} bytes"));
+        let why = format!("{at} is larger than {MAX_FILE_BYTES} bytes");
+        return Read::Damaged(why, String::new());
     }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Absent,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            return Read::Damaged(format!("{at}: {e}"))
+            return Read::Damaged(format!("{at} is damaged"), e.to_string())
         }
         Err(e) => return Read::Unreadable(format!("{at} cannot be read: {e}")),
     };
     if let Err(why) = check_checksum(&text) {
-        return Read::Damaged(format!("{at} {why}"));
+        return Read::Damaged(format!("{at} {why}"), String::new());
     }
     let whole = text
         .lines()
         .last()
         .is_some_and(|l| l.starts_with(CHECKSUM_PREFIX));
     match Document::parse(&text) {
-        Ok(_) if !whole => Read::Damaged(format!("{at} has no checksum line: it was cut short")),
+        Ok(_) if !whole => {
+            let why = format!("{at} has no checksum line: it was cut short");
+            Read::Damaged(why, String::new())
+        }
         Ok(d) => Read::Document(Box::new(d)),
         Err(ReadError::Newer(v)) => Read::LeftAlone(format!(
             "{at} is version {v}, written by a newer Anyway Route"
         )),
         Err(ReadError::Syntax(why) | ReadError::Contradicts(why)) => {
-            Read::Damaged(format!("{at}: {why}"))
+            Read::Damaged(format!("{at} is damaged"), why)
         }
     }
 }
@@ -116,7 +123,13 @@ impl DanteStore {
             path: dir.join(DANTE_FILE),
             mode,
             left_alone: false,
+            words: Vec::new(),
         }
+    }
+
+    /// What the parser said of the files the last load found damaged.
+    pub fn take_words(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.words)
     }
 
     pub fn path(&self) -> &Path {
@@ -126,8 +139,16 @@ impl DanteStore {
     pub fn load(&mut self) -> Loaded {
         self.left_alone = false;
         let previous = with_suffix(&self.path, ".previous");
-        let copy = read(&previous);
-        let (why, damaged) = match (read(&self.path), &copy) {
+        let (copy, file) = (read(&previous), read(&self.path));
+        self.words.clear();
+        for (path, r) in [(&self.path, &file), (&previous, &copy)] {
+            if let Read::Damaged(_, word) = r {
+                let name = path.display();
+                self.words
+                    .extend((!word.is_empty()).then(|| format!("{name}: {word}")));
+            }
+        }
+        let (why, damaged) = match (file, &copy) {
             (Read::Document(d), Read::Document(before)) => match d.agrees(before) {
                 Ok(()) => return Loaded::Document(d),
                 Err(n) => {
@@ -147,7 +168,7 @@ impl DanteStore {
                 return Loaded::NotRead(why, copy);
             }
             (Read::Absent, _) => (format!("{} is missing", self.path.display()), false),
-            (Read::Damaged(why), _) => (why, true),
+            (Read::Damaged(why, _), _) => (why, true),
         };
         match copy {
             Read::Document(d) => {
@@ -165,7 +186,7 @@ impl DanteStore {
                 self.leave_alone(format!("{why}; {also}"))
             }
             Read::Absent => self.lost(why, &[&self.path.clone()]),
-            Read::Damaged(also) => {
+            Read::Damaged(also, _) => {
                 let both = [self.path.clone(), previous];
                 self.lost(format!("{why}; {also}"), &[&both[0], &both[1]])
             }
@@ -180,18 +201,45 @@ impl DanteStore {
         Some(format!("{} did not read", there.display()))
     }
 
-    /// Keeps the file as it is now beside it (`dante.toml.before`), whatever was kept so before: what
-    /// another computer's document takes away can be had back from there.
-    pub fn keep_before(&self) -> io::Result<()> {
-        if self.mode != Mode::Normal || !self.path.exists() {
-            return Ok(());
+    fn before(&self) -> PathBuf {
+        with_suffix(&self.path, ".before")
+    }
+
+    /// Keeps the file as it is now beside it (`dante.toml.before`): what another computer's document
+    /// takes away can be had back from there. One that is there stays: it is from before the first
+    /// document that took something away since a person last looked ([`DanteStore::before_seen`]). True
+    /// when it was written now.
+    pub fn keep_before(&self) -> io::Result<bool> {
+        if self.mode != Mode::Normal || !self.path.exists() || self.before().exists() {
+            return Ok(false);
         }
-        let (to, tmp) = (
-            with_suffix(&self.path, ".before"),
-            with_suffix(&self.path, ".before.tmp"),
-        );
+        let tmp = with_suffix(&self.path, ".before.tmp");
         second_name(&self.path, &tmp)?;
-        std::fs::rename(&tmp, &to)
+        std::fs::rename(&tmp, self.before())?;
+        Ok(true)
+    }
+
+    /// The document that was taken did not come into force: what was kept for it goes again.
+    pub fn drop_before(&self) {
+        let _ = std::fs::remove_file(self.before());
+    }
+
+    /// The lines as they were, where something was taken away and no person has changed anything
+    /// here since.
+    pub fn load_before(&self) -> Option<Document> {
+        match read(&self.before()) {
+            Read::Document(d) => Some(*d),
+            _ => None,
+        }
+    }
+
+    /// A person has the lines before them: the file kept makes place for the next, under another
+    /// name (`dante.toml.before.seen`).
+    pub fn before_seen(&self) {
+        let before = self.before();
+        if self.mode == Mode::Normal && before.exists() {
+            let _ = std::fs::rename(&before, with_suffix(&before, ".seen"));
+        }
     }
 
     fn leave_alone(&mut self, why: String) -> Loaded {

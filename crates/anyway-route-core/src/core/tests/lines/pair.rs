@@ -9,15 +9,13 @@
 use super::*;
 use crate::dante::document::tests::{computer, doc};
 use crate::dante::store::DanteStore;
-use crate::resolve::LINE_SETTLE_MS;
 
 /// How a runner and a network behave, in milliseconds.
 #[derive(Clone, Copy, Debug)]
 struct Timing {
     /// From one report on the path to the next.
     report: u64,
-    /// From one window of listening to the next: before the line is open and in its first seconds,
-    /// and later.
+    /// From one window of listening to the next: where it is asked for closely, and else.
     early: u64,
     late: u64,
     /// From the open to the first packet.
@@ -46,6 +44,9 @@ struct Machine {
     /// Its line's path, and when it was opened.
     open: Option<(SendSpec, u64)>,
     listens: Option<(u32, u64)>,
+    how: Listening,
+    /// Its ear has died: no window is told any more.
+    deaf: bool,
     next_look: u64,
     next_report: u64,
     /// When its packets were on the network, from and to.
@@ -112,6 +113,8 @@ impl Net {
                 phase: random() % 10 * 10,
                 open: None,
                 listens: None,
+                how: Listening::Closely,
+                deaf: false,
                 next_look: 0,
                 next_report: 0,
                 sent: Vec::new(),
@@ -162,9 +165,15 @@ impl Net {
                     m.open = Some((spec, now));
                 }
                 SendAction::Close { .. } => m.open = None,
-                SendAction::Listen { id, at: Some(_) } => {
-                    m.listens = Some((id, now));
-                    m.next_look = now + 100;
+                SendAction::Listen {
+                    id,
+                    at: Some(_),
+                    how,
+                } => {
+                    // Asked for more or less closely, it goes on.
+                    let since = m.listens.filter(|l| l.0 == id).map(|l| l.1);
+                    m.listens = Some((id, since.unwrap_or(now)));
+                    (m.how, m.next_look) = (how, now + 100);
                 }
                 SendAction::Listen { at: None, .. } => m.listens = None,
                 _ => {}
@@ -249,12 +258,14 @@ impl Net {
     fn look(&mut self, i: usize, heard: &[Heard]) {
         let (now, t) = (self.now, self.t);
         let m = &mut self.all[i];
-        let Some((id, _)) = m.listens.filter(|_| now >= m.next_look) else {
+        let Some((id, _)) = m.listens.filter(|_| now >= m.next_look && !m.deaf) else {
             return;
         };
-        let open = m.open.as_ref();
-        let settled = open.is_some_and(|o| now - o.1 > LINE_SETTLE_MS);
-        m.next_look = now + if settled { t.late } else { t.early };
+        m.next_look = now
+            + match m.how {
+                Listening::Closely => t.early,
+                _ => t.late,
+            };
         m.c.as_mut().unwrap().line_heard(now, now, id, heard);
     }
 
@@ -392,6 +403,43 @@ fn of_two_spares_one_takes_over() {
         assert_eq!(net.count(), 1, "seed {seed}");
         assert!(net.none <= 1_500, "silent for {} ms", net.none);
         assert!(net.both <= 1_500, "both for {} ms", net.both);
+    }
+}
+
+/// The second review: the listening of one that stood by ended, then the one that sent died. Nobody
+/// sent for good, and nothing said so.
+#[test]
+fn one_that_stands_by_and_hears_nothing_says_so() {
+    for clones in [false, true] {
+        let mut net = match clones {
+            true => Net::clones("deaf", 1, USUAL),
+            false => Net::new("deaf", 2, 1, USUAL),
+        };
+        net.boot(0);
+        net.run(3_000);
+        net.boot(1);
+        net.run(5_000);
+        assert_eq!(net.count(), 1);
+        net.all[1].deaf = true;
+        net.run(20_000);
+        let said = |net: &Net| -> String {
+            let c = net.all[1].c.as_ref().unwrap();
+            let all = c.health().alerts().iter();
+            all.map(|a| a.text.clone()).collect::<Vec<_>>().join("; ")
+        };
+        assert!(
+            said(&net).contains("nothing listens there"),
+            "{}",
+            said(&net)
+        );
+        assert!(!said(&net).contains("a copy of this one"), "{}", said(&net));
+        net.all[0].stop();
+        net.run(20_000);
+        assert!(said(&net).contains("nothing listens there"));
+        // It hears again: it takes over, and the word goes.
+        net.all[1].deaf = false;
+        net.run(20_000);
+        assert_eq!((net.count(), said(&net)), (1, String::new()));
     }
 }
 

@@ -4711,6 +4711,37 @@ impl Resolver {
         self.held.iter().filter(named).map(|a| &a.stream)
     }
 
+    /// The stream of this name that is announced now by this unit: the device that DNS-SD finds at
+    /// its sender's address decides, else its session.
+    pub(crate) fn announced_by_unit<'a>(
+        &'a self,
+        name: &'a str,
+        unit: &Unit,
+    ) -> Option<&'a StreamInfo> {
+        let all: Vec<&StreamInfo> = self.announced_as(name).collect();
+        let its_device = |s: &StreamInfo| {
+            let there = self.devices.get(&sender(s));
+            let both = unit.device.as_ref().zip(there);
+            both.map(|(d, there)| there.contains(d))
+        };
+        let its_session = |s: &StreamInfo| unit.session == Some((s.origin, s.session_id));
+        let mut by_device = all.iter().filter(|s| its_device(s) == Some(true));
+        let mut by_session = all
+            .iter()
+            .filter(|s| its_session(s) && its_device(s) != Some(false));
+        by_device.next().or_else(|| by_session.next()).copied()
+    }
+
+    /// The sessions of every stream announced as a Dante line, whoever's: one of them is a line under
+    /// whatever other name it is announced again.
+    pub(crate) fn line_sessions(&self) -> BTreeSet<(Ipv4Addr, u64)> {
+        let named = |a: &&Arc<Announced>| crate::dante::document::is_line_name(&a.stream.name);
+        let lines = self.held.iter().filter(named);
+        lines
+            .map(|a| (a.stream.origin, a.stream.session_id))
+            .collect()
+    }
+
     /// Who announces a stream of this session at this group.
     pub(crate) fn senders_at(
         &self,

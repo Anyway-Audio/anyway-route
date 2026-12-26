@@ -116,8 +116,10 @@ pub const LINE_LISTEN_MS: u64 = 500;
 /// it. Short, unlike [`RETRY_MS`]: its receiver is silent meanwhile, and should the other one only
 /// have paused, one of the two gives way again.
 pub const COPY_GONE_MS: u64 = 1_000;
+/// S10: how often a computer that does not carry the lines listens whether they are sent.
+pub const LINE_WATCH_MS: u64 = 5_000;
 /// S10: the packet time of a line, and of whoever sends there steadily.
-const LINE_PACKET_US: u64 = 1_000;
+pub(crate) const LINE_PACKET_US: u64 = 1_000;
 /// S4: the most announcements held.
 pub const MAX_ANNOUNCED: usize = 1024;
 
@@ -323,6 +325,36 @@ pub struct Announced {
     pub port: u16,
 }
 
+/// S10: how closely a line's address is listened to.
+///
+/// **A window** is 100 ms (`resolve::LISTEN_MS`) in which whoever sends there is counted, told of with
+/// `Core::line_heard` as soon as it is over: **an empty one too**, since nobody heard is what a line
+/// is opened by. It counts only once the group has been joined for [`LINE_LISTEN_MS`], or a packet
+/// of it has come: before, a switch may not pass the group on yet, and an empty window would say
+/// nothing. The engine's own packets are among those heard, and are told by its address.
+///
+/// **A missing window** says that nothing listens: an ear that cannot be opened, or has died, tells
+/// none, never an empty one. Without a window a line that is not sent is not opened, and that is
+/// said after 7 s; one that stands by, or whose address was taken, no longer knows whether the other
+/// still sends ([`LINE_SETTLE_MS`]), and says so; one that is sent goes on, as nobody would be
+/// helped by its silence.
+///
+/// **Who listens:** every computer that has the lines' document. The one that carries them, to each
+/// line it sends or would; the others, now and then, to know whether the lines are sent at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listening {
+    /// One window after the other: before a line is opened, until it has been alone for a while,
+    /// while another computer sends it (its place is taken a second after it falls silent), and
+    /// while both do. All that the other sends arrives here too.
+    Closely,
+    /// A window a second at least, the group joined all the while: a line that is sent, or whose
+    /// address another device has.
+    Steadily,
+    /// A window every 5 s ([`LINE_WATCH_MS`]), the group joined only for that: another computer's
+    /// line. Not all lines in one moment.
+    Seldom,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SendAction {
     Open {
@@ -336,11 +368,12 @@ pub enum SendAction {
     Resync {
         id: u32,
     },
-    /// S10: listen to who sends at this address, and report it ([`SendMachine::line_heard`]) about
-    /// once a second, ten times a second before the line is open and in its first 3 s; None: no more.
+    /// S10: listen to who sends at this address, as closely as `how` says, and tell of each window
+    /// ([`Listening`]); None: no more. Said again where only `how` changes.
     Listen {
         id: u32,
         at: Option<(Ipv4Addr, u16)>,
+        how: Listening,
     },
     /// S10: what a line's channels carry changed.
     Routes(LineRoutes),
@@ -397,10 +430,13 @@ struct LineSend {
     feed: Feed,
     /// Since when its group is listened to; None while it is not.
     listening_since: Option<u64>,
+    /// How closely, as the runner was last told.
+    how: Listening,
     /// When somebody else was last heard there, while it is not open.
     other_ms: Option<u64>,
-    /// A window of listening has told since it began.
+    /// A window of listening has told since it began; and when the last one did.
     looked: bool,
+    window_ms: u64,
     stands: Standing,
     who: OnLine,
     /// S6: why it failed last.
@@ -425,8 +461,10 @@ impl LineSend {
         LineSend {
             feed,
             listening_since: None,
+            how: Listening::Closely,
             other_ms: None,
             looked: false,
+            window_ms: 0,
             stands: Standing::Waits,
             who: OnLine::Ours,
             failed: String::new(),
@@ -446,7 +484,7 @@ impl LineSend {
         let Feed::Line { ssrc, .. } = self.feed else {
             return;
         };
-        self.looked = true;
+        (self.looked, self.window_ms) = (true, now);
         let steady = heard.iter().filter(|h| h.is_steady(LINE_PACKET_US));
         let steady: Vec<Heard> = steady.copied().collect();
         let since = |t: u64| now.saturating_sub(t);
@@ -492,8 +530,22 @@ impl LineSend {
         self.who = who;
     }
 
-    /// Settled with time alone where nothing listens any more.
+    /// How closely it is to be listened to from here on.
+    fn listening(&self) -> Listening {
+        match (self.stands, self.who) {
+            (Standing::Settled { beside_ms: None }, _) => Listening::Steadily,
+            (Standing::Waits, OnLine::Taken(_)) => Listening::Steadily,
+            _ => Listening::Closely,
+        }
+    }
+
+    /// Settled with time alone where nothing listens any more. Nor does it stand by then for one that
+    /// it cannot hear: it listens anew, and is said to be deaf where that comes to nothing.
     fn age(&mut self, now: u64) {
+        let deaf = now.saturating_sub(self.window_ms) >= LINE_SETTLE_MS;
+        if deaf && matches!(self.who, OnLine::Standby(_) | OnLine::Taken(_)) {
+            (self.who, self.looked, self.other_ms) = (OnLine::Ours, false, None);
+        }
         if let Standing::New { since_ms } = self.stands {
             let on = now.saturating_sub(since_ms);
             if on >= LINE_SETTLE_MS && self.who == OnLine::Ours {
@@ -731,14 +783,18 @@ impl Send {
             (line.stands, line.looked, line.other_ms) = (Standing::Waits, false, None);
             line.who = OnLine::Ours;
             if line.listening_since.take().is_some() {
-                acts.push(SendAction::Listen { id, at: None });
+                let how = line.how;
+                acts.push(SendAction::Listen { id, at: None, how });
             }
             return false;
         }
-        let since = *line.listening_since.get_or_insert_with(|| {
-            acts.push(SendAction::Listen { id, at: Some(at) });
-            now
-        });
+        let how = line.listening();
+        if line.listening_since.is_none() || line.how != how {
+            line.how = how;
+            let at = Some(at);
+            acts.push(SendAction::Listen { id, at, how });
+        }
+        let since = *line.listening_since.get_or_insert(now);
         line.stands != Standing::Waits
             || (line.looked && now.saturating_sub(since) >= LINE_LISTEN_MS)
     }
@@ -1040,8 +1096,9 @@ impl SendMachine {
                 false => Close::LeaveAnnounced,
             };
             send.close(&mut acts, how);
-            if send.line.is_some_and(|l| l.listening_since.is_some()) {
-                acts.push(SendAction::Listen { id, at: None });
+            let line = send.line.filter(|l| l.listening_since.is_some());
+            if let Some(how) = line.map(|l| l.how) {
+                acts.push(SendAction::Listen { id, at: None, how });
             }
         }
         self.finish(acts)

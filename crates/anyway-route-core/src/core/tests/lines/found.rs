@@ -37,11 +37,11 @@ fn dante(n: u8, name: &str, at: u8) -> FoundEngine {
     }
 }
 
-fn doc_of(r: &Rig) -> Document {
+pub(super) fn doc_of(r: &Rig) -> Document {
     r.c.lines().unwrap().document.unwrap().clone()
 }
 
-fn give(r: &mut Rig, d: &Document) -> Result<Holds, Refused> {
+pub(super) fn give(r: &mut Rig, d: &Document) -> Result<Holds, Refused> {
     let out = r.c.take_lines(r.now, r.now, &d.to_shared_text().unwrap());
     r.take();
     out
@@ -76,7 +76,7 @@ fn put_file(r: &mut Rig, d: &Document) {
 
 impl Rig {
     /// Started again without a word: what stands in the files is all it has.
-    fn restart_as_killed(&mut self) {
+    pub(super) fn restart_as_killed(&mut self) {
         let now = self.now;
         self.sessions.clear();
         self.open.clear();
@@ -464,6 +464,8 @@ fn a_line_that_another_computer_sends_is_not_silent() {
     r.c.set_line_carriers(r.now, r.now, vec![rack]).unwrap();
     r.take();
     let line = doc_of(&r).lines[0].clone();
+    // Nothing listens here: by its announcement alone.
+    r.deaf = true;
     let announced = |r: &mut Rig, from: u8| {
         let stream = StreamInfo {
             origin: line.origin,
@@ -691,7 +693,7 @@ fn lines_that_come_take_no_lines_place() {
     let full = d.clone();
     more(&mut d, 40);
     let refused = give(&mut r, &d).unwrap_err();
-    assert_eq!(refused.to_string(), "16 of 16 Dante lines in use");
+    assert_eq!(refused.to_string(), "there would be 17 Dante lines, and this computer sends 16: remove 1 first, or let another computer carry them");
     assert_eq!(doc_of(&r).lines.len(), 4);
     assert!(give(&mut r, &full).is_ok());
     r.run(3_000);

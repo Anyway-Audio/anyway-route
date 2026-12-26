@@ -37,8 +37,8 @@ name = "Studio A"
 0123456789abcdef0123456789abcdef = 2
 
 [chain.past]                                 # which version this is, and which it came from
-mark = "2-1122334455667788"
-before = ["1-8877665544332211"]
+mark = "2-11223344"
+before = ["1-88776655"]
 
 [[line]]
 uid = "c4ca4238a0b923820dcc509a6f75849b"
@@ -54,8 +54,8 @@ by = "0123456789abcdef0123456789abcdef"
 0123456789abcdef0123456789abcdef = 7
 
 [line.past]
-mark = "7-00c0ffee00c0ffee"                  # the changes that led to it, and a number made of it
-before = ["6-0123456789abcdef", "5-fedcba9876543210"]  # newest first, 32 at most
+mark = "7-00c0ffee"                          # the changes that led to it, and a number made of it
+before = ["6-01234567", "5-fedcba98"]        # newest first, 256 at most
 forgotten = 4                                # the highest count no longer named
 
 [line.receiver]
@@ -92,7 +92,9 @@ know the number keeps the file and sends no line.
   lines are lost. Both are said (alert 44), the second at each start until there are lines again.
 - When the file cannot be read (a disk error), nothing is written over it: the previous copy is sent
   from, no line can be changed, and the file is tried again every 30 s.
-- Before another computer's document takes lines away, the file is kept as `dante.toml.before`.
+- Before another computer's document takes lines away, the file is kept as `dante.toml.before`. One that
+  is there is not written over: it is from before the first document that took something. Once a person
+  has changed the lines here it is `dante.toml.before.seen`, until the next.
 - A `version` that is newer than the program is left alone: no line is sent, and none can be
   changed.
 - What the engine learns (`unit`, `sdp`, a receiver's new name) is saved at most once a second and is no
@@ -105,7 +107,8 @@ file `device-id`; when that is missing or damaged it is taken from `own_id`. Whe
 ## When two copies meet
 
 A version of the chain, or of a line, is newer than another when it came from it: none of its counts is
-lower, and the other's mark is in its `before` (or that one's count is not above `forgotten`). The
+lower, and the other's mark is in its `before` (or that one's count is not above `forgotten`: a change
+made on a copy that is more than 256 changes behind can be lost, which is said, alert 47). The
 counts alone would not tell a computer that was put back to an old copy, or whose disk was cloned,
 and counted on from there: its changes would be lost without a word.
 Lines made apart simply join. Where both sides changed one line, the version made on the
@@ -117,15 +120,26 @@ removed. Copies of two systems (`system`) never mix, but for a computer that has
 A document given is refused as a whole, and nothing changes, when it would
 
 - change what never changes (above);
-- bring more lines than this computer sends, where it carries them, or two at one address: a line that
-  is here would lose its place;
+- bring more lines, or more different sources, than this computer sends, where it carries the lines
+  before or after, or two lines at one address: nothing that is on the air is silenced by a document. So
+  a computer may refuse the document that gives its lines to another; it then goes on sending, and the
+  other stands by;
 - have counts of changes far past those here (more than 1,048,576), changes from 256 computers or
   more, or rules that this version does not know;
 - be longer than this computer can pass on (512 KiB, 128 KiB with `--profile small`), or have no
   line and be another system's.
 
-What a document changes is written in the history, line by line, with who gave it. Lines it takes
-away are an alert too (46).
+What a document changes is written in the history, line by line, with who gave it; so is why one was
+refused. Lines it takes away are an alert too (46).
+
+## Two devices of one name
+
+A source is known by its stream's name, and the lines carry one device of a name. One that is picked by its
+description is known by that at once (`unit`), before it is heard, so that a namesake that plays in its
+place is said (alert 45). The other one of the name is refused for a second channel while the first is
+carried on another and there; when the first has gone, every channel that had it gets the one picked,
+and each is a line of the history. A document names the unit but not the description: a computer that
+gets the lines takes, of two that are announced, the one with that device ID, else with that session.
 
 ## Limits
 

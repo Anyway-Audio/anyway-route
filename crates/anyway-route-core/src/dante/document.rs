@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ident::session_id_from;
 use crate::patch::{check_sdp, check_text, MAX_ROUTE_CHANNEL, SEND_PORT};
-use crate::unit::{Likeness, Unit};
+use crate::unit::{By, Likeness, Unit};
 
 /// The version of the document's form this program writes, and the newest it reads.
 pub const DOCUMENT_VERSION: u32 = 1;
@@ -60,7 +60,7 @@ const MAX_COUNT: u64 = 1 << 53;
 /// are apart, and far from [`MAX_COUNT`], where nothing could be counted any more.
 const MAX_AHEAD: u64 = 1 << 20;
 /// The marks of earlier versions that a version names at most.
-const MAX_BEFORE: usize = 32;
+pub(crate) const MAX_BEFORE: usize = 256;
 /// The delays from a source's timestamp to a Dante receiver's output, in milliseconds.
 pub const DELAYS_MS: [u16; 2] = [5, 10];
 /// What a Dante receiver in AES67 mode adds of its own (measured on an adapter's default).
@@ -118,16 +118,18 @@ impl<'de> Deserialize<'de> for Id {
 pub type Changes = BTreeMap<Id, u64>;
 
 /// The mark of one version: the changes that led to it, and a number made of what it says and what it
-/// came from. The same change made to the same version has the same mark.
+/// came from. The same change made to the same version has the same mark. Short, as a version names
+/// [`MAX_BEFORE`] of them: with 16 lines changed that often the document still fits what a small
+/// device passes on ([`crate::profile::Profile::document_bytes`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mark {
     pub count: u64,
-    pub id: u64,
+    pub id: u32,
 }
 
 impl std::fmt::Display for Mark {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}-{:016x}", self.count, self.id)
+        write!(f, "{}-{:08x}", self.count, self.id)
     }
 }
 
@@ -143,11 +145,11 @@ impl<'de> Deserialize<'de> for Mark {
         let read = text.split_once('-').and_then(|(count, id)| {
             let mark = Mark {
                 count: count.parse().ok()?,
-                id: u64::from_str_radix(id, 16).ok()?,
+                id: u32::from_str_radix(id, 16).ok()?,
             };
             (mark.to_string() == text).then_some(mark)
         });
-        read.ok_or_else(|| serde::de::Error::custom("a mark is a count, a dash and 16 digits"))
+        read.ok_or_else(|| serde::de::Error::custom("a mark is a count, a dash and 8 digits"))
     }
 }
 
@@ -204,11 +206,12 @@ fn changes_in(changes: &Changes) -> u64 {
     changes.values().fold(0, |a, n| a.saturating_add(*n))
 }
 
-/// FNV-1a: tells texts apart, and keeps nobody out.
-fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+/// FNV-1a, its halves as one: tells texts apart, and keeps nobody out.
+fn hash(text: &str) -> u32 {
+    let all = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    });
+    (all >> 32) as u32 ^ all as u32
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -327,6 +330,25 @@ pub enum LineError {
     TooManySources {
         of: usize,
     },
+    /// With a document given this computer would have `lines` lines to send, and sends `of`.
+    LinesPast {
+        lines: usize,
+        of: usize,
+    },
+    /// The same for the different sources of its lines.
+    SourcesPast {
+        sources: usize,
+        of: usize,
+    },
+    /// Of two devices of this name, a line carries the other one already: that line, the name, and
+    /// where that device is.
+    Namesake {
+        line: u16,
+        stream: String,
+        at: Ipv4Addr,
+    },
+    /// The change could not be saved (the reason).
+    NotSaved(String),
     UnknownLine,
     UnknownChannel(u16),
     BadChannels(u16),
@@ -381,6 +403,22 @@ impl std::fmt::Display for LineError {
                     "the Dante lines carry {of} different sources already, the most"
                 )
             }
+            LineError::LinesPast { lines, of } => write!(
+                f,
+                "there would be {lines} Dante lines, and this computer sends {of}: remove {} first, or let another computer carry them",
+                lines.saturating_sub(*of)
+            ),
+            LineError::SourcesPast { sources, of } => write!(
+                f,
+                "the Dante lines would carry {sources} different sources, and this computer receives {of} for them: take {} away first, or let another computer carry them",
+                sources.saturating_sub(*of)
+            ),
+            LineError::Namesake { line, stream, at } => write!(
+                f,
+                "{} carries the other {stream}, the one at {at}: take that away there first, or give one of the two another name",
+                line_name(*line)
+            ),
+            LineError::NotSaved(why) => write!(f, "the Dante lines could not be saved: {why}"),
             LineError::UnknownLine => write!(f, "there is no such Dante line"),
             LineError::UnknownChannel(c) => write!(f, "the Dante line has no channel {c}"),
             LineError::BadChannels(n) => {
@@ -400,7 +438,10 @@ impl std::fmt::Display for LineError {
             LineError::Loop => write!(f, "a Dante line cannot carry a Dante line"),
             LineError::NotThatOne => write!(f, "another device has that name by now"),
             LineError::Looking(s) => write!(f, "Looking for other lines first ({s} s)"),
-            LineError::OtherSystem(id) => write!(f, "these are another system's lines ({id})"),
+            LineError::OtherSystem(id) => write!(
+                f,
+                "these are another system's lines ({id}): to take them, remove the lines here first"
+            ),
             LineError::NoSource(name) => write!(f, "{name} is not announced from there"),
             LineError::Moved(n) => write!(
                 f,
@@ -460,6 +501,8 @@ pub enum Holds {
 /// What this computer takes at most of a document it is given.
 #[derive(Clone, Copy, Debug)]
 pub struct Most {
+    /// Different sources, where it carries the lines.
+    pub sources: usize,
     /// Lines, where it carries them.
     pub lines: usize,
     /// Bytes of the text it passes on.
@@ -590,6 +633,17 @@ impl Line {
         self.routes.iter().find(|r| r.channel == channel)
     }
 
+    /// Whether a person chose the same in both: the receiver, and what each channel carries.
+    pub fn says_the_same(&self, other: &Line) -> bool {
+        let of = |l: &Line| -> Vec<(u16, String, u16)> {
+            let routes = l.routes.iter();
+            routes
+                .map(|r| (r.channel, r.stream.clone(), r.from))
+                .collect()
+        };
+        self.receiver.device == other.receiver.device && of(self) == of(other)
+    }
+
     /// The SSRC of its packets (rules 1).
     pub fn ssrc(&self) -> u32 {
         let b = self.uid.0;
@@ -688,14 +742,25 @@ pub fn is_another_unit(a: Option<&str>, b: Option<&str>) -> bool {
     both.is_some_and(|(a, b)| a.like(&b) == Likeness::Other)
 }
 
-/// Whether two descriptions are of two sessions. False where one is not known.
-pub fn is_other_session(a: Option<&str>, b: Option<&str>) -> bool {
-    let of = |t: Option<&str>| {
-        let sdp = Sdp::parse(t?).ok()?;
-        let s = sdp.streams().into_iter().next()?;
-        Some((s.origin, s.session_id))
+/// A session, by the address in its `o=` line and its number.
+pub type Session = (Ipv4Addr, u64);
+
+/// The session a description is of.
+pub fn session_of(sdp: Option<&str>) -> Option<Session> {
+    let sdp = Sdp::parse(sdp?).ok()?;
+    let s = sdp.streams().into_iter().next()?;
+    Some((s.origin, s.session_id))
+}
+
+/// The unit of a source that a person picked by its description: all that is known of it before it is
+/// heard. (Not where its packets come from: that need not be the address in the `o=` line.)
+fn unit_picked(session: Session) -> String {
+    let unit = Unit {
+        session: Some(session),
+        by: Some(By::Announcement),
+        ..Unit::default()
     };
-    of(a).zip(of(b)).is_some_and(|(a, b)| a != b)
+    unit.to_text()
 }
 
 /// Whether a stream of this name is a Dante line, of whatever system: no other is named so.
@@ -706,6 +771,12 @@ pub fn is_line_name(name: &str) -> bool {
 }
 
 impl Chain {
+    /// Whether a person chose the same in both.
+    pub fn says_the_same(&self, other: &Chain) -> bool {
+        let ids = |c: &Chain| c.computers.iter().map(|c| c.id).collect::<Vec<_>>();
+        self.delay_ms == other.delay_ms && ids(self) == ids(other)
+    }
+
     fn check(&self) -> Result<(), String> {
         if !DELAYS_MS.contains(&self.delay_ms) {
             return Err(format!("delay_ms {} is not 5 or 10", self.delay_ms));
@@ -915,6 +986,11 @@ impl Document {
     /// What this computer has from then on, `here` being what it has now, and whose that is. Nothing
     /// of an existing line but what a person chooses can change by it, and no line that is here loses
     /// its place to one that comes.
+    ///
+    /// **Nothing on the air is silenced by it.** What is sent here now is what counts, not what is
+    /// merely held; and it counts also where the document gives the lines to another computer, which
+    /// may have refused what this one sends. So a computer may refuse the document that would relieve
+    /// it: it goes on sending, and the other stands by.
     pub fn take(
         here: Option<&Document>,
         own: Id,
@@ -938,8 +1014,8 @@ impl Document {
             let why = format!("the rules {r} of the Dante lines are not known here");
             return Err(LineError::Newer(why));
         }
-        let had = here.map_or(0, |d| d.lines.len());
-        let shared = |d: &Document| d.lines.iter().filter(|l| d.shares_address(l)).count();
+        let on_air = here.filter(|d| d.is_carried_by(own));
+        let had = on_air.map_or((0, 0), |d| (d.lines.len(), d.streams().len()));
         // One with no line left is no system any more.
         let here = here.filter(|d| d.system == given.system || !d.lines.is_empty());
         let (doc, holds) = match here {
@@ -962,14 +1038,23 @@ impl Document {
                 (given, Holds::Given)
             }
         };
-        let of = most.lines;
-        if doc.is_carried_by(own) && doc.lines.len() > of.max(had) {
-            return Err(LineError::TooManyLines { of });
+        if on_air.is_some() || doc.is_carried_by(own) {
+            let (lines, sources) = (doc.lines.len(), doc.streams().len());
+            if lines > most.lines.max(had.0) {
+                let of = most.lines;
+                return Err(LineError::LinesPast { lines, of });
+            }
+            if sources > most.sources.max(had.1) {
+                let of = most.sources;
+                return Err(LineError::SourcesPast { sources, of });
+            }
         }
-        if shared(&doc) > here.map_or(0, shared) {
-            let mut both = doc.lines.iter().filter(|l| doc.shares_address(l));
-            let number = both.next().map_or(0, |l| l.number);
-            return Err(LineError::SameAddress(number));
+        // One that shares an address here already loses nothing by it.
+        let shared =
+            |l: &Line| here.is_some_and(|h| h.line(l.uid).is_some_and(|l| h.shares_address(l)));
+        let mut both = doc.lines.iter().filter(|l| doc.shares_address(l));
+        if let Some(l) = both.find(|l| !shared(l)) {
+            return Err(LineError::SameAddress(l.number));
         }
         if doc.to_shared_text().map_or(0, |t| t.len()) > most.bytes {
             return Err(LineError::TooLong { most: most.bytes });
@@ -997,6 +1082,31 @@ impl Document {
         both.settle();
         both.check().map_err(LineError::Unreadable)?;
         Ok(both)
+    }
+
+    /// What was changed last on computer `own`, and is in `merged` neither as a version nor named as
+    /// one that led there: the one that holds came too many changes later to tell whether it knew of
+    /// it. Lines, by `uid`, and whether the chain is among them; not where both say the same.
+    pub fn overtaken(&self, own: Id, merged: &Document) -> (Vec<Id>, bool) {
+        fn lost<'a, V: Version + 'a>(
+            v: &V,
+            own: Id,
+            by: Id,
+            mut then: impl Iterator<Item = &'a V>,
+        ) -> bool {
+            let mark = v.past().mark;
+            by == own && !then.any(|t| t.past().mark == mark || t.past().before.contains(&mark))
+        }
+        let lines = self.lines.iter().filter(|l| {
+            let versions = merged.lines.iter().chain(&merged.kept_lines);
+            let mut versions = versions.filter(|v| v.uid == l.uid).peekable();
+            let holds = versions.peek().copied();
+            holds.is_some_and(|h| !l.says_the_same(h)) && lost(*l, own, l.by, versions)
+        });
+        let chains = std::iter::once(&merged.chain).chain(&merged.kept_chains);
+        let chain = !self.chain.says_the_same(&merged.chain)
+            && lost(&self.chain, own, self.chain.by, chains);
+        (lines.map(|l| l.uid).collect(), chain)
     }
 
     /// Without what is learned and what is this copy's own, to compare copies by.
@@ -1167,7 +1277,9 @@ impl Document {
 
     /// What channel `channel` of a line carries from now on. The source it has already, given
     /// again, is a person's word that the unit found for it now is the right one: what was known
-    /// of its unit is forgotten. So is another device of its name, picked by its own description.
+    /// of its unit is forgotten. One picked by its own description is known by that from here on, before
+    /// it is heard; where that is another device than the one of its name before, so for every channel
+    /// that carries it (whoever calls sees to it that nobody is surprised by that).
     /// False when nothing changed.
     pub fn set_route(
         &mut self,
@@ -1209,29 +1321,39 @@ impl Document {
             if !others.contains(s.stream.as_str()) && others.len() >= most {
                 return Err(LineError::TooManySources { of: most });
             }
-            let known = self.known_of(&s.stream);
+            let (unit, sdp) = self.known_of(&s.stream);
             let same = |r: &Route| (&r.stream, r.from) == (&s.stream, s.from);
-            let again = line.route(channel).is_some_and(same)
-                || is_other_session(known.1.as_deref(), s.sdp.as_deref());
-            route = Some(Route {
-                channel,
-                from: s.from,
-                // One source, received once: what is known of it is known for every channel.
-                unit: known.0.filter(|_| !again),
-                sdp: s.sdp.or(known.1),
-                stream: s.stream,
-            });
-            for l in self.lines.iter_mut().filter(|_| again) {
-                let its = |r: &&mut Route| Some(&r.stream) == route.as_ref().map(|r| &r.stream);
-                for r in l.routes.iter_mut().filter(its) {
-                    if r.unit.take().is_some() && l.uid != uid {
+            let picked = session_of(s.sdp.as_deref());
+            let was = self.known_session(&s.stream);
+            let other = was.zip(picked).is_some_and(|(a, b)| a != b);
+            let again = line.route(channel).is_some_and(same);
+            let its = unit.as_deref().and_then(Unit::parse);
+            // Back to the one accepted, after a spare: all that is known of it stays.
+            let back = picked.is_some() && its.and_then(|u| u.session) == picked;
+            let unit = match (other, again) {
+                (true, _) if !back => picked.map(unit_picked),
+                (false, true) => None,
+                _ => unit.or_else(|| picked.map(unit_picked)),
+            };
+            // One source, received once: what is known of it is known for every channel.
+            for l in self.lines.iter_mut().filter(|_| again || other) {
+                for r in l.routes.iter_mut().filter(|r| r.stream == s.stream) {
+                    if r.unit.is_some() && r.unit != unit && l.uid != uid {
                         forgot.insert(l.uid);
                     }
-                    if let Some(sdp) = route.as_ref().and_then(|r| r.sdp.as_ref()) {
-                        r.sdp = Some(sdp.clone());
+                    r.unit.clone_from(&unit);
+                    if s.sdp.is_some() {
+                        r.sdp.clone_from(&s.sdp);
                     }
                 }
             }
+            route = Some(Route {
+                channel,
+                from: s.from,
+                unit,
+                sdp: s.sdp.or(sdp),
+                stream: s.stream,
+            });
         }
         let i = self.lines.iter().position(|l| l.uid == uid);
         let line = &mut self.lines[i.ok_or(LineError::UnknownLine)?];
@@ -1326,6 +1448,14 @@ impl Document {
             its().find_map(|r| r.unit.clone()),
             its().find_map(|r| r.sdp.clone()),
         )
+    }
+
+    /// The session that the source of this name was last known by: as it was described, else that of
+    /// its unit (a description is not passed on to another computer).
+    pub fn known_session(&self, stream: &str) -> Option<Session> {
+        let (unit, sdp) = self.known_of(stream);
+        let unit = || unit.as_deref().and_then(Unit::parse)?.session;
+        session_of(sdp.as_deref()).or_else(unit)
     }
 
     /// Takes what an engine learned of the source of this name. True when something changed; no
