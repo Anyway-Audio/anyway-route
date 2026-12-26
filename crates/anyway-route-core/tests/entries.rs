@@ -139,6 +139,8 @@ struct W {
     /// The announcements that gave the name "Pulpit" to the address played while that unit played.
     named: std::collections::BTreeSet<String>,
     word: bool,
+    /// What alert 24 asked when a person routed it: answered with that.
+    answered: std::collections::BTreeSet<String>,
     /// For how many steps `unsaid` has held.
     unsaid: u32,
     /// The sender's address that plays, since when and until when, with no gap: one device may
@@ -195,6 +197,7 @@ impl W {
             vouched: Default::default(),
             named: Default::default(),
             word: false,
+            answered: Default::default(),
             unsaid: 0,
             sender: None,
             off: None,
@@ -340,6 +343,9 @@ impl W {
         if way as usize >= FileName as usize && way as usize <= FileAddress as usize {
             self.restart();
         }
+        // Refused with the disk full, say.
+        let made = lock(&self.core).patch().get(next).is_some();
+        assert!(made, "the entry was not made: {}", self.log.join("\n"));
     }
     fn act(&mut self) {
         let acts = lock(&self.core).take_actions();
@@ -511,9 +517,23 @@ impl W {
         let wrong = |i: usize, r: &U| self.units[i].from != r.from && !other(&self.units[i]);
         right.is_some_and(|r| self.plays.is_some_and(|i| wrong(i, r)))
     }
+    /// What alert 24 asks now.
+    fn asked(&self) -> Option<String> {
+        let c = lock(&self.core);
+        let its = |a: &&anyway_route_core::health::Alert| a.endpoint == self.id;
+        let mut all = c.health().alerts().iter().filter(its);
+        all.find(|a| a.kind.number() == 24).map(|a| a.text.clone())
+    }
     /// The patch says that a person accepted who plays, nothing contradicts it, and it is asked
-    /// again.
+    /// again. One that its announcement gives and that sends beside who plays contradicts it, once:
+    /// not after a person routed it with that said.
     fn asked_again(&self) -> bool {
+        let Some(asked) = self.asked() else {
+            return false;
+        };
+        if asked.contains("sends too, which") && !self.answered.contains(&asked) {
+            return false;
+        }
         let c = lock(&self.core);
         let known = c.patch().get(self.id).and_then(|s| s.identity.clone());
         let known = known.unwrap_or_default();
@@ -523,10 +543,6 @@ impl W {
         from.is_some_and(|f| known.contains(&f))
             && known.contains("by=person")
             && !known.contains("disputed")
-            && c.health()
-                .alerts()
-                .iter()
-                .any(|a| a.endpoint == self.id && a.kind.number() == 24)
     }
     /// A sender plays that is not confirmed, in the place of one that was, and no alert says so.
     fn unsaid(&self) -> bool {
@@ -1557,6 +1573,8 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                 12 => {
                     let id = EndpointId(w.id);
                     w.note("PERSON routes it again".into());
+                    let asked = w.asked();
+                    w.answered.extend(asked);
                     w.confirmed.clear();
                     w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
                     w.word = true;
