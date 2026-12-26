@@ -200,7 +200,8 @@
 //!   [`RETRY_MS`] where it named none when it was joined, after [`REJOIN_MISSING_MS`] where the lock
 //!   was missing or too noisy then, and every [`LINE_CLOCK_AGAIN_MS`] where its timestamps did not keep
 //!   to the clock it names. Every other rule holds as it is: what may be played may be sent on, and
-//!   nothing else. "Receiving" then says that its audio came to a line.
+//!   nothing else. "Receiving" then says that its audio came to a line. Rule 26 counts from when a
+//!   source is first held for a line, as a start of the engine adds them all.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -4970,6 +4971,10 @@ impl Resolver {
                 new.accepted_ms = Some(now_ms);
                 new.held = self.not_run.contains(&sub.id);
                 new.for_line = self.for_lines;
+                if self.for_lines {
+                    // Rule 26: the lines' are all added, those of a start too.
+                    new.before = Before::of(&new, now_ms);
+                }
                 self.subs.insert(sub.id, new);
             }
         }

@@ -253,8 +253,13 @@ impl Runner {
                 id, over_running, ..
             } => (*id, *over_running),
             Action::Leave { id } => {
+                self.beside.remove(id);
                 self.lines.sources.remove(id);
                 self.lines.bound(0);
+                return Ok(());
+            }
+            Action::Beside { id, stream } => {
+                self.listen_beside(*id, stream.as_ref());
                 return Ok(());
             }
             Action::Watch { id, on } => {
@@ -510,6 +515,7 @@ impl Runner {
             };
             let sessions = s.held.session.iter().chain(&s.held.replaced);
             report.playing = sessions.into_iter().any(sends);
+            report.beside = window_beside(&mut self.beside, id, self.interface, now_ns);
             report.no_room = report.no_room.map(|_| how_many(s.used));
             // It has no player: what comes counts as played. (Whether it goes out, the line says.)
             let (number, had) = s.packets;
@@ -627,7 +633,9 @@ impl Runner {
 
     /// The lines' sessions and ears end with the engine.
     pub(super) fn stop_lines(&mut self) {
-        self.lines.sources.clear();
+        for id in std::mem::take(&mut self.lines.sources).keys() {
+            self.beside.remove(id);
+        }
         self.lines.ears.clear();
     }
 }

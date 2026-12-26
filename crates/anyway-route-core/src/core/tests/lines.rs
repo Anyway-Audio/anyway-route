@@ -116,6 +116,8 @@ struct Rig {
     strangers: Vec<(u8, Ipv4Addr)>,
     announced: BTreeMap<String, (StreamInfo, u64)>,
     sessions: BTreeMap<u32, Session>,
+    /// Where else a source is listened to, beside what plays.
+    beside: BTreeMap<u32, Ipv4Addr>,
     joins: usize,
     /// The sends that are open, with how many packets left.
     open: BTreeMap<u32, (SendSpec, u64)>,
@@ -182,6 +184,7 @@ impl Rig {
             strangers: Vec::new(),
             announced: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            beside: BTreeMap::new(),
             joins: 0,
             open: BTreeMap::new(),
             opened: 0,
@@ -211,6 +214,7 @@ impl Rig {
         let now = self.now;
         self.c.stopping(now, now);
         self.sessions.clear();
+        self.beside.clear();
         self.open.clear();
         self.listens.clear();
         self.routes.clear();
@@ -278,6 +282,13 @@ impl Rig {
                 }
                 Action::Leave { id } => {
                     self.sessions.remove(&id);
+                    self.beside.remove(&id);
+                }
+                Action::Beside { id, stream } => {
+                    self.beside.remove(&id);
+                    if let Some(s) = stream {
+                        self.beside.insert(id, s.destination);
+                    }
                 }
                 _ => {}
             }
@@ -397,6 +408,10 @@ impl Rig {
                     paths: [self.heard_at(at), Vec::new()],
                 },
                 failed: self.failed.clone(),
+                beside: self.beside.get(&id).map(|at| crate::resolve::Window {
+                    number: self.looks,
+                    heard: self.heard_at(*at),
+                }),
                 ..heard(0)
             };
             self.c.report(now, now, id, report);

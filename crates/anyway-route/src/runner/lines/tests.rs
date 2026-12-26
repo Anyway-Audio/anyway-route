@@ -403,6 +403,49 @@ fn a_source_past_the_lines_share_is_held() {
     anyway_stream::ring::set_buffer_limit(usize::MAX);
 }
 
+/// The resolver's rule 26 for a line's source: while a namesake plays, it is told who sends at the
+/// address of the one picked; and nothing is lost of what plays.
+#[test]
+fn the_picked_sources_address_is_listened_to_beside_what_a_line_plays() {
+    let Some(mut lab) = Lab::new(42_354, 70) else {
+        return;
+    };
+    lab.join(1, false);
+    lab.route(Some((1, 1)), None);
+    lab.run(500);
+    let beside = |lab: &mut Lab| {
+        let reports = lab.runner.line_reports(local_now_ns());
+        reports[0].1.beside.clone()
+    };
+    assert_eq!(beside(&mut lab), None);
+    let ask = |lab: &mut Lab, stream| {
+        let action = Action::Beside { id: 1, stream };
+        lab.runner.apply_line(&action, ChannelSet::NONE).unwrap();
+    };
+    let there = Some(lab.streams[1].clone());
+    ask(&mut lab, there.clone());
+    lab.heard.clear();
+    lab.run(1_000);
+    let heard = beside(&mut lab).unwrap();
+    assert!(heard.number >= 3, "{heard:?}");
+    let [one] = heard.heard[..] else {
+        panic!("{heard:?}");
+    };
+    assert!(one.from == lab.interface && one.is_steady(1_000));
+    assert!(lab.count(0, (1, 1)).0 > lab.heard.len() * 9 / 10);
+    // It goes on over a new join, ends when it is not asked any more, and with the source.
+    lab.join(1, false);
+    lab.run(300);
+    assert!(beside(&mut lab).is_some());
+    ask(&mut lab, None);
+    assert_eq!(beside(&mut lab), None);
+    ask(&mut lab, there);
+    let gone = Action::Leave { id: 1 };
+    lab.runner.apply_line(&gone, ChannelSet::NONE).unwrap();
+    lab.join(1, false);
+    assert_eq!(beside(&mut lab), None);
+}
+
 /// The contract of listening (`send_state::Listening`).
 #[test]
 fn an_ear_tells_every_window_an_empty_one_too() {

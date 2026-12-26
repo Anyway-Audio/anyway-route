@@ -79,6 +79,7 @@ impl Rig {
     pub(super) fn restart_as_killed(&mut self) {
         let now = self.now;
         self.sessions.clear();
+        self.beside.clear();
         self.open.clear();
         self.listens.clear();
         self.routes.clear();
@@ -897,4 +898,59 @@ fn a_subscription_with_a_high_id_learns_as_any_does() {
         assert_eq!(r.audio(r.line())[0], Some((0, 2)));
         assert_eq!(r.sessions.len(), 2);
     }
+}
+
+/// Two devices of one name, the first picked for a person's own subscription and for a line. After a
+/// power cut the namesake is up first: both go back to the one picked once it is there, announced or
+/// only found and heard. Not once a person has picked the namesake.
+#[test]
+fn after_a_start_a_line_goes_back_to_the_picked_device() {
+    for (late_ms, announced) in [(5_000, true), (60_000, true), (60_000, false)] {
+        let mut r = with_device("found-start", &[Unit::new("X", 1)]);
+        let both = vec![dante(1, "X", 1), dante(2, "X-2", 2)];
+        r.c.set_engines(r.now, both.clone());
+        let mine = own_sub(&mut r, "X");
+        let uid = r.add(9);
+        r.route(uid, 1, Some(("X", 1)));
+        r.run(10_000);
+        r.come(Unit::new("X", 2));
+        r.run(10_000);
+        let at = |r: &Rig| (r.taken(mine), r.audio(r.line())[0]);
+        assert_eq!(at(&r), (Some(0), Some((0, 1))));
+
+        r.units[0].on = false;
+        r.restart_as_killed();
+        r.c.set_engines(r.now, vec![dante(2, "X-2", 2)]);
+        r.run(late_ms);
+        r.units[0].on = true;
+        r.c.set_engines(r.now, both.clone());
+        r.quiet = !announced;
+        if announced {
+            r.announce(0);
+        }
+        r.run(15_000);
+        assert_eq!(
+            at(&r),
+            (Some(0), Some((0, 1))),
+            "{late_ms} ms late, announced: {announced}"
+        );
+        assert!(r.beside.is_empty(), "nobody is looked for any more");
+    }
+    // The namesake it is, where the one picked stays away; and a person's word ends the guess.
+    let mut r = with_device("found-start-gone", &[Unit::new("X", 1)]);
+    let uid = r.add(9);
+    r.route(uid, 1, Some(("X", 1)));
+    r.run(10_000);
+    r.come(Unit::new("X", 2));
+    r.units[0].on = false;
+    r.restart_as_killed();
+    r.run(20_000);
+    assert_eq!(r.audio(r.line())[0], Some((1, 1)));
+    assert!(!r.beside.is_empty(), "the one picked is listened for");
+    r.route(uid, 1, Some(("X", 1)));
+    r.units[0].on = true;
+    r.announce(0);
+    r.run(20_000);
+    assert_eq!(r.audio(r.line())[0], Some((1, 1)));
+    assert!(r.beside.is_empty());
 }

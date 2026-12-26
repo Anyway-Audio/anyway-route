@@ -2182,6 +2182,21 @@ impl Held {
     }
 }
 
+/// The newest window of who sends where a subscription is listened for beside what it plays.
+fn window_beside(
+    all: &mut BTreeMap<u32, (StreamInfo, Ear)>,
+    id: u32,
+    interface: Ipv4Addr,
+    now_ns: i64,
+) -> Option<Window> {
+    let (stream, ear) = all.get_mut(&id)?;
+    ear.look([Some((interface, stream)), None], true, now_ns);
+    Some(Window {
+        number: ear.look.number,
+        heard: ear.look.paths[0].clone(),
+    })
+}
+
 impl Runner {
     /// Opens the sink at once; a sink that cannot be opened is tried again by check_device.
     pub fn new(interface: Ipv4Addr, open_sink: SinkOpener) -> Runner {
@@ -2690,10 +2705,7 @@ impl Runner {
                 return Ok(());
             }
             Action::Beside { id, stream } => {
-                self.beside.remove(id);
-                if let Some(stream) = stream {
-                    self.beside.insert(*id, (stream.clone(), Ear::default()));
-                }
+                self.listen_beside(*id, stream.as_ref());
                 return Ok(());
             }
             Action::Refeed { id } => return self.refeed(*id, feed_map),
@@ -2854,6 +2866,13 @@ impl Runner {
         settle(&mut self.cards, held, &others_first, asked, local_now_ns())
     }
 
+    fn listen_beside(&mut self, id: u32, stream: Option<&StreamInfo>) {
+        self.beside.remove(&id);
+        if let Some(stream) = stream {
+            self.beside.insert(id, (stream.clone(), Ear::default()));
+        }
+    }
+
     /// After `apply` panicked on this action: leaves nothing the resolver cannot mend. A Join or
     /// Refeed becomes a failed join (reported, so the resolver joins it again); a Leave leaves.
     pub fn abandon(&mut self, action: &Action, why: String) {
@@ -2968,13 +2987,7 @@ impl Runner {
             }
             settle_outgoing(cards, held, now_ns);
             let (mut report, sample) = report(cards, held, ptp.as_deref(), now_ns);
-            if let Some((stream, ear)) = self.beside.get_mut(id) {
-                ear.look([Some((interfaces.first, stream)), None], true, now_ns);
-                report.beside = Some(Window {
-                    number: ear.look.number,
-                    heard: ear.look.paths[0].clone(),
-                });
-            }
+            report.beside = window_beside(&mut self.beside, *id, interfaces.first, now_ns);
             reports.push((*id, report));
             self.samples.push((*id, sample));
         }
