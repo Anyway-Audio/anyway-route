@@ -1180,7 +1180,7 @@ fn a_change_of_somebody_else_at_the_same_moment_is_said() {
 fn the_phones_own_changes_are_not_taken_for_somebody_elses() {
     let dir = Folder::new("nobody");
     let (_face, _way, core, id) = Way::mirrored(&dir);
-    for round in 0..150 {
+    for round in 0..600 {
         let (output, on) = (1 + round % 2, round / 2 % 2 == 0);
         assert_eq!(want(&core, &id, output, on), Ok(()), "{round}");
     }

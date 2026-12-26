@@ -187,11 +187,14 @@ const GIVEN_MOST: usize = 16;
 #[derive(Debug, Default)]
 pub(crate) struct Given {
     /// Kept only while a write is under way.
-    pub(crate) writes: usize,
+    writes: usize,
     lists: VecDeque<Vec<u8>>,
     /// How many came in all, and how many of them before the last answer.
     came: usize,
     before_answer: usize,
+    /// The number of the write's first change, and how many came before its answer.
+    change: Option<u32>,
+    before_change: Option<usize>,
 }
 
 impl Given {
@@ -206,8 +209,25 @@ impl Given {
         }
     }
 
-    pub(crate) fn answer(&mut self) {
+    /// A write begins.
+    pub(crate) fn write(&mut self) {
+        self.writes += 1;
+        (self.change, self.before_change) = (None, None);
+    }
+
+    /// A change goes out by the number `n`.
+    pub(crate) fn change(&mut self, n: u32) {
+        if self.writes > 0 {
+            self.change.get_or_insert(n);
+        }
+    }
+
+    /// The answer to number `n` came.
+    pub(crate) fn answer(&mut self, n: u32) {
         self.before_answer = self.came;
+        if self.change == Some(n) {
+            self.before_change.get_or_insert(self.came);
+        }
     }
 
     /// Up to where they came before the last answer.
@@ -215,10 +235,10 @@ impl Given {
         self.before_answer
     }
 
-    /// Those that came after `from` and before the last answer.
+    /// Those that came after `from` and before the answer to the write's first change.
     pub(crate) fn since(&self, from: usize) -> Vec<Vec<u8>> {
         let first = self.came - self.lists.len();
-        let kept = (first..self.before_answer).filter(|n| *n >= from);
+        let kept = (first..self.before_change.unwrap_or(0)).filter(|n| *n >= from);
         kept.filter_map(|n| self.lists.get(n - first).cloned())
             .collect()
     }
@@ -412,13 +432,18 @@ mod tests {
     fn what_came_between_two_answers_is_given() {
         let mut g = Given::default();
         g.list(b"no write");
-        g.writes += 1;
+        g.write();
         g.list(b"before");
-        g.answer();
+        g.answer(1);
         let from = g.mark();
+        g.change(3);
         g.list(b"between");
-        g.answer();
+        g.answer(3);
+        // The phone's own, and an answer to something else after it.
         g.list(b"after");
+        g.answer(2);
+        g.change(4);
+        g.answer(4);
         assert_eq!(g.since(from), [b"between".to_vec()]);
         g.done();
         assert!(g.since(from).is_empty());

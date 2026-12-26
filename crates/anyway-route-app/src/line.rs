@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
-use anyway_control_client::ocp1::{decode_pdu, Framer, Pdu, PropertyChangedRaw};
+use anyway_control_client::ocp1::{decode_pdu, Command, Framer, Pdu, PropertyChangedRaw};
 use anyway_control_client::{Call, Caller, Error, Limits, Proxy};
 use anyway_control_face::numbers::objects;
 use anyway_control_net::controller::{connect_stream, Client};
@@ -46,6 +46,8 @@ struct Line {
     talk: Arc<Mutex<Talk>>,
     /// What came, cut into messages, and what it gives of the engine's endpoints.
     said: Arc<Mutex<(Framer, Given)>>,
+    /// What went, likewise.
+    went: Arc<Mutex<Framer>>,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -65,8 +67,17 @@ fn note(pdu: &[u8], given: &mut Given) {
         let is = (changed.property.level, changed.property.index) == (3, 10);
         (emitter == objects::STREAMS && is).then_some(changed.value)
     }
+    /// AddEndpoint, DeleteEndpoint, ApplyEndpointCommand, SetEndpointChannelMap: a pick's.
+    fn changes(m: &Command) -> bool {
+        m.method.level == 3 && matches!(m.method.index, 25 | 26 | 27 | 30)
+    }
     match decode_pdu(pdu).map(|d| d.pdu) {
-        Ok(Pdu::Responses(_)) => given.answer(),
+        Ok(Pdu::Responses(all)) => all.iter().for_each(|r| given.answer(r.handle)),
+        Ok(Pdu::Commands { messages, .. }) => {
+            let is = |m: &&Command| m.target == objects::STREAMS && changes(m);
+            let first = messages.iter().find(is);
+            first.into_iter().for_each(|m| given.change(m.handle));
+        }
         Ok(Pdu::Notifications1(all)) => {
             let all = all.iter().filter_map(|n| endpoints(n.emitter, n.data));
             all.for_each(|list| given.list(list));
@@ -87,6 +98,7 @@ impl Line {
             heard: Arc::default(),
             talk: Arc::new(Mutex::new(Talk::new(Instant::now(), wall()))),
             said: Arc::new(Mutex::new((Framer::default(), Given::default()))),
+            went: Arc::new(Mutex::new(Framer::default())),
         })
     }
 
@@ -141,7 +153,15 @@ impl AsyncWrite for Line {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.poll(|s| s.poll_write(cx, buf))
+        let wrote = self.poll(|s| s.poll_write(cx, buf));
+        if let Poll::Ready(Ok(n)) = &wrote {
+            let mut framer = held(&self.went);
+            framer.push(&buf[..*n]);
+            while let Ok(Some(pdu)) = framer.next_pdu() {
+                note(&pdu, &mut held(&self.said).1);
+            }
+        }
+        wrote
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -278,7 +298,7 @@ impl Link {
 
     /// What the engine says of its endpoints by itself is kept while what is given back is.
     pub(crate) fn hears(&self) -> Hears {
-        held(&self.line.said).1.writes += 1;
+        held(&self.line.said).1.write();
         Hears(self.clone())
     }
 
