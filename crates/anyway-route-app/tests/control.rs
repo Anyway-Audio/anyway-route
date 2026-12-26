@@ -15,6 +15,7 @@ use anyway_control_client::model::{MethodId, OcaIODirection};
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
 use anyway_route_app::control::Control;
+use anyway_route_app::known::Known;
 use anyway_route_app::listen::Ear;
 use anyway_route_app::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
@@ -2179,6 +2180,44 @@ fn a_device_heard_nearby_is_mirrored_by_the_rule_and_never_saved() {
     // The person adds it: theirs.
     add_live(&core, "127.0.0.1", b.port);
     until("added, it is reached", || reached(&core, &b.id()));
+}
+
+/// Once the person's own is shown as reached it is in the file, and when it answered too: an app
+/// closed in that instant finds it again. Here each write is held up by 300 ms.
+#[test]
+fn a_device_is_saved_before_it_is_shown_as_reached() {
+    let dir = Folder::new("savedfirst");
+    let face = Face::serve_bare(&dir, "a.toml", "Alpha", Mode::Normal);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let path = dir.0.join(anyway_route_app::known::FILE);
+    let known = Known::load(path.clone());
+    let file = known.file();
+    let slow = Arc::downgrade(&file);
+    file.by(move |number, text| {
+        std::thread::sleep(Duration::from_millis(300));
+        if let Some(file) = slow.upgrade() {
+            file.write(number, &text);
+        }
+    });
+    let nowhere = Arc::new(anyway_route_core::reach::Reach::default);
+    let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, nowhere);
+    let id = face.id();
+    let adds = {
+        let (control, id) = (control.clone(), id.clone());
+        std::thread::spawn(move || control.add(&id))
+    };
+    let began = Instant::now();
+    while !control.snapshot().iter().any(|d| d.id == id && d.reachable) {
+        assert!(began.elapsed() < PATIENCE, "it is reached: not in time");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let saved = Known::load(path);
+    let saved: Vec<_> = saved.entries().iter().collect();
+    assert_eq!(saved.len(), 1, "not saved, after {:?}", began.elapsed());
+    assert!(saved[0].own && saved[0].id == id, "{saved:?}");
+    assert!(saved[0].answered.is_some(), "{saved:?}");
+    adds.join().unwrap();
+    control.shutdown();
 }
 
 /// A device found and reached, then added by the person: theirs from then on, though it was
