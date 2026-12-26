@@ -1037,19 +1037,21 @@ fn a_spare_is_played_and_flagged_until_a_person_accepts_it() {
 }
 
 /// Host `n` sends "Pulpit" to a group of its own from `after` ms on, and announces it `told` ms
-/// after that; DNS-SD finds it as `device` then.
+/// after that.
 #[derive(Clone, Copy)]
 struct Twin {
     n: u8,
     after: u64,
     told: u64,
+    /// DNS-SD finds it that long after its announcement; never, if it has no device ID ("").
+    found: u64,
     device: &'static str,
 }
 
 impl Twin {
     fn stream(self) -> StreamInfo {
-        let group = if self.n == 1 { GROUP } else { "239.10.0.2" };
-        from("Pulpit", self.n, 11 * u64::from(self.n), group)
+        let group = format!("239.10.0.{}", self.n);
+        from("Pulpit", self.n, 11 * u64::from(self.n), &group)
     }
 }
 
@@ -1062,7 +1064,8 @@ fn with_twins(sim: &mut Sim, twins: &[Twin], ms: u64) -> Vec<Option<u8>> {
         for t in twins.iter().filter(|t| t.after + t.told == now) {
             sim.found(&t.stream(), t.n);
         }
-        let told = twins.iter().filter(|t| now >= t.after + t.told);
+        let told = twins.iter().filter(|t| !t.device.is_empty());
+        let told = told.filter(|t| now >= t.after + t.told + t.found);
         let ids: Vec<(u8, &str)> = told.map(|t| (t.n, t.device)).collect();
         with_devices(sim, &ids);
         let at = sim.r.subs[&1].joined.as_ref().map(|j| address(&j.stream));
@@ -1089,6 +1092,7 @@ fn a_namesake_heard_first_after_a_start_is_not_played() {
             n,
             after: 0,
             told,
+            found: 0,
             device,
         };
         let twins = [of(2, told, "bb"), of(1, first, "aa")];
@@ -1115,12 +1119,14 @@ fn a_namesake_plays_after_a_start_until_the_one_picked_has_started_too() {
             n: 2,
             after: 0,
             told: 0,
+            found: 0,
             device: "bb",
         };
         let a = Twin {
             n: 1,
             after,
             told,
+            found: 0,
             device: "aa",
         };
         let who = with_twins(&mut sim, &[b, a], after);
@@ -1158,6 +1164,7 @@ fn guessed(more: &str) -> (Sim, Twin) {
         n: 2,
         after: 0,
         told: 0,
+        found: 0,
         device: "bb",
     };
     let who = with_twins(&mut sim, &[b], 5_000);
@@ -1177,6 +1184,7 @@ fn a_namesake_is_not_left_for_one_that_does_not_send() {
         n: 1,
         after: 0,
         told: 1,
+        found: 0,
         device: "aa",
     };
     let who = with_twins(&mut sim, &[b, a], 2_100);
@@ -1188,6 +1196,115 @@ fn a_namesake_is_not_left_for_one_that_does_not_send() {
     // And it is gone back to when it sends on.
     let who = with_twins(&mut sim, &[b, a], 10_000);
     assert_eq!(who.last(), Some(&Some(1)));
+}
+
+/// "Pulpit" as it was known before a start, with no device ID.
+fn started_with_no_id() -> Sim {
+    let text = "from=192.0.2.1;session=192.0.2.1/11;last=192.0.2.1@239.10.0.1:5004;by=announcement";
+    let stored = from("Pulpit", 1, 11, GROUP);
+    sim(&[with_identity(sub(1, "Pulpit", Some(&stored)), text)])
+}
+
+/// Rule 26: two namesakes are told of before the one picked is given up: the first of them plays,
+/// flagged, and gives way to the picked one: 60 s later, told of at 100 s.
+#[test]
+fn of_two_namesakes_told_at_once_after_a_start_one_plays() {
+    let of = |n, after, told, device| Twin {
+        n,
+        after,
+        told,
+        found: 0,
+        device,
+    };
+    for (id, apart) in [(true, 0), (true, 300), (true, 1_900), (false, 300)] {
+        let mut sim = if id {
+            started_with_aa("")
+        } else {
+            started_with_no_id()
+        };
+        let its = if id { "aa" } else { "" };
+        let twins = [
+            of(2, 0, 0, "bb"),
+            of(3, 0, apart, "cc"),
+            of(1, 60_000, 40_000, its),
+        ];
+        let who = with_twins(&mut sim, &twins, 59_000);
+        let began = who.iter().position(|w| w.is_some()).expect("one plays");
+        assert!(began <= 25, "{began}");
+        assert!(who[began..].iter().all(|w| *w == Some(2)), "{id} {apart}");
+        assert!(sim.flags(1).unit_replaced, "and that is said");
+
+        let twins = [
+            of(2, 0, 1, "bb"),
+            of(3, 0, 1, "cc"),
+            of(1, 1_000, 40_000, its),
+        ];
+        let who = with_twins(&mut sim, &twins, 60_000);
+        let back = who.iter().position(|w| *w == Some(1)).expect("it is back");
+        // Known by its device ID, it waits for its word; else by its address.
+        let known = if id { 410 } else { 10 };
+        assert!((known..=known + 35).contains(&back), "{id}: {back}");
+        assert!(who[back..].iter().all(|w| *w == Some(1)));
+        assert!(who.iter().filter(|w| w.is_none()).count() <= 3);
+        assert!(!sim.flags(1).unit_replaced);
+    }
+}
+
+/// Rule 26: the one picked has a new address and a new group, and a namesake is about. One of the
+/// two plays, flagged, and the picked one for good once DNS-SD finds its ID, if it is known.
+#[test]
+fn one_that_moved_while_the_engine_was_off_is_not_silent_beside_a_namesake() {
+    for (id, its_told, others_told) in [
+        (false, 0, 200),
+        (false, 200, 0),
+        (true, 0, 800),
+        (true, 800, 0),
+    ] {
+        let mut sim = if id {
+            started_with_aa("")
+        } else {
+            started_with_no_id()
+        };
+        let of = |n, told, device| Twin {
+            n,
+            after: 0,
+            told,
+            found: 3_000,
+            device,
+        };
+        let its = of(9, its_told, if id { "aa" } else { "" });
+        let twins = [of(2, others_told, "bb"), its];
+        let who = with_twins(&mut sim, &twins, 60_000);
+        let first = if its_told < others_told { 9 } else { 2 };
+        let what = format!("{id} {its_told}: {who:?}");
+        assert!(who[25..].iter().all(|w| w.is_some()) || id, "{what}");
+        assert_eq!(who[25], Some(first), "{what}");
+        let plays = if id { 9 } else { first };
+        assert!(who[70..].iter().all(|w| *w == Some(plays)), "{what}");
+        assert_eq!(sim.flags(1).unit_replaced, !id, "{what}");
+    }
+}
+
+/// Rule 26: the one picked is back in a format that its map cannot play: the namesake plays on.
+#[test]
+fn a_namesake_is_not_left_for_one_that_cannot_be_played() {
+    let (mut sim, b) = guessed("");
+    let its = StreamInfo {
+        channels: 1,
+        ..from("Pulpit", 1, 12, GROUP)
+    };
+    let mut patch = sub(1, "Pulpit", None);
+    patch.map.retain(|m| m.channel == 2);
+    sim.r.subs.get_mut(&1).unwrap().map = patch.map;
+    sim.found(&its, 1);
+    assert_eq!(sim.r.beside(1), None);
+    let a = Twin {
+        n: 1,
+        told: 90_000,
+        ..b
+    };
+    let who = with_twins(&mut sim, &[b, a], 60_000);
+    assert!(who.iter().all(|w| *w == Some(2)), "{who:?}");
 }
 
 /// Rule 26: a person who says that the namesake is right ends the guess.

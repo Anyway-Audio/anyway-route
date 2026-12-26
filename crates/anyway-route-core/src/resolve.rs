@@ -184,14 +184,15 @@
 //!   can be forged on the same network.)
 //! - **Rule 26, after a start.** An engine just started hears the devices one after the other, in any
 //!   order. So the stream its patch gives has [`MISSING_AFTER_MS`] to be heard there before a namesake
-//!   at another address is followed, as every silence has; only its own announcement from a new address is
-//!   followed at once. A namesake that plays after that is a guess, flagged by rule 22, for
-//!   [`GUESS_MS`] from the start: the other may take longer to start. For so long the runner
-//!   listens at that one's address beside what plays ([`Action::Beside`]), and once its own
-//!   device has sent there for [`BACK_AFTER_MS`] the subscription goes back to it: known by DNS-SD or an
-//!   announcement of the name, or by its address alone if it has no device ID. So nothing is left for an
-//!   address where nobody sends. After that, or once the device has been
-//!   heard, the ordinary rule holds: who plays, plays on until a person picks again.
+//!   at another address is followed, as every silence has; only its own announcement from a new
+//!   address is followed at once. Of several namesakes the one heard first is played. Who plays then
+//!   is a guess, flagged by rule 22, for [`GUESS_MS`] from the start: the other may take longer to
+//!   start. For so long the runner listens at that one's address beside what plays
+//!   ([`Action::Beside`]), and once its own device has sent there for [`BACK_AFTER_MS`] the
+//!   subscription goes back to it: known by DNS-SD or an announcement of the name, or by its address
+//!   alone if it has no device ID. So nothing is left for an address where nobody sends, nor for a
+//!   format that its map cannot play. After that, or once the device has been heard, the ordinary
+//!   rule holds: who plays, plays on until a person picks again.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -2003,7 +2004,14 @@ fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
             // moved to, while that move waits for its first packets).
             match sub.stored_now().and_then(at) {
                 Some(g) => follow(g),
-                None => Target::Conflict,
+                // Rule 26: after a start its own device, else the one heard first, is played.
+                None => sub.before.as_ref().map_or(Target::Conflict, |before| {
+                    let all = || streams.iter().flatten().copied();
+                    let its = all().filter(|s| sub.is_its(before, s));
+                    let its = its.max_by_key(|s| s.seen);
+                    let one = its.or_else(|| all().min_by_key(|s| s.born));
+                    one.map_or(Target::Conflict, Target::Follow)
+                }),
             }
         }
     }
@@ -2445,6 +2453,7 @@ impl Sub {
         let its = its.max_by_key(|s| s.seen);
         let stream = its.map_or(&before.stream, |s| &s.stream);
         let elsewhere = !same_address(stream, &j.stream);
+        let elsewhere = elsewhere && misfit(&self.map, stream).is_none();
         (elsewhere && stream.destination.is_multicast()).then(|| (stream.clone(), its))
     }
 

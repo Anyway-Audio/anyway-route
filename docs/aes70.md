@@ -1144,8 +1144,8 @@ took the address while the engine was off, it is heard until DNS-SD has found it
 
 After a start of the engine the stream stored has 2 s to be heard before another device's of the same name,
 at another address, is followed. If that one plays (alert 24 says so) and the device stored sends
-within 5 minutes of the start, for 2 s without a break, the subscription goes back to it. Later, who plays
-plays on until a person points the subscription at the other.
+within 5 minutes of the start, for 2 s without a break, the subscription goes back to it; or press "Accept this unit" to keep the other.
+Later, who plays plays on until a person points the subscription at the other.
 While it plays and nothing says that it is the stream's own, alert 24 says so. After a silence because it could
 not be told who sends, no sender is known, also after a restart of the engine: a lone one waits
 like a new one, until the unit known before has played for 35 s from the address it had. When two or more send and nothing tells which is right, none is played: the stream

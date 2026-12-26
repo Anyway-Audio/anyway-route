@@ -128,8 +128,8 @@ listed at its end.
   heard of first, so now and then the other one, with "unit replaced", for good (also in beta.5 and beta.6).
   Now the picked one plays. The other plays, with the alert, only if the picked one is not heard within 2 s.
 - After a power cut the picked device may take longer to start than its namesake. Within 5 minutes of the
-  engine's start the engine goes back to it once it has sent for 2 s, with a break of a fraction of a second.
-  After that the namesake plays on until you pick again.
+  engine's start the engine goes back to it once it has sent for 2 s, with a break of a fraction of a second,
+  or press "Accept this unit" to keep the other. After the 5 minutes the namesake plays on until you pick again.
 
 ### Fixed: five minutes of silence after a device's address changed
 
