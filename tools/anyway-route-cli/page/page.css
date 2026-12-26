@@ -2082,6 +2082,13 @@ dialog::backdrop {
 
 /* --- the phone: the matrix in a grid that scrolls both ways, its headers sticky; the name column is 18 units */
 
+
+/* Firefox lays its scrollbar over the grid's lower edge, 12 px high, and takes the presses there: the
+   last row stands clear of it. */
+.phone-grid table.matrix {
+  margin-bottom: 12px;
+}
+
 body.phone .phone-grid {
   margin-right: calc(-2 * var(--u));
   position: relative;
