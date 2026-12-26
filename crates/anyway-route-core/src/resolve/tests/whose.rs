@@ -2392,9 +2392,12 @@ impl World {
                     i.name == NAMES[0] && Some(address(i)) == first_at
                 };
                 let two = self.dir.held.values().filter(names).count() > 1;
-                // Known, renamed without a word, beside one that is announced: alert 24 says so.
-                let replaced = self.r.state(1).unwrap().replaced.as_deref();
-                let said = replaced.is_some_and(|t| t.contains("which no announcement gives"));
+                // Known, renamed without a word, beside one that is announced: alert 24 says so,
+                // or 29, where another name is announced there too.
+                let state = self.r.state(1).unwrap();
+                let replaced = state.replaced.as_deref();
+                let said = replaced.is_some_and(|t| t.contains("which no announcement gives"))
+                    || u.away.is_some() && state.shared.is_some();
                 assert!(
                     old || two
                         || said
@@ -2431,8 +2434,13 @@ impl World {
             let kept = &self.s.paths[p].own;
             // One renamed in place was its own as its announcer said, however late it was.
             let renamed = kept.contains(&(host(u.host), u.session));
+            // Nor does its announcement give the address it sends from: alert 24 says that nothing
+            // tells whose that is.
+            let replaced = self.r.state(1).unwrap().replaced.as_deref();
+            let untold = u.away.is_some()
+                && replaced.is_some_and(|t| t.contains("sends, and nothing says that it is"));
             assert!(
-                late && !kept.is_empty() && !given && !renamed,
+                untold || late && !kept.is_empty() && !given && !renamed,
                 "{} is played as {} though announced since {told}:\n{}",
                 NAMES[u.name],
                 NAMES[0],
@@ -2546,12 +2554,17 @@ fn seeds(runs: u64) -> std::ops::Range<u64> {
 /// Networks of the kinds below that went wrong before beta.7: a listing under a device's old name
 /// played on (1400030, 1400094); a listing given up was the one asked again (1600108); a new
 /// description that cannot be played (1600005); a sender back in another format stayed missing
-/// (1700005); one that only a gateway had named played on beside the name's own (2300100). And one
-/// in which a known device is renamed without a word (1500506): alert 24 says it, no more.
+/// (1700005); one that only a gateway had named played on beside the name's own (2300100). And
+/// four in which nothing on the network tells that a sender has another name by now: alert 24 or 29
+/// says so, no more (1500506, 2001016, 2202190, 2403165).
 #[test]
 fn mixed_networks_that_went_wrong_before() {
     let lists = Also {
         listings: true,
+        ..Also::default()
+    };
+    let gateways = Also {
+        gateways: true,
         ..Also::default()
     };
     let formats = Also {
@@ -2572,6 +2585,9 @@ fn mixed_networks_that_went_wrong_before() {
         (1_600_108, formats),
         (1_700_005, formats),
         (2_300_100, crowded),
+        (2_001_016, Also::default()),
+        (2_202_190, gateways),
+        (2_403_165, lists),
     ] {
         a_network(seed, also);
     }
