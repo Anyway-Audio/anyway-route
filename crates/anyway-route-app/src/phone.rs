@@ -13,7 +13,7 @@
 //! - [`streams`]: SAP heard on the phone's interface.
 //!
 //! Reads come from memory and never wait on the network; writes wait for the engine, 3 s at
-//! most. The core runs its own Tokio runtime. Dropping the object stops everything.
+//! most for each answer. The core runs its own Tokio runtime. Dropping the object stops everything.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;

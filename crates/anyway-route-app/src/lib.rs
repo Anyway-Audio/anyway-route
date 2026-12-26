@@ -28,6 +28,7 @@ pub mod desktop;
 pub mod files;
 pub mod history;
 pub mod known;
+mod line;
 pub mod links;
 #[cfg(feature = "listen")]
 pub mod listen;

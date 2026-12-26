@@ -526,6 +526,8 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     holder.join().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
+    // Nothing was sent to an engine that stood still, so it made nothing of it later.
+    assert!(played_on(&face, 2).is_empty());
     // Not "being read again": the pick is planned and made.
     core.act("unlocked".into(), first_crossing(&core, &id, 1))
         .unwrap();
@@ -534,6 +536,485 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         .current
         .as_ref()
         .is_some_and(|c| c.label == "Slow 1"));
+}
+
+/// How the phone ended a connection: `Ok` when politely (what it had not got out yet is still
+/// sent by its system), an error when at once, with nothing more sent.
+type Ended = Result<(), std::io::ErrorKind>;
+
+/// The way from the phone to an engine. While it is cut, what the phone sends waits, and comes
+/// through once it is mended, as TCP sends it again after a Wi-Fi that was away.
+struct Way {
+    port: u16,
+    /// How many of the phone's messages still pass; None: all.
+    passes: Arc<(Mutex<Option<usize>>, std::sync::Condvar)>,
+    /// How long everything takes, in ms, each way.
+    takes: Arc<std::sync::atomic::AtomicU64>,
+    /// How the phone's connections ended, in turn.
+    ended: Arc<Mutex<Vec<Ended>>>,
+}
+
+impl Way {
+    fn to(engine_port: u16) -> Way {
+        use anyway_control_client::ocp1::Framer;
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let way = Way {
+            port: listener.local_addr().unwrap().port(),
+            passes: Arc::default(),
+            takes: Arc::default(),
+            ended: Arc::default(),
+        };
+        let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
+        // What `from` says, each piece with when it is due at the other end.
+        let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
+            let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
+            let takes = takes.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let end = loop {
+                    match from.read(&mut buf) {
+                        Ok(0) => break Ok(()),
+                        Ok(n) => {
+                            let due = Duration::from_millis(takes.load(Ordering::Relaxed));
+                            let _ = tx.send((Instant::now() + due, buf[..n].to_vec()));
+                        }
+                        Err(e) => break Err(e.kind()),
+                    }
+                };
+                if let Some(ended) = ended {
+                    ended.lock().unwrap().push(end);
+                }
+            });
+            rx
+        };
+        std::thread::spawn(move || {
+            for phone in listener.incoming() {
+                let (Ok(mut phone), Ok(mut engine)) = (
+                    phone,
+                    std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, engine_port)),
+                ) else {
+                    return;
+                };
+                let _ = (phone.set_nodelay(true), engine.set_nodelay(true));
+                let asked = read(phone.try_clone().unwrap(), Some(ended.clone()));
+                let answered = read(engine.try_clone().unwrap(), None);
+                std::thread::spawn(move || {
+                    for (due, said) in answered {
+                        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                        if phone.write_all(&said).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = phone.shutdown(std::net::Shutdown::Both);
+                });
+                let of = passes.clone();
+                std::thread::spawn(move || {
+                    let mut framer = Framer::new(1 << 20);
+                    for (due, said) in asked {
+                        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                        framer.push(&said);
+                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                            let left = of.0.lock().unwrap();
+                            let mut left = of.1.wait_while(left, |l| *l == Some(0)).unwrap();
+                            *left = left.map(|l| l - 1);
+                            drop(left);
+                            if engine.write_all(&pdu).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    let _ = engine.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        way
+    }
+
+    /// Cut after `passes` more messages of the phone; None: whole again.
+    fn cut_after(&self, passes: Option<usize>) {
+        *self.passes.0.lock().unwrap() = passes;
+        self.passes.1.notify_all();
+    }
+
+    /// From now on an answer takes `ms` at least: half of it there, half back.
+    fn there_and_back(&self, ms: u64) {
+        self.takes.store(ms / 2, Ordering::Relaxed);
+    }
+
+    /// The phone's connection has ended, and at once: its system sends nothing of it again.
+    fn end_seen(&self) {
+        until("the end is seen", || !self.ended.lock().unwrap().is_empty());
+        assert_eq!(
+            *self.ended.lock().unwrap(),
+            [Err(std::io::ErrorKind::ConnectionReset)]
+        );
+    }
+
+    /// No connection of the phone's has ended.
+    fn none_ended(&self) -> bool {
+        self.ended.lock().unwrap().is_empty()
+    }
+
+    /// An engine of its own and a phone that has read it over this way.
+    fn mirrored(dir: &Folder) -> (Face, Way, Arc<MobileCore>, String) {
+        let face = Face::serve(dir, "l.toml", "Slow", Mode::Normal);
+        let way = Way::to(face.port);
+        let core = phone(dir);
+        add_live(&core, "127.0.0.1", way.port);
+        let id = format!("127.0.0.1:{}", way.port);
+        until("the engine is read", || {
+            core.device(id.clone())
+                .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+        });
+        (face, way, core, id)
+    }
+}
+
+/// What is said of a change that went to the engine and had no answer.
+fn unanswered<T>() -> Result<T, CoreError> {
+    Err(CoreError::Refused {
+        reason: "No answer from the engine. The change may have been made: look before you \
+                 press again."
+            .into(),
+    })
+}
+
+/// Which connection to `id` is up; None: none.
+fn connection(core: &MobileCore, id: &str) -> Option<u64> {
+    core.shown_device(id.into()).map(|s| s.connection)
+}
+
+/// The names of the streams engine `face` plays on `output`.
+fn played_on(face: &Face, output: u16) -> Vec<String> {
+    let patch = lock(&face.core).patch().clone();
+    let on = patch.subscriptions.into_iter();
+    on.filter(|s| s.map.iter().any(|m| m.output == output))
+        .map(|s| s.name)
+        .collect()
+}
+
+/// A pick whose engine did not answer is said not to be made. It is not made later either, when
+/// the way is there again: over what somebody else has set meanwhile.
+#[test]
+fn a_pick_said_not_to_be_made_is_not_made_later() {
+    let dir = Folder::new("late");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    let cell = first_crossing(&core, &id, 1);
+    way.cut_after(Some(0));
+    assert_eq!(
+        core.act("unlocked".into(), cell),
+        Err(CoreError::Unreachable)
+    );
+    assert!(played_on(&face, 1).is_empty());
+    way.cut_after(None);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(played_on(&face, 1), [""; 0], "made later, by itself");
+    // The way is there: a pick is made.
+    until("a pick is made", || {
+        core.act("unlocked".into(), first_crossing(&core, &id, 1))
+            .is_ok()
+    });
+    assert_eq!(played_on(&face, 1), ["Slow"]);
+}
+
+/// The way goes in the very moment of the pick: it may still be made. The phone ends that
+/// connection, so that it shows and plans from what it has read anew, not from before.
+#[test]
+fn after_a_pick_without_an_answer_the_engine_is_read_anew() {
+    let dir = Folder::new("moment");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    // What it asks first passes, and no more.
+    let cell = first_crossing(&core, &id, 1);
+    way.cut_after(Some(1));
+    assert_eq!(core.act("unlocked".into(), cell), unanswered());
+    let up = |core: &MobileCore| core.devices().iter().any(|r| r.id == id && r.reachable);
+    until("the connection is ended", || !up(&core));
+    way.end_seen();
+    way.cut_after(None);
+    until("it is there again", || up(&core));
+    until("it shows what the engine plays", || {
+        let shown = core.device(id.clone()).unwrap().outputs;
+        let shown = shown.first().and_then(|o| o.current.as_ref()).is_some();
+        shown != played_on(&face, 1).is_empty()
+    });
+}
+
+/// The same for a name, a place and a channel's name: not said to be "not reachable" once
+/// something was sent, and nothing of it is sent again.
+#[test]
+fn a_name_without_an_answer_is_said_and_not_sent_again() {
+    type Edit = fn(&MobileCore, String) -> Result<(), CoreError>;
+    let edits: [(&str, Edit); 3] = [
+        ("name", |c, id| c.set_name(id, "Late".into())),
+        ("place", |c, id| c.set_location(id, "Late".into())),
+        ("channel", |c, id| {
+            c.set_port_name(id, true, 1, "Late".into())
+        }),
+    ];
+    for (tag, edit) in edits {
+        let dir = Folder::new(&format!("nameless-{tag}"));
+        let (_face, way, core, id) = Way::mirrored(&dir);
+        way.cut_after(Some(0));
+        assert_eq!(
+            edit(&core, id.clone()),
+            Err(CoreError::Unreachable),
+            "{tag}"
+        );
+        assert!(way.none_ended(), "{tag}: a question ends nothing");
+        way.cut_after(Some(1));
+        // The question left over from before passes, and the new one does not.
+        assert_eq!(
+            edit(&core, id.clone()),
+            Err(CoreError::Unreachable),
+            "{tag}"
+        );
+        way.cut_after(None);
+        until("the way is there", || edit(&core, id.clone()).is_ok());
+        // What the phone reads on the engine's notice of it is through.
+        std::thread::sleep(Duration::from_millis(500));
+        way.cut_after(Some(1));
+        assert_eq!(edit(&core, id.clone()), unanswered(), "{tag}");
+        way.end_seen();
+        way.cut_after(None);
+    }
+}
+
+/// `picks` presses `gap` ms apart on a way of `rtt` ms there and back: what each was told, after
+/// how long.
+fn presses(
+    core: &Arc<MobileCore>,
+    id: &str,
+    picks: u64,
+    gap: u64,
+) -> Vec<(Result<(), CoreError>, Duration)> {
+    let cells = [first_crossing(core, id, 1), first_crossing(core, id, 2)];
+    let began = Instant::now();
+    let presses: Vec<_> = (0..picks)
+        .map(|n| {
+            let (core, cell) = (core.clone(), cells[n as usize % 2].clone());
+            std::thread::spawn(move || {
+                let at = began + Duration::from_millis(gap * n);
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                let said = core.act("unlocked".into(), cell).map(|_| ());
+                (said, at.elapsed())
+            })
+        })
+        .collect();
+    presses.into_iter().map(|p| p.join().unwrap()).collect()
+}
+
+/// Picks quickly after each other wait for each other, each has its full time from its own turn
+/// on, and none ends a connection that works.
+#[test]
+fn quick_picks_on_a_slow_way_are_all_made_on_one_connection() {
+    let dir = Folder::new("quick");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    let before = connection(&core, &id);
+    way.there_and_back(300);
+    let said = presses(&core, &id, 6, 400);
+    assert!(said.iter().all(|(r, _)| r.is_ok()), "{said:?}");
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+    // Three presses each: on, off, on.
+    assert_eq!(played_on(&face, 1).len(), 1);
+    assert_eq!(played_on(&face, 2).len(), 1);
+}
+
+/// A slow way is not one that is gone.
+#[test]
+fn a_pick_on_a_very_slow_way_is_made() {
+    for rtt in [50, 300, 600, 1_200] {
+        let dir = Folder::new(&format!("slow-{rtt}"));
+        let (face, way, core, id) = Way::mirrored(&dir);
+        let before = connection(&core, &id);
+        way.there_and_back(rtt);
+        let said = presses(&core, &id, 1, 0);
+        println!("there and back {rtt} ms: {said:?}");
+        assert_eq!(said[0].0, Ok(()), "{rtt} ms");
+        assert_eq!(connection(&core, &id), before, "{rtt} ms");
+        assert_eq!(played_on(&face, 1).len(), 1, "{rtt} ms");
+    }
+}
+
+/// The wait for the picks before has an end of its own: past it nothing was sent, which is said,
+/// and the connection is left as it is.
+#[test]
+fn a_pick_that_waits_too_long_for_the_ones_before_is_not_made() {
+    let dir = Folder::new("queue");
+    let (_face, way, core, id) = Way::mirrored(&dir);
+    let before = connection(&core, &id);
+    way.there_and_back(2_400);
+    let said = presses(&core, &id, 3, 0);
+    let waited = said.iter().filter(|(r, _)| {
+        matches!(r, Err(CoreError::Refused { reason })
+            if reason.starts_with("Not made: the changes before it"))
+    });
+    assert_eq!(waited.count(), 1, "{said:?}");
+    assert_eq!(
+        said.iter().filter(|(r, _)| r.is_ok()).count(),
+        2,
+        "{said:?}"
+    );
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+}
+
+/// The end of the phone's own send is the one thing that may come late: the engine would send
+/// to the phone for ever else. It ends no connection.
+#[test]
+fn a_send_to_the_phone_is_ended_even_when_the_way_was_cut() {
+    let dir = Folder::new("sendend");
+    let (face, stream) = stage_engine(&dir, vec![2, 1]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", way.port);
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(id.clone())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+    core.set_listen(both_ears(&stream, 1)).expect("listening");
+    way.cut_after(Some(0));
+    core.stop();
+    std::thread::sleep(Duration::from_millis(3_500));
+    assert!(opened.lock().unwrap().closes.is_empty(), "the way is cut");
+    way.cut_after(None);
+    until("the send to the phone is ended", || {
+        !opened.lock().unwrap().closes.is_empty()
+    });
+    assert!(way.none_ended());
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// The way goes in the moment the phone asks to listen: what is said tells the person to try
+/// again (what the engine may have opened goes with the connection), and nothing is sent again.
+#[test]
+fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
+    let dir = Folder::new("listenlate");
+    let (face, stream) = stage_engine(&dir, vec![2, 1]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", way.port);
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(id.clone())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+    way.cut_after(Some(1));
+    let said = core.set_listen(both_ears(&stream, 1));
+    assert!(
+        matches!(&said, Err(CoreError::Refused { reason })
+            if reason.ends_with("no answer from the engine: try again")),
+        "{said:?}"
+    );
+    way.end_seen();
+    way.cut_after(None);
+    // What had reached the engine's side already is carried out, and ends with the connection.
+    std::thread::sleep(Duration::from_secs(2));
+    let to_phone = |o: &Opened| -> Vec<u32> {
+        let mine = o
+            .opens
+            .iter()
+            .filter(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST);
+        mine.map(|(id, ..)| *id).collect()
+    };
+    let o = opened.lock().unwrap();
+    assert!(to_phone(&o).iter().all(|id| o.closes.contains(id)));
+    drop(o);
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// For `scripts/test-late-change.sh` (Linux, a network namespace of its own): real TCP, the way
+/// cut with netem at another moment of the pick each run, for longer than the phone waits. No
+/// change said not to be answered, or not to be sent, is made once the way is back.
+#[test]
+#[ignore = "cuts the loopback of its network namespace: scripts/test-late-change.sh"]
+fn no_change_is_made_late_over_real_tcp() {
+    fn tc(args: &str) {
+        let mut tc = std::process::Command::new("tc");
+        assert!(
+            tc.args(args.split(' ')).status().unwrap().success(),
+            "{args}"
+        );
+    }
+    /// The phone's connections to `port` that are over for it and go on in the system.
+    fn left(port: u16) -> u64 {
+        let mut ss = std::process::Command::new("ss");
+        let ss = ss.args(["-tnH", "state", "fin-wait-1", "state", "last-ack"]);
+        let out = ss.args(["dport", "=", &format!(":{port}")]).output();
+        String::from_utf8_lossy(&out.unwrap().stdout)
+            .lines()
+            .count() as u64
+    }
+    let runs: u64 = std::env::var("RUNS").map_or(5, |r| r.parse().unwrap());
+    let (mut late, mut in_time, mut without, mut unsent) = (0, 0, 0, 0);
+    let (mut wrongly, mut unshown) = (0, 0);
+    for run in 0..runs {
+        // From before the question arrives to after the change has (200 ms there and back): a
+        // cut from 100 to 200 ms lets the question through and not the change.
+        let cut = 80 + 240 * run / runs;
+        let dir = Folder::new(&format!("tcp-{run}"));
+        let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+        let core = phone(&dir);
+        add_live(&core, "127.0.0.1", face.port);
+        let id = face.id();
+        until("the engine is read", || {
+            core.device(id.clone())
+                .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+        });
+        tc("qdisc add dev lo root netem delay 100ms limit 100000");
+        std::thread::sleep(Duration::from_millis(800));
+        let cell = first_crossing(&core, &id, 1);
+        let before = connection(&core, &id);
+        let press = {
+            let core = core.clone();
+            std::thread::spawn(move || core.act("unlocked".into(), cell).map(|_| ()))
+        };
+        std::thread::sleep(Duration::from_millis(cut));
+        tc("qdisc change dev lo root netem delay 100ms loss 100% limit 100000");
+        let said = press.join().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        if said == unanswered() {
+            without += 1;
+            unsent += left(face.port);
+        }
+        // The way is back sooner or later after the phone has given up.
+        std::thread::sleep(Duration::from_millis(
+            [700, 2_000, 4_000, 8_000][run as usize % 4],
+        ));
+        let there = !played_on(&face, 1).is_empty();
+        tc("qdisc change dev lo root netem delay 1ms loss 0% limit 100000");
+        // Longer than the system waits between two tries by now.
+        std::thread::sleep(Duration::from_secs(20));
+        let after = !played_on(&face, 1).is_empty();
+        let now = connection(&core, &id);
+        println!("cut at {cut} ms: {said:?}; made before the way was back: {there}, after: {after}; connection {before:?} -> {now:?}");
+        late += u64::from(!there && after);
+        in_time += u64::from(there);
+        wrongly += u64::from(after && said == Err(CoreError::Unreachable));
+        if there && now.is_some() {
+            let shown = core.device(id.clone()).unwrap().outputs[0]
+                .current
+                .is_some();
+            unshown += u64::from(!shown);
+        }
+        tc("qdisc del dev lo root");
+    }
+    println!("{runs} runs: {late} made late, {in_time} made in time; {without} said to have no answer, {unsent} of them still being sent by the system; {wrongly} made and said not to be sent, {unshown} made and not shown");
+    assert_eq!((late, unsent, wrongly, unshown), (0, 0, 0, 0));
+    assert!(
+        without > 0,
+        "the way was never cut between the question and the answer"
+    );
 }
 
 /// A device that answers every command "not implemented", subscriptions included, and answers
@@ -631,7 +1112,9 @@ struct Gate {
 
 impl Gate {
     fn start(engine_port: u16) -> Gate {
-        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Framer, Pdu};
+        use anyway_control_client::model::OcaStatus;
+        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Command, Framer, Pdu, Response};
+        use anyway_control_face::numbers::{engine::GET_WEB_URL, objects};
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -649,7 +1132,8 @@ impl Gate {
                 };
                 *tp.lock().unwrap() = phone.try_clone().ok();
                 // The phone's commands: marked once armed, and passed on.
-                let (st2, mut to_engine) = (st.clone(), engine.try_clone().unwrap());
+                let (st2, tp2) = (st.clone(), tp.clone());
+                let mut to_engine = engine.try_clone().unwrap();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut buf = [0u8; 8192];
@@ -663,6 +1147,25 @@ impl Gate {
                             if let Ok(d) = decode_pdu(&pdu) {
                                 if let Pdu::Commands { messages, .. } = d.pdu {
                                     let mut g = st2.0.lock().unwrap();
+                                    // The question before a write (GetWebUrl) is no part of it:
+                                    // answered here, with a refusal, which is an answer too.
+                                    let asks = |m: &Command| {
+                                        (m.target, m.method) == (objects::ENGINE, GET_WEB_URL)
+                                    };
+                                    if g.marking && messages.iter().all(asks) {
+                                        let refused = |m: &Command| Response {
+                                            handle: m.handle,
+                                            status: OcaStatus::NotImplemented as u8,
+                                            param_count: 0,
+                                            params: &[],
+                                        };
+                                        let all = messages.iter().map(refused).collect();
+                                        let mut out = Vec::new();
+                                        encode_pdu(&Pdu::Responses(all), &mut out).unwrap();
+                                        let mut w = tp2.lock().unwrap();
+                                        w.as_mut().unwrap().write_all(&out).unwrap();
+                                        continue;
+                                    }
                                     for m in &messages {
                                         if g.marking {
                                             g.marked.push(m.handle);

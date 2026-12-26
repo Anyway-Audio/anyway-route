@@ -30,6 +30,13 @@ listed at its end.
 
 ### Changed: the phone
 
+- **A change the phone has given up is not made later by itself.** One picked while the Wi-Fi was
+  away was said to be unreachable, and then made when it came back, over what somebody had set
+  since. Now the engine is asked a question first, and nothing is sent without its answer. Where
+  the way goes just after, the connection is ended so that nothing more of it arrives, and the
+  phone says that the change may have been made and reads the engine anew. An engine has 3 s for
+  each answer (it was 3 s for everything, the wait for the picks before it included), so quick
+  picks and slow ways work.
 - **The phone keeps every device a person added.** Only IPv4 addresses that had answered once
   were saved: one typed by its host name, paired by an IPv6 address or never reached did not
   come back after a restart. Each is now saved the moment it is added, as it was typed; a name
