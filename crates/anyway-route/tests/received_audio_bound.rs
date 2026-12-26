@@ -1911,7 +1911,15 @@ impl Whole {
             }
             is = self.sounds(500);
         }
-        assert_eq!(is, want, "{what}");
+        let core = lock(&self.core);
+        let all = core.history().newest(12);
+        let said: Vec<String> = all.iter().map(|e| e.line.clone()).collect();
+        assert_eq!(
+            is,
+            want,
+            "{what}: {:?}, newest first: {said:#?}",
+            core.state(1)
+        );
     }
 
     fn edit<T>(&self, edit: impl FnOnce(&mut Core, u64, u64) -> T) -> T {
