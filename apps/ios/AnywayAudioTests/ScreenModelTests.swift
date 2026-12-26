@@ -253,6 +253,22 @@ struct ScreenModelTests {
         #expect(f.again().mode == .locked)
     }
 
+    /// A press on the lock goes to Edit: a tap is planned, marked and listed, and changes nothing;
+    /// Cancel drops it and locks.
+    @Test func inEditATapIsPlannedAndCancelDropsIt() async {
+        let f = Fixture()
+        f.model.pressLock()
+        #expect(f.model.mode == .edit && f.model.lockState.word == "Edit")
+        f.model.tap(row: f.row(8), col: f.lobby)
+        await f.idle()
+        #expect(f.model.lockState.planned && f.model.lockState.word == "Take 1")
+        #expect(f.model.lockState.marks.contains { $0.row == f.row(8) && $0.kind == .coming })
+        f.model.lockListShown = true
+        #expect(f.model.lockList?.steps.count == 1)
+        f.model.cancelEdits()
+        #expect(f.model.mode == .locked && f.model.lockState.marks.isEmpty)
+    }
+
     @Test func foldsAndFocusAreRemembered() async {
         let f = Fixture()
         let all = f.model.rows
