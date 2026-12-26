@@ -141,6 +141,14 @@ impl Mark {
     }
 }
 
+/// Writes a whole file and waits for no disk.
+fn put(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut part = file.as_os_str().to_owned();
+    part.push(".new");
+    std::fs::write(&part, text)?;
+    std::fs::rename(&part, file)
+}
+
 /// How a mark names its state folder: the same however the folder was given.
 fn whose(state: &Path) -> String {
     let state = match state.as_os_str().is_empty() {
@@ -247,7 +255,13 @@ impl Marks {
             files.push((beside.clone(), self.now.text()));
         }
         let thread = std::thread::Builder::new().name("route-mark".into());
+        let ends = self.now.ended.is_some();
         let writes = thread.spawn(move || {
+            // The program may be gone before a slow disk keeps it: what the next start reads
+            // comes first, what a power cut could take after.
+            for (file, text) in files.iter().filter(|_| ends) {
+                let _ = put(file, text);
+            }
             for (file, text) in files {
                 let _ = write_whole(&file, text.as_bytes());
             }

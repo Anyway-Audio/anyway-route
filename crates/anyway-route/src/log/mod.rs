@@ -5,7 +5,9 @@
 //! something puts it in a queue and goes on; a thread of the log's own writes it, at once, so
 //! that it is in the file even if the program is killed the next moment. A disk that is full or
 //! gone costs entries, which are counted, and never the engine its time: that thread alone
-//! touches the log's files, and the program starts and ends at most a second or two later for it.
+//! touches the log's files, and the program waits a second for it at its start and at its end. (A
+//! thread that the system holds in a write to a disk that hangs holds the process too, until the
+//! disk answers.)
 //!
 //! Beside it, [`mark`] tells the next start how this run ended, and `crash` what broke.
 
