@@ -194,3 +194,12 @@ match anyway.local crates/anyway-route-app/src/desktop/find.rs 3 -- the name an 
 match anyway.local crates/anyway-route-app/src/desktop.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
 match fe80::5 crates/anyway-route-app/src/desktop/find.rs 1 -- an invented link-local address in the test of which of a computer's addresses an engine may be at
 match fe80::1%4 crates/anyway-route-app/src/desktop/tests.rs 1 -- an IPv6 link-local address with its scope id, in the test that no link can name one
+
+# The copyright lines of a crate's licence, kept as its authors wrote them.
+match ahmed.masud@saf.ai scripts/licence-texts/dlopen2-LICENSE.txt 1 -- an author's address in dlopen2's own copyright notice, which must be kept
+match development.openbyte@gmail.com scripts/licence-texts/dlopen2-LICENSE.txt 1 -- an author's address in dlopen2's own copyright notice, which must be kept
+match chase@anyway.audio packaging/arch/PKGBUILD-app.in 1 -- the pacman package's Maintainer line (needs an address); the commit identity
+match chase@anyway.audio packaging/debian/nfpm-app.yaml 1 -- Debian Maintainer field (needs an address); the commit identity
+match chase@anyway.audio packaging/rpm/anyway.spec 1 -- RPM %changelog entry (needs an address); the commit identity
+match /home/tester packaging/desktop/test-linux.sh 6 -- the made-up user of a test container
+match /home/Library packaging/macos/test-product.sh 1 -- a folder of the test's own, no person's
