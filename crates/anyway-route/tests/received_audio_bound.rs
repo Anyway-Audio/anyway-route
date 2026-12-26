@@ -83,6 +83,8 @@ struct Rig {
     sink: TestSink,
     began: Option<i64>,
     rendered: i64,
+    /// How often a block came that much too late: the computer stood still.
+    stood_still: u32,
 }
 
 /// The tests one after another: the bound is the whole program's.
@@ -103,9 +105,34 @@ impl Rig {
             sink,
             began: None,
             rendered: 0,
+            stood_still: 0,
         };
         rig.runner.open_if_missing();
         rig
+    }
+
+    /// For how many ms of `ms`, heard after `lead` ms, each output is silent: `want`, or it fails.
+    /// When the computer stood still meanwhile that says nothing of the program (the senders stood
+    /// still as well: 100 to 200 ms of it are 6 to 186 ms of silence here), and it listens again,
+    /// ten times at most.
+    fn is_silent(&mut self, lead: usize, ms: usize, want: [usize; 4]) {
+        for n in 1.. {
+            let before = (waits(), self.stood_still);
+            self.hear(lead);
+            let heard = self.hear(ms);
+            let silent = heard.each_ref().map(|o| silent_ms(o));
+            if silent == want {
+                return;
+            }
+            let waited = waited_ms(&before.0);
+            let stood = self.stood_still - before.1;
+            assert!(
+                n < 10 && (waited >= WAITED_MS || stood > 0),
+                "{silent:?} ms silent, not {want:?}; a thread waited {waited} ms for a processor, \
+                 {stood} blocks late; silent from, for (ms): {:?}",
+                heard.map(|o| gaps(&o))
+            );
+        }
     }
 
     /// What the last four outputs play for `ms`, in real time.
@@ -125,6 +152,7 @@ impl Rig {
             self.runner.collect();
             self.runner.reports(local_now_ns());
             let wait = due - local_now_ns();
+            self.stood_still += u32::from(-wait > STOOD_STILL_NS);
             if wait > 0 {
                 std::thread::sleep(Duration::from_nanos(wait as u64));
             }
@@ -622,8 +650,7 @@ fn a_join_takes_along_only_what_is_still_its_own() {
         .unwrap();
     rig.hear(1_000);
     rig.runner.apply(&change, four.clone()).unwrap_err();
-    let heard = rig.hear(500);
-    assert_eq!(heard.map(|o| silent_ms(&o)), [0, 0, 500, 500]);
+    rig.is_silent(0, 500, [0, 0, 500, 500]);
     // Another stream in its place, on other channels there is no room for: nothing of it sounds
     // on the old map.
     rig.runner.apply(&leave, None).unwrap();
@@ -647,18 +674,8 @@ fn a_join_takes_along_only_what_is_still_its_own() {
     rig.runner.apply(&leave, None).unwrap();
     let rest = map([None, Some(1), Some(2), Some(3)]);
     rig.runner.apply(&join(1, 0), rest).unwrap();
-    let before_it = waits();
-    rig.hear(1_000);
-    let heard = rig.hear(1_000);
     // Output 61 is the other stream's, 62 played on, and what 61 had is room for 63.
-    let silent = heard.each_ref().map(|o| silent_ms(o));
-    assert_eq!(
-        silent,
-        [0, 0, 0, 1_000],
-        "a thread waited {} ms for a processor; silent from, for (ms): {:?}",
-        waited_ms(&before_it),
-        heard.map(|o| gaps(&o))
-    );
+    rig.is_silent(1_000, 1_000, [0, 0, 0, 1_000]);
     stop.store(true, Ordering::Relaxed);
     for sender in senders {
         sender.join().unwrap();
