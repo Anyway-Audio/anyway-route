@@ -395,6 +395,178 @@ export class Lists {
 if (Symbol.dispose) Lists.prototype[Symbol.dispose] = Lists.prototype.free;
 
 /**
+ * The lock of the page (view::take::Take). Few exports, each with a verb: every one of them
+ * costs the module some 500 bytes. Times are the page's own clock, in ms.
+ */
+export class Lock {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        LockFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_lock_free(ptr, 0);
+    }
+    /**
+     * With no view: `press` (`text`: the button's word as it went down; "take" when it is one),
+     * `hold`, `pressed` (in the matrix, in Direct, or a field), `away`, `cancel`, `opened` (the
+     * list), `drop` (`text`: which), `answered` (`text`: the device, `more`: why not), `devices`
+     * (one a line; those that send to `text`, when it is one of them), `saved`, `beat`
+     * (`down`: the time on the wall; "locked" when it locked). `down`: when the button went down.
+     * @param {string} what
+     * @param {string} text
+     * @param {string} more
+     * @param {number} down
+     * @param {number} now
+     * @param {boolean} live
+     * @returns {string}
+     */
+    act(what, text, more, down, now, live) {
+        let deferred7_0;
+        let deferred7_1;
+        try {
+            const val4 = +down;
+            const val5 = +now;
+            const val6 = +live;
+            let ptr0, len0, ptr1, len1, ptr2, len2;
+            try {
+                ptr0 = passStringToWasm0(what, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(more, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.lock_act(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
+            deferred7_0 = ret[0];
+            deferred7_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
+        }
+    }
+    /**
+     * The list (the module's second part): its title, what stands under it, "Plan n again", and
+     * each line's heading, output, words, mark, red words, words after them, what a press on its
+     * mark does, and what it starts besides.
+     * @returns {string}
+     */
+    list() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.lock_list(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * As the page opens: locked, or the edits a reload kept (`saved`). `clock`: the time in words.
+     * @param {string} saved
+     * @param {string} clock
+     */
+    constructor(saved, clock) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(saved, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(clock, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.lock_new(ptr0, len0, ptr1, len1);
+        this.__wbg_ptr = ret;
+        LockFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * On what a press found drawn. `state`: the edits against `view`, then what a draw needs
+     * (view::take::State, by place); `edit`: a press on the crossing of `row` and `col`, in
+     * words; `again`: what was not taken planned again, and what to know of it. `live`: the page's own link is.
+     * @param {string} what
+     * @param {RouteView} view
+     * @param {string} row
+     * @param {string} col
+     * @param {number} now
+     * @param {boolean} live
+     * @returns {string}
+     */
+    on(what, view, row, col, now, live) {
+        let deferred6_0;
+        let deferred6_1;
+        try {
+            _assertClass(view, RouteView);
+            const val4 = +now;
+            const val5 = +live;
+            let ptr0, len0, ptr1, len1, ptr2, len2;
+            try {
+                ptr0 = passStringToWasm0(what, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(row, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(col, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.lock_on(this.__wbg_ptr, ptr0, len0, view.__wbg_ptr, ptr1, len1, ptr2, len2, val4, val5);
+            deferred6_0 = ret[0];
+            deferred6_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+        }
+    }
+    /**
+     * The take's calls on engine `id` of `peers` (its snapshot and its senders'), as `routePlan`
+     * gives one route's.
+     * @param {string} peers
+     * @param {string} id
+     * @returns {string}
+     */
+    plan(peers, id) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(peers, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.lock_plan(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) Lock.prototype[Symbol.dispose] = Lock.prototype.free;
+
+/**
  * The routing view of a list of peers: their devices and their matrix, built once.
  */
 export class RouteView {
@@ -455,6 +627,25 @@ export class RouteView {
         }
     }
     /**
+     * A column in words, `[its device and output, the rest]`, or `null` when it is gone.
+     * @param {string} col
+     * @returns {string}
+     */
+    columnWords(col) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(col, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_columnWords(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * @param {string} folds
      * @returns {string}
      */
@@ -473,7 +664,7 @@ export class RouteView {
         }
     }
     /**
-     * A crossing in words (or `null` when it is gone); `mode`: "locked" or "unlocked".
+     * A crossing in words (or `null` when it is gone); `mode`: "locked", "edit" or "direct".
      * @param {string} mode
      * @param {string} row
      * @param {string} col
@@ -639,8 +830,8 @@ export class RouteView {
     }
     /**
      * The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
-     * row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
-     * by cell.
+     * row and column stands for; `[[row, column, problem]]` by their places. As the
+     * core's `fold::summary` cell by cell.
      * @param {string} rows
      * @param {string} cols
      * @returns {string}
@@ -669,35 +860,7 @@ export class RouteView {
         }
     }
     /**
-     * @param {string} rows
-     * @param {string} cols
-     * @returns {string}
-     */
-    summary(rows, cols) {
-        let deferred3_0;
-        let deferred3_1;
-        try {
-            let ptr0, len0, ptr1, len1;
-            try {
-                ptr0 = passStringToWasm0(rows, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-                len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(cols, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-                len1 = WASM_VECTOR_LEN;
-            } catch (e) {
-                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-                throw e;
-            }
-            const ret = wasm.routeview_summary(this.__wbg_ptr, ptr0, len0, ptr1, len1);
-            deferred3_0 = ret[0];
-            deferred3_1 = ret[1];
-            return getStringFromWasm0(ret[0], ret[1]);
-        } finally {
-            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-        }
-    }
-    /**
-     * `mode`: "locked" or "unlocked".
+     * `mode`: "locked", "edit" or "direct".
      * @param {string} mode
      * @param {string} target
      * @returns {string}
@@ -752,24 +915,6 @@ export class RouteView {
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
             wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-        }
-    }
-    /**
-     * @param {string} from
-     * @returns {string}
-     */
-    trace(from) {
-        let deferred2_0;
-        let deferred2_1;
-        try {
-            const ptr0 = passStringToWasm0(from, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            const len0 = WASM_VECTOR_LEN;
-            const ret = wasm.routeview_trace(this.__wbg_ptr, ptr0, len0);
-            deferred2_0 = ret[0];
-            deferred2_1 = ret[1];
-            return getStringFromWasm0(ret[0], ret[1]);
-        } finally {
-            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -1162,27 +1307,6 @@ export function locationSuggest(peers_json, except, typed) {
 }
 
 /**
- * How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop". Any screen other
- * than "phone" is the desktop (the narrow screen shares the desktop's default).
- * @param {string} screen
- * @returns {string}
- */
-export function lockDefault(screen) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ptr0 = passStringToWasm0(screen, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.lockDefault(ptr0, len0);
-        deferred2_0 = ret[0];
-        deferred2_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
  * @param {string} map
  * @returns {string}
  */
@@ -1416,6 +1540,40 @@ export function portsOf(peer) {
 }
 
 /**
+ * Member `key`'s value in `bytes` as JSON text; `page`: a page of it, `{total, generation,
+ * items}`. "" when the bytes end early or hold a string that is not UTF-8. With a space before
+ * it when a number of it is NaN: the text has null there, and nowhere else.
+ * @param {Uint8Array | number[]} bytes
+ * @param {string} key
+ * @param {boolean} page
+ * @returns {string}
+ */
+export function readAnswer(bytes, key, page) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const val3 = +page;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.readAnswer(ptr0, len0, ptr1, len1, val3);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * @param {string} text
  * @returns {string}
  */
@@ -1437,35 +1595,39 @@ export function refusalText(text) {
 /**
  * @param {string} peer
  * @param {string} name
+ * @param {string} to
  * @param {number} channel
  * @param {number} output
  * @param {boolean} on
  * @returns {string}
  */
-export function routePlan(peer, name, channel, output, on) {
-    let deferred6_0;
-    let deferred6_1;
+export function routePlan(peer, name, to, channel, output, on) {
+    let deferred7_0;
+    let deferred7_1;
     try {
-        const val3 = +channel;
-        const val4 = +output;
-        const val5 = +on;
-        let ptr0, len0, ptr1, len1;
+        const val4 = +channel;
+        const val5 = +output;
+        const val6 = +on;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
             ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
             ptr1 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(to, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.routePlan(ptr0, len0, ptr1, len1, val3, val4, val5);
-        deferred6_0 = ret[0];
-        deferred6_1 = ret[1];
+        const ret = wasm.routePlan(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
+        deferred7_0 = ret[0];
+        deferred7_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
-        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
     }
 }
 
@@ -1485,6 +1647,37 @@ export function sendsOf(peer) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * What each device is called in the phone's short header (view::take::short_names): `names` as
+ * `[[name, px]]`, `chars` the width of each character in them (`{"A": 7.3}`).
+ * @param {string} names
+ * @param {string} chars
+ * @returns {string}
+ */
+export function shortNames(names, chars) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(names, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(chars, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.shortNames(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 
@@ -1654,6 +1847,9 @@ const EngineFinalization = (typeof FinalizationRegistry === 'undefined')
 const ListsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_lists_free(ptr, 1));
+const LockFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_lock_free(ptr, 1));
 const RouteViewFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_routeview_free(ptr, 1));
@@ -1924,4 +2120,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "71db29353991834d";
+export const PAGE_ID = "64a68e88de2a42a2";

@@ -1169,6 +1169,25 @@ table {
   border-left: 1px solid var(--rule);
 }
 
+/* The computer's other sound outputs behind one column: the chevron over how many. */
+.matrix th.ch .more {
+  display: block;
+  width: 100%;
+  text-align: center;
+  font-size: 11px;
+}
+
+.matrix th.ch .more .chev {
+  display: block;
+  width: auto;
+  color: var(--fg);
+}
+
+/* A sound output that is not here: what is routed to it is silent. */
+.matrix th.blk.gone {
+  color: var(--red);
+}
+
 /* What a send channel sends, in its row's header: one size whatever it shows, over what is there, so that a
    level never moves the matrix. Its states differ by shape: dots, not measured; an empty
    outline, silent; a bar by its length, signal; a full bar with a block at its end, clip. */
@@ -1248,6 +1267,9 @@ table {
   transform: rotate(180deg);
   line-height: calc(3 * var(--u));
   text-align: left;
+  max-height: calc(11 * var(--u));
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* A folded location: its name on end in the device row, one summary column. */
