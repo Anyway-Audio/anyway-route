@@ -1155,18 +1155,20 @@ impl MobileCore {
             }
             _ => String::new(),
         };
-        let tap = |m: &view::matrix::Matrix, devices: &[view::Device]| match on {
-            Some(on) => lock::tap_to(m, devices, mode, &target, on),
-            None => lock::tap(m, devices, mode, &target),
-        };
-        let (said, open) = match tap(&v.matrix, &v.devices) {
+        let (said, open) = match lock::tap(&v.matrix, &v.devices, mode, &target) {
             lock::Tap::Plan { device, .. } => {
-                // Planned again from the mirror the write holds: a write that waited its turn
-                // behind another on this engine plans from what that one left.
-                self.control.write(&device, |devices, _| {
-                    let m = route_view::drawn(devices, Some(listen.clone()));
-                    match tap(&m, devices) {
+                // Planned from what the engine holds by its turn, for this crossing alone: a
+                // toggle is away from what the phone showed, not from what somebody has set since.
+                self.control.write(&device, |seen, now| {
+                    let on = on.unwrap_or_else(|| {
+                        let m = route_view::drawn(seen, Some(listen.clone()));
+                        !matches!(&target, lock::Target::Cell { row, col } if m.route(row, col).is_some())
+                    });
+                    let m = route_view::drawn(now, Some(listen.clone()));
+                    match lock::tap_to(&m, now, mode, &target, on) {
                         lock::Tap::Plan { plan, .. } => Ok(plan),
+                        // The stream is gone, and its routes with it.
+                        _ if !on => Ok(Ok(Vec::new())),
                         _ => Err(CoreError::refused("no such crossing")),
                     }
                 })?;

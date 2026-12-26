@@ -1225,7 +1225,18 @@ fn a_pick_on_a_large_engine_far_away_over_real_tcp() {
         let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
         let way = Way::to(face.port);
         way.more.store(more, Ordering::Relaxed);
-        tc("qdisc add dev lo root netem delay 150ms limit 100000");
+        // Between the phone and the way only, in packets of the size a network carries.
+        let mut mtu = std::process::Command::new("ip");
+        let mtu = mtu.args(["link", "set", "lo", "mtu", "1500"]).status();
+        assert!(mtu.unwrap().success());
+        tc("qdisc add dev lo root handle 1: prio");
+        tc("qdisc add dev lo parent 1:3 handle 30: netem delay 150ms limit 100000");
+        for end in ["dport", "sport"] {
+            let port = way.port;
+            tc(&format!(
+                "filter add dev lo parent 1: protocol ip u32 match ip {end} {port} 0xffff flowid 1:3"
+            ));
+        }
         let core = phone(&dir);
         add_live(&core, "127.0.0.1", way.port);
         let id = format!("127.0.0.1:{}", way.port);

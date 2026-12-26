@@ -46,12 +46,12 @@ pub trait Engines: Send + Sync + 'static {
     fn hold(&self, _engine: &str) -> Hold {
         Hold::default()
     }
-    /// Asks engine `engine` for `endpoint`; the endpoint as the engine made it, and the
-    /// connection it was made on.
+    /// Asks engine `engine` for the endpoint `make` gives for the engine as it is now; the
+    /// endpoint as the engine made it, and the connection it was made on.
     fn ask_send(
         &self,
         engine: &str,
-        endpoint: OcaMediaStreamEndpoint,
+        make: &dyn Fn(&Device) -> OcaMediaStreamEndpoint,
     ) -> Result<(OcaMediaStreamEndpoint, u64), CoreError>;
     /// Engine `engine`'s endpoint `endpoint`'s adaptation data, read now.
     fn adaptation_of(&self, engine: &str, endpoint: u32) -> Result<Vec<u8>, CoreError>;
@@ -75,9 +75,9 @@ impl Engines for Control {
     fn ask_send(
         &self,
         engine: &str,
-        endpoint: OcaMediaStreamEndpoint,
+        make: &dyn Fn(&Device) -> OcaMediaStreamEndpoint,
     ) -> Result<(OcaMediaStreamEndpoint, u64), CoreError> {
-        Control::ask_send(self, engine, endpoint)
+        Control::ask_send(self, engine, make)
     }
 
     fn adaptation_of(&self, engine: &str, endpoint: u32) -> Result<Vec<u8>, CoreError> {
@@ -347,8 +347,8 @@ impl<E: Engines> Keeper<E> {
         self.inner.listener.set(stream, &info, map)
     }
 
-    /// Asks engine `engine` for a send of `inputs` to the phone, for stream `stream` (its
-    /// key), and waits for its description ([`SEND_WAIT`] at most). None: the engine does
+    /// Asks engine `engine` for a send of the inputs stream `stream` (its key) carries (`inputs`
+    /// when the engine no longer sends it) to the phone, and waits for its description ([`SEND_WAIT`] at most). None: the engine does
     /// not make sends to a phone (what it made instead is deleted), so the stream is heard by
     /// multicast. With the description, the generation it was asked in, for [`Keeper::keep`]:
     /// an end of the stream or a [`Keeper::cancel`] after the ask then ends the keeping too.
@@ -364,10 +364,12 @@ impl<E: Engines> Keeper<E> {
         let port = free_port(phone)
             .map_err(|e| CoreError::refused(format!("no port to receive on: {e}")))?;
         let name = send_name(&model::stream_name(stream).unwrap_or_default(), port);
-        let (made, conn) = control.ask_send(
-            engine,
-            request(&name, inputs, SocketAddrV4::new(phone, port)),
-        )?;
+        // The inputs the stream carries now, which may be others than the phone last heard.
+        let (made, conn) = control.ask_send(engine, &|now| {
+            let now = source_of(std::slice::from_ref(now), stream).map(|(_, inputs)| inputs);
+            let inputs = now.as_deref().unwrap_or(inputs);
+            request(&name, inputs, SocketAddrV4::new(phone, port))
+        })?;
         let endpoint = made.id_internal;
         if deleted_unless_to_phone(&made, |ep| {
             let _ = control.delete_endpoint(engine, ep, conn);
@@ -942,8 +944,9 @@ mod tests {
         fn ask_send(
             &self,
             engine: &str,
-            mut endpoint: OcaMediaStreamEndpoint,
+            make: &dyn Fn(&Device) -> OcaMediaStreamEndpoint,
         ) -> Result<(OcaMediaStreamEndpoint, u64), CoreError> {
+            let mut endpoint = make(&self.mirrors()[0]);
             self.calls.lock().unwrap().push(format!("ask {engine}"));
             let text = String::from_utf8_lossy(&endpoint.adaptation_data).into_owned();
             endpoint.id_internal = if endpoint.user_label.starts_with("Booth") {
