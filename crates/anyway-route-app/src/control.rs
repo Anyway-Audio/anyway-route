@@ -2800,9 +2800,11 @@ async fn turn(
 }
 
 /// Whether the engine answers now: one harmless question, before anything is changed. Without an
-/// answer nothing was sent that could be carried out later.
+/// answer nothing was sent that could be carried out later. Its page's address, which it is
+/// asked for, comes from the engine itself: a role would be told by its AES70 side alone, while
+/// the engine behind it stands still.
 async fn answers(client: &Client) -> Result<(), CoreError> {
-    let asked = client.call(generic::role_of(objects::ENGINE));
+    let asked = client.call(get::<String>(objects::ENGINE, en::GET_WEB_URL));
     match tokio::time::timeout(WRITE_WAIT, asked).await {
         Err(_) | Ok(Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded)) => {
             Err(CoreError::Unreachable)

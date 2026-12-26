@@ -526,6 +526,8 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     holder.join().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
+    // Nothing was sent to an engine that stood still, so it made nothing of it later.
+    assert!(played_on(&face, 2).is_empty());
     // Not "being read again": the pick is planned and made.
     core.act("unlocked".into(), first_crossing(&core, &id, 1))
         .unwrap();
@@ -944,11 +946,22 @@ fn no_change_is_made_late_over_real_tcp() {
             "{args}"
         );
     }
+    /// The phone's connections to `port` that are over for it and go on in the system.
+    fn left(port: u16) -> u64 {
+        let mut ss = std::process::Command::new("ss");
+        let ss = ss.args(["-tnH", "state", "fin-wait-1", "state", "last-ack"]);
+        let out = ss.args(["dport", "=", &format!(":{port}")]).output();
+        String::from_utf8_lossy(&out.unwrap().stdout)
+            .lines()
+            .count() as u64
+    }
     let runs: u64 = std::env::var("RUNS").map_or(5, |r| r.parse().unwrap());
-    let (mut late, mut in_time, mut without) = (0, 0, 0);
+    let (mut late, mut in_time, mut without, mut unsent) = (0, 0, 0, 0);
+    let (mut wrongly, mut unshown) = (0, 0);
     for run in 0..runs {
-        // From before the question to after the change's answer (200 ms there and back).
-        let cut = 80 + 400 * run / runs;
+        // From before the question arrives to after the change has (200 ms there and back): a
+        // cut from 100 to 200 ms lets the question through and not the change.
+        let cut = 80 + 240 * run / runs;
         let dir = Folder::new(&format!("tcp-{run}"));
         let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
         let core = phone(&dir);
@@ -969,6 +982,11 @@ fn no_change_is_made_late_over_real_tcp() {
         std::thread::sleep(Duration::from_millis(cut));
         tc("qdisc change dev lo root netem delay 100ms loss 100% limit 100000");
         let said = press.join().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        if said == unanswered() {
+            without += 1;
+            unsent += left(face.port);
+        }
         std::thread::sleep(Duration::from_secs(8));
         let there = !played_on(&face, 1).is_empty();
         tc("qdisc change dev lo root netem delay 1ms loss 0% limit 100000");
@@ -979,20 +997,17 @@ fn no_change_is_made_late_over_real_tcp() {
         println!("cut at {cut} ms: {said:?}; made before the way was back: {there}, after: {after}; connection {before:?} -> {now:?}");
         late += u64::from(!there && after);
         in_time += u64::from(there);
-        without += u64::from(said == unanswered());
-        if said == Err(CoreError::Unreachable) {
-            assert!(!after, "said not to be sent, and made");
-        }
+        wrongly += u64::from(after && said == Err(CoreError::Unreachable));
         if there && now.is_some() {
             let shown = core.device(id.clone()).unwrap().outputs[0]
                 .current
                 .is_some();
-            assert!(shown, "made in time, and not shown");
+            unshown += u64::from(!shown);
         }
         tc("qdisc del dev lo root");
     }
-    println!("{runs} runs: {late} late, {in_time} made in time, {without} said to have no answer");
-    assert_eq!(late, 0);
+    println!("{runs} runs: {late} made late, {in_time} made in time; {without} said to have no answer, {unsent} of them still being sent by the system; {wrongly} made and said not to be sent, {unshown} made and not shown");
+    assert_eq!((late, unsent, wrongly, unshown), (0, 0, 0, 0));
     assert!(
         without > 0,
         "the way was never cut between the question and the answer"
@@ -1096,6 +1111,7 @@ impl Gate {
     fn start(engine_port: u16) -> Gate {
         use anyway_control_client::model::OcaStatus;
         use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Command, Framer, Pdu, Response};
+        use anyway_control_face::numbers::{engine::GET_WEB_URL, objects};
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1128,10 +1144,11 @@ impl Gate {
                             if let Ok(d) = decode_pdu(&pdu) {
                                 if let Pdu::Commands { messages, .. } = d.pdu {
                                     let mut g = st2.0.lock().unwrap();
-                                    // The question before a write (GetRole) is no part of it:
+                                    // The question before a write (GetWebUrl) is no part of it:
                                     // answered here, with a refusal, which is an answer too.
-                                    let asks =
-                                        |m: &Command| (m.method.level, m.method.index) == (1, 5);
+                                    let asks = |m: &Command| {
+                                        (m.target, m.method) == (objects::ENGINE, GET_WEB_URL)
+                                    };
                                     if g.marking && messages.iter().all(asks) {
                                         let refused = |m: &Command| Response {
                                             handle: m.handle,
