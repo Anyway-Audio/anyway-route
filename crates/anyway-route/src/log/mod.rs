@@ -506,7 +506,6 @@ impl Writer {
         writer.told_written = fine && !late;
         writer.write(began_ms, wall_ms, false);
         writer.tell();
-        // After the first entries: the disk is made to keep it, which may take a while.
         if let Some(marks) = &mut writer.marks {
             marks.write(wall_ms);
         }

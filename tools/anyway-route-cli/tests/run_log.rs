@@ -167,11 +167,15 @@ fn a_second_copy_changes_neither_the_log_nor_the_mark() {
     let _e = start(&patch, &[]);
     d.until(LOG, UP, 1);
     std::thread::sleep(Duration::from_secs(1));
-    let before = (d.text(LOG), d.text("patch.mark"));
-    assert!(before.1.starts_with("run 1\n"));
+    let mark = d.text("patch.mark");
+    assert!(mark.starts_with("run 1\n"));
     let mut second = command(&patch, &HERE);
     assert_eq!(second.status().unwrap().code(), Some(1));
-    assert!(before == (d.text(LOG), d.text("patch.mark")));
+    assert_eq!(mark, d.text("patch.mark"));
+    // The first may go on saying something of its own.
+    let log = d.text(LOG);
+    assert!(log.lines().all(|l| l.starts_with("1.")), "{log}");
+    assert_eq!(log.matches("the program starts").count(), 1, "{log}");
 }
 
 #[test]

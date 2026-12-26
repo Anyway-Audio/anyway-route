@@ -7,6 +7,7 @@
 //! boot ID, where the system has one.
 
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 
 use anyway_route_core::entry;
 use anyway_route_core::ident::write_whole;
@@ -161,6 +162,10 @@ pub struct Marks {
     before: Option<Mark>,
     /// One of several starts in a row, and has not run for [`LOOP_MS`] yet.
     loops: bool,
+    /// The last run the log itself tells of.
+    at_least: u32,
+    /// The files are being written.
+    writing: Option<JoinHandle<()>>,
 }
 
 impl Marks {
@@ -203,6 +208,8 @@ impl Marks {
             },
             before,
             loops: false,
+            at_least,
+            writing: None,
         };
         marks.loops = marks.starts_in_a_row().is_some();
         marks
@@ -220,7 +227,10 @@ impl Marks {
         (n >= LOOP_STARTS).then_some(n)
     }
 
+    /// Writes the files, on a thread of its own: the disk is made to keep them, and the log's
+    /// entries do not wait for that.
     pub fn write(&mut self, now_ms: u64) {
+        self.finish();
         self.now.written_ms = now_ms;
         // A disk that wears is spared while the program starts every few seconds, as long as the
         // log's folder has each mark and the one there says that it may not be the last.
@@ -228,12 +238,27 @@ impl Marks {
         let spared = self.now.more_may_follow
             && Mark::read(&self.state)
                 .is_some_and(|m| m.more_may_follow && now_ms.abs_diff(m.written_ms) < LOOP_MS);
+        let mut files = Vec::new();
         if !spared {
-            let _ = write_whole(&self.state, self.now.text().as_bytes());
+            files.push((self.state.clone(), self.now.text()));
         }
         if let Some(beside) = &self.beside {
             self.now.more_may_follow = false;
-            let _ = write_whole(beside, self.now.text().as_bytes());
+            files.push((beside.clone(), self.now.text()));
+        }
+        let thread = std::thread::Builder::new().name("route-mark".into());
+        let writes = thread.spawn(move || {
+            for (file, text) in files {
+                let _ = write_whole(&file, text.as_bytes());
+            }
+        });
+        self.writing = writes.ok();
+    }
+
+    /// Waits until the files are written.
+    fn finish(&mut self) {
+        if let Some(writing) = self.writing.take() {
+            let _ = writing.join();
         }
     }
 
@@ -246,17 +271,27 @@ impl Marks {
         }
     }
 
-    /// This run ends, and how.
+    /// This run ends, and how: written as this returns.
     pub fn end(&mut self, how: How, why: Line, now_ms: u64) {
         self.now.ended = Some((how, why));
         self.write(now_ms);
+        self.finish();
     }
 
     /// What is known of how the run before ended.
     pub fn before(&self) -> Option<Line> {
-        self.before
-            .as_ref()
-            .map(|b| b.told_by(self.now.boot.as_deref()))
+        let before = self.before.as_ref()?;
+        let line = before.told_by(self.now.boot.as_deref());
+        // One killed before its mark was written, or that may write none.
+        Some(match self.at_least > before.run {
+            true => line.followed_by(entry!(
+                Info,
+                Engine,
+                "; the log tells of run {} since, and no mark here says how that one ended",
+                self.at_least
+            )),
+            false => line,
+        })
     }
 }
 
@@ -352,6 +387,7 @@ mod tests {
         let boot = boot.map(str::to_string);
         let mut m = Marks::begin(d, Some(&log), "patch", 0, "9.9", boot, now_ms);
         m.write(now_ms);
+        m.finish();
         m
     }
 
@@ -464,6 +500,7 @@ mod tests {
         m.goes_on(LOOP_MS - 1, 5_608_000 - 1);
         assert!(Mark::read(&mark_file(&d, "patch")).unwrap().more_may_follow);
         m.goes_on(LOOP_MS, 5_608_000);
+        m.finish();
         let told = next();
         assert!(
             told.starts_with(&format!("the run before ({}, ", m.run())),
@@ -502,6 +539,7 @@ mod tests {
         let begin = |state: &Path| {
             let mut m = Marks::begin(state, Some(&log), "patch", 0, "9.9", None, 1);
             m.write(1);
+            m.finish();
             m
         };
         begin(&a);
@@ -519,6 +557,20 @@ mod tests {
         let none = Path::new("/no such folder");
         let m = Marks::begin(none, None, "patch", 7, "9.9", None, 1);
         assert_eq!(m.run(), 8, "after the last run the log tells of");
+        let before = Mark {
+            run: 3,
+            ended: Some((How::Stopped, "".into())),
+            ..m.now.clone()
+        };
+        let later = Marks {
+            before: Some(before),
+            ..Marks::begin(none, None, "patch", 7, "9.9", None, 1)
+        };
+        let told = later.before().unwrap();
+        assert!(
+            told.contains("(3, ") && told.contains("tells of run 7 since"),
+            "{told}"
+        );
         let text = m.now.text();
         assert_eq!(Mark::parse(&text), Some(m.now.clone()));
         assert_eq!(Mark::parse(&text[..text.len() / 2]), None);

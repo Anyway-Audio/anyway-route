@@ -107,6 +107,15 @@ impl Drop for Dir {
 
 const SOON: Duration = Duration::from_secs(20);
 
+/// The mark is written beside the log's own work.
+fn until_there(file: &Path) {
+    let began = Instant::now();
+    while !file.exists() {
+        assert!(began.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Has the writer look at the clocks.
 fn wake(log: &Log) {
     log.0.changed.notify_all();
@@ -567,7 +576,8 @@ fn an_entry_is_in_the_file_though_the_program_is_killed_at_once() {
         let there = d.said().iter().filter(|l| *l == "the last line").count();
         // The mark counts the starts of ten minutes, and later ones leave out their ordinary lines.
         assert_eq!(there, n);
-        std::fs::remove_file(mark_file(&d.0, "patch")).unwrap();
+        // There if it was written before the kill.
+        let _ = std::fs::remove_file(mark_file(&d.0, "patch"));
     }
 }
 
@@ -790,6 +800,7 @@ fn two_logs_in_one_folder_never_tell_of_each_others_end() {
     first.flush(SOON);
     // The first is killed: its file is let go of, and its marks have no end.
     let marks = [d.0.join("a"), d.0.clone()].map(|f| mark_file(&f, "patch"));
+    until_there(&marks[1]);
     let marks = marks.map(|m| (std::fs::read(&m).unwrap(), m));
     first.end(How::Stopped, "".into(), SOON);
     for (was, mark) in marks {
