@@ -457,17 +457,12 @@ mod tests {
             } else if l.contains(" not: ") {
                 let left = named();
                 let all = self.0.iter().enumerate();
-                let of: Vec<usize> = all
-                    .filter(|(_, o)| o.is_superset(&left))
-                    .map(|(at, _)| at)
-                    .collect();
-                assert_eq!(
-                    of.len(),
-                    1,
-                    "the one line it is about: {l}, open {:?}",
-                    self.0
-                );
-                self.0[of[0]] = left;
+                // One that fell silent again before its old line said that it was back is in both:
+                // the newest that has them all is the one they are in.
+                let of = all.rev().find(|(_, o)| o.is_superset(&left));
+                let at = of.map(|(at, _)| at);
+                let at = at.unwrap_or_else(|| panic!("no such line: {l}, open {:?}", self.0));
+                self.0[at] = left;
             } else {
                 self.end(&named(), l);
             }
@@ -488,6 +483,7 @@ mod tests {
     fn each_silent_stream_is_in_a_line_that_has_not_ended_whatever_the_others_do() {
         let name = |id: u32| format!("Stage {id}");
         for seed in crate::seeds::seeds(1, 400) {
+            println!("seed {seed}"); // the last one shown is the one that fails
             let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let n = 1 + dice.roll(9) as u32;
             let mut u = Unplayed {
@@ -618,6 +614,34 @@ mod tests {
                 (0, "the last of 5 streams is played again, after 45.00 s: Stage 5"),
             ]
         );
+    }
+
+    /// Stage 4 is back, which its line has not said yet, and falls silent again with Stage 2.
+    #[test]
+    fn one_silent_again_before_its_line_said_that_it_was_back_is_in_the_newer_line() {
+        let said = run(4, 40_000, |id, now| match id {
+            1 => now > 5_000 && now <= 8_000,
+            2 => now > 10_000 && now <= 13_000,
+            3 => now > 5_000 && now <= 30_000,
+            _ => now > 5_000 && now <= 30_000 && !(now > 9_000 && now <= 10_000),
+        });
+        assert_eq!(
+            lines(&said)[..4],
+            [
+                (0, "nothing of 3 streams is played, though their packets arrive: Stage 1, Stage 3, Stage 4"),
+                (0, "1 of 3 streams is played again; 2 are not: Stage 3, Stage 4"),
+                (0, "nothing of 2 more streams is played, though their packets arrive: Stage 2, Stage 4"),
+                (0, "1 of 2 streams is played again; 1 is not: Stage 4"),
+            ]
+        );
+        let mut reader = Reader::default();
+        for (at, id, l) in &said {
+            reader.read(*id, l);
+            if *at > 7_500 && *at < 30_000 {
+                assert!(reader.silent().is_superset(&[3, 4].into()), "{at}: {l}");
+            }
+        }
+        assert!(reader.silent().is_empty(), "{said:#?}");
     }
 
     #[test]
