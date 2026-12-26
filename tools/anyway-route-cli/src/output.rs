@@ -7,7 +7,8 @@
 //! waits for ever when nobody reads it.)
 //!
 //! An output that is a regular file may be one nobody rotates (launchd's, on a Mac), so it gets
-//! the start lines and the faults only, and from [`FILE_LIMIT`] on the page's address only.
+//! the start lines and the faults only (all lines while there is no history log), and from
+//! [`FILE_LIMIT`] on the page's address and why the program ends.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -27,9 +28,22 @@ pub enum To {
     Err,
 }
 
+/// What a line is, for an output that is a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// An event that the history log has: not for a file.
+    Event,
+    /// The program's own, or a fault.
+    Own,
+    /// Why the program ends: also for a file that is full.
+    Last,
+}
+
+type Waiting = (To, Class, String);
+
 #[derive(Default)]
 struct Queue {
-    lines: VecDeque<(To, bool, String)>,
+    lines: VecDeque<Waiting>,
     left_out: u64,
     /// Lines taken from the queue are being written.
     writing: bool,
@@ -42,44 +56,49 @@ struct Shared {
 }
 
 #[derive(Clone)]
-pub struct Output(Arc<Shared>);
+pub struct Output {
+    shared: Arc<Shared>,
+    /// The thread runs.
+    runs: bool,
+}
 
 impl Output {
-    /// Starts the thread, which hands each line to `write` (where to, whether it goes into a
-    /// file too, the line). With no thread to be had, nothing is written.
-    fn start(mut write: impl FnMut(To, bool, &str) + Send + 'static) -> Output {
+    /// Starts the thread, which hands each line to `write`. With no thread to be had, only the
+    /// last words are written ([`last`]).
+    fn start(mut write: impl FnMut(To, Class, &str) + Send + 'static) -> Output {
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
             changed: Condvar::new(),
         });
-        let output = Output(shared);
+        let mut output = Output { shared, runs: true };
         let own = output.clone();
-        let _ = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("route-print".into())
             .spawn(move || loop {
                 let (lines, left_out) = own.take();
-                for (to, in_file, line) in lines {
-                    write(to, in_file, &line);
+                for (to, class, line) in lines {
+                    write(to, class, &line);
                 }
                 if left_out > 0 {
                     let line = format!("{left_out} lines of output were left out here");
-                    write(To::Out, true, &line);
+                    write(To::Out, Class::Own, &line);
                 }
             });
+        output.runs = thread.is_ok();
         output
     }
 
     fn lock(&self) -> MutexGuard<'_, Queue> {
-        self.0.queue.lock().unwrap_or_else(|p| p.into_inner())
+        self.shared.queue.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Waits for lines, and takes them all.
-    fn take(&self) -> (VecDeque<(To, bool, String)>, u64) {
+    fn take(&self) -> (VecDeque<Waiting>, u64) {
         let mut q = self.lock();
         q.writing = false;
-        self.0.changed.notify_all();
+        self.shared.changed.notify_all();
         let mut q = self
-            .0
+            .shared
             .changed
             .wait_while(q, |q| q.lines.is_empty() && q.left_out == 0)
             .unwrap_or_else(|p| p.into_inner());
@@ -90,22 +109,25 @@ impl Output {
         )
     }
 
-    /// Queues a line; never waits. `in_file`: also where the output is a file.
-    fn line(&self, to: To, in_file: bool, line: String) {
+    /// Queues a line; never waits.
+    fn line(&self, to: To, class: Class, line: String) {
         let mut q = self.lock();
         if q.lines.len() >= WAITING {
             q.left_out += 1;
             return;
         }
-        q.lines.push_back((to, in_file, line));
+        q.lines.push_back((to, class, line));
         drop(q);
-        self.0.changed.notify_all();
+        self.shared.changed.notify_all();
     }
 
     /// Waits until all is written, for `most` at most.
     fn finish(&self, most: Duration) {
+        if !self.runs {
+            return;
+        }
         let q = self.lock();
-        let _ = self.0.changed.wait_timeout_while(q, most, |q| {
+        let _ = self.shared.changed.wait_timeout_while(q, most, |q| {
             q.writing || !q.lines.is_empty() || q.left_out > 0
         });
     }
@@ -117,20 +139,60 @@ fn names_the_page(line: &str) -> bool {
     line.starts_with("web: ") && line.contains("(the routing page")
 }
 
-/// What is left of a line for an output that is a file `len` long; `said`: its limit was said.
-fn for_file(len: u64, in_file: bool, line: &str, log: &str, said: &mut bool) -> Option<String> {
+/// Begins the line that ends a file.
+const FULL: &str = "this file has 4 MB";
+
+/// What is left of a line for an output that is a file `len` long; `said`: that it is full is
+/// in it.
+fn for_file(len: u64, class: Class, line: &str, log: &str, said: &mut bool) -> Option<String> {
     if len < FILE_LIMIT {
-        return in_file.then(|| line.to_string());
+        *said = false;
+        return (class != Class::Event).then(|| line.to_string());
     }
-    let limit = (!std::mem::replace(said, true)).then(|| {
-        format!(
-            "this file has {} MB: only the routing page's address is printed here from now on; {log}",
-            FILE_LIMIT >> 20
-        )
+    let full = (!std::mem::replace(said, true)).then(|| {
+        format!("{FULL}: from now on only the routing page's address and why the program ends are printed here; {log}")
     });
-    let page = names_the_page(line).then(|| line.to_string());
-    let both: Vec<String> = limit.into_iter().chain(page).collect();
+    let kept = (class == Class::Last || names_the_page(line)).then(|| line.to_string());
+    let both: Vec<String> = full.into_iter().chain(kept).collect();
     (!both.is_empty()).then(|| both.join("\n"))
+}
+
+/// Whether a file that is full says so near its end already, from an earlier start. The output
+/// is open for writing alone, so it is opened once more where the system tells its name.
+fn says_full(to: To) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Some(mut file) = opened_again(to) else {
+        return false;
+    };
+    let mut end = Vec::new();
+    let from = file
+        .metadata()
+        .map_or(0, |m| m.len().saturating_sub(16 << 10));
+    let read = file.seek(SeekFrom::Start(from));
+    let read = read.and_then(|_| file.take(16 << 10).read_to_end(&mut end));
+    read.is_ok() && String::from_utf8_lossy(&end).contains(FULL)
+}
+
+#[cfg(target_os = "linux")]
+fn opened_again(to: To) -> Option<File> {
+    File::open(format!("/proc/self/fd/{}", to as usize + 1)).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn opened_again(to: To) -> Option<File> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut name = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes a path of at most PATH_MAX bytes, its end included.
+    let done = unsafe { libc::fcntl(to as i32 + 1, libc::F_GETPATH, name.as_mut_ptr()) };
+    let len = name.iter().position(|b| *b == 0)?;
+    (done == 0).then_some(())?;
+    File::open(std::ffi::OsStr::from_bytes(&name[..len])).ok()
+}
+
+/// Windows' output is replaced at each start (packaging/windows/route-loop.ps1).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn opened_again(_to: To) -> Option<File> {
+    None
 }
 
 /// A handle on where `to` goes, to ask what it is and how long. None where the system gives none.
@@ -161,8 +223,9 @@ static LOG: OnceLock<PathBuf> = OnceLock::new();
 fn output() -> &'static Output {
     OUTPUT.get_or_init(|| {
         let mut files: Option<[Option<File>; 2]> = None;
-        let mut said = false;
-        Output::start(move |to, in_file, line| {
+        // Whether a full file says so: not looked yet.
+        let mut said: [Option<bool>; 2] = [None; 2];
+        Output::start(move |to, class, line| {
             // Asked for on this thread: the question too may wait for a pipe.
             let files = files.get_or_insert_with(|| [To::Out, To::Err].map(handle));
             let file = files[to as usize].as_ref();
@@ -176,7 +239,9 @@ fn output() -> &'static Output {
                     let log = LOG.get().map_or("no history log is written".into(), |l| {
                         format!("the history log is {}", l.display())
                     });
-                    for_file(len, in_file, line, &log, &mut said)
+                    let said = &mut said[to as usize];
+                    let said = said.get_or_insert_with(|| len >= FILE_LIMIT && says_full(to));
+                    for_file(len, class, line, &log, said)
                 }
             };
             let Some(mut line) = line else { return };
@@ -199,12 +264,24 @@ pub fn set_log(log: Option<&std::path::Path>) {
 
 /// Prints a line that belongs in a file too: the program's own, and a fault.
 pub fn line(to: To, line: impl Into<String>) {
-    output().line(to, true, line.into());
+    output().line(to, Class::Own, line.into());
 }
 
-/// Prints a line of the history, which has a log of its own: in a file only alerts and faults.
-pub fn history(line: String, fault: bool) {
-    output().line(To::Out, fault, line);
+/// Prints a line of the history; `in_file`: also where the output is a file, as one that tells
+/// of a fault, or that is in no log.
+pub fn history(line: String, in_file: bool) {
+    let class = if in_file { Class::Own } else { Class::Event };
+    output().line(To::Out, class, line);
+}
+
+/// Prints why the program ends.
+pub fn last(line: String) {
+    let output = output();
+    if output.runs {
+        return output.line(To::Err, Class::Last, line);
+    }
+    // No thread was to be had. There is no engine left to hold.
+    let _ = std::io::stderr().write_all(format!("{line}\n").as_bytes());
 }
 
 /// Waits until all is written, for `most` at most: before the program ends.
@@ -217,8 +294,12 @@ pub fn finish(most: Duration) {
 /// How long the program waits for its last lines to be written as it ends.
 pub const LAST: Duration = Duration::from_millis(500);
 
+/// How long a thread that is about to end the program by a panic waits for its words.
+const ABORTS: Duration = Duration::from_millis(50);
+
 /// Has a panic printed like the rest: the usual hook writes to stderr itself, on the thread that
-/// panicked, and would hold it (the engine's own survives its faults).
+/// panicked, and would hold it (the engine's own survives its faults). No thread waits, but for
+/// one whose panic cannot be caught: the program ends as soon as the hook is done.
 pub fn catch_panics() {
     std::panic::set_hook(Box::new(|info| {
         let thread = std::thread::current();
@@ -228,11 +309,24 @@ pub fn catch_panics() {
             std::backtrace::BacktraceStatus::Captured => format!("\n{trace}"),
             _ => String::new(),
         };
-        line(To::Err, format!("thread '{name}' {info}{trace}"));
-        if name == "main" {
-            finish(LAST);
+        let line = format!("thread '{name}' {info}{trace}");
+        output().line(To::Err, Class::Last, line);
+        if aborts(info) {
+            finish(ABORTS);
         }
     }));
+}
+
+/// The standard library's own panic for one that may not go on: out of a function of C, or out of
+/// a destructor while another goes on. The panic before it has its line by then.
+fn aborts(info: &std::panic::PanicHookInfo) -> bool {
+    let given = info.payload();
+    let text = given.downcast_ref::<&str>().copied();
+    let text = text.or(given.downcast_ref::<String>().map(String::as_str));
+    text.is_some_and(|t| {
+        t.starts_with("panic in a function that cannot unwind")
+            || t.starts_with("panic in a destructor during cleanup")
+    })
 }
 
 /// Collects what is written into it and prints it line by line.
@@ -278,14 +372,14 @@ mod tests {
             }
             w.lock().unwrap().push(line.to_string());
         });
-        out.line(To::Out, true, "first".into());
+        out.line(To::Out, Class::Own, "first".into());
         // Until the thread has it, and waits.
         while !out.lock().writing {
             std::thread::yield_now();
         }
         let began = Instant::now();
         for n in 0..WAITING + 40 {
-            out.line(To::Out, true, format!("{n}"));
+            out.line(To::Out, Class::Own, format!("{n}"));
         }
         out.finish(Duration::from_millis(50));
         assert!(began.elapsed() < Duration::from_secs(2));
@@ -304,15 +398,48 @@ mod tests {
     fn a_file_gets_no_history_and_past_its_limit_the_page_alone() {
         let page = "web: http://192.0.2.10:8080/ (the routing page by address; ...)";
         let mut said = false;
-        let mut put = |len, in_file, line| for_file(len, in_file, line, "LOG", &mut said);
-        assert_eq!(put(0, true, "patch file: x").unwrap(), "patch file: x");
-        assert_eq!(put(0, false, "12:00:00 [1] receiving"), None);
-        let first = put(FILE_LIMIT, true, "patch file: x").unwrap();
+        let mut put = |len, class, line| for_file(len, class, line, "LOG", &mut said);
+        assert_eq!(
+            put(0, Class::Own, "patch file: x").unwrap(),
+            "patch file: x"
+        );
+        assert_eq!(put(0, Class::Event, "12:00:00 [1] receiving"), None);
+        let first = put(FILE_LIMIT, Class::Own, "patch file: x").unwrap();
         assert!(first.contains("LOG") && !first.contains("patch file"));
-        assert_eq!(put(FILE_LIMIT, true, "patch file: x"), None);
-        assert_eq!(put(FILE_LIMIT, true, page).unwrap(), page);
-        let mut said = false;
-        let both = for_file(FILE_LIMIT, true, page, "LOG", &mut said).unwrap();
+        assert_eq!(put(FILE_LIMIT, Class::Own, "patch file: x"), None);
+        assert_eq!(put(FILE_LIMIT, Class::Own, page).unwrap(), page);
+        assert_eq!(put(FILE_LIMIT, Class::Last, "why").unwrap(), "why");
+        // Emptied by somebody, and full again.
+        assert!(put(0, Class::Own, "x").is_some());
+        let both = put(FILE_LIMIT, Class::Own, page).unwrap();
         assert!(both.contains("LOG") && both.ends_with(&format!("\n{page}")));
+    }
+
+    /// The program that the next test runs.
+    #[test]
+    #[ignore]
+    fn a_panic_that_aborts() {
+        extern "C" fn of_c() {
+            panic!("the reason");
+        }
+        catch_panics();
+        of_c();
+    }
+
+    #[test]
+    fn a_panic_that_ends_the_program_is_printed_first() {
+        for _ in 0..20 {
+            let name = "output::tests::a_panic_that_aborts";
+            let program = std::env::current_exe().unwrap();
+            let mut run = std::process::Command::new(program);
+            let out = run
+                .args(["--ignored", "--exact", name, "--nocapture"])
+                .output();
+            let said = String::from_utf8_lossy(&out.unwrap().stderr).into_owned();
+            assert!(
+                said.contains("the reason") && said.contains("cannot unwind"),
+                "{said}"
+            );
+        }
     }
 }

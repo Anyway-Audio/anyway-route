@@ -3,6 +3,9 @@
 
 //! The anyway-route program.
 
+// An output that is full or that nobody reads must neither end the engine nor hold it.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -897,14 +900,17 @@ fn is_fault(line: &str) -> bool {
 /// Prints what the core has said since `seen`, and returns the new last sequence number.
 /// Polled, because the history is a list the core adds to and nothing calls back.
 fn print_new(core: &Shared, seen: u64) -> u64 {
-    let events = lock(core).history().since(seen);
+    let (events, logged) = {
+        let core = lock(core);
+        (core.history().since(seen), core.history().is_logged())
+    };
     let mut last = seen;
     for e in events {
         let line = format_line(e.unix_ms, e.subscription, &e.line);
         if e.subscription == 0 && e.line.starts_with(UNREADABLE) {
             output::line(To::Err, line);
         } else {
-            output::history(line, is_fault(&e.line));
+            output::history(line, !logged || is_fault(&e.line));
         }
         last = e.seq;
     }
@@ -1086,6 +1092,7 @@ fn input_names(channels: usize) -> Vec<String> {
 }
 
 /// `anyway-route pair`: the link and its code, for the engine on `--interface` at `--port`.
+#[allow(clippy::print_stdout, clippy::print_stderr)] // Not the engine.
 fn pair_command(p: &Pair) -> ExitCode {
     let listing = anyway_stream::net::interfaces();
     let address = match &p.interface {
@@ -1163,6 +1170,7 @@ fn with_pairing(
     Some((Box::leak(all.into_boxed_slice()), link))
 }
 
+#[allow(clippy::print_stderr)] // Not the engine.
 fn devices() -> ExitCode {
     // Rust ignores SIGPIPE, so a closed pipe (`anyway-route devices | head`) would make the listing's
     // println! panic. A listing ends quietly there, as any command-line tool does.
@@ -1831,7 +1839,8 @@ async fn start_server(
     dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
     let face = control::build(core.clone(), Arc::new(move || clock.now()))
-        .with_levels(Box::new(LevelReader::new(listening.levels.clone())));
+        .with_levels(Box::new(LevelReader::new(listening.levels.clone())))
+        .with_refused(|line| output::line(To::Err, format!("AES70: {line}")));
     let sdp_core = core.clone();
     let sdp = SdpSource::new(move |endpoint| control::send_sdp(&sdp_core, endpoint));
     let listen = control::Listen {
@@ -3257,12 +3266,16 @@ fn main() -> ExitCode {
         Command::Pair(p) => pair_command(&p),
         Command::Run(r) => {
             output::catch_panics();
-            let ended = run(*r);
-            if let Err(e) = &ended {
-                output::line(To::Err, format!("anyway-route: {e}"));
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(*r)));
+            if let Ok(Err(e)) = &ended {
+                output::last(format!("anyway-route: {e}"));
             }
             output::finish(output::LAST);
-            ended.map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+            match ended {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(_)) => ExitCode::FAILURE,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
         }
     }
 }

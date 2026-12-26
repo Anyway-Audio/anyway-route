@@ -60,7 +60,7 @@ body:
     id: output
     attributes:
       label: Its output
-      description: The last 20 lines, and the first lines if it failed at the start, redacted as above. For a long run, the lines around where it went wrong.
+      description: The last 20 lines, and the first lines if it failed at the start, redacted as above. For a long run, the lines around where it went wrong. On a Mac, or installed on Windows, take them from the history log, `patch.log` beside the patch file.
       render: text
     validations:
       required: true

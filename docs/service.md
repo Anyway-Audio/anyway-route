@@ -249,7 +249,7 @@ The program chooses its interface; to name one, add `--interface` and its name (
 own default is 10 s). Its output goes to `~/Library/Logs/anyway-route/output.log` (launchd
 needs the whole path, so the install writes the home folder in; a file in a folder of the
 user's own, not in the shared `/tmp`). launchd does not rotate it, so the program prints only its start lines, alerts and faults into a file, and
-from 4 MB on only the routing page's address; the history log is beside the
+from 4 MB on only the routing page's address and why it ends; the history log is beside the
 patch file, as without launchd, and is rotated at 1 MiB. macOS lets any user bind ports under 1024, so PTP needs no
 capability here.
 
@@ -292,7 +292,8 @@ For a device whose storage should not, or cannot, be written:
 - **`--read-only`**: nothing is written beside the patch file. Changes from controllers are
   made and used, but kept in memory only, and lost at a restart; the page shows an alert that
   says so ("changes are kept in memory only"). An engine started again on a new address keeps
-  them, in the same process. No history log is written unless `--log-dir` names a folder, and no
+  them, in the same process. No history log is written unless `--log-dir` names a folder (an output that
+  is a file then gets every event, up to 4 MB), and no
   lock file is made (one already there is used). For a rental or demo box, or a read-only root
   whose patch is set up for the day.
   *Why in memory, and not refused:* refusing every change is what `--pinned` is for; the useful

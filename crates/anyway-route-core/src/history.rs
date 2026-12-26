@@ -147,6 +147,11 @@ impl History {
         self.source = source;
     }
 
+    /// Whether the lines are written to a log file.
+    pub fn is_logged(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// The ring, as the face serves it.
     pub fn ring(&self) -> &anyway_control_face::History {
         &self.ring

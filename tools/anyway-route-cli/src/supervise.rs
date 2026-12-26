@@ -353,7 +353,7 @@ fn end(why: &str, core: &Shared, notify: &Notify) -> ! {
     let line = format!(
         "watchdog: {why}; ending the program (status {EXIT_HUNG}) so that its supervisor starts it again"
     );
-    output::line(output::To::Err, format!("anyway-route: {line}"));
+    output::last(format!("anyway-route: {line}"));
     // Said in the history (and its log) only if the core is free: a hang may hold it.
     if let Ok(mut c) = core.try_lock() {
         c.say(unix_ms(), 0, line);

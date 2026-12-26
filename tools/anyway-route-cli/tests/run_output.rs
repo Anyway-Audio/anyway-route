@@ -46,9 +46,14 @@ fn folder(tag: &str) -> PathBuf {
 
 /// An engine whose output goes to `out` and `err`, with a watchdog of 2 s.
 fn start(dir: PathBuf, out: Stdio, err: Stdio, more: &[&str]) -> Engine {
+    let more = [&["--interface", "127.0.0.1"], more].concat();
+    start_on(dir, out, err, &more)
+}
+
+fn start_on(dir: PathBuf, out: Stdio, err: Stdio, more: &[&str]) -> Engine {
     let port = free_port();
     let child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
-        .args(["run", "--interface", "127.0.0.1", "--card", "null"])
+        .args(["run", "--card", "null"])
         .args(["--ptp", "never", "--no-announce", "--discovery", "sap"])
         .args(["--watchdog", "2", "--port", &port.to_string()])
         .args(["--ws-port", &free_port().to_string(), "--state-dir"])
@@ -256,4 +261,56 @@ fn a_file_that_is_full_gets_the_page_and_the_logs_name_alone() {
     assert_eq!(text.matches(&log).count(), 1, "{text}");
     assert!(!text.contains("patch file: "), "{text}");
     assert!(text.len() < 1024, "{text}");
+
+    // A second copy, which cannot start: why, and not again that the file is full.
+    let len = all.len();
+    let (out, err) = append(&file);
+    let mut second = start(dir, out, err, &[]);
+    let status = second.child.wait().unwrap();
+    assert_eq!(status.code(), Some(1));
+    let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()[len..]).into_owned();
+    assert!(text.contains("already running"), "{text}");
+    #[cfg(unix)]
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+#[test]
+fn a_file_gets_the_history_where_no_log_is_written() {
+    let dir = folder("no-log");
+    let file = dir.join("output.log");
+    let (out, err) = append(&file);
+    let _e = start(dir, out, err, &["--read-only"]);
+    let began = Instant::now();
+    let text = || std::fs::read_to_string(&file).unwrap();
+    while !text().contains("ptp: never") {
+        assert!(began.elapsed() < Duration::from_secs(20), "{}", text());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Needs a computer on another network: scripts/test-refused.sh.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn a_connection_refused_neither_ends_control_nor_the_engine() {
+    let afar = std::env::var("ANYWAY_TEST_AFAR").unwrap();
+    let (_unread, stuck) = full_pipe();
+    for (tag, err) in [("refused-full", dev_full()), ("refused-pipe", stuck)] {
+        let more = ["--interface", "192.0.2.10"];
+        let mut e = start_on(folder(tag), Stdio::null(), err, &more);
+        let up = |e: &Engine| std::net::TcpStream::connect(("192.0.2.10", e.port)).is_ok();
+        let began = Instant::now();
+        while !up(&e) {
+            assert!(began.elapsed() < Duration::from_secs(20), "{}", e.history());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let knock = format!("exec 3<>/dev/tcp/192.0.2.10/{}; sleep 0.2", e.port);
+        let knocked = Command::new("nsenter")
+            .args(["-t", &afar, "-n", "bash", "-c", &knock])
+            .status();
+        assert!(knocked.unwrap().success(), "it was reached");
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(e.child.try_wait().unwrap().is_none(), "{}", e.history());
+        assert!(up(&e), "control is still there");
+    }
 }

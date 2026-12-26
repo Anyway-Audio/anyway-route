@@ -188,6 +188,7 @@ fn require_multicast(get: &dyn Fn(&str) -> Option<String>) -> (bool, bool) {
 /// loopback interface is heard on it. When it is not, None (said on stderr, so the test is
 /// skipped), or a panic, failing the test, when `ANYWAY_ROUTE_REQUIRE_MULTICAST` (or the old
 /// `CIELO_REQUIRE_MULTICAST`) is set to 1. Nothing here touches another interface.
+#[allow(clippy::print_stderr)] // For tests alone.
 pub fn loopback() -> Option<Ipv4Addr> {
     static WORKS: OnceLock<Result<(), String>> = OnceLock::new();
     let (required, legacy) = require_multicast(&|k| std::env::var(k).ok());
@@ -221,6 +222,7 @@ fn turn_path() -> std::path::PathBuf {
 /// names, groups and ports, so two copies of them running at once on one loopback hear each
 /// other's senders, and fail. None where the file cannot be made or locked: the tests run
 /// without a turn, as they did.
+#[allow(clippy::print_stderr)] // For tests alone.
 fn take_turn(path: &std::path::Path) -> Option<std::fs::File> {
     let file = std::fs::File::options()
         .create(true)
@@ -235,6 +237,7 @@ fn take_turn(path: &std::path::Path) -> Option<std::fs::File> {
     Some(file)
 }
 
+#[allow(clippy::print_stderr)] // For tests alone.
 fn decide(probed: &Result<(), String>, required: bool) -> Option<Ipv4Addr> {
     match probed {
         Ok(()) => Some(Ipv4Addr::LOCALHOST),
