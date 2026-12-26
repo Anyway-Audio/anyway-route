@@ -60,5 +60,5 @@ fn what_a_record_says_of_itself_is_the_same_in_both_crates() {
             }
         }
     }
-    assert_eq!(compared.len(), 16, "{compared:#?}");
+    assert_eq!(compared.len(), 18, "{compared:#?}");
 }
