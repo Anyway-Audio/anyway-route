@@ -117,7 +117,8 @@ pub const LINE_LISTEN_MS: u64 = 500;
 /// it. Short, unlike [`RETRY_MS`]: its receiver is silent meanwhile, and should the other one only
 /// have paused, one of the two gives way again.
 pub const COPY_GONE_MS: u64 = 1_000;
-/// S10: a channel whose audio has not gone out for this long is not sent. (A pass is far shorter.)
+/// S10: a channel whose audio has not gone out for this long is not sent, nor one of which less than
+/// half has in a span of this length. (A pass is far shorter.)
 pub const NOT_CARRIED_MS: u64 = 1_000;
 /// S10: over how long it is counted how much of a channel's audio came too late.
 const SOME_LATE_MS: u64 = 10_000;
@@ -495,6 +496,11 @@ struct Flow {
     /// When its audio last went out, and the counts then.
     audio_ms: Option<u64>,
     then: Carried,
+    /// The count of the second under way; and that of the last whole one, where less than half of it
+    /// was audio: what gets through now and then is not a source that is sent.
+    second_ms: u64,
+    second: Carried,
+    poor: Option<Carried>,
     /// The count that began [`SOME_LATE_MS`] or less ago, and what came of the one before.
     began_ms: u64,
     began: Carried,
@@ -508,12 +514,21 @@ impl Flow {
             // Another source is judged by its own audio.
             (self.audio_ms, self.some) = (None, None);
             (self.began_ms, self.began) = (now_ms, c.clone());
+            (self.second_ms, self.second, self.poor) = (now_ms, c.clone(), None);
             self.then = self.now.clone();
         }
         if rose {
             (self.audio_ms, self.then) = (Some(now_ms), c.clone());
         }
         self.now = c.clone();
+        if now_ms.saturating_sub(self.second_ms) >= NOT_CARRIED_MS {
+            let all = |c: &Carried| c.audio + c.late + c.lost + c.not_held;
+            let audio = c.audio.saturating_sub(self.second.audio);
+            let whole = all(c).saturating_sub(all(&self.second));
+            let was = std::mem::replace(&mut self.second, c.clone());
+            self.poor = (audio * 2 < whole).then_some(was);
+            self.second_ms = now_ms;
+        }
         if now_ms.saturating_sub(self.began_ms) >= SOME_LATE_MS {
             let ms = |now: u64, then: u64| now.saturating_sub(then).div_ceil(48);
             let late = ms(c.late, self.began.late);
@@ -530,9 +545,10 @@ impl Flow {
         }
     }
 
-    /// Why nothing of it goes out, though its source arrives.
+    /// Why nothing of it goes out, or next to nothing, though its source arrives.
     fn why_not(&self, delay_ms: u32) -> String {
-        let since = |f: fn(&Carried) -> u64| f(&self.now).saturating_sub(f(&self.then));
+        let then = self.poor.as_ref().unwrap_or(&self.then);
+        let since = |f: fn(&Carried) -> u64| f(&self.now).saturating_sub(f(then));
         let (late, lost) = (since(|c| c.late), since(|c| c.lost));
         let not_held = since(|c| c.not_held);
         if let Some(why) = &self.now.no_tap {
@@ -1323,7 +1339,7 @@ impl SendMachine {
             return Goes::Not(why.unwrap_or_else(|| "it is being connected".to_string()));
         }
         match flow.audio_ms {
-            Some(t) if !old(t) => Goes::Out(flow.some.clone()),
+            Some(t) if !old(t) && flow.poor.is_none() => Goes::Out(flow.some.clone()),
             _ => Goes::Not(flow.why_not(line.delay_ms())),
         }
     }

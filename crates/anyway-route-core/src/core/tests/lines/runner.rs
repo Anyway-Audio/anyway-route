@@ -25,6 +25,11 @@ fn playing(tag: &str) -> (Rig, Id) {
 fn what_arrives_and_does_not_go_out_is_not_sent() {
     let cases = [
         (Relay::Late, "too late for a delay of 5 ms: choose 10 ms"),
+        // Found by the lab: now and then one was in time, and it was "Sent".
+        (
+            Relay::MostLate,
+            "too late for a delay of 5 ms: choose 10 ms",
+        ),
         (Relay::Lost, "lost on their way"),
         (Relay::NotHeld, "none of its audio is there"),
         (Relay::NoTap, "its session is not timed by PTP yet"),
@@ -33,7 +38,7 @@ fn what_arrives_and_does_not_go_out_is_not_sent() {
     for (n, (relay, why)) in cases.into_iter().enumerate() {
         let (mut r, uid) = playing(&format!("runner-relay-{n}"));
         r.relay = relay;
-        r.run(1_500);
+        r.run(2_500);
         let (state, word) = r.word(uid, 1);
         assert_eq!(state, SourceState::NotSent, "{relay:?}");
         let word = word.unwrap();

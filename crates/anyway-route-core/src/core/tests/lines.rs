@@ -93,6 +93,8 @@ enum Relay {
     NoWord,
     /// One packet in fifty is late.
     SomeLate,
+    /// One packet in fifty is not.
+    MostLate,
     /// It stays with the source it had.
     Old,
 }
@@ -482,6 +484,10 @@ impl Rig {
                         || self.relay == Relay::NotHeld =>
                     {
                         c.not_held += FRAMES;
+                    }
+                    Relay::MostLate => {
+                        c.late += FRAMES - FRAMES / 50;
+                        c.audio += FRAMES / 50;
                     }
                     Relay::SomeLate => {
                         c.late += FRAMES / 50;

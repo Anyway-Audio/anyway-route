@@ -363,7 +363,9 @@ def cut_apart(net):
     told("cut at 1 s, joined at 9 s", heard)
     right_or_silent(heard)
     line = heard[0]
-    assert line["silent"][0] <= (0 if TIMED else 300) and line["longest_ms"] <= (20 if TIMED else 200), line
+    # While both send, the silence of the one that heard no source is among what comes.
+    assert line["twice"] < 1_000 and line["longest_ms"] <= (20 if TIMED else 200), line
+    assert amiss(line) < 0.05, line
     heard = net.hear(3)
     assert len(heard[0]["senders"]) == 1, heard
     whole(heard)
