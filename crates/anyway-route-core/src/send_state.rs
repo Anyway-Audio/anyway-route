@@ -474,6 +474,9 @@ impl Send {
         if world
             .announced
             .iter()
+            // (Not one that a host announces in another's name: this engine's own, heard from its
+            // second address, or a packet that would stop the send.)
+            .filter(|a| crate::resolve::announced_by_another(&a.key).is_none())
             .any(|a| a.group == s.group && a.port == s.port && a.session_id != s.session_id)
         {
             return Some((

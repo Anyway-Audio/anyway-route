@@ -69,9 +69,10 @@
     <!-- No Restart Manager: the steps below stop the programs themselves before their files are
          replaced, so a silent upgrade neither shuts applications down nor asks for a restart. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
-    <!-- Never restart the computer by itself, even silent (exit 1641 otherwise, when a file is in
-         use): an audio computer may be in a show. UNVERIFIED that this form works as the command
-         line REBOOT=ReallySuppress does. -->
+    <!-- Never restart the computer by itself, even in a silent run: an audio computer may be in
+         a show. Without this, a repair with the program running replaced its file at the next
+         restart and Windows Installer restarted the computer (exit 1641). UNVERIFIED that the
+         property alone is enough; the steps below are what keeps files from being in use. -->
     <Property Id="REBOOT" Value="ReallySuppress" />
 
     <Icon Id="AnywayIcon" SourceFile="$(var.ScriptDir)\anyway.ico" />

@@ -1,55 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The lock: what a tap means. Unlocked, a crossing patches (a [`Plan`] for its engine) and a
-//! device's fields can be changed; locked, a crossing opens its trace and nothing changes. A
-//! value (a route's state, a send, a receive, a clock, an alert) opens what it comes from in
-//! either mode. The phone opens locked, the desktop unlocked.
+//! The lock: what a tap means. Locked, a crossing opens its trace and nothing changes; in Edit it
+//! is planned, for TAKE to carry out ([`super::take`]); in Direct it patches at once (a [`Plan`]
+//! for its engine). A device's fields can be changed in Edit and in Direct, at once. A value (a
+//! route's state, a send, a receive, a clock, an alert) opens what it comes from in every mode.
+//! Every screen opens locked.
 
 use serde::{Deserialize, Serialize};
 
 use super::listen::{Ear, ListenSource};
+#[cfg(feature = "phone")]
+use super::matrix::LISTEN_DEVICE;
 use super::matrix::{Matrix, RowKind};
 use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, isolated, ports_of, route_plan, sends_of, subscriptions_of, Device,
+    display_name, drawn, ports_of, route_planned, sends_of, subscriptions_of, Device,
     OcaIODirection, Plan,
 };
 #[cfg(feature = "phone")]
-use super::{matrix::LISTEN_DEVICE, stream_key};
-#[cfg(feature = "phone")]
 use std::collections::BTreeMap;
 
-/// Locked (a tap only looks) or Unlocked (a tap may change).
+/// Locked (a tap only looks), Edit (a tap plans) or Direct (a tap changes at once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     Locked,
-    Unlocked,
-}
-
-/// The screen a controller draws on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Screen {
-    Phone,
-    Desktop,
+    Edit,
+    Direct,
 }
 
 impl Mode {
-    /// How a screen opens: the phone locked, the desktop unlocked.
-    pub fn default_for(s: Screen) -> Mode {
-        match s {
-            Screen::Phone => Mode::Locked,
-            Screen::Desktop => Mode::Unlocked,
-        }
-    }
-
     /// Whether fields can be changed.
     pub fn editable(self) -> bool {
-        self == Mode::Unlocked
+        self != Mode::Locked
     }
 }
 
@@ -116,11 +102,16 @@ pub enum Tap {
     Plan {
         device: String,
         plan: Plan,
+        /// The other outputs it starts, with a stopped subscription, by their names.
+        also: String,
     },
+    /// Plan it: [`super::take::Take::edit`].
+    Edit,
     Open {
         open: Open,
     },
-    /// Toggle `source` on the phone's `ear` (`ListenPatch::toggle`): no engine is called.
+    /// Toggle `source` on the phone's `ear` (`ListenPatch::toggle`): no engine is called. Only
+    /// the phone's build makes one (feature `phone`).
     Listen {
         ear: Ear,
         source: ListenSource,
@@ -140,18 +131,22 @@ fn nothing() -> Tap {
     }
 }
 
-/// A crossing: the row's stream channel and the column's engine output (or, on
-/// [`LISTEN_DEVICE`], ear), and whether the route is on.
-struct Cross {
-    name: String,
-    destination: String,
-    channel: u16,
-    device: String,
-    output: u16,
-    on: bool,
+/// A crossing: the row's stream channel and the column's engine output (on the phone's
+/// `LISTEN_DEVICE`, its ear), and whether the route is on.
+pub(super) struct Cross {
+    pub name: String,
+    pub destination: String,
+    pub channel: u16,
+    pub device: String,
+    pub output: u16,
+    pub on: bool,
+    /// Another stream has its name.
+    pub shared: bool,
+    /// The engine that sends it ("" when none does).
+    pub from: String,
 }
 
-fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> {
+pub(super) fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> {
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
     Some(Cross {
@@ -161,6 +156,11 @@ fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> 
         channel: r.channel,
         device,
         output,
+        shared: r.shared,
+        from: match r.kind {
+            RowKind::Engine => r.device,
+            _ => String::new(),
+        },
     })
 }
 
@@ -176,7 +176,8 @@ pub struct Crossing {
     pub state: String,
     pub then: String,
     pub label: String,
-    /// "{send} {n} → {receiver} {output}".
+    /// "{channel} → {receiver} {output}": the channel's input by its name, "{send} {n}" when it has
+    /// none.
     pub short: String,
     /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
     /// still routable: a loopback).
@@ -193,12 +194,13 @@ pub fn crossing(
 ) -> Option<Crossing> {
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
-    let (receiver_name, out_name) = receive_names(devices, &device, output);
+    let (receiver, out_name) = receive_names(devices, &device, output);
+    let to = format!("{} {}", drawn(&receiver), drawn(&out_name));
     let route = m.route(row, col);
     let send = display_name(&r.name);
     let n = r.channel;
     let channel = match input_step(devices, &r) {
-        Some(s) => format!("{n} {}", isolated(&s.label)),
+        Some(s) => format!("{n} {}", drawn(&s.label)),
         None => n.to_string(),
     };
     let target = Target::Cell {
@@ -211,25 +213,21 @@ pub fn crossing(
             Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
             None => "let go to trace".to_string(),
         },
+        Tap::Edit => "Edits wait for TAKE".to_string(),
         Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } if route.is_some() => {
             "let go to disconnect".to_string()
         }
         Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
-    // What VoiceOver says, in order: as it is.
-    let said = format!("{send} {n} → {receiver_name} {out_name}");
-    // What is drawn: each name isolated, so that two right-to-left names cannot read as the
-    // sender and the receiver swapped.
-    let to = format!("{} {}", isolated(&receiver_name), isolated(&out_name));
-    let short = format!("{} {n} → {to}", isolated(&send));
-    let label = label_words(&said, route);
+    // What is read out, in order: the names as they are.
+    let label = label_words(&format!("{send} {n} → {receiver} {out_name}"), route);
+    let short = format!(
+        "{} → {to}",
+        super::send_drawn(&super::take::row_words(devices, &r).1)
+    );
     Some(Crossing {
-        from: format!(
-            "{} · {} · {channel}",
-            isolated(&r.device_name),
-            isolated(&send)
-        ),
+        from: format!("{} · {} · {channel}", drawn(&r.device_name), drawn(&send)),
         to: format!("→ {to}"),
         state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
         then,
@@ -239,15 +237,18 @@ pub fn crossing(
     })
 }
 
-/// A receive's two names, as they are (not isolated): the receiver's and its output's. One of
-/// the phone's ears is said by its side (feature `phone`): "Listen", "Left".
+/// A receive in words: "{receiver} {output}".
+pub(super) fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
+    let (name, out_name) = receive_names(devices, device, output);
+    format!("{name} {out_name}")
+}
+
+/// A receive's two names, as they are. One of the phone's ears is said by its side (feature
+/// `phone`): "Listen", "Left".
 fn receive_names(devices: &[Device], device: &str, output: u16) -> (String, String) {
     #[cfg(feature = "phone")]
     if device == LISTEN_DEVICE {
-        return (
-            "Listen".to_string(),
-            Ear::of_output(output).side().to_string(),
-        );
+        return ("Listen".into(), Ear::of_output(output).side().into());
     }
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
@@ -263,12 +264,12 @@ fn receive_names(devices: &[Device], device: &str, output: u16) -> (String, Stri
     (name, out_name)
 }
 
-/// v2's cell aria-label: what VoiceOver says (the names as they are), then on with the route's
-/// words (and its reason when it is not playing), or off.
-fn label_words(said: &str, route: Option<&Status>) -> String {
+/// v2's cell aria-label: the short words, then on with the route's words (and its reason when
+/// it is not playing), or off.
+fn label_words(short: &str, route: Option<&Status>) -> String {
     match route {
         Some(s) => format!(
-            "{said}: on, {}{}",
+            "{short}: on, {}{}",
             s.words.to_lowercase(),
             if s.reason.is_empty() || s.kind == StatusKind::Playing {
                 String::new()
@@ -276,7 +277,7 @@ fn label_words(said: &str, route: Option<&Status>) -> String {
                 format!(" ({})", s.reason)
             }
         ),
-        None => format!("{said}: off"),
+        None => format!("{short}: off"),
     }
 }
 
@@ -304,8 +305,7 @@ pub fn labels(
         .iter()
         .map(|c| {
             let (_, device, output) = &all_cols[*col_at.get(c.as_str())?];
-            let (name, out_name) = receive_names(devices, device, *output);
-            Some((device.as_str(), format!("{name} {out_name}")))
+            Some((device.as_str(), receive_words(devices, device, *output)))
         })
         .collect();
     rows.iter()
@@ -326,9 +326,7 @@ pub fn labels(
         .collect()
 }
 
-/// The engine a row is the own send of: the row's device when it is an engine, else none. A
-/// crossing is a device's own send on its own receive ([`Crossing::own`]) when this is its
-/// column's engine.
+/// The engine a row is the own send of: the row's device when it is an engine, else none.
 fn owner_of(r: &super::trace::RowAt) -> Option<&str> {
     (r.kind == RowKind::Engine).then_some(r.device.as_str())
 }
@@ -387,28 +385,23 @@ fn crossing_trace(c: Cross) -> Tap {
 }
 
 /// What a tap on `t` does when the person wants its crossing `on` (feature `phone`): as
-/// [`tap`], but an engine's crossing is planned to stand `on`, not toggled, and nothing is
-/// planned when it already does. What the person saw decides: a second tap made before the
-/// first is done, or a change from another controller, never turns it the other way.
+/// [`tap`], but nothing is planned where it stands so already. What the person saw decides: a
+/// second tap made before the first is done, or a change from another controller, never turns it
+/// the other way.
 #[cfg(feature = "phone")]
 pub fn tap_to(m: &Matrix, devices: &[Device], mode: Mode, t: &Target, on: bool) -> Tap {
-    let (Target::Cell { row, col }, Tap::Plan { device, .. }) = (t, tap(m, devices, mode, t))
-    else {
-        return tap(m, devices, mode, t);
+    let is = tap(m, devices, mode, t);
+    let stands = match t {
+        Target::Cell { row, col } => m.route(row, col).is_some() == on,
+        _ => false,
     };
-    let (Some(c), Some(d)) = (
-        cross(m, devices, row, col),
-        devices.iter().find(|d| d.id == device),
-    ) else {
-        return nothing();
-    };
-    Tap::Plan {
-        plan: if c.on == on {
-            Ok(Vec::new())
-        } else {
-            route_plan(d, &c.name, c.channel, c.output, on)
+    match is {
+        Tap::Plan { device, .. } if stands => Tap::Plan {
+            device,
+            plan: Ok(Vec::new()),
+            also: String::new(),
         },
-        device,
+        is => is,
     }
 }
 
@@ -422,15 +415,14 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             if mode == Mode::Locked {
                 return crossing_trace(c);
             }
-            // The phone's own ears (feature `phone`): no engine is called. `Tap::Listen` stays
-            // in the page's build for its exhaustive match (tools/anyway-route-page), but
-            // nothing there makes one.
+            // The phone's own ears (feature `phone`): no engine is called, and nobody else hears
+            // it, so in Edit too it is changed at once.
             #[cfg(feature = "phone")]
             if c.device == LISTEN_DEVICE {
                 return Tap::Listen {
                     ear: Ear::of_output(c.output),
                     source: ListenSource {
-                        stream: stream_key(&c.name, &c.destination),
+                        stream: super::stream_key(&c.name, &c.destination),
                         channel: c.channel,
                     },
                 };
@@ -438,8 +430,31 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             let Some(d) = devices.iter().find(|d| d.id == c.device) else {
                 return nothing();
             };
+            if mode == Mode::Edit {
+                return Tap::Edit;
+            }
+            // Picked and gone: another of its name would play in its place.
+            let gone = |x: &&Device| x.id == c.from && !x.reachable;
+            if let Some(x) = devices.iter().find(gone).filter(|_| c.shared && !c.on) {
+                return Tap::Plan {
+                    plan: Err(format!("{} is not reachable", x.name)),
+                    also: String::new(),
+                    device: c.device,
+                };
+            }
+            let (plan, also) = match route_planned(
+                d,
+                (&c.name, &c.destination, c.shared),
+                c.channel,
+                c.output,
+                !c.on,
+            ) {
+                Ok((calls, also)) => (Ok(calls), also),
+                Err(why) => (Err(why), String::new()),
+            };
             Tap::Plan {
-                plan: route_plan(d, &c.name, c.channel, c.output, !c.on),
+                plan,
+                also,
                 device: c.device,
             }
         }

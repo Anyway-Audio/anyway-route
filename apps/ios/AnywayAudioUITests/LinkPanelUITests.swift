@@ -13,7 +13,7 @@ final class LinkPanelUITests: XCTestCase {
 
     func testAddAsMineAddsTheDeviceAskedAbout() {
         let app = XCUIApplication()
-        app.launchArguments = ["-fake-core", "YES", "-open-lock", "unlocked", "-fake-not-own", "d-amp", "-open-link", "YES"]
+        app.launchArguments = ["-fake-core", "YES", "-open-lock", "direct", "-fake-not-own", "d-amp", "-open-link", "YES"]
         app.launch()
         let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add as mine, ")).firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 10), "the panel offers Add as mine")

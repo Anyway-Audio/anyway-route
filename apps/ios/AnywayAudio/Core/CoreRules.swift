@@ -16,9 +16,9 @@ enum CoreRules {
         AnywayRouteMobile.displayName(name: name)
     }
 
-    /// How the phone's screen opens.
+    /// How every screen opens.
     static func lockDefault() -> Mode {
-        Mode(rawValue: AnywayRouteMobile.lockDefault(screen: "phone")) ?? Mode.fallback
+        Mode(rawValue: AnywayRouteMobile.lockDefault()) ?? Mode.fallback
     }
 
     /// That ear plays `source` (nil or channel 0: silent); the other ear is kept.

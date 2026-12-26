@@ -25,7 +25,7 @@ import {
   foundDevices,
   hostDetail,
   isDanteFound,
-  readFoundDevice,
+  decodeAnswer,
 } from "../page.mjs";
 
 const numbers = JSON.parse(await readFile(new URL("../numbers.json", import.meta.url), "utf8"));
@@ -111,20 +111,7 @@ test("a Dante entry is read off the wire as any device found", () => {
   str("192.0.2.26");
   bytes.push(0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x0a, 0x0b, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0);
   bytes.push(0x00, 0x01, 0x00, 0x00);
-  const data = Uint8Array.from(bytes);
-  let at = 0;
-  const r = {
-    u8: () => data[at++],
-    u32: () => ((data[at++] << 24) | (data[at++] << 16) | (data[at++] << 8) | data[at++]) >>> 0,
-    string: () => {
-      const n = (data[at] << 8) | data[at + 1];
-      at += 2;
-      const s = new TextDecoder().decode(data.subarray(at, at + n));
-      at += n;
-      return s;
-    },
-  };
-  const f = readFoundDevice(r);
+  const [f] = decodeAnswer([0, 0, 0, 1, 0, 0, 0, 0, 0, 1, ...bytes], "devicesFound", true).items;
   assert.deepEqual(f, { name: "AVIOUSBC-1a2b3c", wsUrl: "", address: "192.0.2.26", aid: AVIO_AID, caps: DANTE });
   assert.equal(danteClockIdentity(f.aid), AVIO_CLOCK);
 });

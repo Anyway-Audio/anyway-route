@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn each_silent_stream_is_in_a_line_that_has_not_ended_whatever_the_others_do() {
         let name = |id: u32| format!("Stage {id}");
-        for seed in 1..=400u64 {
+        for seed in crate::seeds::seeds(1, 400) {
             let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let n = 1 + dice.roll(9) as u32;
             let mut u = Unplayed {

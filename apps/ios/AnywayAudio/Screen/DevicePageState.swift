@@ -55,11 +55,11 @@ final class DevicePageState {
     }
     @ObservationIgnored private var kept: (generation: Int, page: DevicePage?)?
 
-    /// Unlocked, and the engine lets this person rename and place it.
-    var editable: Bool { model.mode == .unlocked && page?.canAdminister == true }
+    /// In Edit or Direct, and the engine lets this person rename and place it: at once in both.
+    var editable: Bool { unlocked && page?.canAdminister == true }
 
-    /// Unlocked (the engine may still hold the name and location back).
-    var unlocked: Bool { model.mode == .unlocked }
+    /// In Edit or Direct (the engine may still hold the name and location back).
+    var unlocked: Bool { model.mode != .locked }
 
     /// Why there is no page, in the core's words; nil while there is one.
     var noPage: NoPage? { page == nil ? model.whole.noPage(id) : nil }
@@ -85,6 +85,7 @@ final class DevicePageState {
     func type(_ field: PageField, _ text: String) {
         // A field sets its own text back as it gains the focus: no edit.
         guard editable, text != self.text(field) else { return }
+        model.typedInField()
         if turn != model.lockTurns {
             drafts = [:]
             asked = nil

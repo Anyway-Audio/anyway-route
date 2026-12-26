@@ -14,6 +14,9 @@ pub struct LevelPlan {
     /// The card's inputs and outputs in use.
     pub inputs: usize,
     pub outputs: usize,
+    /// The other sound outputs listed: the number of each one's first output, and how many it
+    /// has. Told after the card's, in this order, as the ports are: by place, not by number.
+    pub more: Vec<(u16, usize)>,
     /// By output: the subscription routed to it and its stream's channel, from 0.
     pub receives: Vec<Option<(u32, u16)>>,
     /// Each send's ID and channels, in the order of the transport object's output endpoints.
@@ -22,12 +25,28 @@ pub struct LevelPlan {
 
 impl LevelPlan {
     pub fn of(patch: &Patch) -> LevelPlan {
+        LevelPlan::with(patch, Vec::new())
+    }
+
+    /// The same, with these other sound outputs beside the card.
+    pub fn with(patch: &Patch, more: Vec<(u16, usize)>) -> LevelPlan {
         let outputs = patch.active_outputs().len();
-        let mut receives = vec![None; outputs];
+        let mut receives = vec![None; outputs + more.iter().map(|(_, n)| n).sum::<usize>()];
+        let place = |output: u16| {
+            let mut from = outputs;
+            for &(first, n) in &more {
+                if let Some(at) = output.checked_sub(first).map(usize::from) {
+                    if at < n {
+                        return Some(from + at);
+                    }
+                }
+                from += n;
+            }
+            usize::from(output).checked_sub(1).filter(|o| *o < outputs)
+        };
         for s in &patch.subscriptions {
             for m in &s.map {
-                let output = usize::from(m.output).checked_sub(1);
-                if let Some(slot) = output.and_then(|o| receives.get_mut(o)) {
+                if let Some(slot) = place(m.output).and_then(|o| receives.get_mut(o)) {
                     *slot = m.channel.checked_sub(1).map(|c| (s.id, c));
                 }
             }
@@ -35,6 +54,7 @@ impl LevelPlan {
         LevelPlan {
             inputs: patch.active_inputs().len(),
             outputs,
+            more,
             receives,
             sends: patch
                 .sends
@@ -47,7 +67,7 @@ impl LevelPlan {
     /// The plan's channels, none measured.
     pub fn unmeasured(&self) -> MeterFrame {
         let sends: Vec<usize> = self.sends.iter().map(|(_, n)| *n).collect();
-        MeterFrame::sized(self.inputs, self.outputs, &sends)
+        MeterFrame::sized(self.inputs, self.receives.len(), &sends)
     }
 }
 

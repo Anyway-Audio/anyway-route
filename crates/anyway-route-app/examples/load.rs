@@ -36,6 +36,7 @@ fn device(n: usize) -> FoundEngine {
         aid[15] = 1;
     }
     FoundEngine {
+        addresses: Vec::new(),
         name: format!("Device {n:04} in the rack behind the stage"),
         ws_url: String::new(),
         address: if dante {

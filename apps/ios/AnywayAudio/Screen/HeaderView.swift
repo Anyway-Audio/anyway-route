@@ -71,22 +71,43 @@ struct HeaderView: View {
         .accessibilityAddTraits(model.linkPanelOpen ? .isSelected : [])
     }
 
+    /// The lock: a press goes on to the next word (Locked, Edit, TAKE n), held for 0.6 s it is
+    /// Direct. It says its mode in a word, not by colour; TAKE is one steady block.
     private var lock: some View {
-        let locked = model.mode == .locked
-        return Button { model.toggleLock() } label: {
-            Text(locked ? "Locked" : "Unlocked")
-                .smallCaps()
-                .fixedSize()
-                .padding(.horizontal, Style.unit)
-                // The box grows with the text.
-                .frame(minHeight: Style.cell)
-                .border(Color.primary, width: Style.line)
-                // Drawn 24 pt high, hit 44 pt high.
-                .frame(minHeight: Style.target)
-                .contentShape(Rectangle())
+        let state = model.lockState
+        let locked = state.mode == .locked
+        return Text(verbatim: state.word)
+            .smallCaps(weight: state.planned ? .bold : .regular)
+            .fixedSize()
+            .foregroundStyle(state.planned ? Style.background : Color.primary)
+            .padding(.horizontal, Style.unit)
+            // The box grows with the text.
+            .frame(minHeight: Style.cell)
+            .background(state.planned ? Color.primary : Color.clear)
+            .border(Color.primary, width: state.mode == .direct ? 3 : Style.line)
+            .opacity(state.off ? 0.4 : 1)
+            // Drawn 24 pt high, hit 44 pt high.
+            .frame(minHeight: Style.target)
+            .contentShape(Rectangle())
+            .onTapGesture { model.pressLock() }
+            .onLongPressGesture(minimumDuration: 0.6) {
+                model.holdLock()
+            } onPressingChanged: { down in
+                if down { model.lockTouched() }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: state.word))
+            .accessibilityAddTraits(locked ? [.isButton, .isSelected] : .isButton)
+            .accessibilityHint(hint(state))
+            .accessibilityAction { model.pressLock() }
+            .accessibilityAction(named: "Direct") { model.holdLock() }
+    }
+
+    private func hint(_ state: LockState) -> String {
+        if state.off { return state.bad }
+        return switch state.mode {
+        case .locked: "Locked: a tap looks"
+        case .edit, .direct: state.quiet
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(locked ? .isSelected : [])
-        .accessibilityHint(locked ? "Locked: a tap looks; unlock to patch" : "Unlocked: a click patches; lock to look")
     }
 }

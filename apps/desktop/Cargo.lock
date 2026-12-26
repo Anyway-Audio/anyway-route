@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-desktop"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-route-app",
  "anyway-route-core",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-app"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-client",
  "anyway-control-discovery",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",

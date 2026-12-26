@@ -154,7 +154,7 @@ private func sampleModel() -> ScreenModel {
         guard case .channel(let row, _, _) = model.rows[r], case .channel(let col, _, _) = model.columns[c] else {
             Issue.record("not a channel crossing"); continue
         }
-        let tap = model.data.tap(.unlocked, .cell(row: row, col: col))
+        let tap = model.data.tap(.direct, .cell(row: row, col: col))
         if case .nothing = tap { Issue.record("\(tap)") }
     }
     let labels = MatrixGrid.accessibilityCells(model, content: content)

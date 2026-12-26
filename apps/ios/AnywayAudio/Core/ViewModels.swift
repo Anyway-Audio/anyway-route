@@ -22,7 +22,7 @@ extension CoreWord {
 private enum Key: String, CodingKey {
     case type, key, name, fold, device, note, noteTitle, group, block
     case destination, channel, output, input, ear, row, col, of, id, subscription, send
-    case from, editable, open, source, why, index
+    case from, editable, open, source, why, index, count
 }
 
 private extension Decoder {
@@ -33,9 +33,9 @@ private extension Decoder {
     }
 }
 
-/// Whether taps route (unlocked) or only look (locked).
+/// Whether a tap only looks (locked), plans for TAKE (edit) or changes at once (direct).
 enum Mode: String, CoreWord, Encodable {
-    case locked, unlocked
+    case locked, edit, direct
     /// The one that changes nothing.
     static var fallback: Mode { .locked }
 }
@@ -84,6 +84,9 @@ enum DrawnColumn: Decodable, Equatable, Sendable {
     case location(key: String, name: String, fold: [String])
     case empty(key: String, device: String)
     case folded(key: String, device: String, fold: [String])
+    /// The fold of a computer's other sound outputs (`count` devices): `fold` the columns it
+    /// stands for, none while it is open (they follow it then).
+    case more(key: String, device: String, count: Int, open: Bool, fold: [String])
     case channel(key: String, device: String, block: String)
     case unknown
 
@@ -95,6 +98,9 @@ enum DrawnColumn: Decodable, Equatable, Sendable {
         case "location": self = .location(key: try text(.key), name: try text(.name), fold: try fold())
         case "empty": self = .empty(key: try text(.key), device: try text(.device))
         case "folded": self = .folded(key: try text(.key), device: try text(.device), fold: try fold())
+        case "more":
+            self = .more(key: try text(.key), device: try text(.device), count: try c.decode(Int.self, forKey: .count),
+                         open: try c.decode(Bool.self, forKey: .open), fold: try fold())
         case "channel": self = .channel(key: try text(.key), device: try text(.device), block: try text(.block))
         default: self = .unknown
         }
@@ -626,6 +632,8 @@ enum Open: Decodable, Hashable, Sendable {
 enum Tap: Decodable, Equatable, Sendable {
     /// Engine \`device\` is to be called; \`act\` makes the calls.
     case plan(device: String)
+    /// Planned for TAKE: `act` plans it, no engine is called.
+    case edit
     case open(Open)
     case listen(Ear, ListenSource)
     case nothing(why: String)
@@ -635,6 +643,7 @@ enum Tap: Decodable, Equatable, Sendable {
         let (c, type) = try decoder.tagged()
         switch type {
         case "plan": self = .plan(device: try c.decode(String.self, forKey: .device))
+        case "edit": self = .edit
         case "open": self = .open(try c.decode(Open.self, forKey: .open))
         case "listen":
             self = .listen(try c.decode(Ear.self, forKey: .ear),

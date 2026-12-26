@@ -58,6 +58,14 @@ impl DeviceSink {
             .map_err(|e| e.to_string())
     }
 
+    /// Opens the output the system knows by this ID, and stays there: when it goes, it fails.
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn open_id(id: &str) -> Result<DeviceSink, String> {
+        Output::open_id(id)
+            .map(DeviceSink)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn description(&self) -> &str {
         &self.0.description
     }

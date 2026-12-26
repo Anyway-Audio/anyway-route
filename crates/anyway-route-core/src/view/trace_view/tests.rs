@@ -28,6 +28,7 @@ fn from_amp() -> TraceView {
 
 /// A trace up from a receive named right to left, of a send named so: each name isolated, the
 /// channel by its own name, so that the send reads first.
+#[cfg(feature = "phone")]
 #[test]
 fn a_traces_heading_isolates_each_name() {
     let (m, ds) = right_to_left_route();
@@ -43,6 +44,7 @@ fn a_traces_heading_isolates_each_name() {
 }
 
 /// A port name with a bidi control cannot break out of the trace heading's isolates.
+#[cfg(feature = "phone")]
 #[test]
 fn a_port_name_cannot_break_out_of_a_traces_heading() {
     let (m, ds) = hostile_port_route();
@@ -370,7 +372,7 @@ fn the_alert_a_trace_links_opens_the_alert_itself_even_when_locked() {
             }
         }
     );
-    for mode in [Mode::Locked, Mode::Unlocked] {
+    for mode in [Mode::Locked, Mode::Edit, Mode::Direct] {
         assert!(matches!(
             tap(&m, &ds, mode, &target),
             Tap::Open { open: Open::Alert { ref device, ref id } } if device == "amp" && id == "amp#5"

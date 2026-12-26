@@ -32,8 +32,31 @@ struct Heard {
 impl Heard {
     /// Announced now. Within [`MAX_SESSIONS`] with what is carried: a carried one goes to
     /// make room; with none carried, a new one past it is left out, as SAP's directory does.
+    ///
+    /// What a host announces for another one (a packet that comes from another address than the
+    /// origin it names) never takes the place of that one's own word for the same session, and
+    /// goes when that comes.
     fn found(&mut self, key: SessionKey, stream: StreamInfo) {
         self.lost(&key);
+        let by_another = |k: &SessionKey| k.announced_by_another().is_some();
+        let of = (stream.origin, stream.session_id);
+        let same = self
+            .streams
+            .iter()
+            .filter(|(_, (_, s))| (s.origin, s.session_id) == of);
+        if by_another(&key) {
+            if same.into_iter().any(|(_, (k, _))| !by_another(k)) {
+                return;
+            }
+        } else {
+            let gone: Vec<SessionKey> = same
+                .filter(|(_, (k, _))| by_another(k))
+                .map(|(_, (k, _))| k.clone())
+                .collect();
+            for k in gone {
+                self.lost(&k);
+            }
+        }
         let k = key_of(&stream);
         self.carried.remove(&k);
         let new = !self.streams.contains_key(&k);
@@ -230,6 +253,38 @@ mod tests {
             origin: "192.0.2.10".parse().unwrap(),
             session_id: id,
         }
+    }
+
+    /// As the phone's older crate had it for 0.1.0-beta.7: a gateway's word for a device gives
+    /// way to that device's own, whichever came first.
+    #[test]
+    fn what_another_host_says_of_a_stream_gives_way_to_its_own_word() {
+        let at = |group: u8| {
+            let mut s = info("Desk");
+            s.destination = Ipv4Addr::new(239, 69, 7, group);
+            s
+        };
+        let origin = "192.0.2.10".parse().unwrap();
+        let by = SessionKey::SapBy {
+            origin,
+            session_id: 1,
+            sender: "192.0.2.66".parse().unwrap(),
+        };
+        for own_first in [true, false] {
+            let mut h = Heard::default();
+            let mut both = [(key(1), at(1)), (by.clone(), at(6))];
+            if !own_first {
+                both.reverse();
+            }
+            for (key, stream) in both {
+                h.found(key, stream);
+                assert_eq!(h.streams.len(), 1);
+            }
+            assert_eq!(h.streams.into_values().next(), Some((key(1), at(1))));
+        }
+        let mut h = Heard::default();
+        h.found(by, at(6));
+        assert_eq!(h.streams.len(), 1, "a gateway's alone is heard");
     }
 
     /// One stream heard on [`HERE`].

@@ -35,7 +35,7 @@ fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
     serde_json::from_str(json).map_err(|e| e.to_string())
 }
 
-/// "locked" or "unlocked".
+/// "locked", "edit" or "direct".
 pub(crate) fn mode_of(mode: &str) -> Result<lock::Mode, String> {
     serde_json::from_value(Value::from(mode)).map_err(|e| e.to_string())
 }
@@ -69,6 +69,8 @@ pub struct RouteView {
     pub(crate) matrix: Matrix,
     /// By id of a device that is connected and does not answer: the line that says so.
     old: Arc<BTreeMap<String, String>>,
+    /// Whether any device is connected and answers ([`crate::take::Lock`]).
+    pub(crate) live: bool,
 }
 
 impl RouteView {
@@ -101,10 +103,14 @@ impl RouteView {
                 heard_ms: None,
             };
         }
+        let live = devices
+            .iter()
+            .any(|d| d.reachable && !old.contains_key(&d.id));
         Arc::new(RouteView {
             devices: Arc::new(devices),
             matrix,
             old: Arc::new(old),
+            live,
         })
     }
 }
@@ -142,6 +148,7 @@ impl RouteView {
             devices: Arc::clone(&self.devices),
             matrix: fold::focus(&self.matrix, &device),
             old: Arc::clone(&self.old),
+            live: self.live,
         })
     }
 
@@ -166,8 +173,9 @@ impl RouteView {
         }
     }
 
-    /// What a tap on `target_json` (a `Target`) means in `mode` ("locked" or "unlocked").
-    /// A plan is named by its device only: `MobileCore::act` carries it out.
+    /// What a tap on `target_json` (a `Target`) means in `mode` ("locked", "edit" or "direct").
+    /// A plan is named by its device, with the other outputs it starts (`also`):
+    /// `MobileCore::act` carries it out, or in Edit plans it for TAKE.
     pub fn tap(&self, mode: String, target_json: String) -> String {
         let asked = mode_of(&mode).and_then(|m| Ok((m, target_of(&target_json)?)));
         let (mode, target) = match asked {
@@ -175,7 +183,10 @@ impl RouteView {
             Err(e) => return error(e),
         };
         match lock::tap(&self.matrix, &self.devices, mode, &target) {
-            lock::Tap::Plan { device, .. } => json!({ "type": "plan", "device": device }),
+            lock::Tap::Plan { device, also, .. } => {
+                json!({ "type": "plan", "device": device, "also": also })
+            }
+            lock::Tap::Edit => json!({ "type": "edit" }),
             lock::Tap::Open { open } => json!({ "type": "open", "open": open }),
             lock::Tap::Listen { ear, source } => {
                 json!({ "type": "listen", "ear": ear, "source": source })
@@ -237,18 +248,9 @@ impl RouteView {
     }
 }
 
-/// How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop" (any other is
-/// the desktop).
-pub fn lock_default(screen: String) -> String {
-    let screen = match screen.as_str() {
-        "phone" => lock::Screen::Phone,
-        _ => lock::Screen::Desktop,
-    };
-    match lock::Mode::default_for(screen) {
-        lock::Mode::Locked => "locked",
-        lock::Mode::Unlocked => "unlocked",
-    }
-    .to_string()
+/// How every screen opens: "locked".
+pub fn lock_default() -> String {
+    crate::take::Lock::new().mode()
 }
 
 /// The phone's link in a word.
@@ -429,10 +431,13 @@ mod tests {
         let locked = value(&v.tap("locked".into(), cell.to_string()));
         assert_eq!(locked["type"], "open");
         assert_eq!(locked["open"]["type"], "trace");
-        let unlocked = value(&v.tap("unlocked".into(), cell.to_string()));
-        assert_eq!(unlocked["type"], "listen");
-        assert_eq!(unlocked["ear"], "left");
-        assert_eq!(unlocked["source"]["channel"], 8);
+        // The phone's own ears, in Edit too: nothing changes at any device.
+        for mode in ["edit", "direct"] {
+            let ear = value(&v.tap(mode.into(), cell.to_string()));
+            assert_eq!(ear["type"], "listen");
+            assert_eq!(ear["ear"], "left");
+            assert_eq!(ear["source"]["channel"], 8);
+        }
         // A crossing of an engine: the engine, without the calls.
         let m = value(&v.matrix());
         let col = m["receives"]
@@ -445,9 +450,14 @@ mod tests {
             .clone();
         let cell = serde_json::json!({ "type": "cell", "row": vox_row(&v), "col": col });
         assert_eq!(
-            value(&v.tap("unlocked".into(), cell.to_string())),
-            serde_json::json!({ "type": "plan", "device": "lobby" })
+            value(&v.tap("direct".into(), cell.to_string())),
+            serde_json::json!({ "type": "plan", "device": "lobby", "also": "" })
         );
+        assert_eq!(
+            value(&v.tap("edit".into(), cell.to_string())),
+            serde_json::json!({ "type": "edit" })
+        );
+        assert!(v.tap("unlocked".into(), cell.to_string()).contains("error"));
     }
 
     #[test]
@@ -526,9 +536,8 @@ mod tests {
     }
 
     #[test]
-    fn the_phone_opens_locked() {
-        assert_eq!(lock_default("phone".into()), "locked");
-        assert_eq!(lock_default("desktop".into()), "unlocked");
+    fn every_screen_opens_locked() {
+        assert_eq!(lock_default(), "locked");
     }
 
     #[test]

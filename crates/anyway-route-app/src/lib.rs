@@ -9,7 +9,7 @@
 //! - The routing model is anyway-route-core's `view` (shared with every controller): mirrors
 //!   in, rows and picks out; a pick in, the AES70 calls the routing page makes out.
 //! - [`control`]: the AES70 mirrors (OCP.1 over TCP) and the writes.
-//! - [`route_view`]: the screens, as JSON.
+//! - [`route_view`]: the screens, as JSON; [`take`]: the screen's lock, with what waits for TAKE.
 //! - [`watch`], [`history`], [`awake`], [`words`]: what is told of the engines and when, what
 //!   is kept of it, when nothing was watched, and the words for all of it. For every app: no
 //!   feature, no thread, no toolkit.
@@ -47,6 +47,7 @@ pub mod search;
 pub mod stream_cache;
 #[cfg(feature = "listen")]
 pub mod streams;
+pub mod take;
 mod talk;
 pub mod watch;
 pub mod words;

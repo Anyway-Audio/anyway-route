@@ -14,12 +14,10 @@ import {
   gridMoved,
   scrollJudge,
   gridPlaces,
-  lockAfterResize,
-  lockKey,
+  headFoot,
   nearestCell,
   otherWasThere,
   readFocus,
-  readLock,
   samePlaces,
   screenOf,
   PRESS_SETTLE_MS,
@@ -27,23 +25,9 @@ import {
 } from "../page.mjs";
 
 test("the screen is told by width at 700 and 1200 px", () => {
-  assert.deepEqual([390, 699, 700, 1199, 1200].map(screenOf), ["phone", "phone", "narrow", "narrow", "desktop"]);
-});
-
-test("readLock keeps a stored word and otherwise opens the phone locked, the rest unlocked", () => {
-  assert.equal(readLock("unlocked", "phone"), "unlocked");
-  assert.equal(readLock(null, "phone"), "locked");
-  assert.equal(readLock("yes", "desktop"), "unlocked");
-  assert.equal(readLock("x", "phone"), "locked");
-  assert.equal(readLock(null, "narrow"), "unlocked");
-  assert.equal(lockKey("narrow"), "anyway-route-lock-desktop");
-  assert.equal(lockKey("desktop"), "anyway-route-lock-desktop");
-  assert.equal(lockKey("phone"), "anyway-route-lock-phone");
-});
-
-test("lockAfterResize keeps the mode in force", () => {
-  assert.equal(lockAfterResize("locked", "phone", "desktop"), "locked");
-  assert.equal(lockAfterResize("unlocked", "desktop", "phone"), "unlocked");
+  assert.deepEqual([390, 699, 700, 1199, 1200].map((w) => screenOf(w)), ["phone", "phone", "narrow", "narrow", "desktop"]);
+  // A phone held sideways is a phone; a low window that is wide is none.
+  assert.deepEqual([[844, 390], [956, 440], [999, 499], [999, 500], [1000, 390], [1400, 390]].map(([w, h]) => screenOf(w, h)), ["phone", "phone", "phone", "narrow", "narrow", "desktop"]);
 });
 
 test("tabOf reads the address, a device route is no tab", () => {
@@ -98,6 +82,16 @@ test("nearestCell after a scroll: the sticky header still covers the cells under
   assert.equal(nearestCell(t, 120, 40), null, "under the sticky header");
   assert.equal(nearestCell(t, 120, 55).name, "a1", "below it, the cell that shows");
   assert.equal(nearestCell(t, 50, 70), null, "the sticky names");
+});
+
+test("nearestCell under the phone's short header: it covers the cells below it while it stands", () => {
+  const t = fakeTable(30);
+  const strip = { matches: () => true, firstElementChild: { getBoundingClientRect: () => rect(0, 0, 300, 58) } };
+  t.previousElementSibling = strip;
+  assert.equal(headFoot(t), 58);
+  assert.equal(nearestCell(t, 120, 55), null, "a press on the short header is no press on what is under it");
+  strip.matches = () => false;
+  assert.equal(headFoot(t), 50);
 });
 
 test("byData finds a cell whose row key holds U+0000, which no CSS selector matches", () => {

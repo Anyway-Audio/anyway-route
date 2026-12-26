@@ -13,7 +13,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::{channel_kind, col_key, row_key, ChannelKind, ColTarget, Matrix, RowKind};
+use super::matrix::{
+    channel_kind, col_key, output_kind, row_key, ChannelKind, ColTarget, Matrix, RowKind,
+};
 use super::sorted::SortedMap;
 use super::status::{rises, send_text, StatusKind};
 use super::{device_row, ports_of, sends_of, subscriptions_of, Device, OcaIODirection};
@@ -142,7 +144,7 @@ pub fn mark_line(steps: &mut [Step]) {
 }
 
 /// A row of the matrix: a stream's channel and the device it is under.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct RowAt {
     pub key: String,
     pub name: String,
@@ -152,6 +154,8 @@ pub(super) struct RowAt {
     pub device_name: String,
     pub kind: RowKind,
     pub missing: bool,
+    /// Another stream has its name ([`super::matrix::SendGroup::shared`]).
+    pub shared: bool,
 }
 
 /// Every row, in the matrix's order.
@@ -170,6 +174,7 @@ pub(super) fn rows_of(m: &Matrix) -> Vec<RowAt> {
                         device_name: d.name.clone(),
                         kind: d.kind,
                         missing: g.missing,
+                        shared: g.shared,
                     });
                 }
             }
@@ -228,7 +233,7 @@ fn device_of<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
 }
 
 /// An engine's send of a row's stream.
-fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super::Send)> {
+pub(super) fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super::Send)> {
     if row.kind != RowKind::Engine {
         return None;
     }
@@ -239,25 +244,14 @@ fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super:
     Some((d, s))
 }
 
-/// The input a send's channel carries: its index, and its name when `inputs` (the sending
-/// device's, from [`ports_of`]) lists it. None: the send carries no input on this channel.
-pub(super) fn send_input<'a>(
-    inputs: &'a [super::Port],
-    send: &super::Send,
-    channel: u16,
-) -> Option<(u16, Option<&'a str>)> {
-    let index = *send.inputs.get(usize::from(channel).checked_sub(1)?)?;
-    let port = inputs.iter().find(|p| p.index == index);
-    Some((index, port.map(|p| p.name.as_str())))
-}
-
 /// The input step of a row whose send is an engine's: the input its channel carries.
 pub(super) fn input_step(devices: &[Device], row: &RowAt) -> Option<Step> {
     let (d, s) = send_of(devices, row)?;
+    let index = *s.inputs.get(usize::from(row.channel).checked_sub(1)?)?;
     let (_, inputs) = ports_of(d);
-    let (index, name) = send_input(&inputs, &s, row.channel)?;
-    let (label, words, mark) = match name {
-        Some(name) => (name.to_string(), "—", Mark::NotMeasured),
+    let port = inputs.iter().find(|p| p.index == index);
+    let (label, words, mark) = match port {
+        Some(p) => (p.name.clone(), "—", Mark::NotMeasured),
         None => (
             format!("In {index}"),
             "the card no longer has this input",
@@ -334,10 +328,14 @@ pub(super) fn receive_step(
         device_name: d
             .map(|d| super::display_name(&d.shown_name()))
             .unwrap_or_else(|| device.to_string()),
-        label: format!("receive {output}"),
+        label: match d.and_then(|d| d.output_group(output)) {
+            // By its place on that device, not its number among all of them.
+            Some(g) => format!("receive {}", output - g.first + 1),
+            None => format!("receive {output}"),
+        },
         index: output,
         row: row.key.clone(),
-        channel_kind: d.and_then(channel_kind),
+        channel_kind: d.and_then(|d| output_kind(d, output)),
         ..Step::default()
     };
     match status {
@@ -389,7 +387,7 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
             .unwrap_or_else(|| device.to_string()),
         label,
         index: output,
-        channel_kind: d.and_then(channel_kind),
+        channel_kind: d.and_then(|d| output_kind(d, output)),
         words: words.to_string(),
         mark,
         ..Step::default()
@@ -507,6 +505,7 @@ pub fn trace(m: &Matrix, devices: &[Device], from: &TraceFrom) -> Trace {
                     device_name: String::new(),
                     kind: RowKind::None,
                     missing: true,
+                    shared: false,
                 });
             if !down(m, devices, &row, &cols, &mut t) {
                 t.note = "not received anywhere".to_string();

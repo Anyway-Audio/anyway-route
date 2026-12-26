@@ -183,7 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --manifest-path apps/desktop/Cargo.toml --features fake-core
-          sh packaging/macos/try/make-app.sh apps/desktop/target/debug/anyway-desktop apps/desktop/icons/icon.icns 0.1.0-beta.6 "$RUNNER_TEMP"
+          sh packaging/macos/try/make-app.sh apps/desktop/target/debug/anyway-desktop apps/desktop/icons/icon.icns 0.1.0-beta.7 "$RUNNER_TEMP"
       - name: The scenes, pictures
         run: node packaging/macos/try/shell.mjs "$RUNNER_TEMP/Anyway.app" "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

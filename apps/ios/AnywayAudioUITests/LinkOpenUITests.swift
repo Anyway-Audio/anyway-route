@@ -17,7 +17,7 @@ final class LinkOpenUITests: XCTestCase {
 
     func testALinkContactsNothingUntilTheTap() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-fake-core", "YES", "-open-lock", "unlocked", "-fake-show-contacts", "YES"]
+        app.launchArguments = ["-fake-core", "YES", "-open-lock", "direct", "-fake-show-contacts", "YES"]
         app.launch()
         let counter = app.staticTexts["fake-contacts"]
         XCTAssertTrue(counter.waitForExistence(timeout: 10))
@@ -42,7 +42,7 @@ final class LinkOpenUITests: XCTestCase {
     /// answered really appears (raised once the first has gone), and its Connect pairs.
     func testTheSecondQuestionAfterALinkAppears() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-fake-core", "YES", "-open-lock", "unlocked", "-fake-show-contacts", "YES",
+        app.launchArguments = ["-fake-core", "YES", "-open-lock", "direct", "-fake-show-contacts", "YES",
                                "-fake-answer-as", "Impostor"]
         app.launch()
         XCTAssertTrue(app.staticTexts["fake-contacts"].waitForExistence(timeout: 10))

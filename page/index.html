@@ -27,12 +27,13 @@
       <span class="sr" id="link-spoken" role="status" aria-live="polite"></span>
     </p>
     <div class="link-panel" id="link-panel" hidden></div>
-    <button type="button" class="lock" id="lock" aria-pressed="false" hidden></button>
+    <span class="lock-bad" id="lock-bad" aria-hidden="true"></span>
+    <button type="button" class="lock" id="lock" hidden></button>
   </div>
 </header>
 <p class="stale" id="stale" role="alert" hidden><span id="stale-text"></span> <button type="button" id="stale-reload">Reload</button></p>
 <nav class="tabs" id="tabs" aria-label="Views"></nav>
-<p class="status" id="status" role="status" aria-live="polite"></p>
+<div class="line" id="line"><button type="button" class="text back" id="cancel" hidden>Cancel</button><p class="status" id="status" role="status" aria-live="polite"></p><button type="button" class="text" id="more" hidden>List</button><button type="button" class="text" id="direct" hidden>Direct</button></div>
 <main>
 <div id="overview">
 <div id="view-matrix">
@@ -53,8 +54,8 @@
       <p class="empty" id="empty-routing" hidden>—</p>
       <ul class="orphans" id="orphans" hidden></ul>
     </div>
-    <aside class="trace" id="trace" aria-label="Trace" hidden>
-      <div class="head"><h2>Trace</h2><button type="button" class="text" id="trace-close">Close</button></div>
+    <aside class="trace" id="trace" aria-labelledby="trace-title" hidden>
+      <div class="head"><h2 class="trace-title" id="trace-title">Trace</h2><button type="button" class="text" id="trace-close">Close</button></div>
       <div id="trace-body"></div>
     </aside>
   </section>
@@ -132,8 +133,8 @@
   </form>
 </dialog>
 <div class="scrim" id="scrim" hidden></div>
-<section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Trace" hidden>
-  <div class="head"><h2>Trace</h2><button type="button" class="text" id="sheet-close">Close</button></div>
+<section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+  <div class="head"><h2 class="trace-title" id="sheet-title">Trace</h2><button type="button" class="text" id="sheet-close">Close</button></div>
   <div id="sheet-body"></div>
 </section>
 <noscript><p class="status">This page needs JavaScript and WebAssembly.</p></noscript>

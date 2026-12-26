@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
+import AnywayRouteMobile
 import Foundation
 
 /// What the screens ask of the core. The Rust core (anyway-route-mobile) and the fake core used
@@ -169,6 +170,12 @@ protocol ScreenData: Sendable {
     func devices() -> [Listed]
     /// Why device `id` has no page; nil when it has one.
     func noPage(_ id: String) -> NoPage?
+    /// The core's own view behind it, which the lock is judged against; nil: not the core's.
+    var routeView: RouteView? { get }
+}
+
+extension ScreenData {
+    var routeView: RouteView? { nil }
 }
 
 protocol RouteCore: AnyObject, Sendable {
@@ -179,6 +186,11 @@ protocol RouteCore: AnyObject, Sendable {
     /// As `act`, with the state the person wants the crossing in, as they saw it: planned to
     /// stand so, not toggled; nothing when it already does. Not on the main thread.
     func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted
+    /// The screen's lock: its button, its marks and what waits for TAKE.
+    var screenLock: ScreenLock { get }
+    /// Carries out the take under way (`ScreenLock.press` said the press was one), on every engine
+    /// at once. Waits for all of them: not on the main thread.
+    func take()
     /// The phone's link in a word.
     func linkWord() -> String
     /// The phone's link as the header and its panel show it: the state, the header's word, what
@@ -284,6 +296,10 @@ extension RouteCore {
     func linkSummary() -> LinkSummary {
         LinkSummary.standIn(devices(), searching: isSearching(), trust: trust())
     }
+
+    /// A core with no lock of its own (the tests' stand-ins): one at no engine, asked for once.
+    var screenLock: ScreenLock { ScreenLock() }
+    func take() {}
 
     /// A core that judges no device (the tests' stand-ins) gives no reasons.
     func trust() -> [DeviceTrust] { [] }

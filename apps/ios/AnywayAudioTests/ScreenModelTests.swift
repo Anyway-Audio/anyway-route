@@ -181,10 +181,10 @@ struct ScreenModelTests {
         let f = Fixture {
             $0.set(true, forKey: "fake-core")
             $0.set("tree", forKey: "open-view")
-            $0.set("unlocked", forKey: "open-lock")
+            $0.set("direct", forKey: "open-lock")
         }
         #expect(f.model.pane == .tree)
-        #expect(f.model.mode == .unlocked)
+        #expect(f.model.mode == .direct)
         #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
     }
 
@@ -192,7 +192,7 @@ struct ScreenModelTests {
     @Test func theViewAndLockArgumentsNeedTheFakeCore() async {
         let f = Fixture {
             $0.set("tree", forKey: "open-view")
-            $0.set("unlocked", forKey: "open-lock")
+            $0.set("direct", forKey: "open-lock")
         }
         #expect(f.model.pane == .matrix)
         #expect(f.model.mode == .locked)
@@ -247,8 +247,8 @@ struct ScreenModelTests {
         #expect(!f.model.rows.isEmpty && !f.model.columns.isEmpty)
         #expect(f.model.tree != nil && !f.model.alerts.isEmpty)
         #expect(f.model.link == "Live" && f.model.listenNote == "")
-        f.model.toggleLock()
-        #expect(f.model.mode == .unlocked)
+        f.model.holdLock()
+        #expect(f.model.mode == .direct)
         #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
         #expect(f.again().mode == .locked)
     }
@@ -539,7 +539,7 @@ struct ScreenModelTests {
 
     @Test func unlockedTapSetsListenToWhatWasDrawn() async throws {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, right) = (f.row(3), f.right)
         f.model.tap(row: row, col: right)
         await f.idle()
@@ -549,7 +549,7 @@ struct ScreenModelTests {
         #expect(f.acts.isEmpty)
         // Drawn on (Vox on the left ear): a tap takes it off.
         let (vox, left) = (f.row(8), f.left)
-        guard case .listen(_, let source) = f.model.data.tap(.unlocked, .cell(row: vox, col: left)) else {
+        guard case .listen(_, let source) = f.model.data.tap(.direct, .cell(row: vox, col: left)) else {
             Issue.record("not a listen crossing"); return
         }
         f.listen.setEar(.left, source)
@@ -580,7 +580,7 @@ struct ScreenModelTests {
     /// the same again, and the crossing shows pending until its act ends.
     @Test func aSecondTapBeforeTheFirstEndsAsksTheSameAgain() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.tap(row: row, col: col)
         #expect(f.model.pending.contains(ScreenModel.cellKey(row, col)))
@@ -596,7 +596,7 @@ struct ScreenModelTests {
     /// I2: letting go asks for what the callout said when the finger came down.
     @Test func lettingGoAsksForWhatTheCalloutSaid() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
@@ -610,7 +610,7 @@ struct ScreenModelTests {
     /// model's own memory of it.
     @Test func aListenTapIsBuiltOnTheCoresPatch() async throws {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, right) = (f.row(3), f.right)
         f.model.tap(row: row, col: right)
         await f.idle()
@@ -670,7 +670,7 @@ struct ScreenModelTests {
     /// 800 ms the one that slid is pressed too.
     @Test func aTapOnACrossingThatSlidUnderTheFingerDoesNothing() async throws {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         var t = ContinuousClock.now
         f.model.now = { t }
         let (above, gone, below, col) = (f.row(1), f.row(2), f.row(8), f.lobby)
@@ -753,7 +753,7 @@ struct ScreenModelTests {
     /// is on what was drawn at touch-down, and it changed, so nothing is done.
     @Test func aRouteMadeElsewhereWhileTheFingerIsDownIsNotSwitchedBack() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.core.screenData = TestData(routed: [row: [col]])
@@ -768,7 +768,7 @@ struct ScreenModelTests {
     /// after 800 ms it is pressed, toward the other state than the one drawn.
     @Test func aCrossingSwitchedElsewhereJustBeforeThePressDoesNothing() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         var t = ContinuousClock.now
         f.model.now = { t }
         let (row, col) = (f.row(8), f.lobby)
@@ -790,7 +790,7 @@ struct ScreenModelTests {
     /// letting go does nothing rather than what the callout no longer says.
     @Test func lettingGoOfACrossingSwitchedWhileHeldDoesNothing() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
@@ -826,7 +826,7 @@ struct ScreenModelTests {
     /// a tree button pressed with no finger seen while the phone is used with fingers.
     @Test func aPressWithNoTouchDownDoesNothing() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         f.model.press(tapped: f.row(8), col: f.lobby)
         await f.idle()
         #expect(f.acts.isEmpty)
@@ -841,7 +841,7 @@ struct ScreenModelTests {
     /// press back.
     @Test func rowsMoveUnderAFingerAndAMovingScreenHoldsThePressBack() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         var t = ContinuousClock.now
         f.model.now = { t }
         let (gone, row, col) = (f.row(2), f.row(8), f.lobby)
@@ -873,7 +873,7 @@ struct ScreenModelTests {
     /// connected elsewhere, activated 2 s later through refreshes, it does nothing and says so.
     @Test func voiceOverActsOnTheStateReadOutWhenItsFocusCame() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         var t = ContinuousClock.now
         f.model.now = { t }
         let (row, col) = (f.row(8), f.lobby)
@@ -900,7 +900,7 @@ struct ScreenModelTests {
     /// way out of a hold, and when the scene goes inactive: a later tap with none is refused.
     @Test func aTouchDownIsForgottenOnResetLetGoAndInactive() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         var t = ContinuousClock.now
         f.model.now = { t }
@@ -929,7 +929,7 @@ struct ScreenModelTests {
     /// what is in view slides down as the end comes up: a press on it is refused.
     @Test func aSlideAtTheGridsEndWithNoShiftIsMarked() async throws {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let geometry = GridGeometry(rows: f.model.rows, columns: f.model.columns)
         let height: CGFloat = 400
         try #require(geometry.size.height > height + 100)
@@ -951,7 +951,7 @@ struct ScreenModelTests {
     /// the state it asked, is no switch from elsewhere.
     @Test func undoingOnesOwnRouteAtOnceIsNotRefused() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.model.press(tapped: row, col: col)
@@ -987,7 +987,7 @@ struct ScreenModelTests {
     /// touch ended: a tap judged after the reset still acts; used, or too old, it is refused.
     @Test func aTouchDownIsUsedOnceUntilHalfASecondAfterItsEnd() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         var t = ContinuousClock.now
         f.model.now = { t }
         let (row, col) = (f.row(8), f.lobby)
@@ -1015,7 +1015,7 @@ struct ScreenModelTests {
     /// then acts.
     @Test func voiceOverActivatingOneCrossingTwiceActsBothTimes() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         var t = ContinuousClock.now
         f.model.now = { t }
         let (row, col) = (f.row(8), f.lobby)
@@ -1048,7 +1048,7 @@ struct ScreenModelTests {
     /// made elsewhere afterwards is a switch from elsewhere, and a press at once is refused.
     @Test func anActThatChangedNothingLeavesNoOwnSwitch() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.model.press(tapped: row, col: col)
@@ -1067,7 +1067,7 @@ struct ScreenModelTests {
     /// switch from elsewhere and undoing it at once is not refused.
     @Test func anActsEndClearsOnlyItsOwnSwitch() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         // The model's clock, held: no run is slow enough to pass the 3 s an own switch is kept.
         let t = ContinuousClock.now
         f.model.now = { t }
@@ -1450,7 +1450,7 @@ struct ScreenModelTests {
     /// press, and says nothing about a move; closed, a press acts.
     @Test func theMatrixTakesNoPressWhileThePanelIsOut() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.toggleLinkPanel()
         #expect(f.model.linkPanelOpen)
@@ -1488,7 +1488,7 @@ struct ScreenModelTests {
     /// straight after acts, and nothing is shifted.
     @Test func thePanelNeverMovesTheGrid() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         let rows = f.model.rows
         f.model.toggleLinkPanel()
@@ -1509,7 +1509,7 @@ struct ScreenModelTests {
 
     @Test(.timeLimit(.minutes(1))) func quickListenTapsEndOnTheLast() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let left = f.left
         f.core.holdListens = true
         f.model.tap(row: f.row(1), col: left)
@@ -1527,10 +1527,10 @@ struct ScreenModelTests {
 
     @Test func anUnlockedTapOnAnEngineActsAndSaysWhatItDid() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         f.model.tap(row: f.row(8), col: f.lobby)
         await f.idle()
-        #expect(f.acts.count == 1 && f.acts[0].hasPrefix("act unlocked"))
+        #expect(f.acts.count == 1 && f.acts[0].hasPrefix("act direct"))
         #expect(f.model.lastSaid.hasSuffix(" · done"))
         #expect(f.model.lastProblem == nil && f.model.traced == nil)
     }
@@ -1567,7 +1567,7 @@ struct ScreenModelTests {
 
     @Test func letGoAfterTheCrossingWentDoesNothing() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
@@ -1582,7 +1582,7 @@ struct ScreenModelTests {
 
     @Test func aHeldCalloutIsReadAgainOnEveryChange() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
@@ -1638,7 +1638,7 @@ struct ScreenModelTests {
 
     @Test func aDeviceNameAndAnAlertOpenTheirViews() async {
         let f = Fixture()
-        f.model.toggleLock()
+        f.model.holdLock()
         f.model.open(Said(words: "Amp", opens: .deviceName(device: "amp"), atMs: nil))
         await f.idle()
         #expect(f.model.devicePath == ["amp"])
@@ -1659,7 +1659,7 @@ struct ScreenModelTests {
 
     /// Laptop's page, unlocked.
     private func laptop(_ f: Fixture) -> DevicePageState {
-        if f.model.mode == .locked { f.model.toggleLock() }
+        if f.model.mode == .locked { f.model.holdLock() }
         return DevicePageState(model: f.model, id: "l")
     }
 
@@ -1818,7 +1818,7 @@ struct ScreenModelTests {
         #expect(page.text(.name) == "Lapt")
         page.type(.location, "FohBooth")
         page.submit(.location)
-        f.model.toggleLock()
+        f.model.holdLock()
         #expect(!page.editable)
         #expect(page.text(.name) == "Laptop")
         #expect(page.text(.location) == "FOH Booth")
@@ -1831,7 +1831,7 @@ struct ScreenModelTests {
         await f.idle()
         #expect(f.core.calls.isEmpty)
         // Unlocked again: the dropped edit does not come back.
-        f.model.toggleLock()
+        f.model.holdLock()
         #expect(page.text(.name) == "Laptop")
         #expect(page.question == nil)
     }

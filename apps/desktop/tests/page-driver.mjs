@@ -54,7 +54,8 @@ export async function start({ freePort, until }) {
   const act = (steps) => s("POST", "/actions", { actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: steps }] });
   const down = { type: "pointerDown", button: 0 };
   const up = { type: "pointerUp", button: 0 };
-  const KEYS = { Enter: "", Tab: "", Escape: "" };
+  const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C", ArrowDown: "\uE015", Control: "\uE009" };
+  const keys = (...steps) => s("POST", "/actions", { actions: [{ type: "key", id: "keys", actions: steps.map(([type, k]) => ({ type, value: KEYS[k] ?? k })) }] });
   const shot = () => s("GET", "/screenshot");
   return {
     child,
@@ -90,7 +91,13 @@ export async function start({ freePort, until }) {
     async tap() {
       throw notHere("a finger");
     },
-    key: (k) => s("POST", "/actions", { actions: [{ type: "key", id: "keys", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }] }),
+    key: (k) => keys(["keyDown", k], ["keyUp", k]),
+    keyDown: (k) => keys(["keyDown", k]),
+    keyUp: (k) => keys(["keyUp", k]),
+    dragTo: (p) => act([{ type: "pointerMove", ...at(p) }]),
+    async second() {
+      throw notHere("a second person's window: the app is one");
+    },
     async viewport(phone, width = 1280, height = 1000) {
       if (phone) throw notHere("a phone's screen: the app's window is never that narrow");
       // The page's own size: the window's is larger by the menu bar.

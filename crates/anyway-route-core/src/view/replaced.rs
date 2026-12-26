@@ -12,11 +12,15 @@
 //!
 //! Both are SetEndpointAdaptationData with a stream's name and no description. The subscription
 //! keeps its ID and its outputs: no route is lost.
+//!
+//! - it plays, perhaps another device that has its own's address (alert 33): a person changes over
+//!   to its own (its description, as sent from where that is found) or says that it is right (its
+//!   name alone).
 
 use serde::Serialize;
 
 use super::{display_name, subscriptions_of, AlertEntry, Device};
-use crate::health::{AlertKind, ROUTE_AGAIN, SAME_BY_ID, SAME_BY_SESSION, SAME_DEVICE};
+use crate::health::{AlertKind, FOUND_AT, ROUTE_AGAIN, SAME_BY_ID, SAME_BY_SESSION, SAME_DEVICE};
 
 /// Flag 1 of a subscription's state: unit replaced.
 const UNIT_REPLACED: u16 = 1;
@@ -29,6 +33,10 @@ pub struct Settle {
     pub words: &'static str,
     /// The stream name the subscription is pointed at.
     pub name: String,
+    /// The description sent with the name; "" for none.
+    pub description: String,
+    /// A second button, which sends the name alone: what plays is right. "" for none.
+    pub right: &'static str,
     /// What stands beside the button, so that a person sees what they accept; "" for nothing.
     pub says: String,
     /// The stream and address its endpoint names now ("" when it names none): read apart from its
@@ -50,7 +58,8 @@ fn asks(d: &Device, id: u32) -> Option<&AlertEntry> {
             .find(move |a| a.endpoint == id && a.kind == kind.number())
     };
     // What plays another unit goes by that alert alone, whatever else is said of it.
-    of(AlertKind::UnitReplaced).or_else(|| {
+    let of_playing = of(AlertKind::UnitReplaced).or_else(|| of(AlertKind::MayBeAnother));
+    of_playing.or_else(|| {
         of(AlertKind::AddressTaken).filter(|a| {
             !replaced && (a.text.ends_with(ROUTE_AGAIN) || a.text.ends_with(SAME_DEVICE))
         })
@@ -71,6 +80,8 @@ pub fn settle(d: &Device, id: u32) -> Option<Settle> {
     let press = |words, name: &str, says| Settle {
         words,
         name: name.to_string(),
+        description: String::new(),
+        right: "",
         says,
         entry: entry.clone(),
         asked: a.text.clone(),
@@ -79,6 +90,14 @@ pub fn settle(d: &Device, id: u32) -> Option<Settle> {
         let replaced = |s: &super::StateEntry| s.endpoint == id && s.flags & UNIT_REPLACED != 0;
         let up = d.states.iter().any(replaced);
         return up.then(|| press("Accept this unit", &sub.name, String::new()));
+    }
+    if a.kind == AlertKind::MayBeAnother.number() {
+        let to: std::net::Ipv4Addr = a.text.rsplit_once(FOUND_AT)?.1.parse().ok()?;
+        return Some(Settle {
+            description: sent_from(&sub.adaptation, to)?,
+            right: "It is right",
+            ..press("Change over", &sub.name, format!("to its device at {to}"))
+        });
     }
     if a.text.ends_with(ROUTE_AGAIN) {
         return Some(press("Play it", &sub.name, String::new()));
@@ -110,6 +129,22 @@ pub fn settle(d: &Device, id: u32) -> Option<Settle> {
             format!("{} now uses this address.", display_name(name)),
         )
     })
+}
+
+/// The description in a receiver's adaptation data, as sent from `to`: its origin, and the source
+/// filter where it has one.
+fn sent_from(adaptation: &[u8], to: std::net::Ipv4Addr) -> Option<String> {
+    let text = std::str::from_utf8(adaptation).ok()?;
+    let sdp = text.get(text.find("\nv=0")? + 1..)?;
+    let mut out = String::new();
+    for line in sdp.lines() {
+        let sender = line.starts_with("o=") || line.starts_with("a=source-filter:");
+        match line.rsplit_once(' ').filter(|_| sender) {
+            Some((before, _)) => out.push_str(&format!("{before} {to}\r\n")),
+            None => out.push_str(&format!("{line}\r\n")),
+        }
+    }
+    Some(out)
 }
 
 /// The engine's own sentence about it, "" when it raises none.
