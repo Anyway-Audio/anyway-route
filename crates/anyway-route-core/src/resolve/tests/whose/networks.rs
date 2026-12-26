@@ -418,13 +418,22 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                 let was = was.filter(|j| j.retry_at_ms.is_some());
                 let was = was.map(|j| (address(&j.stream), j.from));
                 let a = r.upsert(now, &patch);
-                if let Some(was) = was {
-                    // At once, and of the same sender as before.
+                if let Some((to, whose)) = was {
+                    // At once, and of the same sender as before, or listening for who sends.
                     let joins = a.iter().filter_map(|a| match a {
-                        Action::Join { stream, from, .. } => Some((address(stream), *from)),
+                        Action::Join {
+                            stream,
+                            from,
+                            listen,
+                            ..
+                        } => Some((address(stream), *listen || *from == whose)),
                         _ => None,
                     });
-                    assert_eq!(joins.collect::<Vec<_>>(), [was], "seed {seed} at {now}");
+                    assert_eq!(
+                        joins.collect::<Vec<_>>(),
+                        [(to, true)],
+                        "seed {seed} at {now}"
+                    );
                     t.anew += 1;
                 }
                 take(a, &mut patch, &mut log, now);
