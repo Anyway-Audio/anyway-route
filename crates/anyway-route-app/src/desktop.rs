@@ -701,6 +701,9 @@ struct Row {
     /// Since when it does not answer, in seconds since 1970; None when it does, or never did
     /// since the app started.
     lost_at: Option<u64>,
+    /// What is shown of it is old: as of when, in seconds since 1970 where that is known, and
+    /// whether it answers now and then.
+    old: Option<(Option<u64>, bool)>,
     /// When it was seen last, by the steady clock.
     seen: u64,
 }
@@ -710,13 +713,18 @@ impl Row {
         self.rows.first().is_some_and(|r| r.up)
     }
 
-    /// It is connected and does not answer, on no connection it has.
-    fn old(&self) -> Option<control::Old> {
+    /// It is connected and does not answer, on no connection it has; or now and then only.
+    fn looks_old(&self) -> Option<control::Old> {
         let up = || self.rows.iter().filter(|w| w.up);
         let all = up().all(|w| w.old.is_some());
         up().filter_map(|w| w.old)
-            .max_by_key(|o| o.at)
+            .max_by_key(|o| (o.now_and_then, o.good))
             .filter(|_| all)
+    }
+
+    /// It is connected and does not answer.
+    fn silent(&self) -> bool {
+        self.old.is_some_and(|(_, now_and_then)| !now_and_then)
     }
 
     /// What has failed on it; that another states its ID is one of it.
@@ -770,8 +778,8 @@ impl Row {
             };
             return (said, false);
         };
-        if let Some(old) = self.old() {
-            return (words::old(clock, old.at, old.now_and_then, now), false);
+        if let Some((at, now_and_then)) = self.old {
+            return (words::old(clock, at, now_and_then, now), false);
         }
         let failed = self.failed();
         let alerts: Vec<&Failed> = failed.iter().chain(&r.warned).collect();
@@ -1118,8 +1126,9 @@ impl Inside {
             .map(|r| Seen {
                 id: r.id.clone(),
                 name: name(r),
-                up: r.up() && r.old().is_none(),
-                silent: r.old().is_some(),
+                // One that answers now and then answers: it is shown, not told.
+                up: r.up() && !r.silent(),
+                silent: r.silent(),
                 failed: r.failed(),
                 again: r.again,
             })
@@ -1256,9 +1265,16 @@ impl Inside {
             row.kept |= row.own();
             match (before.contains(&row.id), row.up()) {
                 (_, true) => row.lost_at = None,
-                (true, false) => row.lost_at = Some(wall / 1000),
+                // Silent on its connection before that went: since then.
+                (true, false) => {
+                    let silent = row.old.filter(|(_, now_and_then)| !now_and_then);
+                    let since = silent.and_then(|(at, _)| at);
+                    row.lost_at = since.or(Some(wall / 1000));
+                }
                 (false, false) => {}
             }
+            let old = row.looks_old();
+            row.old = old.map(|o| (o.at(steady, wall / 1000), o.now_and_then));
         }
         self.twins();
         self.drop_past_the_most(wall);
@@ -1355,6 +1371,7 @@ impl Inside {
             kept: w.own,
             born: self.born,
             lost_at: None,
+            old: None,
             seen: steady,
             rows: vec![w],
         };
@@ -1595,7 +1612,7 @@ impl Inside {
         let (mut off, mut ill) = (0, 0);
         for r in self.rows.values() {
             let (state, ok) = r.state(&self.clock, now);
-            let answers = r.up() && r.old().is_none();
+            let answers = r.up() && !r.silent();
             off += usize::from(!answers);
             ill += usize::from(answers && !ok);
             engines.push(Engine {

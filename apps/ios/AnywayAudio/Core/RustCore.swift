@@ -307,7 +307,8 @@ private extension Health {
 private extension DeviceRow {
     init(_ r: AnywayRouteMobile.DeviceRow) {
         self.init(id: r.id, name: r.name, displayName: r.displayName, kind: DeviceKind(r.kind), health: Health(r.health),
-                  clockRole: r.clockRole, clockState: r.clockState, reachable: r.reachable)
+                  clockRole: r.clockRole, clockState: r.clockState, reachable: r.reachable,
+                  answers: r.answers, old: r.old)
     }
 }
 

@@ -13,12 +13,13 @@
 //! possibly empty; `display_name` is the same name as every controller shows it.
 
 pub use anyway_route_app::view::{
-    DeviceDetail, DeviceKind, DeviceRow, Ear, FeedGroup, FeedOption, Health, ListenColumn,
-    ListenPatch, ListenSource, OutputPick, SendPick, StreamRow,
+    DeviceKind, Ear, FeedGroup, FeedOption, Health, ListenColumn, ListenPatch, ListenSource,
+    OutputPick, SendPick, StreamRow,
 };
 
 pub use anyway_route_app::{
-    CoreError, DeviceTrust, ListenEarReport, ListenReport, ListenStats, ListenTiming,
+    CoreError, DeviceDetail, DeviceRow, DeviceTrust, ListenEarReport, ListenReport, ListenStats,
+    ListenTiming,
 };
 
 /// What a device is.
@@ -58,6 +59,13 @@ pub struct DeviceRow {
     pub clock_state: String,
     /// The phone's connection to it is up (for a Dante device: an engine lists it).
     pub reachable: bool,
+    /// It is reachable and answers what it is asked, if only now and then (for a Dante device: an
+    /// engine does).
+    pub answers: bool,
+    /// What is shown of it is old, though it is reachable: the line that says so, and of when it
+    /// is. None: it is as it is now.
+    #[uniffi(default = None)]
+    pub old: Option<String>,
 }
 
 /// One choice of what feeds an output: stream `stream`'s channel `channel` (1-based).

@@ -32,6 +32,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
+use crate::awake::steady_ms;
 use crate::talk::{Given, Talk};
 
 /// As many bytes in one piece are of a large answer: keep-alives and notices are smaller.
@@ -52,11 +53,6 @@ struct Line {
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Now, in seconds since 1970.
-fn wall() -> u64 {
-    crate::awake::wall_ms() / 1000
 }
 
 /// Notes in `given` what `pdu` is to it: an answer, or the endpoints given by the engine itself.
@@ -96,7 +92,7 @@ impl Line {
         Ok(Line {
             stream: Arc::new(Mutex::new(Some(stream))),
             heard: Arc::default(),
-            talk: Arc::new(Mutex::new(Talk::new(Instant::now(), wall()))),
+            talk: Arc::new(Mutex::new(Talk::new(Instant::now(), steady_ms()))),
             said: Arc::new(Mutex::new((Framer::default(), Given::default()))),
             went: Arc::new(Mutex::new(Framer::default())),
         })
@@ -208,7 +204,8 @@ impl Asked {
     fn answered(&mut self) {
         self.open = false;
         let now = Instant::now();
-        self.link.talk(|t| t.answered(now, wall(), now - self.at));
+        self.link
+            .talk(|t| t.answered(now, steady_ms(), now - self.at));
     }
 }
 
@@ -296,7 +293,7 @@ impl Link {
     }
 
     pub(crate) fn has_read(&self) {
-        self.talk(|t| t.has_read(Instant::now(), wall()));
+        self.talk(|t| t.has_read(Instant::now(), steady_ms()));
     }
 
     pub(crate) async fn stirred(&self) {

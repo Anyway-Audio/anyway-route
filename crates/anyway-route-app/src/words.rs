@@ -183,13 +183,16 @@ pub const SOUND_UNKNOWN: &str = "Whether its sound goes on is not known from her
 /// An engine with nothing to see to.
 pub const OK: &str = "ok";
 /// Of an engine that is connected and does not answer, or does now and then only: what is shown
-/// of it is as of `at` (in seconds since 1970).
-pub fn old(clock: &LocalClock, at: u64, now_and_then: bool, now: u64) -> String {
+/// of it is as of `at` (in seconds since 1970), left out where that is not known.
+pub fn old(clock: &LocalClock, at: Option<u64>, now_and_then: bool, now: u64) -> String {
     let what = match now_and_then {
         true => "Answers only now and then",
         false => NOT_ANSWERING,
     };
-    format!("{what}. Shown as of {}.", time(clock, at, now))
+    match at.filter(|at| *at <= now) {
+        Some(at) => format!("{what}. Shown as of {}.", time(clock, at, now)),
+        None => format!("{what}."),
+    }
 }
 /// The same in two words, of a route.
 pub const NOT_ANSWERING: &str = "Not answering";
@@ -598,13 +601,15 @@ pub(crate) mod tests {
     fn what_is_shown_of_an_engine_that_does_not_answer_says_of_when_it_is() {
         let c = utc();
         assert_eq!(
-            old(&c, NOW, false, NOW + 60),
+            old(&c, Some(NOW), false, NOW + 60),
             "Not answering. Shown as of 14:05."
         );
         assert_eq!(
-            old(&c, NOW - 86_400, true, NOW),
+            old(&c, Some(NOW - 86_400), true, NOW),
             "Answers only now and then. Shown as of Thu 24 Dec 14:05."
         );
+        assert_eq!(old(&c, None, false, NOW), "Not answering.");
+        assert_eq!(old(&c, Some(NOW + 60), false, NOW), "Not answering.");
     }
 
     #[test]

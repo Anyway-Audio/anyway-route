@@ -503,7 +503,13 @@ impl MobileCore {
     /// is `RouteView.devicePage` and a patch is `act`).
     #[doc(hidden)]
     pub fn device(&self, id: String) -> Option<DeviceDetail> {
-        view::detail(&self.control.snapshot(), &id)
+        let d = view::detail(&self.control.snapshot(), &id)?;
+        Some(DeviceDetail {
+            row: DeviceRow::of(d.row, self.old_lines().remove(&id)),
+            outputs: d.outputs,
+            sends: d.sends,
+            alerts: d.alerts,
+        })
     }
 
     /// Looks for engines at `hosts` on `port` (a search's sweep, for tests).
@@ -673,11 +679,18 @@ impl MobileCore {
 
     /// Every device known, by name.
     pub fn devices(&self) -> Vec<DeviceRow> {
-        let old = self.control.old();
-        let mut rows = view::rows(&self.control.snapshot());
-        // Of one that does not answer nothing is known now.
-        for row in rows.iter_mut().filter(|r| old.contains_key(&r.id)) {
-            row.health = view::Health::Unknown;
+        let mut old = self.old_lines();
+        let rows = view::rows(&self.control.snapshot()).into_iter();
+        let mut rows: Vec<DeviceRow> = rows
+            .map(|r| {
+                let old = old.remove(&r.id);
+                DeviceRow::of(r, old)
+            })
+            .collect();
+        // A Dante device is known by what the engines say.
+        let dante = |r: &DeviceRow| r.kind == DeviceKind::Dante;
+        if !rows.iter().any(|r| r.answers && !dante(r)) {
+            rows.iter_mut().for_each(|r| r.answers = false);
         }
         rows
     }
@@ -762,7 +775,7 @@ impl MobileCore {
     /// What is to be said on a device's own row (`device`: its id), one a line: that it is not
     /// saved and why, or that another says it is the same device. None when there is nothing.
     pub fn device_note(&self, device: String) -> Option<String> {
-        let old = self.old_lines().remove(&device);
+        let old = self.old_lines().remove(&device).map(|(_, line)| line);
         let lines: Vec<String> = old
             .into_iter()
             .chain(self.control.note_of(&device))
@@ -1124,12 +1137,13 @@ impl MobileCore {
 
     /// Of the devices that are connected and do not answer, by id: the line that says so, and
     /// of when what is shown is.
-    fn old_lines(&self) -> std::collections::BTreeMap<String, String> {
+    fn old_lines(&self) -> std::collections::BTreeMap<String, (control::Old, String)> {
         let clock: words::LocalClock = Arc::new(crate::local_time::system);
         let now = crate::awake::wall_ms() / 1000;
-        let line = |o: control::Old| words::old(&clock, o.at, o.now_and_then, now);
+        let steady = crate::awake::steady_ms();
+        let line = |o: control::Old| words::old(&clock, o.at(steady, now), o.now_and_then, now);
         let old = self.control.old().into_iter();
-        old.map(|(id, o)| (id, line(o))).collect()
+        old.map(|(id, o)| (id, (o, line(o)))).collect()
     }
 
     /// The app's audio session is up (true) or down (an interruption).
@@ -1225,7 +1239,9 @@ impl MobileCore {
 impl MobileCore {
     /// The view of the devices as they stand, with the phone's two ears as Listen columns.
     pub fn route_view(&self) -> Arc<RouteView> {
-        let (devices, old) = (self.control.snapshot(), self.old_lines());
+        let old = self.old_lines().into_iter();
+        let old = old.map(|(id, (_, line))| (id, line)).collect();
+        let devices = self.control.snapshot();
         RouteView::of_old(devices, self.listen_options(), old)
     }
 
@@ -1250,11 +1266,9 @@ impl MobileCore {
     /// those reachable do not, "Searching" while a search is
     /// under way with none, else "No devices".
     pub fn link_word(&self) -> String {
-        let old = self.control.old();
-        let devices = self.control.snapshot();
-        let mut reachable = devices.iter().filter(|d| d.reachable).peekable();
-        let connected = reachable.peek().is_some();
-        if connected && reachable.all(|d| old.contains_key(&d.id)) {
+        let rows = self.devices();
+        let connected = rows.iter().any(|r| r.reachable);
+        if connected && !rows.iter().any(|r| r.answers) {
             return words::NO_ANSWER.to_string();
         }
         route_view::link_word(connected, self.is_searching()).to_string()

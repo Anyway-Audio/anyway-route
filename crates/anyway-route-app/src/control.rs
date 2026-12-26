@@ -119,7 +119,8 @@ const ANSWER_MOST: Duration = Duration::from_secs(10);
 const COMING_IN: u64 = 1_000;
 
 /// How long a write may take from its turn on, whatever comes in: an engine that dribbles its
-/// answers keeps nobody waiting longer.
+/// answers holds nobody up longer. With the wait for its turn ([`TURN_WAIT`]) that is 30 s from
+/// the press.
 const WRITE_MOST: Duration = Duration::from_secs(20);
 
 /// How long a write waits for the ones before it on its device; past it nothing is sent.
@@ -1701,12 +1702,13 @@ impl Control {
         }
     }
 
-    /// Task `number` of device `id` found that it does not answer on its connection, or does.
-    /// False when the task is the device's no more.
-    fn set_old(&self, id: &str, number: u64, old: Option<Old>) -> bool {
+    /// Task `number` of device `id` found that it does not answer on its connection `conn`, or
+    /// does. False when the task is the device's no more, or that connection has gone: what was
+    /// found of it says nothing of the next.
+    fn set_old(&self, id: &str, number: u64, conn: u64, old: Option<Old>) -> bool {
         {
             let mut inner = lock(&self.inner);
-            if !inner.is_task(id, number) {
+            if !inner.is_task(id, number) || inner.conns.get(id) != Some(&conn) {
                 return false;
             }
             match old {
@@ -2659,6 +2661,7 @@ impl Control {
             };
             let app: OcaMediaTransportApplicationProxy<Link> = client.object(objects::STREAMS);
             let mut outcome = Ok(());
+            let touched = Touched::by(&calls, &read);
             for call in calls {
                 let _ = late.replace(Err(CoreError::refused(UNANSWERED)));
                 let made = match call {
@@ -2682,7 +2685,8 @@ impl Control {
                 // What the engine said before it answered the first change was not of the phone's
                 // doing, if it is other than what was read.
                 if let Some(from) = heard.take() {
-                    somebody = hears.since(from).iter().any(|list| differs(list, &read));
+                    let lists = hears.since(from);
+                    somebody = lists.iter().any(|list| touched.changed_in(list, &read));
                 }
                 if made.is_err() {
                     outcome = made;
@@ -2932,19 +2936,78 @@ async fn answered<T>(
 
 type Endpoints = Vec<anyway_control_client::model::OcaMediaStreamEndpoint>;
 
-/// Whether the endpoints in `list`, as an engine says them by itself, are others than those
-/// `read`, or play or take something else. One that does not read says nothing.
-fn differs(list: &[u8], read: &Endpoints) -> bool {
-    let Ok(said) = from_bytes::<Endpoints>(list) else {
-        return false;
-    };
-    let routes = |all: &Endpoints| {
-        let one = |e: &anyway_control_client::model::OcaMediaStreamEndpoint| {
-            (e.id_internal, model::map_key(&e.channel_map.0))
+/// An entry of a map as [`model::map_key`] has it, less the stream's channel: the port.
+type Port = (u8, u16);
+
+/// What a pick changes: what somebody else does elsewhere on the engine at the same moment is
+/// none of its business.
+struct Touched {
+    /// The endpoints it changes.
+    ids: BTreeSet<u32>,
+    /// The outputs it puts something on or takes something off.
+    outputs: BTreeSet<Port>,
+}
+
+impl Touched {
+    /// By `calls`, which were planned from the endpoints `read`.
+    fn by(calls: &[model::Call], read: &Endpoints) -> Touched {
+        let mut touched = Touched {
+            ids: BTreeSet::new(),
+            outputs: BTreeSet::new(),
         };
-        all.iter().map(one).collect::<BTreeMap<_, _>>()
-    };
-    routes(&said) != routes(read)
+        let held = |id: u32| {
+            let endpoint = read.iter().find(|e| e.id_internal == id);
+            endpoint.map(|e| entries(&e.channel_map.0))
+        };
+        for call in calls {
+            let (id, before, after) = match call {
+                model::Call::SetMap { id, map, kept } => {
+                    let after = entries(map).into_iter().chain(entries(kept)).collect();
+                    (Some(*id), held(*id), after)
+                }
+                model::Call::Delete { id } => (Some(*id), held(*id), BTreeSet::new()),
+                model::Call::Start { id } => (Some(*id), None, BTreeSet::new()),
+                model::Call::Add { endpoint } => (None, None, entries(&endpoint.channel_map.0)),
+            };
+            touched.ids.extend(id);
+            let changed = before.unwrap_or_default();
+            let changed = changed.symmetric_difference(&after);
+            touched.outputs.extend(changed.map(|(_, port)| *port));
+        }
+        touched
+    }
+
+    /// Whether in `list`, the endpoints as the engine says them by itself, any of it is other
+    /// than it was `read`: an endpoint of the pick's, or what plays on its output. One that does
+    /// not read says nothing.
+    fn changed_in(&self, list: &[u8], read: &Endpoints) -> bool {
+        let Ok(said) = from_bytes::<Endpoints>(list) else {
+            return false;
+        };
+        let of = |all: &Endpoints| {
+            let mut theirs = BTreeSet::new();
+            for e in all {
+                let whole = self.ids.contains(&e.id_internal);
+                for (channel, port) in entries(&e.channel_map.0) {
+                    if whole || self.outputs.contains(&port) {
+                        theirs.insert((e.id_internal, Some((channel, port))));
+                    }
+                }
+                if whole {
+                    theirs.insert((e.id_internal, None));
+                }
+            }
+            theirs
+        };
+        of(&said) != of(read)
+    }
+}
+
+/// The entries of a map: the stream's channel, and the port it is at.
+fn entries(map: &[(u16, OcaPortID)]) -> BTreeSet<(u16, Port)> {
+    let all = model::map_key(map).into_iter();
+    all.map(|(channel, direction, index)| (channel, (direction, index)))
+        .collect()
 }
 
 /// What a question before a change came to: Unreachable without an answer (nothing was sent
@@ -3156,7 +3219,7 @@ async fn run(control: Control, id: String, number: u64) {
             }
         }
         if let Some((at, client)) = attempt {
-            {
+            let conn = {
                 let mut inner = lock(&control.inner);
                 // Dropped as it connected: no connection is kept of a mirror that is gone.
                 if !inner.is_task(&id, number) {
@@ -3167,6 +3230,7 @@ async fn run(control: Control, id: String, number: u64) {
                 inner.conn_serial += 1;
                 let serial = inner.conn_serial;
                 inner.conns.insert(id.clone(), serial);
+                inner.old.remove(&id);
                 inner.consent.remove(&id);
                 // Who it is, it says anew on this connection.
                 if let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) {
@@ -3175,8 +3239,9 @@ async fn run(control: Control, id: String, number: u64) {
                 inner.at.insert(id.clone(), at);
                 inner.tried.remove(&id);
                 inner.changed();
-            }
-            if session(&control, &id, number, &client).await {
+                serial
+            };
+            if session(&control, &id, (number, conn), &client).await {
                 wait = RETRY_FIRST;
             }
             client.close();
@@ -3277,7 +3342,7 @@ pub async fn who_answers_at(at: &str, wait: Duration) -> Option<Shown> {
 
 /// One connection: reads, follows changes, until it is lost. True when it got as far as being
 /// read.
-async fn session(control: &Control, id: &str, number: u64, client: &Link) -> bool {
+async fn session(control: &Control, id: &str, (number, conn): (u64, u64), client: &Link) -> bool {
     let Ok(engine) = has_role(client, objects::ENGINE, roles::ENGINE).await else {
         return false;
     };
@@ -3375,7 +3440,7 @@ async fn session(control: &Control, id: &str, number: u64, client: &Link) -> boo
     let _vigil = Vigil(tokio::spawn(vigil(
         control.clone(),
         id.to_string(),
-        number,
+        (number, conn),
         client.clone(),
         engine,
     )));
@@ -3440,11 +3505,11 @@ impl Drop for Vigil {
 
 /// Follows whether device `id` answers on its connection `link`, and asks it something when
 /// nothing else does ([`crate::talk`]).
-async fn vigil(control: Control, id: String, number: u64, link: Link, engine: bool) {
+async fn vigil(control: Control, id: String, (number, conn): (u64, u64), link: Link, engine: bool) {
     let mut said = None;
     loop {
         let (old, next, ask) = link.look();
-        if old != said && !control.set_old(&id, number, old) {
+        if old != said && !control.set_old(&id, number, conn, old) {
             return;
         }
         said = old;
@@ -6038,5 +6103,35 @@ mod tests {
         assert!(control.is_the_one(id, number, None, "Alpha"));
         assert!(control.needs_yes(id), "the yes outlived Forget");
         control.shutdown();
+    }
+
+    /// What was found of one connection says nothing of the next: the engine's silence is not
+    /// noted once that connection has gone, however late the one who watched it comes.
+    #[test]
+    fn a_silence_does_not_outlive_its_connection() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let control = Control::new(rt.handle().clone(), Arc::new(|| {}));
+        let id = "192.0.2.9:65000";
+        control.add(id);
+        let number = task(&control, id);
+        let connect = |conn: u64| {
+            lock(&control.inner).conns.insert(id.into(), conn);
+        };
+        let old = Some(Old {
+            good: 5_000,
+            now_and_then: false,
+        });
+        connect(1);
+        assert!(control.set_old(id, number, 1, old));
+        assert_eq!(control.old().len(), 1);
+        // The connection goes, and the silence with it.
+        lock(&control.inner).conns.remove(id);
+        assert!(control.lost(id, number));
+        assert!(control.old().is_empty());
+        assert!(!control.set_old(id, number, 1, old), "none is up");
+        connect(2);
+        assert!(!control.set_old(id, number, 1, old), "another is up");
+        assert!(control.old().is_empty());
+        assert!(control.set_old(id, number, 2, old));
     }
 }

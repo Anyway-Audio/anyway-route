@@ -6,13 +6,14 @@
 //! shows of it is then old. So:
 //!
 //! - **Not answering** is a device that has left a question without an answer for [`SILENT_AFTER`],
-//!   until its next answer: that long for itself, beside the time the way takes, which the last
-//!   answer tells. A large answer that is coming in is one; an answer that trickles is
-//!   not.
+//!   until its next answer: that long for itself, beside the time the way takes, which the
+//!   shortest of its last few answers tells (one that came late is the device's own doing). A
+//!   large answer that is coming in is one; an answer that trickles is not.
 //! - **Nor does one keep up** whose answers come one by one, but so late that a read of what
 //!   changed takes longer than [`PICTURE_MOST`].
 //! - **One that does so again** within [`STEADY_AFTER`] answers only now and then, and is said to,
-//!   until it has kept up for that long: what is shown does not go back and forth.
+//!   until it has kept up for that long: what is shown does not go back and forth. When it then
+//!   leaves a question for [`FOR_GOOD`] longer, it is not answering again.
 //! - **It is asked something** every [`ASK_EVERY`] when nothing else was. A keep-alive is due when
 //!   nothing has been sent for ten seconds on the phone: the question goes just before, and in
 //!   its place, so that a phone's radio is not woken once more for it.
@@ -26,16 +27,28 @@ pub(crate) const SILENT_AFTER: Duration = Duration::from_secs(3);
 /// A whole read of a device far away (1.2 s there and back) takes about 17 s.
 pub(crate) const PICTURE_MOST: Duration = Duration::from_secs(30);
 pub(crate) const STEADY_AFTER: Duration = Duration::from_secs(60);
+pub(crate) const FOR_GOOD: Duration = Duration::from_secs(10);
+/// So many answers tell how long the way takes.
+const WAY_OF: usize = 5;
 /// Just under the phone's keep-alive ([`crate::control::KEEP_ALIVE_MS`]).
 pub(crate) const ASK_EVERY: Duration = Duration::from_millis(9_800);
 
 /// What is shown of a device is old.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Old {
-    /// Of when it is: the last time it was good, to the minute, in seconds since 1970.
-    pub at: u64,
+    /// When it was good last, to some seconds, by the steady clock ([`crate::awake::steady_ms`]):
+    /// the computer's own may be set meanwhile.
+    pub good: u64,
     /// The device does answer, now and then.
     pub now_and_then: bool,
+}
+
+impl Old {
+    /// Of when it is, in seconds since 1970, where the steady clock says `steady` ms now and the
+    /// computer's `wall` s. None when that cannot be told.
+    pub fn at(&self, steady: u64, wall: u64) -> Option<u64> {
+        wall.checked_sub(steady.checked_sub(self.good)? / 1000)
+    }
 }
 
 /// The questions to one device on one connection, and its answers.
@@ -47,16 +60,18 @@ pub(crate) struct Talk {
     since: Option<Instant>,
     /// When something was asked last.
     last: Instant,
-    /// How long the last answer took: the way there and back, as good as.
-    way: Duration,
+    /// How long each of the last answers took that did not come late, the newest last.
+    ways: VecDeque<Duration>,
     /// When a large answer was seen coming in last.
     coming: Option<Instant>,
     /// Since when what changed is being read.
     reading: Option<Instant>,
-    /// When what is shown was good last, in seconds since 1970.
+    /// When what is shown was good last, by the steady clock, in ms.
     good: u64,
     /// Not answering, or not keeping up.
     marked: bool,
+    /// Since when it is so now; None: it answers.
+    began: Option<Instant>,
     /// It was so until then.
     over: Option<Instant>,
     now_and_then: bool,
@@ -65,16 +80,17 @@ pub(crate) struct Talk {
 }
 
 impl Talk {
-    pub(crate) fn new(now: Instant, wall: u64) -> Talk {
+    pub(crate) fn new(now: Instant, steady: u64) -> Talk {
         Talk {
             waits: 0,
             since: None,
             last: now,
-            way: Duration::ZERO,
+            ways: VecDeque::new(),
             coming: None,
             reading: None,
-            good: wall,
+            good: steady,
             marked: false,
+            began: None,
             over: None,
             now_and_then: false,
             wanted: false,
@@ -88,14 +104,19 @@ impl Talk {
     }
 
     /// One question less: it was answered, `took` after it was asked.
-    pub(crate) fn answered(&mut self, now: Instant, wall: u64, took: Duration) {
+    pub(crate) fn answered(&mut self, now: Instant, steady: u64, took: Duration) {
         // How it was until now, before this changes it.
         self.look(now);
         self.waits = self.waits.saturating_sub(1);
-        self.way = took.min(SILENT_AFTER);
+        if took < SILENT_AFTER {
+            self.ways.push_back(took);
+            if self.ways.len() > WAY_OF {
+                self.ways.pop_front();
+            }
+        }
         self.since = (self.waits > 0).then_some(now);
         if self.reading.is_none() {
-            self.good = wall;
+            self.good = steady;
         }
     }
 
@@ -111,7 +132,7 @@ impl Talk {
 
     /// How long an answer may be without the device being silent.
     pub(crate) fn patience(&self) -> Duration {
-        SILENT_AFTER + self.way
+        SILENT_AFTER + self.ways.iter().min().copied().unwrap_or_default()
     }
 
     pub(crate) fn coming_in(&mut self, now: Instant) {
@@ -124,9 +145,9 @@ impl Talk {
     }
 
     /// It is read.
-    pub(crate) fn has_read(&mut self, now: Instant, wall: u64) {
+    pub(crate) fn has_read(&mut self, now: Instant, steady: u64) {
         self.look(now);
-        (self.reading, self.good) = (None, wall);
+        (self.reading, self.good) = (None, steady);
     }
 
     pub(crate) fn wants(&mut self) {
@@ -150,19 +171,23 @@ impl Talk {
                 (self.marked, self.now_and_then) = (true, self.over.is_some_and(again));
             }
             self.over = Some(now);
+            self.began.get_or_insert(now);
         } else if self.marked {
+            self.began = None;
             let steady = |over: Instant| now >= over + STEADY_AFTER;
             if !self.now_and_then || self.over.is_none_or(steady) {
                 (self.marked, self.now_and_then) = (false, false);
             }
         }
+        let for_good = self.began.filter(|_| self.now_and_then);
+        let for_good = for_good.map(|began| began + FOR_GOOD);
         let old = self.marked.then_some(Old {
-            at: self.good - self.good % 60,
-            now_and_then: self.now_and_then,
+            good: self.good - self.good % 5_000,
+            now_and_then: self.now_and_then && for_good.is_none_or(|at| now < at),
         });
         let steady = self.over.filter(|_| self.now_and_then);
         let steady = steady.map(|over| over + STEADY_AFTER);
-        let next = due.into_iter().chain([steady]).flatten();
+        let next = due.into_iter().chain([steady, for_good]).flatten();
         (old, next.filter(|at| *at > now).min())
     }
 
@@ -256,7 +281,7 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
 
-    /// A talk, and the seconds since its start: the wall clock says them too.
+    /// A talk, and the seconds since its start: the steady clock says them too.
     struct Run {
         talk: Talk,
         born: Instant,
@@ -281,8 +306,13 @@ mod tests {
         }
 
         fn answered(&mut self, s: f64) {
+            self.answered_after(s, 0.0);
+        }
+
+        fn answered_after(&mut self, s: f64, took: f64) {
             let at = self.at(s);
-            self.talk.answered(at, s as u64, Duration::ZERO);
+            self.talk
+                .answered(at, (s * 1_000.0) as u64, S.mul_f64(took));
         }
 
         fn old(&mut self, s: f64) -> Option<Old> {
@@ -291,9 +321,9 @@ mod tests {
         }
     }
 
-    fn since(at: u64) -> Option<Old> {
-        let now_and_then = false;
-        Some(Old { at, now_and_then })
+    fn since(s: u64) -> Option<Old> {
+        let (good, now_and_then) = (s * 1_000, false);
+        Some(Old { good, now_and_then })
     }
 
     #[test]
@@ -305,13 +335,13 @@ mod tests {
         assert_eq!(r.old(202.9), None);
         let at = r.at(202.9);
         assert_eq!(r.talk.look(at).1, Some(r.at(203.0)), "looked at again then");
-        assert_eq!(r.old(203.0), since(120));
+        assert_eq!(r.old(203.0), since(125));
         // The question is given up, and asked again: old all the while.
         let at = r.at(210.0);
         r.talk.given_up(at);
-        assert_eq!(r.old(215.0), since(120));
+        assert_eq!(r.old(215.0), since(125));
         r.asked(220.0);
-        assert_eq!(r.old(220.1), since(120));
+        assert_eq!(r.old(220.1), since(125));
         r.answered(220.2);
         assert_eq!(r.old(220.2), None);
         assert_eq!(r.old(900.0), None);
@@ -321,15 +351,76 @@ mod tests {
     fn the_way_there_and_back_comes_on_top() {
         let mut r = Run::new();
         r.asked(1.0);
-        let at = r.at(3.0);
-        r.talk.answered(at, 3, 2 * S);
+        r.answered_after(3.0, 2.0);
         r.asked(10.0);
         assert_eq!(r.old(14.9), None);
         assert!(r.old(15.0).is_some());
-        // However late the last answer was.
-        let at = r.at(30.0);
-        r.talk.answered(at, 30, 20 * S);
-        assert_eq!(r.talk.patience(), 6 * S);
+        // One that came late says nothing of the way, nor does a slow one among others.
+        r.answered_after(30.0, 20.0);
+        assert_eq!(r.talk.patience(), 5 * S);
+        r.asked(100.0);
+        r.answered_after(100.1, 0.1);
+        for s in [110.0, 120.0, 130.0, 140.0] {
+            r.asked(s);
+            r.answered_after(s + 2.9, 2.9);
+        }
+        assert_eq!(r.talk.patience(), S.mul_f64(3.1));
+        // Until all of the last few are so.
+        r.asked(150.0);
+        r.answered_after(152.9, 2.9);
+        assert_eq!(r.talk.patience(), S.mul_f64(5.9));
+    }
+
+    /// Every answer 5.5 s late, and nothing else asked: said each time, not once.
+    #[test]
+    fn one_whose_every_answer_is_late_is_said_so_all_along() {
+        let mut r = Run::new();
+        for round in 0..12 {
+            let start = f64::from(round) * 10.0;
+            r.asked(start);
+            assert!(r.old(start + 3.0).is_some(), "{round}");
+            r.answered_after(start + 5.5, 5.5);
+            assert_eq!(r.old(start + 6.0).is_some(), round > 0, "{round}");
+        }
+    }
+
+    /// Now and then, and then no more: it is not answering, and the next answer makes it now and
+    /// then again.
+    #[test]
+    fn one_that_answered_now_and_then_and_stops_is_not_answering() {
+        let mut r = Run::new();
+        for start in [0.0, 10.0] {
+            r.asked(start);
+            assert!(r.old(start + 3.0).is_some());
+            r.answered_after(start + 4.0, 4.0);
+            r.old(start + 4.0);
+        }
+        r.asked(20.0);
+        let now_and_then = |old: Option<Old>| old.unwrap().now_and_then;
+        assert!(now_and_then(r.old(23.0)));
+        let at = r.at(23.0);
+        assert_eq!(r.talk.look(at).1, Some(r.at(33.0)));
+        assert!(now_and_then(r.old(32.9)));
+        assert!(!now_and_then(r.old(33.0)));
+        assert!(!now_and_then(r.old(500.0)));
+        r.answered_after(501.0, 481.0);
+        assert!(now_and_then(r.old(501.0)));
+        assert_eq!(r.old(561.0), None);
+    }
+
+    #[test]
+    fn of_when_it_is_goes_by_the_time_since_whatever_the_clock_was_set_to() {
+        let good = 600_000;
+        let old = Old {
+            good,
+            now_and_then: false,
+        };
+        assert_eq!(old.at(good + 120_000, 1_000_000), Some(999_880));
+        // Set back an hour meanwhile: two minutes ago all the same.
+        assert_eq!(old.at(good + 120_000, 996_400), Some(996_280));
+        // It cannot be told.
+        assert_eq!(old.at(good - 1, 1_000_000), None);
+        assert_eq!(old.at(good + 120_000, 60), None);
     }
 
     #[test]
@@ -384,7 +475,7 @@ mod tests {
         r.answered(s + 2.9);
         assert_eq!(r.old(s + 2.9), since(0), "not by another late answer");
         let at = r.at(100.0);
-        r.talk.has_read(at, 100);
+        r.talk.has_read(at, 100_000);
         assert_eq!(r.old(100.0), None);
     }
 
@@ -400,7 +491,7 @@ mod tests {
             for tenth in 0..100 {
                 let s = start + f64::from(tenth) / 10.0;
                 if tenth == 40 {
-                    r.answered(s);
+                    r.answered_after(s, 4.0);
                 }
                 let old = r.old(s);
                 if old.is_some() != was {

@@ -128,6 +128,8 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "public protocol CoreObserver",
         "func coreChanged()",
         "public struct DeviceRow",
+        "public var answers: Bool",
+        "public var old: String?",
         "public struct FeedOption",
         "public struct FeedGroup",
         "public struct OutputPick",

@@ -1003,6 +1003,8 @@ fn a_pick_on_a_slow_way_waits_for_the_engines_disk_too() {
     let (face, way, core, id) = Way::mirrored(&dir);
     let before = connection(&core, &id);
     way.there_and_back(2_000);
+    // The way is known by the last few answers.
+    assert_eq!(want(&core, &id, 2, true), Ok(()));
     way.disk.store(1_500, Ordering::Relaxed);
     assert_eq!(want(&core, &id, 1, true), Ok(()));
     assert_eq!(played_on(&face, 1), ["Slow"]);
@@ -1212,6 +1214,94 @@ fn a_change_of_somebody_else_at_the_same_moment_is_said() {
     assert!(played_on(&face, 1).is_empty());
 }
 
+/// Somebody else changes something the pick has nothing to do with at that moment: another send,
+/// and another stream on another output. The pick is made, and nobody is told to look. One who
+/// puts another stream on the very output is told of.
+#[test]
+fn a_change_of_something_else_at_the_same_moment_is_not_said() {
+    for same in [false, true] {
+        let dir = Folder::new(&format!("elsewhere-{same}"));
+        let (face, way, core, id) = Way::mirrored(&dir);
+        way.there_and_back(2_000);
+        let press = {
+            let (core, id) = (core.clone(), id.clone());
+            std::thread::spawn(move || want(&core, &id, 2, true))
+        };
+        // Read at 1 s, changed at 3 s.
+        std::thread::sleep(Duration::from_secs(2));
+        {
+            let mut c = lock(&face.core);
+            c.add_send(
+                5_000,
+                6_000,
+                NewSend {
+                    name: "Stage".into(),
+                    sources: vec![2, 1],
+                    enabled: true,
+                },
+            )
+            .unwrap();
+            let output = if same { 2 } else { 1 };
+            c.add(5_000, 6_000, other_stream(40, output)).unwrap();
+        }
+        let said = press.join().unwrap();
+        if same {
+            let reason = "Somebody changed this at the same moment. Look.".into();
+            assert_eq!(said, Err(CoreError::Refused { reason }));
+        } else {
+            assert_eq!(said, Ok(()));
+            assert_eq!(played_on(&face, 1), ["Other"]);
+            assert_eq!(played_on(&face, 2), ["Slow"]);
+        }
+    }
+}
+
+/// An engine that stands still for 4 s in every 10, with something changed on it every second:
+/// the phone says so once, and then that it answers only now and then, and the row says that it
+/// answers.
+#[test]
+fn an_engine_that_hangs_again_and_again_is_said_to_answer_now_and_then() {
+    let dir = Folder::new("nowandthen");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let row = || core.devices().into_iter().find(|r| r.id == id).unwrap();
+    assert!(row().answers && row().old.is_none());
+    let began = Instant::now();
+    let (mut turns, mut n) = (Vec::new(), 0);
+    while began.elapsed() < Duration::from_secs(28) {
+        let ms = began.elapsed().as_millis() as u64;
+        way.hangs(ms % 10_000 < 4_000);
+        if ms / 1_000 >= n {
+            n += 1;
+            let mut c = lock(&face.core);
+            let id = c.patch().subscriptions[0].id;
+            let output = 1 + (n % 2) as u16;
+            c.set_map(5_000, 6_000, id, vec![MapEntry { output, channel: 1 }])
+                .unwrap();
+        }
+        let now = row();
+        let said = now.old.map(|l| l.split('.').next().unwrap().to_string());
+        let said = (now.answers, said);
+        if turns.last() != Some(&said) {
+            turns.push(said);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let old = |line: &str| Some(line.to_string());
+    assert_eq!(
+        turns,
+        [
+            (true, None),
+            (false, old("Not answering")),
+            (true, None),
+            (true, old("Answers only now and then")),
+        ]
+    );
+    // It answers: the header does not say otherwise.
+    assert_eq!(core.link_word(), "Live");
+}
+
 /// Many picks one after another, with nobody else there: the engine's own word of each is never
 /// taken for somebody else's change.
 #[test]
@@ -1336,11 +1426,9 @@ fn a_pick_does_not_undo_what_somebody_else_has_set() {
     }
 }
 
-/// Somebody has put another stream on the output, or taken this one off it, by the time of the
-/// press: the output is as the person pressed, and nothing else is touched.
-#[test]
-fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
-    let other = |id, output| Subscription {
+/// A subscription to another stream, on `output`.
+fn other_stream(id: u32, output: u16) -> Subscription {
+    Subscription {
         id,
         label: "Other".into(),
         name: "Other".into(),
@@ -1354,7 +1442,13 @@ fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
             endpoint: id,
             sdp: None,
         }],
-    };
+    }
+}
+
+/// Somebody has put another stream on the output, or taken this one off it, by the time of the
+/// press: the output is as the person pressed, and nothing else is touched.
+#[test]
+fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
     // (on before, pressed, plays another now) -> what outputs 1 and 2 play after.
     for (before, on, another, after) in [
         // Another stream is there now: pressed on, this one is; pressed off, the other stays.
@@ -1376,7 +1470,7 @@ fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
                 c.remove(5_000, 6_000, s).unwrap();
             }
             if another {
-                let mut s = other(40, 1);
+                let mut s = other_stream(40, 1);
                 s.map.push(MapEntry {
                     output: 2,
                     channel: 2,

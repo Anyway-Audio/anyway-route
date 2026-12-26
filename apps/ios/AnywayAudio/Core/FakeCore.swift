@@ -564,6 +564,17 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
+    /// Device `id` stays connected and stops answering, with the core's line; `nowAndThen`: it
+    /// still answers now and then. `line` nil: it answers again.
+    func setOld(id: String, _ line: String?, nowAndThen: Bool = false) {
+        lock.withLock {
+            rows = rows.map { r in
+                r.id != id ? r : DeviceRow(id: r.id, name: r.name, displayName: r.displayName, kind: r.kind, health: line == nil ? .fine : .unknown, clockRole: r.clockRole, clockState: r.clockState, reachable: true, answers: line == nil || nowAndThen, old: line)
+            }
+        }
+        notify()
+    }
+
     /// Forgets every device, as a first start would have none.
     func removeAllDevices() {
         lock.withLock { rows = [] }

@@ -169,7 +169,7 @@ struct ScreenView: View {
                         model.openDevice(row.id)
                     } label: {
                         Text(row.displayName)
-                        if !row.reachable { Text("unreachable") }
+                        if !row.reachable { Text("unreachable") } else if let old = row.old { Text(verbatim: old) }
                     }
                 }
                 // Below the last device: how many the engines found are not followed.
