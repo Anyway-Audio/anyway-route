@@ -298,8 +298,12 @@ mod tests {
 
     #[test]
     fn a_link_local_address_is_no_network() {
-        let link = nic("eth0", "fe80::5", 64);
-        let there = "[fe80::9]:65000".parse().unwrap();
+        let at = |host: u128| IpAddr::V6((0xfe80_u128 << 112 | host).into());
+        let link = Nic {
+            ip: at(5),
+            ..nic("eth0", "192.0.2.5", 64)
+        };
+        let there = SocketAddr::new(at(9), 65_000);
         // The only one: this computer is on no network.
         let r = reach_of(std::slice::from_ref(&link), false);
         assert_eq!(r.own, []);
