@@ -4,10 +4,11 @@
 // The lock under real hands (e2e.mjs, the scene "hands"): a finger or a button that slides off or
 // comes late, a key held down, the focus after each press, and that whatever is said is in sight.
 // What a press did is read from the engines.
-import { setTimeout as sleep } from "node:timers/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import { deviceHash, newSendPlan, normalUrl, outputColKey, pickPlan, routePlan, sendsOf, subscriptionsOf } from "../page.mjs";
+import { deviceHash, newSendPlan, normalUrl, outputColKey, pickPlan, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
 import { pageOf } from "./e2e-take.mjs";
 
 export async function hands(browser, t) {
@@ -500,6 +501,109 @@ export async function hands(browser, t) {
     await page.says("Edit");
     await sleep(300);
     ok((await page.list()) === null && (await focus()) === "lock", `focus: the list that goes by itself leaves it on the button (${js(await focus())})`);
+  });
+
+  // --- two devices with a send of the same name: the picked one plays, or none
+  await part("names", async () => {
+    await ev(`location.hash = ''`);
+    await page.open(3);
+    /** Where each send goes, by who sends it; "twin" and "Twin " are other names. */
+    const to = {};
+    for (const [who, peer, name] of [["Stagebox A", cb, "Twin"], ["Front fill amp", cc, "Twin"], ["small", cb, "twin"], ["space", cc, "Twin "]]) {
+      await carry(peer, newSendPlan(peer, name, [1, 2]));
+      await until(`the send ${js(name)}`, () => (to[who] = send(peer, name)?.destination));
+    }
+    await until("all heard", () => {
+      ca.readMember("streamsSeen");
+      return Object.values(to).every((d) => (ca.streamsSeen ?? []).some((s) => s.destination === d));
+    }, 40000);
+    const rowOf = (who) => until(`the row of ${who}`, () => ev(`[...document.querySelectorAll('#matrix button.x')].find((b) => b.dataset.row.includes(${js(to[who])}) && b.title.includes(' 1 →'))?.dataset.row`));
+    const who = (d) => Object.keys(to).find((k) => to[k] === d) ?? d;
+    /** Whose send each output of Console plays: as the engine has it, as the grid draws it, and what is joined. */
+    const has = () => [1, 2].map((o) => subscriptionsOf(ca.snapshot()).filter((x) => x.map.some(([, p]) => p.Index === o)).map((x) => who(x.destination)).join("+") || "off");
+    const grid = async () => {
+      const on = await ev(`[...document.querySelectorAll('#matrix button.x[aria-pressed="true"]')].map((b) => [b.dataset.row, b.dataset.col])`);
+      return [1, 2].map((o) => on.filter(([, c]) => c === col(A, o)).map(([r]) => Object.keys(to).find((k) => r.includes(to[k]))).join("+") || "off");
+    };
+    /** The groups joined on this computer (Linux): only Console receives here. */
+    const joined = () => {
+      const groups = existsSync("/proc/net/igmp") ? [...readFileSync("/proc/net/igmp", "utf8").matchAll(/^\t+([0-9A-F]{8})/gm)].map(([, h]) => h.match(/../g).reverse().map((x) => parseInt(x, 16)).join(".")) : [];
+      return Object.keys(to).filter((k) => groups.includes(to[k].split(":")[0])).sort();
+    };
+    const plays = async (what, want) => {
+      const there = [...new Set(want.filter((x) => x !== "off"))].sort();
+      await until(what, async () => same(has(), want) && same(await grid(), want) && same(joined(), there), 15000).catch(() => {});
+      ok(same(has(), want) && same(await grid(), want) && same(joined(), there), `names: ${what} (${js([has(), await grid(), joined(), (await page.lock()).line])})`);
+    };
+    await plan([]);
+    const picks = [["Stagebox A", 1], ["Front fill amp", 1], ["Front fill amp", 2], ["Stagebox A", 1], ["Front fill amp", 1], ["Stagebox A", 2]];
+    for (const direct of [false, true]) {
+      const want = ["off", "off"];
+      await lockTo(browser, "locked");
+      await clear();
+      await sleep(900);
+      for (const [from, o] of picks) {
+        await lockTo(browser, direct ? "direct" : "edit");
+        await page.cell(await rowOf(from), col(A, o));
+        if (!direct) {
+          const line = (await page.lock()).line;
+          await page.says("Take 1");
+          const [planned] = await page.planned();
+          ok(line === `${from} Twin 1 → Console Out ${o}` && planned?.what === `${from} · Twin · 1 In 1`, `names: the plan says whose it is (${js([line, planned])})`);
+          await sleep(900);
+          await page.press();
+          await until("the result", async () => /taken/.test((await page.lock()).line)).catch(() => {});
+          ok((await page.lock()).line.startsWith("1 taken"), `names: taken (${js(await page.lock())})`);
+          await sleep(900);
+        } else {
+          await until("said", async () => / · on/.test((await page.lock()).line)).catch(() => {});
+          ok((await page.lock()).line.startsWith(`${from} Twin 1 → Console Out ${o} · on`), `names: Direct says whose it is (${js((await page.lock()).line)})`);
+        }
+        want[o - 1] = from;
+        await plays(`${direct ? "in Direct" : "in a take"} ${from}'s is picked for output ${o}`, want);
+      }
+    }
+    // Names that only look alike are other names.
+    await lockTo(browser, "locked");
+    await clear();
+    await lockTo(browser, "direct");
+    for (const [k, o] of [["small", 1], ["space", 2]]) await page.cell(await rowOf(k), col(A, o)), await until("made", () => has()[o - 1] !== "off").catch(() => {});
+    await plays("names that differ in case or a space are each their own", ["small", "space"]);
+    // A plan that waits, over a reload.
+    await plan([]);
+    await page.cell(await rowOf("Front fill amp"), col(A, 1));
+    await page.says("Take 1");
+    await page.open(3, { keep: true });
+    await until("ready", async () => !(await page.lock()).off, 40000);
+    const [kept] = await page.planned();
+    ok(kept?.what === "Front fill amp · Twin · 1 In 1", `names: a reload keeps whose it is (${js(kept)})`);
+    await sleep(900);
+    await page.press();
+    await plays("and that is taken", ["Front fill amp", "off"]);
+    // Planned while the name was alone; then another send gets it.
+    await lockTo(browser, "locked");
+    await clear();
+    await carry(cb, sendNamePlan(cb, send(cb, "Twin").id, "Solo"));
+    const solo = await until("Solo", () => send(cb, "Solo")?.destination);
+    to["Stagebox A"] = solo;
+    await until("heard", () => (ca.readMember("streamsSeen"), (ca.streamsSeen ?? []).some((s) => s.name === "Solo")), 40000);
+    await sleep(900);
+    await lockTo(browser, "edit");
+    await page.cell(await rowOf("Stagebox A"), col(A, 1));
+    const first = (await page.lock()).line;
+    await page.says("Take 1");
+    await carry(cc, sendNamePlan(cc, send(cc, "Twin").id, "Solo"));
+    to["Front fill amp"] = await until("Solo too", () => send(cc, "Solo")?.destination);
+    await until("the list names it", async () => (await page.planned())[0]?.what === "Stagebox A · Solo · 1 In 1", 40000).catch(() => {});
+    const then = await page.planned();
+    await until("ready", async () => !(await page.lock()).off, 40000).catch(() => {});
+    await sleep(900);
+    await page.press();
+    ok(first === "Solo 1 → Console Out 1" && then[0]?.what === "Stagebox A · Solo · 1 In 1", `names: a second send of the name appears: the list says whose the planned one is (${js([first, then])})`);
+    await plays("and that one is taken", ["Stagebox A", "off"]);
+    await lockTo(browser, "locked");
+    await clear();
+    for (const [peer, names] of [[cb, ["Solo", "twin"]], [cc, ["Solo", "Twin "]]]) for (const n of names) await peer.call("DeleteEndpoint", [send(peer, n).id]);
   });
 
   // --- the phone
