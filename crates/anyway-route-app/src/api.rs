@@ -14,9 +14,72 @@
 //! possibly empty; `display_name` is the same name as every controller shows it.
 
 pub use anyway_route_core::view::{
-    DeviceDetail, DeviceKind, DeviceRow, Ear, FeedGroup, FeedOption, Health, ListenColumn,
-    ListenPatch, ListenSource, OutputPick, SendPick, StreamRow,
+    DeviceKind, Ear, FeedGroup, FeedOption, Health, ListenColumn, ListenPatch, ListenSource,
+    OutputPick, SendPick, StreamRow,
 };
+
+/// One device in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceRow {
+    /// The core's key for the device: stable while the core runs; not to be parsed.
+    pub id: String,
+    /// Its name as the network gives it.
+    pub name: String,
+    /// Its name as shown: the whole name, or "(no name)" when blank. The list shows this one.
+    pub display_name: String,
+    pub kind: DeviceKind,
+    pub health: Health,
+    /// The clock role kept: "Auto", "Primary", "Backup"; "" when not known.
+    pub clock_role: String,
+    /// The clock as it runs: "Leader", "Follower", "Locking", "Free-run", "Idle"; "" when not
+    /// known.
+    pub clock_state: String,
+    /// The phone's connection to it is up (for a Dante device: an engine lists it).
+    pub reachable: bool,
+    /// It is reachable and answers what it is asked, if only now and then (for a Dante device: an
+    /// engine does).
+    pub answers: bool,
+    /// What is shown of it is old, though it is reachable: the line that says so, and of when it
+    /// is. None: it is as it is now.
+    pub old: Option<String>,
+}
+
+#[cfg(feature = "listen")]
+impl DeviceRow {
+    /// `row`, of a device that is connected and does not answer (`old`: how, and the line that
+    /// says so), or does (None).
+    pub(crate) fn of(
+        row: anyway_route_core::view::DeviceRow,
+        old: Option<(crate::control::Old, String)>,
+    ) -> DeviceRow {
+        let silent = old.as_ref().is_some_and(|(o, _)| !o.now_and_then);
+        DeviceRow {
+            id: row.id,
+            name: row.name,
+            display_name: row.display_name,
+            kind: row.kind,
+            // Of one that does not answer nothing is known now.
+            health: match old {
+                Some(_) => Health::Unknown,
+                None => row.health,
+            },
+            clock_role: row.clock_role,
+            clock_state: row.clock_state,
+            reachable: row.reachable,
+            answers: row.reachable && !silent,
+            old: old.map(|(_, line)| line),
+        }
+    }
+}
+
+/// A device opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceDetail {
+    pub row: DeviceRow,
+    pub outputs: Vec<OutputPick>,
+    pub sends: Vec<SendPick>,
+    pub alerts: Vec<String>,
+}
 
 /// How the ears are timed now.
 #[derive(Clone, Debug, PartialEq, Eq)]

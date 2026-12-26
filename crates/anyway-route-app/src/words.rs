@@ -182,6 +182,25 @@ pub const TRIED_AGAIN: &str = "It is tried again by itself.";
 pub const SOUND_UNKNOWN: &str = "Whether its sound goes on is not known from here.";
 /// An engine with nothing to see to.
 pub const OK: &str = "ok";
+/// Of an engine that is connected and does not answer, or does now and then only: what is shown
+/// of it is as of `at` (in seconds since 1970), left out where that is not known.
+pub fn old(clock: &LocalClock, at: Option<u64>, now_and_then: bool, now: u64) -> String {
+    let what = match now_and_then {
+        true => "Answers only now and then",
+        false => NOT_ANSWERING,
+    };
+    match at.filter(|at| *at <= now) {
+        Some(at) => format!("{what}. Shown as of {}.", time(clock, at, now)),
+        None => format!("{what}."),
+    }
+}
+/// The same in two words, of a route.
+pub const NOT_ANSWERING: &str = "Not answering";
+/// The header's word, where no device that is connected answers.
+pub const NO_ANSWER: &str = "No answer";
+/// The engine said of a change that was not the phone's, just as the phone made one: which of
+/// the two holds is for the person to see.
+pub const SOMEBODY: &str = "Somebody changed this at the same moment. Look.";
 /// An engine kept from before, or typed, that has not answered since the app started.
 pub const NOT_YET: &str = "has not answered yet";
 /// An engine whose address another device has now.
@@ -489,6 +508,7 @@ pub fn event(clock: &LocalClock, e: &Event, now: u64) -> String {
     match e.kind {
         EventKind::Found => format!("{who} was found"),
         EventKind::Lost => format!("{who} does not answer"),
+        EventKind::Silent => format!("{who} is connected, but does not answer"),
         EventKind::AllLost => format!("{ALL_GONE}. {text}"),
         EventKind::Back => format!("{who} is back {text}"),
         EventKind::Unsteady => format!("{who} comes and goes"),
@@ -578,6 +598,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_is_shown_of_an_engine_that_does_not_answer_says_of_when_it_is() {
+        let c = utc();
+        assert_eq!(
+            old(&c, Some(NOW), false, NOW + 60),
+            "Not answering. Shown as of 14:05."
+        );
+        assert_eq!(
+            old(&c, Some(NOW - 86_400), true, NOW),
+            "Answers only now and then. Shown as of Thu 24 Dec 14:05."
+        );
+        assert_eq!(old(&c, None, false, NOW), "Not answering.");
+        assert_eq!(old(&c, Some(NOW + 60), false, NOW), "Not answering.");
+    }
+
+    #[test]
     fn a_gap_says_from_when_to_when_and_why() {
         assert_eq!(
             gap(&utc(), NOW - 15 * 3_600, NOW - 60, NOW, GAP_ASLEEP),
@@ -631,6 +666,10 @@ pub(crate) mod tests {
             event(&utc(), &e, NOW)
         };
         assert_eq!(said(EventKind::Lost, ""), "Desk does not answer");
+        assert_eq!(
+            said(EventKind::Silent, ""),
+            "Desk is connected, but does not answer"
+        );
         assert_eq!(
             said(EventKind::Back, "after 3 min"),
             "Desk is back after 3 min"

@@ -703,3 +703,64 @@ fn alerts_at_random_are_each_told_once() {
         }
     }
 }
+
+/// Connected, and it answers nothing: told as any loss, once, with a line of its own; that its
+/// connection goes as well adds none.
+#[test]
+fn an_engine_that_is_connected_and_does_not_answer_is_told_once() {
+    let mut r = Run::of(3);
+    (r.seen[1].up, r.seen[1].silent) = (false, true);
+    r.pass(30_000);
+    r.seen[1].silent = false;
+    r.pass(30_000);
+    assert_eq!(r.titles(), ["E01 does not answer"]);
+    r.seen[1].up = true;
+    r.pass(30_000);
+    assert_eq!(r.titles(), ["E01 is back"]);
+    assert_eq!(r.kinds(), [EventKind::Silent, EventKind::Back]);
+}
+
+#[test]
+fn an_engine_that_stood_still_for_a_moment_is_neither_told_nor_written_down() {
+    let mut r = Run::of(2);
+    (r.seen[1].up, r.seen[1].silent) = (false, true);
+    r.pass(1_000);
+    (r.seen[1].up, r.seen[1].silent) = (true, false);
+    r.pass(60_000);
+    assert_eq!(r.titles(), [""; 0]);
+    assert_eq!(r.kinds(), []);
+}
+
+/// Two that are connected and do not answer: their connections stand, so this computer's does.
+/// They are told by name.
+#[test]
+fn engines_that_are_connected_and_silent_are_not_all_gone_at_once() {
+    let mut r = Run::of(2);
+    for s in &mut r.seen {
+        (s.up, s.silent) = (false, true);
+    }
+    r.pass(30_000);
+    assert_eq!(r.told.len(), 1);
+    assert_eq!(
+        r.told[0].1,
+        Notice {
+            title: "2 engines do not answer".into(),
+            body: "E00, E01".into()
+        }
+    );
+    assert_eq!(r.kinds(), [EventKind::Silent, EventKind::Silent]);
+}
+
+/// The cable is pulled while one of them had been asked something: it is silent first, and then
+/// all are gone.
+#[test]
+fn a_pulled_cable_is_told_as_one_though_one_engine_was_silent_first() {
+    let mut r = Run::of(3);
+    (r.seen[0].up, r.seen[0].silent) = (false, true);
+    r.pass(3_000);
+    for s in &mut r.seen {
+        (s.up, s.silent) = (false, false);
+    }
+    r.pass(30_000);
+    assert_eq!(r.titles(), ["No engine answers any more"]);
+}

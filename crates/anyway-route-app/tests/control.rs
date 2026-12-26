@@ -45,9 +45,19 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(tag: &str) -> Folder {
-        let d = std::env::temp_dir().join(format!(
-            "anyway-route-mobile-control-{}-{tag}",
-            std::process::id()
+        // In memory where the system has a folder for that: an engine answers a change once it
+        // is on its disk, and how long a busy machine's takes is not what is tried here (where
+        // it is, `Way::disk` says how long).
+        let memory = PathBuf::from("/dev/shm");
+        let at = match memory.is_dir() {
+            true => memory,
+            false => std::env::temp_dir(),
+        };
+        let d = at.join(format!(
+            "anyway-route-mobile-control-{}-{}-{tag}",
+            std::process::id(),
+            // In a namespace of its own every run is process 1.
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -500,7 +510,7 @@ fn an_address_where_nothing_answers_is_listed_unreachable() {
     assert_eq!(core.devices().len(), 1);
 }
 
-/// A write that runs out of time (the engine answers nothing for 4 s) is Unreachable, and does
+/// A write that runs out of time (the engine answers nothing for 8 s) is Unreachable, and does
 /// not leave the mirror marked as being read again: the next pick, once the engine answers, is
 /// made. The connection itself stays up through it.
 #[test]
@@ -520,7 +530,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     let holder = std::thread::spawn(move || {
         let _core = lock(&held);
         taken_tx.send(()).unwrap();
-        std::thread::sleep(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(8));
     });
     taken_rx.recv().unwrap();
     let started = Instant::now();
@@ -528,7 +538,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         core.act("unlocked".into(), first_crossing(&core, &id, 2)),
         Err(CoreError::Unreachable)
     );
-    assert!(started.elapsed() < Duration::from_millis(3_500));
+    assert!(started.elapsed() < Duration::from_secs(6));
     holder.join().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
@@ -544,6 +554,41 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         .is_some_and(|c| c.label == "Slow 1"));
 }
 
+/// A pick made while the engine still owes the answers to one that ran out of time: it is planned
+/// from what the engine holds then, not from what was read before the first. Else both would add a
+/// subscription in one redundant set, and the second would be the other's second path: made, by the
+/// engine's word, and never heard.
+#[test]
+fn a_pick_right_after_one_that_timed_out_knows_what_that_one_did() {
+    let dir = Folder::new("timeout-next");
+    let face = Face::serve(&dir, "n.toml", "Slow", Mode::Normal);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+    });
+    let held = face.core.clone();
+    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _core = lock(&held);
+        taken_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+    });
+    taken_rx.recv().unwrap();
+    // Nothing was sent of the first: it is made with the next press of it.
+    assert_eq!(want(&core, &id, 2, true), Err(CoreError::Unreachable));
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    holder.join().unwrap();
+    assert_eq!(want(&core, &id, 2, true), Ok(()));
+    let shown = [1, 2].map(|output| shown_on(&core, &id, output));
+    assert_eq!(shown, [Some("Slow 1".to_string()), Some("Slow 1".into())]);
+    let patch = lock(&face.core).patch().clone();
+    let plays = [1, 2].map(|o| patch.plays(o).map(|(name, _)| name.to_string()));
+    assert_eq!(plays, [Some("Slow".to_string()), Some("Slow".to_string())]);
+}
+
 /// How the phone ended a connection: `Ok` when politely (what it had not got out yet is still
 /// sent by its system), an error when at once, with nothing more sent.
 type Ended = Result<(), std::io::ErrorKind>;
@@ -554,6 +599,13 @@ struct Way {
     port: u16,
     /// How many of the phone's messages still pass; None: all.
     passes: Arc<(Mutex<Option<usize>>, std::sync::Condvar)>,
+    /// The engine stands still: it takes the phone's keep-alives and none of its commands, which
+    /// wait.
+    hangs: Arc<AtomicBool>,
+    /// When each of the phone's commands came, and each of its keep-alives.
+    came: Arc<Mutex<(Vec<Instant>, Vec<Instant>)>>,
+    /// How long the engine takes to make a change, in ms: it answers once that is on its disk.
+    disk: Arc<std::sync::atomic::AtomicU64>,
     /// Cut at the phone's next change: what it asks before it passes, and it does not.
     at_change: Arc<AtomicBool>,
     /// This many more endpoints in every answer that lists an engine's: a large one.
@@ -574,6 +626,9 @@ impl Way {
         let way = Way {
             port: listener.local_addr().unwrap().port(),
             passes: Arc::default(),
+            hangs: Arc::default(),
+            came: Arc::default(),
+            disk: Arc::default(),
             at_change: Arc::default(),
             more: Arc::default(),
             narrow: Arc::default(),
@@ -582,7 +637,8 @@ impl Way {
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
-        let narrow = way.narrow.clone();
+        let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
+        let disk = way.disk.clone();
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -643,14 +699,43 @@ impl Way {
                     let _ = phone.shutdown(std::net::Shutdown::Both);
                 });
                 let (of, at_change) = (passes.clone(), at_change.clone());
+                let (hangs, came, disk) = (hangs.clone(), came.clone(), disk.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
-                    for (due, said) in asked {
+                    let mut waiting: Vec<Vec<u8>> = Vec::new();
+                    loop {
+                        let hung = hangs.load(Ordering::Relaxed);
+                        for pdu in waiting.drain(..if hung { 0 } else { waiting.len() }) {
+                            if engine.write_all(&pdu).is_err() {
+                                return;
+                            }
+                        }
+                        let next = asked.recv_timeout(Duration::from_millis(20));
+                        let (due, said) = match next {
+                            Ok(next) => next,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(_) => break,
+                        };
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
-                            if changes(&pdu, &lists) && at_change.swap(false, Ordering::Relaxed) {
-                                *of.0.lock().unwrap() = Some(0);
+                            // The type of a message is its 8th byte: 4, a keep-alive.
+                            let alive = pdu.get(7) == Some(&4);
+                            {
+                                let mut came = came.lock().unwrap();
+                                let which = if alive { &mut came.1 } else { &mut came.0 };
+                                which.push(Instant::now());
+                            }
+                            if !alive && hangs.load(Ordering::Relaxed) {
+                                waiting.push(pdu);
+                                continue;
+                            }
+                            if changes(&pdu, &lists) {
+                                if at_change.swap(false, Ordering::Relaxed) {
+                                    *of.0.lock().unwrap() = Some(0);
+                                }
+                                let disk = disk.load(Ordering::Relaxed);
+                                std::thread::sleep(Duration::from_millis(disk));
                             }
                             let left = of.0.lock().unwrap();
                             let mut left = of.1.wait_while(left, |l| *l == Some(0)).unwrap();
@@ -672,6 +757,15 @@ impl Way {
     fn cut_after(&self, passes: Option<usize>) {
         *self.passes.0.lock().unwrap() = passes;
         self.passes.1.notify_all();
+    }
+
+    fn hangs(&self, hangs: bool) {
+        self.hangs.store(hangs, Ordering::Relaxed);
+    }
+
+    /// How many of the phone's commands have come.
+    fn commands(&self) -> usize {
+        self.came.lock().unwrap().0.len()
     }
 
     /// Cut when the phone's next change comes: the engine does not get it.
@@ -935,6 +1029,24 @@ fn a_pick_on_a_very_slow_way_is_made() {
     }
 }
 
+/// An engine answers a change once it is on its disk, which takes its time (an SD card's, or a
+/// busy machine's). The way there and back comes on top of what the engine has for that: a slow
+/// way does not make a slow disk look like an engine that is gone.
+#[test]
+fn a_pick_on_a_slow_way_waits_for_the_engines_disk_too() {
+    let dir = Folder::new("disk");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    let before = connection(&core, &id);
+    way.there_and_back(2_000);
+    // The way is known by the last few answers.
+    assert_eq!(want(&core, &id, 2, true), Ok(()));
+    way.disk.store(1_500, Ordering::Relaxed);
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    assert_eq!(played_on(&face, 1), ["Slow"]);
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+}
+
 /// The wait for the picks before has an end of its own: past it nothing was sent, which is said,
 /// and the connection is left as it is.
 #[test]
@@ -942,7 +1054,8 @@ fn a_pick_that_waits_too_long_for_the_ones_before_is_not_made() {
     let dir = Folder::new("queue");
     let (_face, way, core, id) = Way::mirrored(&dir);
     let before = connection(&core, &id);
-    way.there_and_back(2_400);
+    // Three times there and back a pick: the second waits 6.3 s of its 10, the third 12.6.
+    way.there_and_back(2_100);
     let said = presses(&core, &id, 3, 0);
     let waited = said.iter().filter(|(r, _)| {
         matches!(r, Err(CoreError::Refused { reason })
@@ -1013,6 +1126,227 @@ fn a_read_of_its_own_without_an_answer_ends_no_connection() {
     until("the change is read", || shown_on(&core, &id, 1).is_none());
     assert_eq!(connection(&core, &id), before);
     assert!(way.none_ended());
+}
+
+/// How the phone shows engine `id`: its health, and the line of it.
+fn shows(core: &MobileCore, id: &str) -> (anyway_route_app::Health, Option<String>) {
+    let row = core.devices().into_iter().find(|r| r.id == id).unwrap();
+    assert!(row.reachable);
+    (row.health, core.device_note(id.into()))
+}
+
+fn as_old(core: &MobileCore, id: &str) -> bool {
+    // Asked for in two calls: it may turn between them, once.
+    for _ in 0..2 {
+        let (health, note) = shows(core, id);
+        let said = note.is_some_and(|n| n.starts_with("Not answering. Shown as of "));
+        if said == (health == anyway_route_app::Health::Unknown) {
+            return said;
+        }
+    }
+    panic!("the health and the line of one engine differ");
+}
+
+/// An engine that goes on sending keep-alives and answers no question: what is shown of it is
+/// said to be old from the third second on, and the connection stays, however long it takes.
+#[test]
+fn an_engine_that_answers_keep_alives_only_is_said_not_to_answer() {
+    let dir = Folder::new("hangs");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = connection(&core, &id);
+    assert!(!as_old(&core, &id));
+    way.hangs(true);
+    {
+        let mut c = lock(&face.core);
+        let id = c.patch().subscriptions[0].id;
+        c.remove(5_000, 6_000, id).unwrap();
+    }
+    let began = Instant::now();
+    until("it is said not to answer", || as_old(&core, &id));
+    let after = began.elapsed();
+    assert!((2_900..6_000).contains(&after.as_millis()), "{after:?}");
+    assert_eq!(core.link_word(), "No answer");
+    // The route is shown as it was, and not as playing.
+    let matrix = core.route_view().matrix();
+    assert!(matrix.contains("\"words\":\"Not answering\""), "{matrix}");
+    let page = core.route_view().device_page(id.clone()).unwrap();
+    assert!(page.contains("Not answering. Shown as of "), "{page}");
+    while began.elapsed() < Duration::from_secs(35) {
+        assert!(as_old(&core, &id), "after {:?}", began.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+    way.hangs(false);
+    until("it answers", || !as_old(&core, &id));
+    until("what changed is read", || shown_on(&core, &id, 1).is_none());
+    assert_eq!(core.link_word(), "Live");
+    assert_eq!(connection(&core, &id), before);
+}
+
+/// The same where nothing changes, so that nothing is asked: the phone asks by itself, one
+/// small question every ten seconds, in place of its keep-alive: it sends no more than before.
+#[test]
+fn an_engine_is_asked_now_and_then_whether_it_answers() {
+    let dir = Folder::new("idle");
+    let (_face, way, core, id) = Way::mirrored(&dir);
+    std::thread::sleep(Duration::from_secs(1));
+    let first = way.commands();
+    let alive = way.came.lock().unwrap().1.len();
+    std::thread::sleep(Duration::from_secs(25));
+    let asked = way.commands() - first;
+    assert!((2..=3).contains(&asked), "{asked} questions");
+    // One at most: a machine that is held up may let it be due first.
+    let alive = way.came.lock().unwrap().1.len() - alive;
+    println!("{asked} questions, {alive} keep-alives in 25 s");
+    assert!(alive <= 1, "{alive} keep-alives besides");
+    way.hangs(true);
+    let began = Instant::now();
+    while !as_old(&core, &id) {
+        assert!(began.elapsed() < Duration::from_secs(16));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    way.hangs(false);
+    until("it answers", || !as_old(&core, &id));
+    assert!(way.none_ended());
+}
+
+/// The phone presses in the moment in which somebody else changes the engine: what the engine
+/// says of that comes between its answer to the phone's read and that to its change.
+#[test]
+fn a_change_of_somebody_else_at_the_same_moment_is_said() {
+    let dir = Folder::new("somebody");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    want(&core, &id, 2, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    way.there_and_back(2_000);
+    let press = {
+        let (core, id) = (core.clone(), id.clone());
+        std::thread::spawn(move || want(&core, &id, 2, false))
+    };
+    // Read at 1 s, changed at 3 s.
+    std::thread::sleep(Duration::from_secs(2));
+    {
+        let mut c = lock(&face.core);
+        let id = c.patch().subscriptions[0].id;
+        let left = vec![MapEntry {
+            output: 2,
+            channel: 1,
+        }];
+        c.set_map(5_000, 6_000, id, left).unwrap();
+    }
+    assert_eq!(
+        press.join().unwrap(),
+        Err(CoreError::Refused {
+            reason: "Somebody changed this at the same moment. Look.".into()
+        })
+    );
+    // The next one, with nobody else there, is as any.
+    assert_eq!(want(&core, &id, 1, false), Ok(()));
+    assert!(played_on(&face, 1).is_empty());
+}
+
+/// Somebody else changes something the pick has nothing to do with at that moment: another send,
+/// and another stream on another output. The pick is made, and nobody is told to look. One who
+/// puts another stream on the very output is told of.
+#[test]
+fn a_change_of_something_else_at_the_same_moment_is_not_said() {
+    for same in [false, true] {
+        let dir = Folder::new(&format!("elsewhere-{same}"));
+        let (face, way, core, id) = Way::mirrored(&dir);
+        way.there_and_back(2_000);
+        let press = {
+            let (core, id) = (core.clone(), id.clone());
+            std::thread::spawn(move || want(&core, &id, 2, true))
+        };
+        // Read at 1 s, changed at 3 s.
+        std::thread::sleep(Duration::from_secs(2));
+        {
+            let mut c = lock(&face.core);
+            c.add_send(
+                5_000,
+                6_000,
+                NewSend {
+                    name: "Stage".into(),
+                    sources: vec![2, 1],
+                    enabled: true,
+                },
+            )
+            .unwrap();
+            let output = if same { 2 } else { 1 };
+            c.add(5_000, 6_000, other_stream(40, output)).unwrap();
+        }
+        let said = press.join().unwrap();
+        if same {
+            let reason = "Somebody changed this at the same moment. Look.".into();
+            assert_eq!(said, Err(CoreError::Refused { reason }));
+        } else {
+            assert_eq!(said, Ok(()));
+            assert_eq!(played_on(&face, 1), ["Other"]);
+            assert_eq!(played_on(&face, 2), ["Slow"]);
+        }
+    }
+}
+
+/// An engine that stands still for 4 s in every 10, with something changed on it every second:
+/// the phone says so once, and then that it answers only now and then, and the row says that it
+/// answers.
+#[test]
+fn an_engine_that_hangs_again_and_again_is_said_to_answer_now_and_then() {
+    let dir = Folder::new("nowandthen");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let row = || core.devices().into_iter().find(|r| r.id == id).unwrap();
+    assert!(row().answers && row().old.is_none());
+    let began = Instant::now();
+    let (mut turns, mut n) = (Vec::new(), 0);
+    while began.elapsed() < Duration::from_secs(28) {
+        let ms = began.elapsed().as_millis() as u64;
+        way.hangs(ms % 10_000 < 4_000);
+        if ms / 1_000 >= n {
+            n += 1;
+            let mut c = lock(&face.core);
+            let id = c.patch().subscriptions[0].id;
+            let output = 1 + (n % 2) as u16;
+            c.set_map(5_000, 6_000, id, vec![MapEntry { output, channel: 1 }])
+                .unwrap();
+        }
+        let now = row();
+        let said = now.old.map(|l| l.split('.').next().unwrap().to_string());
+        let said = (now.answers, said);
+        if turns.last() != Some(&said) {
+            turns.push(said);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let old = |line: &str| Some(line.to_string());
+    assert_eq!(
+        turns,
+        [
+            (true, None),
+            (false, old("Not answering")),
+            (true, None),
+            (true, old("Answers only now and then")),
+        ]
+    );
+    // It answers: the header does not say otherwise.
+    assert_eq!(core.link_word(), "Live");
+}
+
+/// Many picks one after another, with nobody else there: the engine's own word of each is never
+/// taken for somebody else's change.
+#[test]
+fn the_phones_own_changes_are_not_taken_for_somebody_elses() {
+    let dir = Folder::new("nobody");
+    let (_face, _way, core, id) = Way::mirrored(&dir);
+    for round in 0..600 {
+        let (output, on) = (1 + round % 2, round / 2 % 2 == 0);
+        assert_eq!(want(&core, &id, output, on), Ok(()), "{round}");
+    }
 }
 
 /// The way goes in the moment the phone asks to listen: what is said tells the person to try
@@ -1127,11 +1461,9 @@ fn a_pick_does_not_undo_what_somebody_else_has_set() {
     }
 }
 
-/// Somebody has put another stream on the output, or taken this one off it, by the time of the
-/// press: the output is as the person pressed, and nothing else is touched.
-#[test]
-fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
-    let other = |id, output| Subscription {
+/// A subscription to another stream, on `output`.
+fn other_stream(id: u32, output: u16) -> Subscription {
+    Subscription {
         id,
         label: "Other".into(),
         name: "Other".into(),
@@ -1145,7 +1477,13 @@ fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
             endpoint: id,
             sdp: None,
         }],
-    };
+    }
+}
+
+/// Somebody has put another stream on the output, or taken this one off it, by the time of the
+/// press: the output is as the person pressed, and nothing else is touched.
+#[test]
+fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
     // (on before, pressed, plays another now) -> what outputs 1 and 2 play after.
     for (before, on, another, after) in [
         // Another stream is there now: pressed on, this one is; pressed off, the other stays.
@@ -1167,7 +1505,7 @@ fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
                 c.remove(5_000, 6_000, s).unwrap();
             }
             if another {
-                let mut s = other(40, 1);
+                let mut s = other_stream(40, 1);
                 s.map.push(MapEntry {
                     output: 2,
                     channel: 2,
@@ -1249,7 +1587,7 @@ fn picks_waiting_behind_one_without_an_answer_fail_with_it() {
     way.cut_after(None);
     for (said, after) in all.join().unwrap() {
         assert_eq!(said, Err(CoreError::Unreachable));
-        assert!(after < Duration::from_millis(3_500), "{after:?}");
+        assert!(after < Duration::from_millis(4_900), "{after:?}");
     }
     std::thread::sleep(Duration::from_secs(1));
     assert!(played_on(&face, 1).is_empty() && played_on(&face, 2).is_empty());
@@ -3839,4 +4177,22 @@ fn a_rename_and_a_channel_name_are_kept() {
         e.control.rename("192.0.2.9:65000", "Nobody"),
         Err(CoreError::NotFound)
     );
+}
+
+/// In the background (Listen plays on there) no engine is asked anything only to see whether it
+/// answers; back on show, each is at once.
+#[test]
+fn in_the_background_nothing_is_asked_for_the_sake_of_asking() {
+    let dir = Folder::new("background");
+    let (_face, way, core, _id) = Way::mirrored(&dir);
+    std::thread::sleep(Duration::from_secs(1));
+    core.set_background(true);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = way.commands();
+    std::thread::sleep(Duration::from_secs(22));
+    assert_eq!(way.commands(), before);
+    core.set_background(false);
+    until("it is asked", || way.commands() > before);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(way.commands(), before + 1);
 }

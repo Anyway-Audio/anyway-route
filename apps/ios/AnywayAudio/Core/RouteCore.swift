@@ -21,10 +21,16 @@ struct DeviceRow: Identifiable, Sendable, Equatable {
     let clockRole: String
     let clockState: String
     let reachable: Bool
+    /// It is reachable and answers what it is asked, if only now and then.
+    let answers: Bool
+    /// What is shown of it is old, though it is reachable: the core's line that says so, "Not
+    /// answering. Shown as of 14:05."; nil when it is as it is now.
+    let old: String?
 
-    /// `displayName` from the core's rule when not given (the fake core).
+    /// `displayName` from the core's rule when not given (the fake core); it answers when it is
+    /// reachable, unless said otherwise.
     init(id: String, name: String, displayName: String? = nil, kind: DeviceKind, health: Health,
-         clockRole: String, clockState: String, reachable: Bool) {
+         clockRole: String, clockState: String, reachable: Bool, answers: Bool? = nil, old: String? = nil) {
         self.id = id
         self.name = name
         self.displayName = displayName ?? CoreRules.displayName(name)
@@ -33,7 +39,12 @@ struct DeviceRow: Identifiable, Sendable, Equatable {
         self.clockRole = clockRole
         self.clockState = clockState
         self.reachable = reachable
+        self.answers = answers ?? reachable
+        self.old = old
     }
+
+    /// Connected, answering, and shown as it is now.
+    var live: Bool { reachable && answers && old == nil }
 }
 
 struct StreamRow: Identifiable, Sendable, Equatable {
@@ -309,7 +320,7 @@ extension RouteCore {
 
 /// How many of the devices known the phone reaches, as the header's sign shows it.
 enum LinkState: Sendable, Equatable {
-    /// Every device known is reachable.
+    /// Every device known is reachable and answers.
     case live
     /// Some are, not all.
     case degraded
@@ -363,8 +374,9 @@ struct OtherDevice: Sendable, Equatable {
 struct LinkRow: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
-    /// Its state in words: "Live", "Not reachable since 18:42".
+    /// Its state in words: "Live", "Not reachable since 18:42", "Not answering. Shown as of 14:05."
     let words: String
+    /// Live: the panel marks every other.
     let reachable: Bool
     /// Why it is not connected, only when the rule keeps it away (the core's words).
     var reason: String? = nil
@@ -379,7 +391,7 @@ struct LinkRow: Identifiable, Sendable, Equatable {
 /// core's function (shared with the page), so that the real one drops in.
 struct LinkSummary: Sendable, Equatable {
     let state: LinkState
-    /// The header's word: "Live", "Lost", "Searching", "No devices".
+    /// The header's word: "Live", "Lost", "No answer", "Searching", "No devices".
     let header: String
     /// What VoiceOver says of the header: "Live, all 4 devices".
     let label: String
@@ -406,15 +418,20 @@ struct LinkSummary: Sendable, Equatable {
                         trust: [DeviceTrust] = []) -> LinkSummary {
         let judged = Dictionary(trust.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let total = devices.count
-        let live = devices.filter(\.reachable).count
+        let live = devices.filter(\.live).count
         guard total > 0 else {
             let word = searching ? "Searching" : "No devices"
             return LinkSummary(state: searching ? .searching : .none, header: word, label: word, title: "", rows: [])
         }
-        let state: LinkState = live == total ? .live : live == 0 ? .lost : .degraded
+        // One that answers only now and then answers: the link is not lost for it.
+        let answers = devices.contains(where: \.answers)
+        let state: LinkState = live == total ? .live : answers ? .degraded : .lost
+        // Connected all the same: not lost, but nothing of them is known now.
+        let silent = state == .lost && devices.contains(where: \.reachable)
         let one = total == 1 ? "device" : "devices"
         let label = switch state {
         case .live: "Live, all \(total) \(one)"
+        case .lost where silent: "No answer, 0 of \(total) \(one) live. Shows the devices."
         case .lost: "Lost, 0 of \(total) \(one) live. Shows the devices."
         default: "Degraded, \(live) of \(total) \(one) live. Shows the devices."
         }
@@ -424,11 +441,16 @@ struct LinkSummary: Sendable, Equatable {
                     reason: judged[d.id]?.reason, add: judged[d.id]?.add, addLine: judged[d.id]?.addLine,
                     address: judged[d.id]?.address)
         }
-        let reached = devices.filter(\.reachable).map {
+        // Connected, and what is shown of them is old: the core's line says so.
+        let old = devices.filter { $0.reachable && !$0.live }.map { d in
+            LinkRow(id: d.id, name: d.displayName, words: d.old ?? "No answer", reachable: false,
+                    add: judged[d.id]?.add, addLine: judged[d.id]?.addLine, address: judged[d.id]?.address)
+        }
+        let reached = devices.filter(\.live).map {
             LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true,
                     add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine, address: judged[$0.id]?.address)
         }
-        return LinkSummary(state: state, header: state == .lost ? "Lost" : "Live", label: label,
-                           title: "\(live) of \(total) live", rows: missing + reached)
+        return LinkSummary(state: state, header: silent ? "No answer" : state == .lost ? "Lost" : "Live",
+                           label: label, title: "\(live) of \(total) live", rows: missing + old + reached)
     }
 }

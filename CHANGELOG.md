@@ -43,6 +43,18 @@ listed at its end.
   routes first and changes only the output pressed. Listening asks for the inputs the stream
   carries now. When the engine does not answer a pick, those waiting behind it are not made
   later either.
+- **An engine that is connected and does not answer is said so.** One whose AES70 side went on
+  sending keep-alives while the engine behind it stood still was shown as it had been, with
+  nothing said. After 3 s without an answer it now says "Not answering. Shown as of 14:05." until
+  the next answer, and the connection is kept. An engine that is asked nothing else is asked one
+  small question about every 10 s, on the phone only while the app is on show. One that stands
+  still again and again says "Answers only now and then." The iPhone's header shows a cross for
+  such an engine, and says "No answer" when none answers. The desktop app tells one that does not
+  answer by the rules it has for an engine that is lost.
+- **"Somebody changed this at the same moment. Look."** is said when the engine reports a change
+  of somebody else's to the same stream or output just as a pick is made: which of the two holds
+  is to be seen.
+- A pick ends 20 s after its turn at the latest, and waits 10 s at most for the picks before it.
 - **The phone keeps every device a person added.** Only IPv4 addresses that had answered once
   were saved: one typed by its host name, paired by an IPv6 address or never reached did not
   come back after a restart. Each is now saved the moment it is added, as it was typed; a name

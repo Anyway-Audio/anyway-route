@@ -17,6 +17,8 @@ of its own.
   planned from the engine's endpoints as they are at its turn. An engine has 3 s for each answer
   to it, 10 s for a large one that is coming in. A change without an answer ends its connection at once
   (`src/line.rs`), so that it is not made later by itself.
+- `src/talk.rs`: whether a device that is connected answers, and when it is asked, so that what is
+  shown of one that does not is said to be old.
 - `src/known.rs`: the devices a person added, kept on disk. `src/search.rs`: finding engines
   without Bonjour. `src/pairing.rs`: an engine's QR code.
 - `src/route_view.rs`: the screens as JSON, from anyway-route-core's `view`.

@@ -449,6 +449,13 @@ impl MobileCore {
         self.0.set_audio_active(active)
     }
 
+    /// The app went to the background (true), or is on show again (false). In the background no
+    /// device is asked anything only to see whether it answers (Listen plays on there); on the
+    /// return each is, at once. Returns at once.
+    pub fn set_background(&self, background: bool) {
+        self.0.set_background(background)
+    }
+
     /// The phone's network may have changed (the app came back to the foreground, where the
     /// system may have taken its sockets while it was suspended; a Wi-Fi joined or left): SAP
     /// is joined again on the interface the phone has now (what it heard is kept: see

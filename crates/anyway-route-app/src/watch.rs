@@ -44,6 +44,11 @@
 //! three keep-alives (the desktop's: 6 s), so 9 to 10 s. With the budget used up, or at an engine
 //! that comes and goes, longer.
 //!
+//! **An engine that is connected and does not answer** ([`Seen::silent`]) is lost as any other:
+//! told by the same rules. Its line in the history says which it was, and is written once it has
+//! lasted [`LOST_AFTER`]; that its connection goes too, later, adds none. While there is one,
+//! not all are gone at once: this computer's connection holds.
+//!
 //! An engine that is back before its loss was told takes the loss with it: neither is told.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -94,6 +99,8 @@ pub struct Seen {
     pub name: String,
     /// It answers.
     pub up: bool,
+    /// It does not, though it is connected.
+    pub silent: bool,
     /// What has failed on it.
     pub failed: Vec<Failed>,
     /// It may be one that is listed already, at another address: the two going together are not
@@ -130,6 +137,8 @@ type Key = (u64, String);
 struct One {
     name: String,
     up: bool,
+    /// [`Seen::silent`].
+    silent: bool,
     /// Since when it answers, or does not.
     since: u64,
     /// Since when it answered last.
@@ -368,6 +377,7 @@ impl Watch {
             let mut one = One {
                 name: s.name.clone(),
                 up: s.up,
+                silent: s.silent,
                 since: now,
                 came: now,
                 never: !s.up,
@@ -379,7 +389,7 @@ impl Watch {
             return;
         };
         o.name.clone_from(&s.name);
-        o.again = s.again;
+        (o.again, o.silent) = (s.again, s.silent);
         while o.drops.front().is_some_and(|at| now - at > UNSTEADY_IN) {
             o.drops.pop_front();
         }
@@ -408,7 +418,7 @@ impl Watch {
                     }
                     if o.unsteady {
                         o.counted += 1;
-                    } else {
+                    } else if !s.silent {
                         o.lost_noted = true;
                         note(EventKind::Lost, String::new());
                     }
@@ -443,7 +453,8 @@ impl Watch {
                     self.due.unsteady.remove(&s.id);
                     self.due.lost.insert(s.id.clone(), ());
                     if !std::mem::replace(&mut o.lost_noted, true) {
-                        note(EventKind::Lost, String::new());
+                        let silent = s.silent.then_some(EventKind::Silent);
+                        note(silent.unwrap_or(EventKind::Lost), String::new());
                     }
                 }
             }
@@ -535,7 +546,8 @@ impl Watch {
     /// within [`AT_ONCE`] of the last. None of them is said to come and go for it.
     fn all_at_once(&mut self, now: u64) -> Option<All> {
         let known = || self.engines.iter().filter(|(_, o)| !o.never);
-        if known().any(|(_, o)| o.up) {
+        // One that is connected, though it does not answer: this computer's connection holds.
+        if known().any(|(_, o)| o.up || o.silent) {
             return None;
         }
         let last = known().map(|(_, o)| o.since).max()?;

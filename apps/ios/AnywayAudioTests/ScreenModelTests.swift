@@ -1251,6 +1251,40 @@ struct ScreenModelTests {
         #expect(s.title == "0 of 5 live")
     }
 
+    /// One that is connected and does not answer is not live: a cross in the header, and the
+    /// core's line in the panel, before those that are.
+    @Test func theHeaderSignsOneThatDoesNotAnswerWithACross() async {
+        let f = Fixture()
+        let line = "Not answering. Shown as of 14:05."
+        f.core.setOld(id: "d-booth", line)
+        await until { f.model.linkSummary.state == .degraded }
+        let s = f.model.linkSummary
+        #expect(s.sign == .cross && s.header == "Live")
+        #expect(s.label == "Degraded, 4 of 5 devices live. Shows the devices.")
+        #expect(s.title == "4 of 5 live")
+        #expect(s.rows.first?.id == "d-booth" && s.rows.first?.words == line)
+        #expect(s.rows.first?.reachable == false, "marked as not live")
+        f.core.setOld(id: "d-booth", nil)
+        await until { f.model.linkSummary.state == .live }
+        #expect(f.model.linkSummary.sign == .dot)
+    }
+
+    /// All connected and none answers: "No answer", not "Live" and not "Lost". One that answers
+    /// now and then does answer.
+    @Test func theHeaderSaysNoAnswerWhenNoneAnswers() async {
+        let f = Fixture()
+        for d in f.core.devices() { f.core.setOld(id: d.id, "Not answering. Shown as of 14:05.") }
+        await until { f.model.linkSummary.state == .lost }
+        let s = f.model.linkSummary
+        #expect(s.sign == .cross && s.header == "No answer")
+        #expect(s.label == "No answer, 0 of 5 devices live. Shows the devices.")
+        #expect(s.title == "0 of 5 live")
+        f.core.setOld(id: "d-amp", "Answers only now and then. Shown as of 14:05.", nowAndThen: true)
+        await until { f.model.linkSummary.state == .degraded }
+        #expect(f.model.linkSummary.sign == .cross && f.model.linkSummary.header == "Live")
+        #expect(f.model.linkSummary.title == "0 of 5 live")
+    }
+
     /// No device yet: "Searching" while a search is under way, else "No devices"; both as today.
     @Test func theHeaderSaysSearchingOrNoDevices() async {
         let f = Fixture()

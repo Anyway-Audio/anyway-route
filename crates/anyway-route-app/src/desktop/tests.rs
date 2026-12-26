@@ -109,6 +109,7 @@ fn up(at: u8, aid: u8, name: &str, conn: u64, n: u8) -> Watched {
         own: false,
         engine: Some(true),
         up: true,
+        old: None,
         instance: of(n),
         conn,
         // No page: nothing is asked for on a network.
@@ -832,4 +833,70 @@ fn one_saved_at_another_address_too_stays_when_its_place_is_taken() {
         "{s:?}"
     );
     assert_eq!(s.title, "Lobby");
+}
+
+/// Connected, and it answers nothing: neither "ok" nor gone. The window stays on it, and the
+/// person's "forget those that do not answer" lets go of none that is connected.
+#[test]
+fn one_that_is_connected_and_does_not_answer_is_said_with_the_time_of_what_is_shown() {
+    let mut b = bench("silent");
+    let (desk, mut lobby) = (up(10, 7, "Desk", 1, 1), up(11, 8, "Lobby", 2, 2));
+    let s = b.see(&[desk.clone(), lobby.clone()]);
+    assert_eq!(names(&s), [("Desk", "ok"), ("Lobby", "ok")]);
+    b.choose(&s, "Lobby");
+    b.see(&[desk.clone(), lobby.clone()]);
+    // A minute ago, by the steady clock.
+    b.now += 120_000;
+    let old = |b: &Bench, now_and_then| control::Old {
+        good: b.now + 1_000 - 60_000,
+        now_and_then,
+    };
+    lobby.old = Some(old(&b, false));
+    let s = b.see(&[desk.clone(), lobby.clone()]);
+    let said = [
+        ("Desk", "ok"),
+        ("Lobby", "Not answering. Shown as of 14:06."),
+    ];
+    assert_eq!(names(&s), said);
+    assert_eq!(s.summary, "2 engines, 1 does not answer");
+    assert!(s.problem && !s.engines[1].ok && s.engines[1].answers);
+    assert_eq!(on(&b).as_deref(), Some("192.0.2.11:65000"));
+    // Reached at another address too, where it answers: it does.
+    let mut there = up(12, 8, "Lobby", 3, 2);
+    there.own = true;
+    let s = b.see(&[desk.clone(), lobby.clone(), there]);
+    assert_eq!(names(&s), [("Desk", "ok"), ("Lobby", "ok")]);
+    lobby.old = None;
+    let s = b.see(&[desk, lobby]);
+    assert_eq!(names(&s), [("Desk", "ok"), ("Lobby", "ok")]);
+}
+
+/// "Not answering" since 14:06, and then its connection goes: it has not answered since then, not
+/// since the connection went.
+#[test]
+fn one_that_was_silent_before_it_was_lost_is_lost_since_then() {
+    let mut b = bench("silent-lost");
+    let mut desk = up(10, 7, "Desk", 1, 1);
+    b.see(std::slice::from_ref(&desk));
+    let good = b.now + 60_000;
+    b.now += 900_000;
+    let now_and_then = false;
+    desk.old = Some(control::Old { good, now_and_then });
+    let s = b.see(std::slice::from_ref(&desk));
+    assert_eq!(names(&s), [("Desk", "Not answering. Shown as of 14:06.")]);
+    let s = b.see(&[down(10, 7, "Desk")]);
+    assert_eq!(names(&s), [("Desk", "does not answer since 14:06")]);
+    // One that answered now and then was there until now.
+    let mut b = bench("now-and-then-lost");
+    b.see(std::slice::from_ref(&up(10, 7, "Desk", 1, 1)));
+    let good = b.now;
+    b.now += 60_000;
+    let now_and_then = true;
+    desk.old = Some(control::Old { good, now_and_then });
+    let s = b.see(std::slice::from_ref(&desk));
+    let state = "Answers only now and then. Shown as of 14:05.";
+    assert_eq!(names(&s), [("Desk", state)]);
+    assert_eq!(s.summary, "1 engine, 1 needs attention");
+    let s = b.see(&[down(10, 7, "Desk")]);
+    assert_eq!(names(&s), [("Desk", "does not answer since 14:06")]);
 }

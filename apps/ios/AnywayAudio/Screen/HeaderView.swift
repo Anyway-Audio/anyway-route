@@ -45,8 +45,8 @@ struct HeaderView: View {
             .accessibilityLabel("Anyway Route")
     }
 
-    /// The link's sign and word: a dot when every device is reachable, a cross in its place
-    /// when one is missing (a shape, not a colour). A tap slides out the panel of devices.
+    /// The link's sign and word: a dot when every device is reachable and answers, a cross in its
+    /// place when one is missing or does not (a shape, not a colour). A tap slides out the panel of devices.
     private var link: some View {
         let s = model.linkSummary
         return Button {
