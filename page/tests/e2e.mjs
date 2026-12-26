@@ -1953,7 +1953,9 @@ async function bareEngines(browser) {
       const groups = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
       // A bare engine's Send row says a dash until the page has read its ports: wait past it.
       const bareRead = ['Engine D', 'Engine E'].every((n) => rows.some(([name, , detail]) => name === n && detail !== '—'));
-      return cols.length === 3 && rows.length >= 3 && groups.includes('Garage feed') && bareRead ? { cols, rows, groups } : null;
+      // Until its outputs are read an engine has one column, whatever it has: its title says so.
+      const allRead = [...document.querySelectorAll('#matrix th.device')].every((t) => t.title && !t.title.includes('being read'));
+      return cols.length === 3 && rows.length >= 3 && groups.includes('Garage feed') && bareRead && allRead ? { cols, rows, groups } : null;
     })()`),
   );
   const colNames = desk.cols.map(([n]) => n).sort();
