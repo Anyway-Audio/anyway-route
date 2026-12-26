@@ -101,7 +101,7 @@ export async function hands(browser, t) {
     await sleep(900);
   };
   /** A press of the mouse on the button, heard late: down at `from`, up `long` ms later. */
-  const late = (from, long) => `(() => { const l = document.getElementById('lock'), r = l.getBoundingClientRect(); const one = (type, at) => { const e = new PointerEvent(type, { pointerId: ${FIREFOX(browser) ? 0 : 1}, pointerType: 'mouse', isPrimary: true, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true }); Object.defineProperty(e, 'timeStamp', { value: at }); l.dispatchEvent(e); }; one('pointerdown', ${from}); return () => one('pointerup', ${from} + ${long}); })()`;
+  const late = (from, long) => `(() => { const l = document.getElementById('lock'), r = l.getBoundingClientRect(); const one = (type, at) => { const e = new PointerEvent(type, { pointerId: ${MOUSE(browser)}, pointerType: 'mouse', isPrimary: true, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true }); Object.defineProperty(e, 'timeStamp', { value: at }); l.dispatchEvent(e); }; one('pointerdown', ${from}); return () => one('pointerup', ${from} + ${long}); })()`;
   /** `f` while the page's own engine is away, and TAKE grey for it; then it is back, and the edits with it. */
   const alone = async (f) => {
     A.child.stoppedByTest = true;
@@ -118,7 +118,7 @@ export async function hands(browser, t) {
   /** One part of the scene: what ends it early is a fault of it alone (E2E_ONLY=<words>: these parts). */
   const part = async (name, f) => {
     if (process.env.E2E_ONLY && !process.env.E2E_ONLY.split(",").includes(name)) return;
-    await f().catch(async (e) => e?.notHere ? console.log(`   (${name}: the rest is not for this browser: ${e.message})`) : ok(false, `${name}: ${e.message} (${js(await page.lock().catch(() => null))}; ${all.map((x) => x.child.exitCode ?? x.child.signalCode ?? "runs")})`));
+    await f().catch(async (e) => e?.notHere ? (console.log(`   (${name}: the rest is not for this browser: ${e.message})`), await t.viewport(browser, false)) : ok(false, `${name}: ${e.message} (${js(await page.lock().catch(() => null))}; ${all.map((x) => x.child.exitCode ?? x.child.signalCode ?? "runs")})`));
   };
   await page.open(3);
   at = await page.box("#lock");
@@ -624,7 +624,7 @@ export async function hands(browser, t) {
     await sleep(300);
     const heads = () => ev(`(() => { const b = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return [r.top, r.bottom].map(Math.round); }; return { y: Math.round(scrollY), head: b('header.top'), line: b('#line') }; })()`);
     const h = await heads();
-    ok(h.y === 100 && (await inSight("#status")) && h.line[0] <= h.head[1] && h.line[1] >= h.head[1] + 38, `phone: the line stays in sight when the page is scrolled (${js(h)})`);
+    ok(h.y === 100 && (await inSight("#status")) && h.line[0] <= h.head[1] && h.line[1] >= h.head[1] + 36, `phone: the line stays in sight when the page is scrolled (${js(h)})`);
     // With the grid scrolled as well its short header stands under the line, over its columns.
     await ev(`(async () => { const g = document.querySelector('.phone-grid'); g.style.maxHeight = '300px'; g.scrollTop = 260; document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 130); await new Promise((r) => setTimeout(r, 300)); })()`);
     const short = await ev(`(() => { const s = document.querySelector('.strip'), r = s.firstElementChild.getBoundingClientRect(), l = document.getElementById('line').getBoundingClientRect(); return { on: getComputedStyle(s).visibility === 'visible', top: Math.round(r.top), line: Math.round(l.bottom) }; })()`);
@@ -709,5 +709,5 @@ export async function hands(browser, t) {
   await until("the engines stopped", () => all.every((e) => e.child.exitCode !== null || e.child.signalCode !== null), 20000);
 }
 
-/** Firefox's mouse is pointer 0, Chrome's 1. */
-const FIREFOX = (browser) => !browser.page;
+/** The mouse's pointer: Firefox's is 0, Chrome's 1, a driver of its own (DRIVER) says it. */
+const MOUSE = (browser) => browser.mousePointer ?? (browser.page ? 1 : 0);

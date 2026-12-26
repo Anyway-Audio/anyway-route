@@ -3487,6 +3487,9 @@ async function movedUnderThePointer(browser) {
     await browser.mouseDown(q);
     await browser.mouseUp(q);
     await sleep(700);
+    // Taken, and on its way to an engine on a busy machine ("… …"): its route is waited for, or it
+    // comes in the middle of the next step.
+    await until("the route", async () => routes().length > 0 || !(await status()).endsWith("…"), 5000).catch(() => {});
     const [r0, said0] = [routes(), await status()];
     ok(same(r0, ["Tree desk: 1>1"]), `moved: a press right after the user's own wheel (${wheeled} px, on a page ${added} px longer) acts at once (${JSON.stringify(r0)}; "${said0}")`);
     for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
@@ -3551,12 +3554,19 @@ async function movedUnderThePointer(browser) {
     await until("no routes", () => routes().length === 0);
     await sleep(1200);
     await settled(browser);
-    q = await where("Tree desk 2");
-    await browser.move(q);
-    const w2 = browser.wheel(q, -48);
-    const v2 = browser.viewport(false, 1280, 1048);
-    await Promise.all([w2, v2]);
-    await until("the wheel's scroll, the other order", async () => Math.round((await where("Tree desk 2")).y - q.y) !== 0);
+    for (let tries = 0; ; tries += 1) {
+      q = await where("Tree desk 2");
+      await browser.move(q);
+      const w2 = browser.wheel(q, -48);
+      const v2 = browser.viewport(false, 1280, 1048);
+      await Promise.all([w2, v2]);
+      const moved = until("the wheel's scroll, the other order", async () => Math.round((await where("Tree desk 2")).y - q.y) !== 0, 4000);
+      if (await moved.catch((e) => (tries < 4 ? null : Promise.reject(e)))) break;
+      // No row moved: a wheel that comes in the middle of the change can be lost, and then nothing
+      // was tried. Once more, from the size and the place before.
+      await browser.viewport(false, 1280, 1024);
+      await toTheEnd();
+    }
     const now4 = await where("Tree desk 2");
     await browser.mouseDown(q);
     await browser.mouseUp(q);

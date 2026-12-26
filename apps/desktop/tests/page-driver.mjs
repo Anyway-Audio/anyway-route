@@ -12,6 +12,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const APP = resolve(process.env.APP ?? "target/debug/anyway-desktop");
 
+/** The smallest the app's window gets (src/place.rs, SMALLEST), and the size of a phone's screen here:
+ * narrow enough for the page's own narrow drawing (below 700 px). */
+const SMALLEST = { width: 480, height: 360 };
+const NARROW = { width: 480, height: 844 };
+
 /** What this browser cannot do: the test goes on with the next scene. */
 const notHere = (what) => Object.assign(new Error(what), { notHere: true });
 
@@ -60,6 +65,8 @@ export async function start({ freePort, until }) {
   const shot = () => s("GET", "/screenshot");
   return {
     child,
+    /** WebKit's mouse is pointer 1, as Chrome's. */
+    mousePointer: 1,
     evaluate,
     errors,
     close: () => s("DELETE", "").catch(() => {}),
@@ -100,7 +107,12 @@ export async function start({ freePort, until }) {
       throw notHere("a second person's window: the app is one");
     },
     async viewport(phone, width = 1280, height = 1000) {
-      if (phone) throw notHere("a phone's screen: the app's window is never that narrow");
+      if (phone) {
+        // As the other browsers have it: a phone's own size (theirs is 390x844) unless another is named.
+        if (height === 1000) height = NARROW.height;
+        if (width === 1280 || (width === 390 && height === NARROW.height)) width = NARROW.width;
+        if (width < SMALLEST.width || height < SMALLEST.height) throw notHere(`a screen of ${width}x${height}: the app's window is ${SMALLEST.width}x${SMALLEST.height} at least`);
+      }
       // The page's own size: the window's is larger by the menu bar.
       for (let i = 0; i < 5; i++) {
         const { w, h } = await s("POST", "/execute/sync", { script: "return { w: innerWidth, h: innerHeight }", args: [] });
