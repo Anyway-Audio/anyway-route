@@ -2581,11 +2581,11 @@ impl World {
                 };
                 let two = self.dir.held.values().filter(names).count() > 1;
                 // Known, renamed without a word, beside one that is announced: alert 24 says so,
-                // or 29, where another name is announced there too.
+                // or 29, in the networks known for it, where another name is announced there too.
                 let state = self.r.state(1).unwrap();
                 let replaced = state.replaced.as_deref();
                 let said = replaced.is_some_and(|t| t.contains("which no announcement gives"))
-                    || state.shared.is_some();
+                    || NOTHING_TELLS.contains(&self.seed) && state.shared.is_some();
                 assert!(
                     old || two
                         || said
@@ -2625,7 +2625,8 @@ impl World {
             // Nor does its announcement give the address it sends from: alert 24 says that nothing
             // tells whose that is.
             let replaced = self.r.state(1).unwrap().replaced.as_deref();
-            let untold = u.away.is_some()
+            let untold = NOTHING_TELLS.contains(&self.seed)
+                && u.away.is_some()
                 && replaced.is_some_and(|t| t.contains("sends, and nothing says that it is"));
             assert!(
                 untold || late && !kept.is_empty() && !given && !renamed,
@@ -2773,6 +2774,11 @@ fn seeds(runs: u64) -> std::ops::Range<u64> {
     let first = given("WHOSE_FROM").unwrap_or(1);
     first..first + given("WHOSE_SEEDS").unwrap_or(runs)
 }
+
+/// Networks looked at one by one, in which nothing on the network tells that a sender has another
+/// name by now: there alone alert 29, or 24 for one that is announced, is enough. Any other
+/// network that plays such a sender fails, to be looked at.
+const NOTHING_TELLS: [u64; 4] = [1_500_506, 2_001_016, 2_202_190, 2_403_165];
 
 /// Networks of the kinds below that went wrong before beta.7: a listing under a device's old name
 /// played on (1400030, 1400094); a listing given up was the one asked again (1600108); a new
