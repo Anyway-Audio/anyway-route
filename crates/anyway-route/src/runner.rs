@@ -3262,7 +3262,7 @@ pub(crate) mod tests {
         runner.apply(&Action::Leave { id: 1 }, None).unwrap();
         assert!(runner.reports(net::local_now_ns()).is_empty());
         let after = Card::channel(card.run_blocks(3), 0, 2);
-        // The first block fades (10 ms) rather than stopping dead; then nothing.
+        // The first block fades (5 ms) rather than stopping dead; then nothing.
         assert!(peak(&after[..48]) > 0.05, "cut rather than faded");
         assert!(peak(&after[BLOCK - 48..BLOCK]) < 0.02, "not fading");
         assert!(

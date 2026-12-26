@@ -58,6 +58,19 @@ listed at its end.
   `mediaclk:direct=` in its description). The receiving engine read it as before: silent for good, and
   "receiving". It now follows the new description. Found by reading, then repeated.
 
+### Changed: on Anyway Stream 0.1.0-beta.15
+
+- **Changed:** one stream changes over to another on an output, starts and stops in a smooth crossfade of
+  5 ms, where it was a straight one of 10 ms: a softer change. A change within the one before it no longer
+  swells.
+- **Fixed** a double click in a send of a sound input when the computer was busy for a moment. When a sound
+  card really loses audio, that is followed a little later than before, and the send is silent for
+  longer (16 ms instead of 8 in one case).
+- **Fixed** streams missing from the list: two streams of one device whose announcements have the same
+  number (SAP's 16-bit hash; an older device may write 0 in all) are both found now.
+- **Fixed:** a send no longer says that its time is traceable (to GPS, say) once the PTP leader it
+  had that from is gone and no other took over.
+
 ### Changed: on Anyway Control 0.1.0-beta.13
 
 - NMOS: a request that is refused as it is activated at once leaves `/staged` as it was. Before, its

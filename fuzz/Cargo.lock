@@ -51,9 +51,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-card-bridge"
-version = "0.1.0-beta.14"
+version = "0.1.0-beta.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f423f24107868f76c251dad4f1c6ff3651803c003391bca0a889a5741e5ef89e"
+checksum = "841d264023d22c204212a5db0c881f249b687d2807daa430bd1f9515bc994e77"
 dependencies = [
  "anyway-card",
  "anyway-card-layout",
@@ -247,9 +247,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream"
-version = "0.1.0-beta.14"
+version = "0.1.0-beta.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465a64eeff3c89f6cbfad85c31e7ecb0b8acaf9694208e70e38051758cc13f52"
+checksum = "d3bd0c61f8a75886d98070d4824bc27f4ea3379a70ea58129d336cb457deaf53"
 dependencies = [
  "anyway-conformance",
  "anyway-dns",
@@ -265,12 +265,14 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-audio"
-version = "0.1.0-beta.14"
+version = "0.1.0-beta.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26ced02dfb16949205c36ec6a667c2058036e40c1503a41f09d661a4420cc4f5"
+checksum = "c52e4aa13158aa8af51fc2e30c082f65230e51de5cc277487dd7a8705157a3f9"
 dependencies = [
  "anyway-stream",
  "cpal",
+ "objc2-core-audio",
+ "objc2-core-foundation",
 ]
 
 [[package]]
