@@ -13,8 +13,9 @@
 //!   changed takes longer than [`PICTURE_MOST`].
 //! - **One that does so again** within [`STEADY_AFTER`] answers only now and then, and is said to,
 //!   until it has kept up for that long: what is shown does not go back and forth.
-//! - **It is asked something** every [`ASK_EVERY`] when nothing else was, at the time of a
-//!   keep-alive, so that a phone's radio is not woken for it.
+//! - **It is asked something** every [`ASK_EVERY`] when nothing else was. A keep-alive is due when
+//!   nothing has been sent for ten seconds on the phone: the question goes just before, and in
+//!   its place, so that a phone's radio is not woken once more for it.
 //!
 //! Pure: it is given the time.
 
@@ -25,12 +26,8 @@ pub(crate) const SILENT_AFTER: Duration = Duration::from_secs(3);
 /// A whole read of a device far away (1.2 s there and back) takes about 17 s.
 pub(crate) const PICTURE_MOST: Duration = Duration::from_secs(30);
 pub(crate) const STEADY_AFTER: Duration = Duration::from_secs(60);
-/// The phone's keep-alive, and a multiple of the desktop's.
-pub(crate) const ASK_EVERY: Duration = Duration::from_secs(10);
-/// Nothing is asked for the sake of asking so soon after something else was.
-const ASKED_JUST_NOW: Duration = Duration::from_secs(5);
-/// Just after the keep-alive.
-const AFTER_KEEP_ALIVE: Duration = Duration::from_millis(50);
+/// Just under the phone's keep-alive ([`crate::control::KEEP_ALIVE_MS`]).
+pub(crate) const ASK_EVERY: Duration = Duration::from_millis(9_800);
 
 /// What is shown of a device is old.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,12 +41,11 @@ pub struct Old {
 /// The questions to one device on one connection, and its answers.
 #[derive(Debug)]
 pub(crate) struct Talk {
-    born: Instant,
     /// Questions under way.
     waits: usize,
     /// Since when one has had no answer.
     since: Option<Instant>,
-    /// When something was asked or answered last.
+    /// When something was asked last.
     last: Instant,
     /// How long the last answer took: the way there and back, as good as.
     way: Duration,
@@ -71,7 +67,6 @@ pub(crate) struct Talk {
 impl Talk {
     pub(crate) fn new(now: Instant, wall: u64) -> Talk {
         Talk {
-            born: now,
             waits: 0,
             since: None,
             last: now,
@@ -97,7 +92,6 @@ impl Talk {
         // How it was until now, before this changes it.
         self.look(now);
         self.waits = self.waits.saturating_sub(1);
-        self.last = now;
         self.way = took.min(SILENT_AFTER);
         self.since = (self.waits > 0).then_some(now);
         if self.reading.is_none() {
@@ -177,15 +171,10 @@ impl Talk {
         if self.waits > 0 {
             return None;
         }
-        if self.wanted {
-            return Some(now);
+        match self.wanted {
+            true => Some(now),
+            false => Some((self.last + ASK_EVERY).max(now)),
         }
-        let from = (self.last + ASKED_JUST_NOW).max(now);
-        let gone = from.saturating_duration_since(self.born + AFTER_KEEP_ALIVE);
-        let every = ASK_EVERY.as_millis();
-        let turns = gone.as_millis().div_ceil(every).max(1);
-        let turns = u32::try_from(turns).unwrap_or(u32::MAX);
-        Some(self.born + AFTER_KEEP_ALIVE + ASK_EVERY * turns)
     }
 }
 
@@ -435,22 +424,21 @@ mod tests {
     }
 
     #[test]
-    fn it_is_asked_every_ten_seconds_beside_the_keep_alive_when_nothing_else_is() {
+    fn it_is_asked_in_place_of_the_keep_alive_when_nothing_else_is() {
+        assert!(ASK_EVERY.as_millis() < u128::from(crate::control::KEEP_ALIVE_MS));
         let mut r = Run::new();
         let ask = |r: &Run, s: f64| {
             let at = r.talk.ask_at(r.at(s))?;
             Some((at - r.born).as_secs_f64())
         };
-        assert_eq!(ask(&r, 1.0), Some(10.05));
+        assert_eq!(ask(&r, 1.0), Some(9.8));
         r.asked(3.0);
         assert_eq!(ask(&r, 3.5), None, "one is under way");
-        r.answered(3.6);
-        assert_eq!(ask(&r, 3.7), Some(10.05));
-        r.asked(7.0);
-        r.answered(7.1);
-        assert_eq!(ask(&r, 7.2), Some(20.05), "asked just now");
+        r.answered(4.0);
+        assert_eq!(ask(&r, 4.1), Some(12.8), "from when something was asked");
+        assert_eq!(ask(&r, 50.0), Some(50.0));
         r.talk.wants();
-        assert_eq!(ask(&r, 8.0), Some(8.0));
+        assert_eq!(ask(&r, 5.0), Some(5.0));
     }
 
     #[test]

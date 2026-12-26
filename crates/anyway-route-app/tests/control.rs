@@ -1150,24 +1150,21 @@ fn an_engine_that_answers_keep_alives_only_is_said_not_to_answer() {
 }
 
 /// The same where nothing changes, so that nothing is asked: the phone asks by itself, one
-/// small question every ten seconds, beside its keep-alive.
+/// small question every ten seconds, in place of its keep-alive: it sends no more than before.
 #[test]
 fn an_engine_is_asked_now_and_then_whether_it_answers() {
     let dir = Folder::new("idle");
     let (_face, way, core, id) = Way::mirrored(&dir);
     std::thread::sleep(Duration::from_secs(1));
     let first = way.commands();
+    let alive = way.came.lock().unwrap().1.len();
     std::thread::sleep(Duration::from_secs(25));
-    let came = way.came.lock().unwrap().clone();
-    let asked = &came.0[first..];
-    assert!((2..=3).contains(&asked.len()), "{} questions", asked.len());
-    for at in asked {
-        // Just before it or just after: the phone's radio is up once for both.
-        let beside = |alive: &Instant| (*at).max(*alive) - (*at).min(*alive);
-        let nearest = came.1.iter().map(beside).min();
-        println!("asked {nearest:?} from a keep-alive");
-        assert!(nearest.is_some_and(|d| d < Duration::from_secs(2)));
-    }
+    let asked = way.commands() - first;
+    assert!((2..=3).contains(&asked), "{asked} questions");
+    // One at most: a machine that is held up may let it be due first.
+    let alive = way.came.lock().unwrap().1.len() - alive;
+    println!("{asked} questions, {alive} keep-alives in 25 s");
+    assert!(alive <= 1, "{alive} keep-alives besides");
     way.hangs(true);
     let began = Instant::now();
     while !as_old(&core, &id) {
