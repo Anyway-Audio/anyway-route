@@ -9,9 +9,12 @@ pub use anyway_route_core as core;
 
 pub mod alsa_quiet;
 pub mod backoff;
+pub mod boot;
 pub mod card;
 pub mod deaf;
 pub mod declick;
+#[cfg(any(target_os = "macos", windows))]
+pub mod device_outputs;
 pub mod discover;
 pub mod engine;
 mod input_gaps;
@@ -20,12 +23,14 @@ pub mod listing;
 #[cfg(target_os = "macos")]
 pub mod mac_card;
 pub mod mixer_front;
+pub mod outputs;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_card;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub mod pipewire_outputs;
 pub mod ptp_watch;
 mod reread;
 pub mod runner;
 pub mod send_runner;
 pub mod sink;
 pub mod source;
-pub mod speakers_target;

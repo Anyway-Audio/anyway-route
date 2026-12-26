@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use anyway_control_face::numbers::{caps, clock_role};
 use anyway_control_face::wire::{
     AlertEntry, ClockEntry, ClockPointEntry, EventEntry, FoundDeviceEntry, HealthEntry,
-    LinkHealthEntry, StreamSeenEntry, WireTime,
+    LinkHealthEntry, OutputGroupEntry, StreamSeenEntry, WireTime,
 };
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
@@ -26,6 +26,7 @@ use anyway_control_face::{
 };
 use anyway_stream_proto::sdp::Sdp;
 
+use crate::core::outputs::OutputState;
 use crate::core::{lock, Core, NewSend, Notice, Refused, Shared};
 use crate::dante::document::LineError;
 use crate::event_log::{LogEvent, EVENT_LOG_VERSION};
@@ -35,7 +36,7 @@ use crate::labels::LabelOf;
 use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{
     ClockPin, MapEntry, PatchError, PathEntry, SendStream, Subscription, BACKUP_PRIORITY1,
-    MAX_CHANNELS, MAX_SEND_CHANNELS, PRIMARY_PRIORITY1, SEND_PORT,
+    MAX_CHANNELS, MAX_SEND_CHANNELS, PRIMARY_PRIORITY1, SEND_PORT, SPEAKERS_BLOCK,
 };
 use crate::profile::Profile;
 use crate::resolve::{Fine, Flags, State};
@@ -211,9 +212,6 @@ fn face_fine(f: Fine) -> FaceFine {
     }
 }
 
-/// The flag of a subscription that receives not all the channels it uses, after the face's own.
-pub const CHANNELS_MISSING: u16 = 1024;
-
 /// A subscription's flags as the register's bits.
 pub fn flag_bits(f: &Flags) -> u16 {
     use anyway_control_face::numbers::flags as n;
@@ -228,7 +226,7 @@ pub fn flag_bits(f: &Flags) -> u16 {
         (f.first_path_down, n::FIRST_PATH_DOWN),
         (f.second_path_down, n::SECOND_PATH_DOWN),
         (f.resyncing, n::RESYNCING),
-        (f.channels_missing, CHANNELS_MISSING),
+        (f.channels_missing, n::CHANNELS_MISSING),
     ]
     .iter()
     .filter(|(on, _)| *on)
@@ -589,6 +587,10 @@ pub(crate) fn edit(
             // The engine's PTP guards (AnywayEngine class version 3). The face has checked the
             // identities and that the step is the one held; the core checks again.
             Change::SetTrustedLeaders(list) => done(core.set_trusted_leaders(unix_ms, list)),
+            Change::MoveSpeakers { id } => match core.move_speakers(id) {
+                true => Ok(Applied::Done),
+                false => return Err(FaceRefused::OutOfRange),
+            },
             Change::AcceptStep { by_ns } => match core.accept_step(unix_ms, by_ns) {
                 Ok(true) => Ok(Applied::Done),
                 Ok(false) => return Err(FaceRefused::OutOfRange),
@@ -665,6 +667,10 @@ impl anyway_control_face::Host for EngineHost<'_> {
         self.core.control_network().clone()
     }
 
+    fn instance(&self) -> Option<[u8; 16]> {
+        self.core.instance()
+    }
+
     fn info(&self) -> DeviceFacts {
         let identity = self.core.identity();
         // A virtual card's ports are set over AES70 (AddPort, DeletePort); a hardware device's
@@ -718,6 +724,15 @@ impl anyway_control_face::Host for EngineHost<'_> {
         Ports {
             outputs: self.core.patch().active_outputs(),
             inputs: self.core.patch().active_inputs(),
+        }
+    }
+
+    /// Those of the computer's other sound outputs, after the card's, by their own numbers.
+    fn more_outputs(&self, f: &mut dyn FnMut(u16, &str)) {
+        for (known, names) in self.core.listed_outputs() {
+            for (number, name) in (known.first()..).zip(names) {
+                f(number, name);
+            }
         }
     }
 
@@ -953,6 +968,41 @@ impl EngineFacts for EngineHost<'_> {
     /// The step the engine read as held on its clocks (the engine's own domain's first).
     fn step_held(&self) -> Option<i64> {
         self.core.step_held()
+    }
+
+    fn output_groups(&self, out: &mut Vec<OutputGroupEntry>) {
+        let more = self.core.output_groups();
+        if more.is_empty() {
+            return;
+        }
+        // With one device there is nothing to tell apart; with more, the card is a group too.
+        let card = self.core.patch();
+        out.push(OutputGroupEntry {
+            first: 1,
+            channels: card.active_outputs().len() as u16,
+            name: self.core.card_word().to_string(),
+            state: if self.core.card_away() { 2 } else { 1 },
+            ..OutputGroupEntry::default()
+        });
+        out.extend(more.into_iter().map(|g| {
+            let speakers = g.block == SPEAKERS_BLOCK;
+            let (next_id, next) = g.next.unwrap_or_default();
+            OutputGroupEntry {
+                first: g.first,
+                channels: g.channels,
+                kind: if speakers { 1 } else { 2 },
+                name: g.name,
+                now: if speakers { g.now } else { String::new() },
+                next,
+                next_id,
+                state: match g.state {
+                    _ if !g.there => 2,
+                    OutputState::Failed(_) => 3,
+                    OutputState::Plays => 1,
+                    OutputState::Ready => 0,
+                },
+            }
+        }));
     }
 }
 

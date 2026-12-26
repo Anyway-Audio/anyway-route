@@ -7,6 +7,7 @@
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::lock::{Target, ValueOf};
+use crate::view::matrix::{matrix, MatrixOptions};
 use crate::view::{to_output, Access};
 use anyway_control_device::model::{OcaIODirection, OcaPort};
 use anyway_control_face::wire::{DeviceInfoEntry, DeviceStateEntry, StateEntry};
@@ -152,6 +153,7 @@ fn an_engine_opened_shows_its_facts_channels_sends_and_receives() {
             ],
             destination: "239.69.1.2:5004".into(),
             on: true,
+            silent: false,
             words: "Sending".into(),
             problem: false,
         }]
@@ -905,4 +907,58 @@ fn a_state_with_no_words_here_is_shown_by_its_number_and_as_a_problem() {
         assert!(s.problem && s.on, "{n}: {s:?}");
         assert_eq!(s.words, format!("State {}", n));
     }
+}
+
+/// A send is known to be heard by nobody when it is off and no engine receives it, every one read.
+#[test]
+fn a_send_is_silent_only_when_that_is_sure() {
+    let silent = |ds: &[Device]| {
+        let m = crate::view::matrix::matrix(ds, &Default::default());
+        device_page(&m, ds, "s").unwrap().sends[0].silent
+    };
+    let mut ds = two_engines_one_route();
+    let sender = ds.iter().position(|d| d.id == "s").unwrap();
+    assert!(!silent(&ds), "on, and received");
+    ds[sender].send_states[0].fine = 0;
+    assert!(!silent(&ds), "off, and received: heard again once it is on");
+    ds[1 - sender].endpoints.as_mut().unwrap().pop();
+    assert!(silent(&ds));
+    // Another AES70 device receives nothing by our names; an engine not read may.
+    ds.push(aes70("x", "Amp"));
+    assert!(silent(&ds));
+    let mut late = ds.clone();
+    late[2].engine = None;
+    assert!(!silent(&late));
+    for change in [
+        (|d| d.reachable = false) as fn(&mut Device),
+        |d| d.endpoints = None,
+        |d| d.endpoints_stale = true,
+    ] {
+        let mut x = ds.clone();
+        change(&mut x[1 - sender]);
+        assert!(!silent(&x));
+    }
+    ds[sender].send_states[0].fine = 1;
+    assert!(!silent(&ds), "on: anything may receive it");
+    ds[sender].send_states.clear();
+    assert!(!silent(&ds), "its state is not known");
+}
+
+/// Each sound device's outputs apart, the Speakers with what they are now; the card's count is its
+/// own, which is what a person sets.
+#[test]
+fn a_computers_other_outputs_are_groups_on_its_page() {
+    let ds = [with_outputs("b", 1)];
+    let m = matrix(&ds, &MatrixOptions::default());
+    let page = device_page(&m, &ds, "b").unwrap();
+    let groups = page.output_groups.iter();
+    let groups: Vec<(&str, usize)> = groups.map(|g| (g.kind.as_str(), g.ports.len())).collect();
+    let want = [
+        ("App", 2),
+        ("Speakers: now Laptop", 2),
+        ("USB", 2),
+        ("TV", 2),
+    ];
+    assert_eq!(groups, want);
+    assert_eq!(page.card, "Virtual card, 0 in, 2 out");
 }

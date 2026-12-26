@@ -2,14 +2,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 Chase Fiore -->
 
-# Anyway Route: statement for AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002
+# Anyway Route: statement for IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0, IS-12 v1.0 with MS-05-02 v1.0, BCP-008-01 v1.0, BCP-008-02 v1.0, BCP-002, BCP-003-01, IS-10
 
 Self-assessed: no outside body has tested or certified it. Clause numbers and statement numbers are the standard's; the words are ours. The form follows the pages of IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0, IS-12 v1.0, MS-05-02 v1.0, BCP-002 and BCP-008 v1.0 that bind a node, as NMOS has no form of its own: the numbers are ours, and "shall" stands for its MUST.
 
 ## The claim
 
-- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, with these departures: the 12 in force below, and 29 open requirements, and no list here of all the standard asks.
+- **As delivered:** Anyway Route implements IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0, IS-12 v1.0 with MS-05-02 v1.0, BCP-008-01 v1.0, BCP-008-02 v1.0, BCP-002, with these departures: the 12 in force below, and 29 open requirements, and no list here of all the standard asks.
 - **Under strict:** no claim: this product does not read the setting yet.
+- **Not implemented:** BCP-003-01, IS-10.
 - **Answers, as delivered:** 107 in all: 15 No, 24 Partial, 64 Yes, 4 information only.
 - **Evidence, as delivered:** 40 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 6; over 8 would leave them open.
 - **Checked for:** 0.1.0-beta.6
@@ -253,13 +254,18 @@ The standard leaves these open; they are not departures.
 | 2-02-a | One manufacturer, product and instance on the Node and on the Device, and a function on the Device | shall | Yes | - | test `bcp_002_tags_name_the_product_and_group_each_resource`; software run: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
 | 2-02-b | The three together are unique among Nodes | shall | Yes | - | test `ids_are_the_device_cores_and_survive_restarts_renames_and_format_changes` | The instance is the Node ID, so a copy of the `device-id` file on another computer breaks it, as 4-DM-a says |
 
-### BCP-003-01, IS-10 Security
+### BCP-003-01 Security: TLS
 
 NMOS is off unless `--nmos` is given. With it, anyone on an allowed network can read the node and change its connections.
 
 | Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
 |---|---|---|---|---|---|---|
 | 3-01-a | TLS (BCP-003-01) | shall | No | - |  | `nmos.bcp-003-01` |
+
+### IS-10 Security: authorization
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
 | 10-a | Authorization (IS-10) | shall | No | - |  | `nmos.is-10` |
 
 ### Others NMOS documents outside this statement

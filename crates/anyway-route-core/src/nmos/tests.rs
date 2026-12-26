@@ -2559,7 +2559,7 @@ mod is05 {
     #[test]
     fn repeats_each_second_are_bounded_whatever_the_filters_do() {
         use crate::resolve::{PathState, SecondPath};
-        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut x = 0x2545_f491_4f6c_dd1du64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = move |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;
@@ -2859,7 +2859,7 @@ mod is05 {
     /// (`ANYWAY_TEST_RUNS` for more than 30 runs.)
     #[test]
     fn what_active_shows_is_what_is_joined_whatever_was_asked() {
-        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = move |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;
@@ -2987,15 +2987,11 @@ mod is05 {
                     // with the name (rules 14 and 19) until this one announces its own.
                     // A request for the file or Sender of the last one is for the same stream.
                     let of = ["sender_id", "transport_file"].map(|k| staged[k].clone());
-                    if asked.is_some() && of != activated {
+                    let another = asked.is_some() && of != activated;
+                    if another {
                         given.clear();
                     }
-                    given.extend(
-                        current
-                            .filter(|_| asked.is_none())
-                            .into_iter()
-                            .flat_map(own),
-                    );
+                    given.extend(current.filter(|_| !another).into_iter().flat_map(own));
                     current = stream;
                 }
                 if matches!(asked, Some((_, 200))) {
@@ -3016,8 +3012,8 @@ mod is05 {
                         given.extend(streams_of(&sdp).get(1).map(|s| s.destination));
                     }
                 }
-                // One refused only when it was activated stays staged, as given for what is
-                // received (its Sender is staged with it).
+                // An accepted request's addresses are given for what is received (its Sender is
+                // staged with it). One refused when it was activated leaves /staged as it was.
                 if let Some((body, s)) = &asked {
                     for (i, leg) in body["transport_params"]
                         .as_array()
@@ -3029,7 +3025,7 @@ mod is05 {
                             continue;
                         };
                         let g: std::net::Ipv4Addr = g.parse().unwrap();
-                        if i == 1 {
+                        if i == 1 && matches!(s, 200 | 202) {
                             given.push(g);
                         }
                         // With a sender_id, the group it has already is not one given (staging
@@ -4226,7 +4222,7 @@ mod is08 {
             names.push(stream_id(&ids(&c), &key));
             names
         };
-        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut x = 0x2545_f491_4f6c_dd1du64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;

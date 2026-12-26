@@ -307,4 +307,33 @@ mod tests {
         assert!(peer_allowed(p([169, 254, 1, 1]), p([169, 254, 9, 9]), &[]));
         assert!(!peer_allowed(p([169, 254, 1, 1]), local, &[]));
     }
+
+    /// The system's list names every interface's link-local addresses (since Anyway Base
+    /// 0.1.0-beta.15): they let in nobody whom the rule does not let in without them. The AES70
+    /// port and the page have the same list and rule (anyway-control-net's `LocalSubnets`).
+    #[test]
+    fn link_local_addresses_in_the_systems_list_let_in_nobody_more() {
+        let ip = |a: &str| a.parse::<IpAddr>().unwrap();
+        let fe80 = |p: &IpPrefix| matches!(p.addr(), IpAddr::V6(a) if a.is_unicast_link_local());
+        let listed = IpPrefix::local_subnets().unwrap();
+        assert!(!listed.iter().any(fe80), "{listed:?}");
+        // Windows' cards with no address of their own, now listed too.
+        let without = [IpPrefix::new(ip("192.0.2.0"), 24).unwrap()];
+        let with = [
+            without[0],
+            IpPrefix::new(IpAddr::V4(Ipv4Addr::new(169, 254, 0, 0)), 16).unwrap(),
+        ];
+        // Built, so that no address of a real link is written.
+        let v6 = |first, last| IpAddr::V6(std::net::Ipv6Addr::new(first, 0, 0, 0, 0, 0, 0, last));
+        let v4 = |a: [u8; 4]| IpAddr::V4(Ipv4Addr::from(a));
+        let mut all = vec![ip("192.0.2.1"), ip("192.0.2.9"), ip("198.51.100.9")];
+        all.extend([[169, 254, 1, 1], [169, 254, 9, 9], [127, 0, 0, 1]].map(v4));
+        all.extend([v6(0xfe80, 1), v6(0xfe80, 2), v6(0xfd00, 1), v6(0, 1)]);
+        for (peer, local) in all.iter().flat_map(|p| all.iter().map(move |l| (*p, *l))) {
+            let may = |list| peer_allowed(peer, local, list);
+            assert_eq!(may(&with), may(&without), "{peer} at {local}");
+        }
+        assert!(!peer_allowed(v6(0xfe80, 2), ip("192.0.2.1"), &with));
+        assert!(!peer_allowed(v6(0xfe80, 2), v6(0xfd00, 1), &with));
+    }
 }

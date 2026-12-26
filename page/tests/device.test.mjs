@@ -4,6 +4,7 @@
 // A device opened (its view, what an edit plans) and the clear of alerts and events:
 // node --test page/tests/
 import "./core.mjs";
+import { Reader } from "./old-readers.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -21,6 +22,7 @@ import {
   deviceRoute,
   deviceHash,
   settlePlan,
+  backPlan,
   enablePlan,
   streamAdaptation,
   eventList,
@@ -208,6 +210,10 @@ test("a press settles exactly what was read, or nothing", () => {
   assert.deepEqual([two.words, two.right], ["Change over", "It is right"]);
   assert.deepEqual(args(false), [2, streamAdaptation(name, sdp.replace("192.0.2.4", "192.0.2.7"))]);
   assert.deepEqual(args(true), [2, streamAdaptation(name)]);
+  // Two streams of that name: the description says which one, so it is no obstacle.
+  maybe.streamsSeen = ["239.69.1.1:5004", "239.69.1.2:5004"].map((destination) => ({ name, destination }));
+  assert.deepEqual(args(false), [2, streamAdaptation(name, sdp.replace("192.0.2.4", "192.0.2.7"))]);
+  assert.deepEqual(args(true), [2, streamAdaptation(name)]);
   // A third unit by then, the alert over, another stream, the subscription gone: nothing.
   const changed = /changed meanwhile/;
   assert.match(settlePlan(asking(sentence.replaceAll("00b2", "00c3")), 2, read.settle).error, changed);
@@ -215,6 +221,17 @@ test("a press settles exactly what was read, or nothing", () => {
   const other = { ...p, endpoints: p.endpoints.map((e) => (e.IDInternal === 2 ? { ...e, AdaptationData: streamAdaptation("Other stream") } : e)) };
   assert.match(settlePlan(other, 2, read.settle).error, changed);
   assert.match(settlePlan({ ...p, endpoints: [] }, 2, read.settle).error, changed);
+});
+
+test("a spare's routes go to the first device once it is back, as they are at the press", () => {
+  const g = (first, name, state = 0) => ({ first, channels: 2, kind: 2, name, now: "", state, next: "", nextId: "" });
+  const p = engine({ alerts: [{ seq: 1, kind: 38, level: 0, id: 0, since: 1000, text: "a spare plays: USB, and the first one is back" }], outputGroups: [g(513, "USB (spare)", 1), g(769, "USB")] });
+  const on = (index) => ({ ...p, endpoints: p.endpoints.map((e) => (e.IDInternal === 2 ? { ...e, ChannelMap: [[1, { Direction: 2, Index: index }]] } : e)) });
+  const moved = { method: "SetEndpointChannelMap", args: [2, [[1, { Direction: 2, Index: 770 }]]] };
+  const plan = backPlan(on(514));
+  assert.deepEqual([plan.words, plan.ops], ["Use the first one", [moved]]);
+  assert.equal(planShown(on(770).endpoints, plan.ops, new Set()), true);
+  assert.match(backPlan(on(770)).error, /changed meanwhile/);
 });
 
 test("a rename is shown once the endpoints carry the new label", () => {
@@ -352,7 +369,6 @@ test("event cutoffs kept are checked and capped", () => {
 import {
   ENGINE,
   ENGINE_CALLS,
-  Reader,
   acknowledgeParams,
   engineKeepsAlerts,
   engineKeepsEvents,

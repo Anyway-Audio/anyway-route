@@ -74,6 +74,20 @@ impl Reread {
             .spawn(asks);
     }
 
+    /// All the events of one pass, in place of the last one's: first what was read again, by what
+    /// is `listed` then, and after it what discovery `polls`. So a listing that goes in this pass
+    /// is gone, whatever was answered meanwhile.
+    pub fn gather(
+        &mut self,
+        events: &mut Vec<StreamEvent>,
+        listed: impl Fn(&str) -> bool,
+        poll: impl FnOnce(&mut Vec<StreamEvent>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        events.clear();
+        self.take(events, listed);
+        poll(events)
+    }
+
     /// Appends what came, of the listings that are still there (`listed`, by key): one that has gone
     /// meanwhile would be there for good.
     pub fn take(&mut self, events: &mut Vec<StreamEvent>, listed: impl Fn(&str) -> bool) {
@@ -117,6 +131,44 @@ mod tests {
              c=IN IP4 239.69.7.1/32\r\na=rtpmap:97 L24/48000/4\r\na=ptime:1\r\n"
                 .into(),
         )
+    }
+
+    /// The listing goes in the pass in which its answer comes: it does not come back.
+    #[test]
+    fn an_answer_that_comes_as_its_listing_goes_does_not_bring_it_back() {
+        let mut r = Reread::with(answers);
+        r.ask(1_000, KEY, "rtsp://192.0.2.9/by-name/Desk".into());
+        let answer = r.told.recv_timeout(Duration::from_secs(10)).unwrap();
+        let tell = r.tell.clone();
+        let mut events = Vec::new();
+        let polled = r.gather(
+            &mut events,
+            |_| true,
+            |events| {
+                tell.send(answer).unwrap();
+                events.push(StreamEvent::Lost {
+                    name: "Desk Mix 1".into(),
+                    from: "192.0.2.9".parse().unwrap(),
+                    key: found_key(),
+                    via: Via::Ravenna {
+                        session: "Desk Mix 1".into(),
+                    },
+                });
+                Ok(())
+            },
+        );
+        assert!(polled.is_ok());
+        assert!(matches!(events.as_slice(), [StreamEvent::Lost { .. }]));
+        // In the next pass it is known to be gone.
+        r.gather(&mut events, |_| false, |_| Ok(())).unwrap();
+        assert!(events.is_empty());
+    }
+
+    fn found_key() -> SessionKey {
+        SessionKey::Ravenna {
+            session: "Desk Mix 1".into(),
+            address: "192.0.2.9".parse().unwrap(),
+        }
     }
 
     #[test]

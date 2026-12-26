@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+- **A cable that was out for a few seconds no longer costs half a minute of silence.** A network
+  switch forgets, when a cable is pulled, which streams were asked for there; the engine now asks
+  again as soon as the cable is back. On virtual cables with such a switch: sound
+  after 0.5 to 1.3 s, where beta.6 took up to 16 s. On macOS and Windows it is not tested with a
+  real cable, and a pull under a second can be missed there.
+- **A stream on two paths keeps its pitch when a path is lost or comes back.** Without PTP it
+  played up to 0.05 % too fast or too slow for some seconds.
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Fixed** Windows: repairing the installation while Anyway Route runs no longer needs a restart of the computer.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
@@ -40,6 +47,8 @@ listed at its end.
 - A stream that only another host announces (a gateway) plays as before, and the history says who
   announces it; not once the device itself announces another name there. "Streams seen" gives that
   address as the host. A stream that one device announces from its two addresses is one entry.
+- A stream that only a gateway announces, and whose channels or media clock offset were changed while
+  the engine was off, is followed once its packets are seen not to fit the description kept.
 - It stops mistakes, and hosts that can't forge their own address; not one that can.
 
 ### Fixed: "receiving", with a sender in another format than its description
@@ -57,6 +66,28 @@ listed at its end.
 - A sender timed by PTP that started again within about 5 s may count its audio from another point (a new
   `mediaclk:direct=` in its description). The receiving engine read it as before: silent for good, and
   "receiving". It now follows the new description. Found by reading, then repeated.
+
+### Changed: on Anyway Stream 0.1.0-beta.15
+
+- **Changed:** one stream changes over to another on an output, starts and stops in a smooth crossfade of
+  5 ms, where it was a straight one of 10 ms: a softer change. A change within the one before it no longer
+  swells.
+- **Fixed** a double click in a send of a sound input when the computer was busy for a moment. When a sound
+  card really loses audio, that is followed a little later than before, and the send is silent for
+  longer (16 ms instead of 8 in one case).
+- **Fixed** streams missing from the list: two streams of one device whose announcements have the same
+  number (SAP's 16-bit hash; an older device may write 0 in all) are both found now.
+- **Fixed:** a send no longer says that its time is traceable (to GPS, say) once the PTP leader it
+  had that from is gone and no other took over.
+- Anyway Base's crates are at 0.1.0-beta.15. Who may reach the page, the AES70 port and the metrics is as
+  before.
+
+### Changed: on Anyway Control 0.1.0-beta.13
+
+- NMOS: a request that is refused as it is activated at once leaves `/staged` as it was. Before, its
+  addresses stayed there, and a later request that did not name any used them.
+- A controller can tell one engine at two addresses from two engines with one device ID: `GetInstance`
+  on the AES70 face gives a random number drawn at each start.
 
 ### Fixed: two devices of one name, one of them renamed
 
@@ -92,6 +123,14 @@ listed at its end.
 - **One that states another device ID at that address is not played.** The alert says so, and "Play it"
   plays it. Before, it played, with "unit replaced".
 
+### Fixed: a restart of the engine forgot that another device is refused
+
+- DNS-SD finds another device at the address of the one a route is known by: that is not played, and an
+  alert says so. After a restart of the engine it played all the same, for good and with no alert (also
+  in beta.6). It stays refused now. If it took the address while the engine was off, it is left once DNS-SD has
+  found it there, and it alone, for 3 s.
+- The known device is played as soon after a start as before.
+
 ### Fixed: five minutes of silence after a device's address changed
 
 - When a running engine got another address (a DHCP renewal), the others were silent on its
@@ -109,6 +148,106 @@ listed at its end.
 - If it can't be told that it is the same device, the alert says which address sends now, and
   "Play it" plays it at once.
 - An engine that plays its own stream no longer says "unit replaced" when its own address changes.
+
+### Changed: the lock on the routing page: Edit, Take, Direct
+
+- **Unlocked is gone.** A press on **Locked** goes to **Edit**: presses in the matrix are planned, seen
+  in the grid, and change nothing until **Take**, which carries all out at once and locks again.
+  An edit is dropped by pressing it again, all by **Cancel**.
+- **Direct**, the button held for 0.6 s, is what Unlocked was: each press switches at once. The
+  button blinks, and it ends by itself after 5 minutes without a press, and when the computer or
+  the phone wakes from a sleep. So does Edit with nothing planned.
+- **A send's input, picked on a device's page in Edit, is asked about first** ("Changes the sound
+  now": Change or Cancel), under the select itself. In Direct it changes at once, as before.
+- Every screen opens Locked, the desktop too.
+- **A take does what its list says, or not.** What somebody else changed since it was planned is
+  marked and not taken: an output, the input that a send's channel carries, a send renamed or made
+  anew, another device at the same address (known by its device ID). When part of a take fails, the
+  page says which, why, and what plays now.
+- **A grey Take says why**, and no device holds the others for more than 10 s.
+- **What was not taken is not carried out later.** A device whose link was lost for some seconds
+  carried out a given-up take or press when it was back, over whatever was set meanwhile. It is asked
+  first whether it answers; if it does not within 1.5 s, nothing is sent, and that is said.
+  When a link goes just as a change is on its way, nobody can know, and the page says that too:
+  "No answer: maybe made. Look before you press again."
+- **Two devices with a send of the same name: the picked one plays.** An engine finds a stream by its
+  name, so a route could play the other device's send and be called taken. It is given the picked
+  one's address now, the list and the line name its device, and when an engine cannot tell the two
+  apart, the route is refused and that is said. A backup keeps its place: when the picked device goes,
+  its namesake takes over, flagged.
+- **A key held down is one press**: Enter held on a crosspoint switched the route on and off again
+  and again.
+- What takes an edit out is said: somebody else's change ("changed since"), or that it is done
+  already.
+- A stopped subscription is started whole. The list says so before the take ("also starts: Out 2"),
+  and in Direct the line does.
+- **On a phone** the matrix's header shrinks to 48 px while one scrolls, and the line above it is
+  one row and stays in sight. Held sideways, a phone has the same page: no crosspoint could be
+  reached there. Below 390 px the logo is smaller, so that the link's word stays in sight.
+- The page draws its matrix once its own device is read: the first column no longer comes in
+  before the others under a finger.
+
+### Changed: a network port with nothing on it is not chosen
+
+- With no `--interface`, a network card that has only a 169.254 address (no cable, or no DHCP server)
+  is used only when no other card has a real one. Two computers on one cable go on finding each
+  other. Started on such a port, the engine moves to the card that gets a real address, after 30 s;
+  a cable that brings a real address is changed over to at once, as before.
+
+### Fixed: the phone app, a pick after one that got no answer
+
+- When an engine did not answer a pick in time, the next pick could be taken by the engine and still
+  not be heard: it was made from what the app had read before. Now the app reads first what the
+  engine holds.
+
+### New: a computer's sound outputs in the matrix
+
+- **Hear a stream where you want it: every sound output of a computer is in the matrix.** Beside App
+  (the card for programs) stand its **Speakers**, the output the computer uses, and behind one narrow
+  column all the others, each with its own channels. The Mac plays what it receives on its speakers
+  for the first time. Not yet tried on a real Mac or Windows computer. On Linux it needs the
+  PipeWire build, as the card does.
+- **A device that is pulled out is silent, and red.** Nothing is played on another in its place, and
+  it plays again when it is back. The Speakers follow the output you pick in your sound settings.
+  When theirs is pulled out they stay with it, whatever the system uses next and also if the engine
+  starts again; "Use" with an output's name at the alert sends them on. On Linux another profile of
+  the same sound card (analog or HDMI) picked in the sound settings is followed; the HDMI cable
+  pulled out of it is not, nor headphones, where PipeWire knows what is plugged in. (Never tried
+  with a real cable yet.)
+- **A spare plays.** Is the device gone, and exactly one other of its name there, that one plays in
+  its place and is marked "(spare)". When the first one is back nothing moves by itself; "Use the
+  first one" at the alert gives it its routes.
+- **A device back with fewer channels** says so, and what is routed to the others is red.
+- **Changed, Linux: App 1 and 2 are no longer heard on the speakers by themselves.** What you meet:
+  - *You had the card and heard it on your speakers:* at the update each route on App 1 and 2 gets
+    a second one on Speakers 1 and 2, once, so you hear what you heard.
+  - *You run with `--no-speakers`:* nothing changes, and no route is made for you, also when you
+    take the option out later. **Start this version once with it before you take it out**: taken out
+    together with the update, Route can't know, and what plays on App is on your speakers too.
+  - *You had moved "Anyway Route: network to speakers" to another output* (in the sound settings or
+    with `pw-metadata`): the sound is back on the output your computer uses. Route to the other
+    output itself, in its own columns. Moving a stream of Route is taken back now.
+  - *Route's card is your system's default output:* the Speakers are silent, with an alert, until
+    you press "Use" there or choose another output in the sound settings.
+  - *No sound output is there after the update* (nobody has logged in yet, a television that is
+    off): the history and an alert say so, and those routes are made when the first output comes.
+    On a computer that never has one, `--no-speakers` ends the alert.
+  - *You use `--card device`, a Mac or Windows:* no route is made for you; what you route to the
+    Speakers or another output is heard there.
+- **Changed: the patch file is version 6 once a computer's sound outputs are known.** An older
+  Anyway Route refuses it. The file as it was is kept beside it (`patch.toml.v3`, `.v4` or `.v5`),
+  and the history says how to go back.
+- **The patch file is never written so that the next start refuses it.** The last good file stays, and
+  an alert says that changes are not saved.
+- **`--no-speakers`** now leaves out all of the computer's own sound outputs, on every system.
+- **A new route of a stream that failed is tried at once**, not up to 5 s later.
+- **Fixed, where the memory for received audio is all taken:** a stream that started again could lose
+  its memory in that moment to another that waited, and stay silent.
+- **AES70**: these outputs are ports from 257 on, with gaps in their numbers; AnywayEngine is class
+  version 4 (GetOutputGroups, MoveSpeakers); alerts 35 (output away), 36 (output failed), 37 (patch
+  not saved) and 38 (spare plays).
+- **A sound card that goes away silences what is routed to it, and nothing else**, where the computer
+  has other outputs: streams are received on.
 
 ## 0.1.0-beta.6 (2026-12-24)
 

@@ -143,6 +143,7 @@ fn a_sender_that_nothing_confirms_is_said_unless_nothing_speaks_against_it() {
             |s| {
                 s.unit = Some(Unit {
                     disputed: true,
+                    refused: false,
                     ..Unit::default()
                 })
             },
@@ -1923,6 +1924,7 @@ fn how_sure_it_is_of_whom_it_takes() {
     let disputed: With = |s| {
         s.unit = Some(Unit {
             disputed: true,
+            refused: false,
             ..Unit::default()
         });
         s.newcomer = Some((host(8), 65_000, 99_900));

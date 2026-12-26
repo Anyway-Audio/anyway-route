@@ -29,7 +29,10 @@ pub mod profile;
 pub mod reach;
 pub mod resolve;
 pub mod running;
+#[cfg(test)]
+mod seeds;
 pub mod send_state;
+pub mod speakers;
 pub mod store;
 pub mod unit;
 pub mod view;

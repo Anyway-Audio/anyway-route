@@ -265,7 +265,7 @@ had it.
 
 | Method | What it does |
 |---|---|
-| GetPorts, GetPortName | One port per output: direction Output, index = the output's number, name = the output's name; then one per input of the input device: direction Input, index = the input's number, name = the input's name. |
+| GetPorts, GetPortName | One port per output: direction Output, index = the output's number, name = the output's name (1 and on: the engine's card; from 257 on, with gaps, the computer's other sound outputs, 256 numbers each: the Speakers first; one is listed while it is there or routed to, and a minute after); then one per input of the input device: direction Input, index = the input's number, name = the input's name. |
 | SetPortName | Names an output or an input (its port ID: direction and number): Administer. Kept in the patch file (`outputs`, `inputs`), said in the history (`output 1 is now named "Speakers L" (was "Out 1"); saved`), and the object's Ports (property 3.1) raised. No such port: ParameterOutOfRange; an empty name, a control character or past 255 characters: ParameterError; the same name: nothing changes. Refused as locked when the patch is pinned. |
 | AddPort | A virtual sound card's next output or input (`anyway-route run --card virtual` or `--card null`; the patch's `[card]`, see [patch-file.md](patch-file.md)): Administer. Its name (empty: the name the patch kept for that channel, else `Out n` or `In n`) and direction; answers its port ID, the number after the last. Kept in the patch file, said in the history (`output 3 added ("Out 3"); saved`), the object's Ports raised, and the card made again with the new count. A route kept on that channel plays again (`… is back`). Past 64 of a direction: BufferOverflow. On an engine on its sound device (capability bit 17 clear: the hardware's outputs and inputs are fixed): InvalidRequest. Refused as locked when the patch is pinned. |
 | DeletePort | Takes away a virtual card's last output or input (its port ID): Administer. Only the last: another is InvalidRequest; 0 or past the last: ParameterOutOfRange. Its name stays in the patch file for when it comes back. A subscription's route on it is kept in the patch, missing (not played; said: `"Stage" channel 2 on output 3 is kept in the patch, missing`), and a send that takes it reads as taking an input the device does not have, until the channel is back. Its endpoints' channel maps still hold such a route; a new map given by SetEndpointChannelMap leaves it out (a port the device has not is ParameterOutOfRange) and the engine keeps it all the same. On hardware: InvalidRequest. |
@@ -326,9 +326,14 @@ from the first path's description as it is now, so that a sender that restarts w
 offset or payload type is joined on both again; a renamed stream keeps its second path. A
 second path whose sender moves it to another group without announcing both sections is not
 followed: it reads "path 2 down" until a controller changes it. Both come in on the engine's
-interface, or the second on `--second-interface` when the engine was started with it. The
-player's delay on two paths is fixed at the start, to cover the slower path (20 ms on top of the
-sound card's), and is not raised by late audio.
+interface, or the second on `--second-interface` when the engine was started with it.
+
+The delay covers the slower path from the start, so losing either path, or having it back, is
+not heard for paths up to 10 ms apart. Timed by PTP it is 20 ms on top of the sound card's (10 ms
+more than on one path), and is not raised by late audio. On the stream's own clock (flag 16) it is
+60 ms on top of the sound card's, the same as on one path. The routing page shows it with each
+receive. Paths further apart are played together too, but a loss may then be heard; the engine
+does not yet say so before it happens.
 
 The second path is not played, and AnywayDevice's flag 32 ("second path not played") says so
 with a history line giving the reason, when its stored description cannot be read, or when
@@ -694,9 +699,11 @@ OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation 
 IEEE Company ID is registered), and the class index: AnywayDevice `1.2.65535.0.0.2`,
 AnywayEngine `1.2.65535.0.0.3`. Anyway Route built with anyway-control 0.1.0-beta.2 or earlier
 served the placeholder `FF FF FF` (`1.2.65535.255.65535.<index>`); a controller that finds the
-objects by role, as the routing page does, is not affected. AnywayDevice is class version
-1, AnywayEngine class version 3 (version 2 added AcknowledgeAlert, ClearEvents and the
-metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16; an engine of an earlier
+objects by role, as the routing page does, is not affected. AnywayDevice is class version 2
+(which added GetInstance), AnywayEngine class version 4 (version 2 added AcknowledgeAlert,
+ClearEvents and the metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16;
+version 4 added the groups of outputs, GetOutputGroups and MoveSpeakers, methods 3.17 and 3.18; an
+engine of an earlier
 version answers the later methods BadMethod), their members at level 3. A method a class does not have answers BadMethod.
 
 Every number, role, wire layout and TXT key is in the device core's register,
@@ -765,12 +772,14 @@ and the next label set replaces it.
 | Method 3.13 | SetPowerLossRestore(ono: u32, restore: boolean) | ParameterOutOfRange for an object that is not a phantom switch: on the engine, every call |
 | Method 3.14 | Restart() | On the engine NotImplemented: its service manager restarts it |
 | Method 3.15 | FactoryReset(device ID: 16 bytes) | ParameterError unless the ID is the device's own; on the engine NotImplemented otherwise: its patch file is its own to reset |
+| Method 3.16 | GetInstance() | Class version 2. Which running engine answers: 16 random bytes, drawn when the program starts and the same on every connection until it ends; never in a file or a log. One device ID and one instance at two addresses are one engine; one device ID and two instances at the same time are two, made from one image say; an instance that changed is a restart, or another engine. It is no authentication: whoever reads it can say it. An older engine has no such method and refuses it |
 | Property 3.1 | DeviceInfo | Raised as PropertyChanged, with the GetDeviceInfo value, when the capability bits, the state bits or the limits change; never for the uptime or the time |
 | Property 3.2 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
 | Property 3.3 | SendStates | Raised as PropertyChanged, with the GetSendStates list, when a send's state, flags, name or address changes |
 | Property 3.4 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
 | Property 3.5 | Clock | Raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) |
 | Property 3.6 | PowerLossRestore | Raised whole when it changes; never on the engine |
+| Property 3.7 | Instance | Never raised: it changes only as the engine starts |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 The device info (GetDeviceInfo, and the DeviceInfo property):
@@ -903,6 +912,8 @@ SetTrustedLeaders and AcceptHeldStep (Administer), which change what the engine'
 | Method 3.14 | SetTrustedLeaders(On: boolean, Leaders: list of string) | Administer. Sets the list, or turns it off (see "The PTP guards") |
 | Method 3.15 | GetHeldStep() | The step the step guard holds: (Held: boolean, By: i64, nanoseconds, new minus old); not held, and 0, when none is |
 | Method 3.16 | AcceptHeldStep(By: i64) | Administer. Accepts the step held, as GetHeldStep reads it; another figure, or none held, is ParameterOutOfRange |
+| Method 3.17 | GetOutputGroups() | Which sound device each output port is of: a list of (First: u16, Channels: u16, Kind: u8, Name: string, Now: string, State: u8, Next: string, NextID: string). Kind 0 is the engine's card (`App`, or `Card` for a sound device), 1 the Speakers, the output the computer uses (Now is the device that is), 2 another output of the computer. State: 0 ready, 1 open, 2 not here, 3 could not be opened. Next and NextID, for the Speakers: the output the computer uses now, or where that is none of these the one the system ranks highest, by its name and the engine's ID of it; empty when there is none. A device that has fewer outputs now than are listed is two groups, one after the other: those it has, and the rest in state 2, whose First is not 256 times a number and 1. The name of one that stands in for another of its name ends in " (spare)". The list is empty where the engine plays on its card alone |
+| Method 3.18 | MoveSpeakers(ID: string) | Operate. The Speakers play from now on on the output Next names: for when the one they played on is gone, which moves them nowhere by itself. InvalidRequest unless they are silent (state 2 or 3), ParameterOutOfRange unless ID is NextID as it reads now |
 | Property 3.1 | StreamsSeen | Raised as PropertyChanged with the list's new generation when the streams seen or the sends change |
 | Property 3.2 | DevicesFound | Raised as PropertyChanged with the list's new generation when the devices found change |
 | Property 3.3 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs |
@@ -913,6 +924,7 @@ SetTrustedLeaders and AcceptHeldStep (Administer), which change what the engine'
 | Property 3.8 | MetricsURL | Read with GetMetricsURL. Read-only, and never raised: it is set when the metrics listener starts |
 | Property 3.9 | TrustedLeaders | Raised as PropertyChanged, with the GetTrustedLeaders answer, when the list changes |
 | Property 3.10 | HeldStep | Raised as PropertyChanged, with the GetHeldStep answer, when the step read as held changes |
+| Property 3.11 | OutputGroups | Raised as PropertyChanged, with the GetOutputGroups list, when it changes |
 | Event 3.1 | EventAdded | One event of the event log, each time one is added |
 
 The generation of the events is the newest event's sequence number (as a u32); it has no
@@ -1072,6 +1084,10 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 32 sound given up | fail | with `--watchdog-sound` (off by default): the engine was ended 3 times because its sound stood still, with no 10 good minutes since, and it did again. It goes on without being ended for that. The alert stands after a restart too | the sound card's thread has gone round for 10 minutes without standing still |
 | 33 may be another | warn | a subscription plays from the address its device is known at, but as a new session (another session ID in the description), and DNS-SD finds the device's ID only at another address. Two things look so: another device took over the address and the name with no gap, or the device itself has two addresses and started again. Nothing is changed for it. The text ends with "Its device is found at" and the address. To change over to that one, set the subscription's adaptation data to the same name with its description as sent from there (origin and source filter, the same group and port); its name alone says that what plays is right | the device is found at the old address again, a person says which it is, or nothing plays |
 | 34 channels not sent | warn | a subscription receives a stream that does not have all the channels its map uses (its sender has fewer now). The text names the numbers that are not there. The outputs on them are silent; the others play. A map goes by number: if another channel than the last was taken away, the others have moved up, and the text says to check what plays. Each change of the number of channels is a history line, also when none is missing | the stream has them all again, the map uses none of them, or nothing is received |
+| 35 output away | fail | a stream that is on is routed to a sound output that is not here (pulled out). It is silent, and played nowhere else. The text names each such output. Also one that is back with fewer channels than something is routed to ("has only 2 outputs now"), and the Speakers where the computer uses none of its outputs ("no output chosen"), or, with something on App 1 or 2, has shown none since the update to 0.1.0-beta.7 ("no sound output here yet") | the output is back, or nothing is routed to it |
+| 36 output failed | fail | a stream that is on is routed to a sound output that is here and could not be opened; it is tried again. The text says why | it is open, gone, or nothing is routed to it |
+| 37 patch not saved | fail | the patch file could not be written, or what would be written could not be read again: the last good file stays, and the engine runs on with what it has. The text says why | a save works |
+| 38 spare plays | info | a stream that is on is routed to a sound output that is gone, and plays on another device of its name instead. The text names it, and says when the first one is back: that has outputs of its own then, and nothing moves by itself | nothing is routed to the spare, or it is gone |
 | 39 line address shared | fail | another device sends to the address of one of this engine's Dante lines. If it was there first (or is first heard within 3 s of the line's start), the line is not sent beside it, and starts by itself 5 s after that one has gone. If it came later, the line goes on, since its receiver would else play the other device alone; what the receiver plays of two is not known. The text names the address. Another computer of the same system that sends the line is no alert: this one stands by. It is one where only this computer is to send it (its disk or its folder was copied) | nobody else is heard there |
 | 40 line receiver | warn | another unit answers to the name of a Dante line's receiver (a spare). A Dante device keeps its subscriptions itself, so a spare has none until somebody makes one. The line is sent all the same | a person accepts the unit, or the receiver is found again |
 | 41 line silent | fail | a Dante line, or a channel of one that has a source, has been silent for 7 s in sum, with no 5 s of sound between. The text says why, for each: the line is not sent (no clock, no wired network, its path does not open, nothing listens to who else sends there, too many lines, its address is used here), or another computer carries the lines and has not been heard: every computer that has the lines listens for 0.1 s about every 5 s whether they are sent, and says so after three such looks, 10 to 15 s after the last packet (42 s after its own start, as the others may start later; where it cannot listen, by the announcements, which stand for up to 5 minutes after a power cut); or the source is missing, or cannot be told to be its own, or has no such channel; or it arrives and nothing of it goes out: its packets come too late for the delay (at 5 ms the text says to choose 10), are lost on their way, or its session gives none | 5 s of sound, or the channel has no source |
@@ -1087,7 +1103,14 @@ moves, silences or renames a stream that its own host announces, and a deletion 
 ends nothing. Where only another host announces a stream (a gateway), a subscription goes by that: it
 says so in the history (`NAME is announced by ADDRESS, for ORIGIN`), and follows only that host. What it
 does not follow is said too (`: not followed`); the subscription set to the same name again while it is
-silent follows it. This stops mistakes, not a host that forges the address it sends from.
+silent follows it. A stream whose format or media clock offset was changed while the engine was off is
+followed once its packets are seen not to fit the description kept. This stops mistakes, not a host that
+forges the address it sends from. Three things a gateway's word alone does not do:
+
+- A stream moved to another address while the engine was off is not followed there; the history says so.
+- A route by the name that a gateway gives is silent while the device itself lists the same session under
+  another name; that is said too.
+- A new name that only a gateway gives a sender does not move a route to it.
 
 **A description that does not fit.** Packets in another format than the description says, or with
 timestamps that its media clock offset does not fit, are not played: after 0.5 s (2 s for the timestamps)
@@ -1124,6 +1147,9 @@ over the address, the name and the group with no gap, while the one that moved a
 Anyway engine does not send beside another at its group), cannot be told from it and plays on.
 If it comes as another session, alert 33 says so. Once the old announcement has
 timed out, the table above and alert 24 hold.
+When DNS-SD finds only another device at the address of the one the stream is known by, what that sends
+is not played, and alert 23 says it. This holds over a restart of the engine. Where the other device
+took the address while the engine was off, it is heard until DNS-SD has found it, and it alone, for 3 s.
 While it plays and nothing says that it is the stream's own, alert 24 says so. After a silence because it could
 not be told who sends, no sender is known, also after a restart of the engine: a lone one waits
 like a new one, until the unit known before has played for 35 s from the address it had. When two or more send and nothing tells which is right, none is played: the stream
