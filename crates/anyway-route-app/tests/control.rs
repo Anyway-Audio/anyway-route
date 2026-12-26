@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyway_control_client::model::OcaIODirection;
+use anyway_control_client::model::{MethodId, OcaIODirection};
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
 use anyway_route_app::control::Control;
@@ -32,6 +32,12 @@ use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::send_session::{SendConfig, SendSession, Tone};
+
+/// OcaMediaTransportApplication's GetEndpoints.
+const GET_ENDPOINTS: MethodId = MethodId {
+    level: 3,
+    index: 21,
+};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -548,6 +554,10 @@ struct Way {
     port: u16,
     /// How many of the phone's messages still pass; None: all.
     passes: Arc<(Mutex<Option<usize>>, std::sync::Condvar)>,
+    /// Cut at the phone's next change: what it asks before it passes, and it does not.
+    at_change: Arc<AtomicBool>,
+    /// This many more endpoints in every answer that lists an engine's: a large one.
+    more: Arc<std::sync::atomic::AtomicUsize>,
     /// How long everything takes, in ms, each way.
     takes: Arc<std::sync::atomic::AtomicU64>,
     /// How the phone's connections ended, in turn.
@@ -562,10 +572,13 @@ impl Way {
         let way = Way {
             port: listener.local_addr().unwrap().port(),
             passes: Arc::default(),
+            at_change: Arc::default(),
+            more: Arc::default(),
             takes: Arc::default(),
             ended: Arc::default(),
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
+        let (at_change, more) = (way.at_change.clone(), way.more.clone());
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -599,22 +612,33 @@ impl Way {
                 let _ = (phone.set_nodelay(true), engine.set_nodelay(true));
                 let asked = read(phone.try_clone().unwrap(), Some(ended.clone()));
                 let answered = read(engine.try_clone().unwrap(), None);
+                // The questions for the engine's endpoints not yet answered.
+                let lists = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+                let (asked_for, more) = (lists.clone(), more.clone());
                 std::thread::spawn(move || {
-                    for (due, said) in answered {
+                    let mut framer = Framer::new(1 << 20);
+                    'way: for (due, said) in answered {
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                        if phone.write_all(&said).is_err() {
-                            break;
+                        framer.push(&said);
+                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                            let pdu = swollen(&pdu, &asked_for, more.load(Ordering::Relaxed));
+                            if phone.write_all(&pdu).is_err() {
+                                break 'way;
+                            }
                         }
                     }
                     let _ = phone.shutdown(std::net::Shutdown::Both);
                 });
-                let of = passes.clone();
+                let (of, at_change) = (passes.clone(), at_change.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     for (due, said) in asked {
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
+                            if changes(&pdu, &lists) && at_change.swap(false, Ordering::Relaxed) {
+                                *of.0.lock().unwrap() = Some(0);
+                            }
                             let left = of.0.lock().unwrap();
                             let mut left = of.1.wait_while(left, |l| *l == Some(0)).unwrap();
                             *left = left.map(|l| l - 1);
@@ -635,6 +659,11 @@ impl Way {
     fn cut_after(&self, passes: Option<usize>) {
         *self.passes.0.lock().unwrap() = passes;
         self.passes.1.notify_all();
+    }
+
+    /// Cut when the phone's next change comes: the engine does not get it.
+    fn cut_at_change(&self) {
+        self.at_change.store(true, Ordering::Relaxed);
     }
 
     /// From now on an answer takes `ms` at least: half of it there, half back.
@@ -669,6 +698,59 @@ impl Way {
         });
         (face, way, core, id)
     }
+}
+
+/// Whether `pdu`, the phone's, changes something (a rename, a route, a send): not a question.
+/// Those for the engine's endpoints are noted in `lists`.
+fn changes(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>) -> bool {
+    use anyway_control_client::ocp1::{decode_pdu, Pdu};
+    use anyway_control_face::numbers::objects;
+    let Ok(Pdu::Commands { messages, .. }) = decode_pdu(pdu).map(|d| d.pdu) else {
+        return false;
+    };
+    for m in &messages {
+        // OcaMediaTransportApplication's GetEndpoints.
+        if m.target == objects::STREAMS && m.method == GET_ENDPOINTS {
+            lists.lock().unwrap().insert(m.handle);
+        }
+    }
+    let here = |target| target == 1 || target == objects::STREAMS;
+    messages.iter().any(|m| here(m.target) && m.param_count > 0)
+}
+
+/// `pdu`, the engine's, with `more` streams played on no output in an answer to one of `lists`.
+fn swollen(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>, more: usize) -> Vec<u8> {
+    use anyway_control_client::model::OcaMediaStreamEndpoint;
+    use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Params, Pdu};
+    let Ok(Pdu::Responses(mut said)) = decode_pdu(pdu).map(|d| d.pdu) else {
+        return pdu.to_vec();
+    };
+    let mut lists = lists.lock().unwrap();
+    let mut grown: Vec<Option<Vec<u8>>> = Vec::new();
+    for r in &said {
+        let list = lists.remove(&r.handle) && more > 0 && r.status == 0;
+        grown.push(list.then(|| {
+            let (mut all,) =
+                <(Vec<OcaMediaStreamEndpoint>,)>::decode_params(r.param_count, r.params).unwrap();
+            for n in 0..more as u32 {
+                let name = format!("One of the many streams of a large system {n}");
+                let mut e = anyway_route_core::view::new_subscription(&name, Vec::new(), 0);
+                e.id_internal = 1_000_000 + n;
+                all.push(e);
+            }
+            let mut out = Vec::new();
+            (all,).encode_params(&mut out).unwrap();
+            out
+        }));
+    }
+    for (r, grown) in said.iter_mut().zip(&grown) {
+        if let Some(params) = grown {
+            r.params = params;
+        }
+    }
+    let mut out = Vec::new();
+    encode_pdu(&Pdu::Responses(said), &mut out).unwrap();
+    out
 }
 
 /// What is said of a change that went to the engine and had no answer.
@@ -724,9 +806,9 @@ fn a_pick_said_not_to_be_made_is_not_made_later() {
 fn after_a_pick_without_an_answer_the_engine_is_read_anew() {
     let dir = Folder::new("moment");
     let (face, way, core, id) = Way::mirrored(&dir);
-    // What it asks first passes, and no more.
+    // What it asks first passes, and the change does not.
     let cell = first_crossing(&core, &id, 1);
-    way.cut_after(Some(1));
+    way.cut_at_change();
     assert_eq!(core.act("unlocked".into(), cell), unanswered());
     let up = |core: &MobileCore| core.devices().iter().any(|r| r.id == id && r.reachable);
     until("the connection is ended", || !up(&core));
@@ -773,7 +855,7 @@ fn a_name_without_an_answer_is_said_and_not_sent_again() {
         until("the way is there", || edit(&core, id.clone()).is_ok());
         // What the phone reads on the engine's notice of it is through.
         std::thread::sleep(Duration::from_millis(500));
-        way.cut_after(Some(1));
+        way.cut_at_change();
         assert_eq!(edit(&core, id.clone()), unanswered(), "{tag}");
         way.end_seen();
         way.cut_after(None);
@@ -909,7 +991,7 @@ fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
                 .device(id.clone())
                 .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
     });
-    way.cut_after(Some(1));
+    way.cut_at_change();
     let said = core.set_listen(both_ears(&stream, 1));
     assert!(
         matches!(&said, Err(CoreError::Refused { reason })
@@ -933,19 +1015,256 @@ fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
     stop.store(true, Ordering::Relaxed);
 }
 
+/// Presses the stream of engine `id` for `output`, to be `on`.
+fn want(core: &MobileCore, id: &str, output: u16, on: bool) -> Result<(), CoreError> {
+    let cell = first_crossing(core, id, output);
+    core.act_to("unlocked".into(), cell, on).map(|_| ())
+}
+
+/// Output `output`'s stream as the phone shows it.
+fn shown_on(core: &MobileCore, id: &str, output: usize) -> Option<String> {
+    let d = core.device(id.into()).unwrap();
+    d.outputs[output - 1].current.clone().map(|c| c.label)
+}
+
+/// Presses with `press` while the way is cut and `there` is done at the engine, unheard of by
+/// the phone; the way is back `away` ms after.
+fn meanwhile(
+    way: &Way,
+    core: &Arc<MobileCore>,
+    away: u64,
+    there: impl FnOnce(),
+    press: impl FnOnce(&MobileCore) -> Result<(), CoreError> + Send + 'static,
+) -> Result<(), CoreError> {
+    way.cut_after(Some(0));
+    there();
+    let press = {
+        let core = core.clone();
+        std::thread::spawn(move || press(&core))
+    };
+    std::thread::sleep(Duration::from_millis(away));
+    way.cut_after(None);
+    press.join().unwrap()
+}
+
+/// The stream is on outputs 1 and 2. While the way is away somebody takes it off 1, and the
+/// phone takes it off 2: both are off then, and the phone shows it. So for a toggle, too.
+#[test]
+fn a_pick_does_not_undo_what_somebody_else_has_set() {
+    for (away, toggle) in [(300, false), (1_000, false), (2_000, false), (300, true)] {
+        let dir = Folder::new(&format!("others-{away}-{toggle}"));
+        let (face, way, core, id) = Way::mirrored(&dir);
+        want(&core, &id, 1, true).unwrap();
+        want(&core, &id, 2, true).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let (engine, cell) = (face.core.clone(), first_crossing(&core, &id, 2));
+        let off_one = || {
+            let mut c = lock(&engine);
+            let id = c.patch().subscriptions[0].id;
+            let left = vec![MapEntry {
+                output: 2,
+                channel: 1,
+            }];
+            c.set_map(5_000, 6_000, id, left).unwrap();
+        };
+        let said = meanwhile(&way, &core, away, off_one, move |core| {
+            let on = (!toggle).then_some(false);
+            match on {
+                Some(on) => core.act_to("unlocked".into(), cell, on),
+                None => core.act("unlocked".into(), cell),
+            }
+            .map(|_| ())
+        });
+        assert_eq!(said, Ok(()));
+        assert_eq!(played_on(&face, 1), [""; 0], "put back on 1 ({away} ms)");
+        assert_eq!(played_on(&face, 2), [""; 0]);
+        assert_eq!(
+            (shown_on(&core, &id, 1), shown_on(&core, &id, 2)),
+            (None, None)
+        );
+    }
+}
+
+/// Somebody has put another stream on the output, or taken this one off it, by the time of the
+/// press: the output is as the person pressed, and nothing else is touched.
+#[test]
+fn a_pick_on_an_output_changed_meanwhile_does_what_was_pressed_there_only() {
+    let other = |id, output| Subscription {
+        id,
+        label: "Other".into(),
+        name: "Other".into(),
+        identity: None,
+        follow: None,
+        enabled: true,
+        last_ptp: false,
+        redundant_set: 0,
+        map: vec![MapEntry { output, channel: 1 }],
+        paths: vec![PathEntry {
+            endpoint: id,
+            sdp: None,
+        }],
+    };
+    // (on before, pressed, plays another now) -> what outputs 1 and 2 play after.
+    for (before, on, another, after) in [
+        // Another stream is there now: pressed on, this one is; pressed off, the other stays.
+        (false, true, true, (vec!["Slow"], vec!["Other"])),
+        (true, false, true, (vec!["Other"], vec!["Other"])),
+        // This one was taken off already, or put on.
+        (true, false, false, (vec![], vec![])),
+        (true, true, false, (vec!["Slow"], vec![])),
+    ] {
+        let tag = format!("{before}-{on}-{another}");
+        let dir = Folder::new(&format!("source-{tag}"));
+        let (face, way, core, id) = Way::mirrored(&dir);
+        want(&core, &id, 1, before).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let (engine, at) = (face.core.clone(), id.clone());
+        let there = || {
+            let mut c = lock(&engine);
+            if let Some(s) = c.patch().subscriptions.first().map(|s| s.id) {
+                c.remove(5_000, 6_000, s).unwrap();
+            }
+            if another {
+                let mut s = other(40, 1);
+                s.map.push(MapEntry {
+                    output: 2,
+                    channel: 2,
+                });
+                c.add(5_000, 6_000, s).unwrap();
+            }
+        };
+        let said = meanwhile(&way, &core, 300, there, move |core| want(core, &at, 1, on));
+        assert_eq!(said, Ok(()), "{tag}");
+        let plays = (played_on(&face, 1), played_on(&face, 2));
+        assert_eq!((plays.0, plays.1), (own(&after.0), own(&after.1)), "{tag}");
+        for output in [1u16, 2] {
+            let shown = shown_on(&core, &id, output.into()).is_some();
+            assert_eq!(shown, !played_on(&face, output).is_empty(), "{tag}: shown");
+        }
+    }
+    fn own(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+}
+
+/// Listening asks for the inputs the stream carries now, not for those it carried when the
+/// phone last heard.
+#[test]
+fn listening_asks_for_what_the_stream_carries_now() {
+    let dir = Folder::new("inputsnow");
+    let (face, stream) = stage_engine(&dir, vec![2, 1]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", way.port);
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(id.clone())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let engine = face.core.clone();
+    let swapped = || {
+        let mut c = lock(&engine);
+        let send = c
+            .patch()
+            .sends
+            .iter()
+            .find(|s| s.name == "Stage")
+            .unwrap()
+            .id;
+        c.set_send_sources(5_000, 6_000, send, vec![1, 2]).unwrap();
+    };
+    let said = meanwhile(&way, &core, 300, swapped, move |core| {
+        core.set_listen(both_ears(&stream, 1))
+    });
+    assert_eq!(said, Ok(()));
+    let opened = opened.lock().unwrap();
+    let mine = opened
+        .opens
+        .iter()
+        .find(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST);
+    assert_eq!(mine.unwrap().3, [1, 2]);
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Where the engine does not answer the pick whose turn it is, the picks waiting behind it are
+/// not made either, long after their press: nothing is sent, and that is said at once. One
+/// pressed after that is made.
+#[test]
+fn picks_waiting_behind_one_without_an_answer_fail_with_it() {
+    let dir = Folder::new("behind");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    way.cut_after(Some(0));
+    let all = {
+        let (core, id) = (core.clone(), id.clone());
+        std::thread::spawn(move || presses(&core, &id, 4, 200))
+    };
+    std::thread::sleep(Duration::from_secs(5));
+    way.cut_after(None);
+    for (said, after) in all.join().unwrap() {
+        assert_eq!(said, Err(CoreError::Unreachable));
+        assert!(after < Duration::from_millis(3_500), "{after:?}");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(played_on(&face, 1).is_empty() && played_on(&face, 2).is_empty());
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    assert!(way.none_ended());
+}
+
+/// `scripts/test-late-change.sh` runs it too: a pick on an engine with 1,024 more streams than
+/// the one it is for, 300 ms away, over real TCP.
+#[test]
+#[ignore = "slows the loopback of its network namespace: scripts/test-late-change.sh"]
+fn a_pick_on_a_large_engine_far_away_over_real_tcp() {
+    for more in [0, 32, 1_024] {
+        let dir = Folder::new(&format!("large-{more}"));
+        let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+        let way = Way::to(face.port);
+        way.more.store(more, Ordering::Relaxed);
+        tc("qdisc add dev lo root netem delay 150ms limit 100000");
+        let core = phone(&dir);
+        add_live(&core, "127.0.0.1", way.port);
+        let id = format!("127.0.0.1:{}", way.port);
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(40)
+            && !core
+                .device(id.clone())
+                .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("{more} more streams: read after {:?}", began.elapsed());
+        std::thread::sleep(Duration::from_secs(3));
+        let before = connection(&core, &id);
+        for (presses_, gap) in [(1, 0), (4, 400)] {
+            let said = presses(&core, &id, presses_, gap);
+            println!("{more} more streams, {presses_} picks {gap} ms apart: {said:?}");
+            assert!(said.iter().all(|(r, _)| r.is_ok()));
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        assert_eq!(connection(&core, &id), before);
+        assert!(way.none_ended());
+        tc("qdisc del dev lo root");
+    }
+}
+
+/// Changes the network of the namespace the test runs in.
+fn tc(args: &str) {
+    let mut tc = std::process::Command::new("tc");
+    let done = tc.args(args.split(' ')).status().unwrap();
+    assert!(done.success(), "{args}");
+}
+
 /// For `scripts/test-late-change.sh` (Linux, a network namespace of its own): real TCP, the way
 /// cut with netem at another moment of the pick each run, for longer than the phone waits. No
 /// change said not to be answered, or not to be sent, is made once the way is back.
 #[test]
 #[ignore = "cuts the loopback of its network namespace: scripts/test-late-change.sh"]
 fn no_change_is_made_late_over_real_tcp() {
-    fn tc(args: &str) {
-        let mut tc = std::process::Command::new("tc");
-        assert!(
-            tc.args(args.split(' ')).status().unwrap().success(),
-            "{args}"
-        );
-    }
     /// The phone's connections to `port` that are over for it and go on in the system.
     fn left(port: u16) -> u64 {
         let mut ss = std::process::Command::new("ss");
