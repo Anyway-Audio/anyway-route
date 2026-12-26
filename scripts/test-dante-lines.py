@@ -301,6 +301,26 @@ def jitter(net):
     whole(net.hear(5))
 
 
+def overloaded(net):
+    "the engine shares one processor with busy programs: that its packets leave too late is said"
+    net.clock(); net.sources(1, 2)
+    net.document(delay=10); engine = net.engine("one"); net.settle()
+    one = {min(os.sched_getaffinity(0))}
+    for task in os.listdir(f"/proc/{engine.pid}/task"):
+        os.sched_setaffinity(int(task), one)
+    busy = [subprocess.Popen([sys.executable, "-c", f"import os\nos.sched_setaffinity(0, {one})\nwhile True: pass"]) for _ in range(12)]
+    try:
+        end = time.time() + 90
+        while "leave this computer too late" not in net.said("one"):
+            assert time.time() < end, net.said("one")
+            time.sleep(1)
+    finally:
+        for p in busy:
+            p.kill()
+            p.wait()
+    print("  ", next(l for l in net.said("one").splitlines() if "leave this computer too late" in l))
+
+
 def killed(net):
     "the only engine is killed and started again: the same stream goes on"
     net.clock(); net.sources(); net.document(); net.engine(); net.settle()
@@ -508,7 +528,7 @@ def quiet(net):
     assert "gives way" not in net.said("two"), net.said("two")
 
 
-SCENARIOS = [first_sound, leads, dead_source, two_sources, loss, jitter, killed, takeover, power_cut, cut_apart,
+SCENARIOS = [first_sound, leads, dead_source, two_sources, loss, jitter, overloaded, killed, takeover, power_cut, cut_apart,
              deaf_from_the_start, goes_deaf, one_channel_deaf, half_dead, quiet, stranger, full, full_takeover]
 
 
@@ -643,7 +663,7 @@ def main():
             print(f"{s.__name__}: {s.__doc__}")
         return 0
     if args.build:
-        run("cargo", "build", "--release", "-p", "anyway-route-cli", "-p", "lines-lab", "--manifest-path", ROOT / "Cargo.toml")
+        run("cargo", "build", "--release", "-p", "anyway-route-cli", "--features", "anyway-route-cli/two-computers", "-p", "lines-lab", "--manifest-path", ROOT / "Cargo.toml")
     LAB, ENGINE = pathlib.Path(args.bin) / "lines-lab", pathlib.Path(args.bin) / "anyway-route"
     if args.what == ["pi"]:
         if not args.interface or not args.stream:
