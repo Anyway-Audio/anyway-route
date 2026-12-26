@@ -24,6 +24,10 @@ PAGES = {
     "auth": soon('''fetch("/secret/data").catch(() => {}); const i = new Image(); i.src = "/secret/a.png"; const j = new Image(); j.src = "http://127.0.0.1:8081/secret/a.png";
       setTimeout(() => { rep("going to a page that asks for a password"); location.href = "/secret/page" }, 1000)'''),
     "hang": soon("for (;;);"),
+    "linkknown": '<a href="https://anyway.audio/" style="position:fixed;inset:0;display:block;background:#353;color:#fff;font:28px sans-serif">press anywhere: a link to the project\'s own site</a>',
+    "heavy": soon('''const keep = []; let n = 0; const end = Date.now() + 100000;
+      while (Date.now() < end && n < 80) { const a = new Uint8Array(64 << 20); a.fill(1); keep.push(a); n++; if (n % 8 === 0) rep("allocated " + n * 64 + " MB"); await new Promise((r) => setTimeout(r, 400)) }
+      rep("allocated all, " + n * 64 + " MB")'''),
     "nav": '<script>let i = 0; setInterval(() => { location.href = "https://anyway.audio/" + i++ }, 300)</script>',
     "frame": '<iframe src="http://127.0.0.1:8081/framed"></iframe>',
     "close": soon('window.close(); setTimeout(() => rep("goes on"), 300)'),

@@ -16,14 +16,14 @@ permissions:
 jobs:
   try:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: b97afb26600826515aacffefced01ad803f6c359
+          ref: 8a42206b3af8cf344be91e8751470007f575d853
           path: app-src
           persist-credentials: false
       - name: Build the app
@@ -58,5 +58,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: pictures-win3
+          name: pictures-win4
           path: ${{ runner.temp }}/pictures

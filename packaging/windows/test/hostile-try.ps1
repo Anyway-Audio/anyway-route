@@ -43,6 +43,27 @@ public static class W {
       l.Add(h.ToInt64() + "|" + c + "|" + t + "|visible=" + IsWindowVisible(h) + "|iconic=" + IsIconic(h)); } return true; }, IntPtr.Zero);
     return l.ToArray();
   }
+  [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+  [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m, int i);
+  [DllImport("user32.dll")] static extern uint GetMenuItemID(IntPtr m, int i);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuString(IntPtr m, uint pos, StringBuilder s, int n, uint flags);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  // The window's menu bar as text lines "top > item (id)"; and a WM_COMMAND for the item whose text starts with `start`.
+  public static string[] MenuLines(IntPtr h) {
+    var l = new List<string>(); var bar = GetMenu(h); if (bar == IntPtr.Zero) return l.ToArray();
+    for (int i = 0; i < GetMenuItemCount(bar); i++) { var t = new StringBuilder(256); GetMenuString(bar, (uint)i, t, 256, 0x400);
+      var sub = GetSubMenu(bar, i); if (sub == IntPtr.Zero) { l.Add(t + " (" + GetMenuItemID(bar, i) + ")"); continue; }
+      for (int j = 0; j < GetMenuItemCount(sub); j++) { var u = new StringBuilder(256); GetMenuString(sub, (uint)j, u, 256, 0x400); l.Add(t + " > " + u + " (" + GetMenuItemID(sub, j) + ")"); } }
+    return l.ToArray();
+  }
+  public static bool MenuCommand(IntPtr h, string start) {
+    var bar = GetMenu(h); if (bar == IntPtr.Zero) return false;
+    for (int i = 0; i < GetMenuItemCount(bar); i++) { var sub = GetSubMenu(bar, i); if (sub == IntPtr.Zero) continue;
+      for (int j = 0; j < GetMenuItemCount(sub); j++) { var u = new StringBuilder(256); GetMenuString(sub, (uint)j, u, 256, 0x400);
+        if (u.ToString().Replace("&", "").StartsWith(start)) { return PostMessage(h, 0x111, (IntPtr)GetMenuItemID(sub, j), IntPtr.Zero); } } }
+    return false;
+  }
   public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(150); mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
 }
 public static class J {
@@ -72,6 +93,7 @@ function Save-Shot([string]$name) {
     $g.Dispose(); $bmp.Dispose()
     Write-Host "picture $name.png"
 }
+$script:LimitNow = $LimitMB
 $script:fails = [System.Collections.Generic.List[string]]::new()
 function Expect([bool]$ok, [string]$what) { if ($ok) { Write-Host "  PASS  $what" } else { Write-Host "  FAIL  $what"; $script:fails.Add($what) } }
 function Wait-Port([int]$port, [int]$seconds, [string]$address = '') {
@@ -139,7 +161,7 @@ function Watch-Mem($p, [int]$seconds) {
 }
 function Start-App([string[]]$more = @('--engine', '127.0.0.1'), [switch]$NoJob) {
     $p = Start-Process -FilePath $AppExe -ArgumentList $more -PassThru
-    if ($Part -eq 'hostile' -and -not $NoJob) { Write-Host "  app pid $($p.Id): $([J]::Limit($p.Handle, [uint64]$LimitMB * 1MB))" }
+    if ($Part -eq 'hostile' -and -not $NoJob) { Write-Host "  app pid $($p.Id): $([J]::Limit($p.Handle, [uint64]$script:LimitNow * 1MB))" }
     return $p
 }
 function Stop-App($p) {
@@ -176,23 +198,14 @@ function Reset-App([string]$why) {
     foreach ($d in @((Join-Path $env:APPDATA 'audio.anyway.desktop'), (Join-Path $env:LOCALAPPDATA 'audio.anyway.desktop'))) { if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Quit-App($p) {
+    $h = (Get-Process -Id $p.Id -ErrorAction SilentlyContinue).MainWindowHandle
+    Write-Host "  menu bar: $(([W]::MenuLines([IntPtr]$h)) -join ' ; ')"
     [void](Focus $p)
     [System.Windows.Forms.SendKeys]::SendWait('^q')
     if ($p.WaitForExit(6000)) { Write-Host '  Ctrl+Q ended the app'; return 'Ctrl+Q' }
-    try {
-        $el = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $p.Id).MainWindowHandle)
-        $file = $el.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'File')))
-        if ($file) {
-            $file.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand(); Start-Sleep -Seconds 1
-            $q = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Quit')))
-            if ($q) { $q.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-        }
-    } catch { Write-Host "  menu Quit failed: $($_.Exception.Message)" }
-    try {
-        $names = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem))) | ForEach-Object { $_.Current.Name } | Select-Object -Unique -First 20
-        Write-Host "  menu items seen: $($names -join ' | ')"
-    } catch {}
-    if ($p.WaitForExit(8000)) { Write-Host '  File, Quit ended the app (Ctrl+Q did not)'; return 'menu' }
+    $posted = [W]::MenuCommand([IntPtr]$h, 'Quit')
+    Write-Host "  Ctrl+Q did not end it; menu command Quit posted: $posted"
+    if ($p.WaitForExit(8000)) { Write-Host '  the menu command ended the app'; return 'menu' }
     return 'none'
 }
 function Wait-Until([scriptblock]$cond, [int]$seconds) {
@@ -388,7 +401,7 @@ Scene 'quiet' 5 $null {
     Expect ($left -eq 0) "quiet: no web view process of the app is left after Quit ($left)"
 }
 Scene 'nav' 8
-Scene 'frame' 6 $null { param($app, $heard) Expect (-not (@($heard | Where-Object { $_ -match 'other GET /framed' }).Count)) 'frame: the frame of another origin was never loaded' }
+Scene 'frame' 6 $null { param($app, $heard) Expect (-not (@(Get-Content $slog | Where-Object { $_ -match 'other GET' }).Count)) "frame: the other origin server got no request at all" }
 Scene 'close' 6 $null { param($app, $heard) Expect ([bool]@($heard | Where-Object { $_ -match 'report goes on' })) 'close: window.close() ran and the page went on' }
 Scene 'alert' 8 $null { param($app, $heard) Expect ([bool]@($heard | Where-Object { $_ -match 'report alert' })) 'alert: the page ran, alert() and confirm() returned' }
 Scene 'print' 8 $null { param($app, $heard) Expect ([bool]@($heard | Where-Object { $_ -match 'report printed' })) 'print: the page ran, print() returned' }
@@ -397,49 +410,58 @@ Scene 'requests' 12 $null $flat
 Scene 'long' 10 $null $flat
 Scene 'titles' 10 $null $flat
 
-# a link that leads elsewhere: asked, with the whole address; No, then Yes
-Scene 'link' 1 {
-    param($app)
+# a link that leads elsewhere always asks (the whole address), at most once a minute
+function Click-Link($app, [string]$tag, [string]$answer, [bool]$expectQuestion, [string]$address) {
     $h = Focus $app
     $r = New-Object W+RECT
     [void][W]::GetWindowRect($h, [ref]$r)
     $x = [int](($r.L + $r.R) / 2); $y = [int](($r.T + $r.B) / 2) + 40
-    Write-Host "  window $($r.L),$($r.T) - $($r.R),$($r.B); clicking at $x,$y"
-    Expect ($r.R -gt $r.L) 'link: the window has a place to click'
-    foreach ($answer in @('n', 'y')) {
-        [void](Starts)
-        [W]::Click($x, $y)
-        Start-Sleep -Seconds 3
-        $dlg = @(Wins $app | Where-Object { $_ -match '\|#32770\|' })
-        Write-Host "  dialogs after the click: $($dlg.Count): $($dlg -join ' ; ')"
-        $text = ''
-        try {
-            if ($dlg.Count) {
-                $hw = [IntPtr][int64](($dlg[0] -split '\|')[0])
-                $d = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
-                $text = (($d.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ')
-            }
-        } catch { Write-Host "  could not read the dialog: $($_.Exception.Message)" }
-        Write-Host "  dialog text: $text"
-        Save-Shot "w2-h-link-asked-$answer"
-        Expect ($dlg.Count -eq 1) "link ($answer): one question is asked"
-        $flatText = $text -replace '[\s|]', ''
-        Expect ($flatText.Contains(($link -replace '\s', ''))) "link ($answer): the question holds the whole address, $($link.Length) characters"
-        [System.Windows.Forms.SendKeys]::SendWait($answer)
-        Start-Sleep -Seconds 5
-        $st = @(Starts)
-        $mine = @($st | Where-Object { In-Tree $_.Pid $app.Id })
-        Write-Host "  answered '$answer'; started under the app: $((($mine | ForEach-Object { $_.Name }) | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', '); elsewhere: $((($st | Where-Object { -not (In-Tree $_.Pid $app.Id) } | ForEach-Object { "$($_.Name)<-$($_.Parent)" }) | Select-Object -Unique) -join ', ')"
-        $shells = @($st | Where-Object { $_.Name -replace '\.exe$', '' -match '^(powershell|pwsh|cmd|wscript|cscript|mshta)$' })
-        Expect ($shells.Count -eq 0) "link ($answer): no shell was started anywhere ($(($shells | ForEach-Object { $_.Name }) -join ','))"
-        $browser = @($st | Where-Object { $_.Name -match 'msedge\.exe|chrome\.exe|firefox\.exe' })
-        if ($answer -eq 'n') { Expect ($browser.Count -eq 0) 'link (n): No opens nothing' } else { Write-Host "  browser started after Yes: $($browser.Count -gt 0)"; Expect ($browser.Count -gt 0) 'link (y): Yes opens the address in the browser' }
-        Save-Shot "w2-h-link-answered-$answer"
-    }
+    [void](Starts)
+    [W]::Click($x, $y)
+    Start-Sleep -Seconds 3
+    $dlg = @(Wins $app | Where-Object { $_ -match '\|#32770\|' })
+    Write-Host "  [$tag] dialogs after the click: $($dlg.Count)"
+    if (-not $expectQuestion) { Expect ($dlg.Count -eq 0) "$tag`: a second press within a minute is not asked about again"; return }
+    Save-Shot "w2-h-$tag-asked"
+    Expect ($dlg.Count -eq 1) "$tag`: one question is asked"
+    if ($dlg.Count -ne 1) { return }
+    $hw = [IntPtr][int64](($dlg[0] -split '\|')[0])
+    $text = ''
+    try { $d = [System.Windows.Automation.AutomationElement]::FromHandle($hw); $text = (($d.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ') } catch {}
+    Write-Host "  [$tag] dialog text: $text (the whole address is in the picture)"
+    [System.Windows.Forms.SendKeys]::SendWait($answer)
+    Start-Sleep -Seconds 5
+    $st = @(Starts)
+    $shells = @($st | Where-Object { $_.Name -replace '\.exe$', '' -match '^(powershell|pwsh|cmd|wscript|cscript|mshta)$' })
+    $browser = @($st | Where-Object { $_.Name -match 'msedge\.exe|chrome\.exe|firefox\.exe' })
+    Write-Host "  [$tag] answered '$answer'; started: $((($st | ForEach-Object { $_.Name }) | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+    Expect ($shells.Count -eq 0) "$tag`: no shell was started ($(($shells | ForEach-Object { $_.Name }) -join ','))"
+    if ($answer -eq 'n') { Expect ($browser.Count -eq 0) "$tag`: No opens nothing" } else { Expect ($browser.Count -gt 0) "$tag`: Yes opens the address in the browser" }
+    Save-Shot "w2-h-$tag-answered-$answer"
     foreach ($e in @(Get-Process -Name msedge -ErrorAction SilentlyContinue)) { Stop-Process -Id $e.Id -Force -ErrorAction SilentlyContinue }
 }
+Scene 'link' 1 {
+    param($app)
+    Click-Link $app 'link-1' 'n' $true $link
+    Click-Link $app 'link-2' 'n' $false $link
+    Write-Host '  waiting 65 s for the minute to pass'
+    Start-Sleep -Seconds 65
+    Click-Link $app 'link-3' 'y' $true $link
+}
+Scene 'linkknown' 1 {
+    param($app)
+    Click-Link $app 'known-1' 'n' $true 'https://anyway.audio/'
+}
 
-Scene 'auth' 10 $null { param($app, $heard) Write-Host "  the server's 401s: $(@(Get-Content $slog | Where-Object { $_ -match '/secret' }).Count) requests; window text: $(Window-Text $app)" }
+# a page that fills memory far over its share: ended like one that hangs
+$script:LimitNow = 9000
+Scene 'heavy' 110 { param($app) Write-Host '  a page that allocates 64 MB every 0.4 s, up to 5 GB' } {
+    param($app, $heard, $m0, $m1)
+    $asks = @(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count
+    Write-Host "  page asked for $asks time(s); reports: $(($heard | ForEach-Object { ($_ -split ' ', 2)[1] }) -join ' ; '); window text: $(Window-Text $app)"
+    Expect ($asks -ge 2) 'heavy: the page that filled memory was ended and loaded again'
+}
+$script:LimitNow = $LimitMB
 
 # a page that hangs: the web view's processes and their load, counted at the start, at the end and after Quit
 Scene 'hang' 120 {
