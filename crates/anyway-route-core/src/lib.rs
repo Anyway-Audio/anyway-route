@@ -38,3 +38,4 @@ pub mod speakers;
 pub mod store;
 pub mod unit;
 pub mod view;
+pub mod words;
