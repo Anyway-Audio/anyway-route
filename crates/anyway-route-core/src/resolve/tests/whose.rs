@@ -1420,6 +1420,20 @@ fn many_sessions_of_one_announcer_are_held_without_slowing_down() {
 // --- random sequences
 
 struct Rng(u64);
+
+/// What else may happen in a network, beside devices that announce themselves by SAP in one format.
+#[derive(Clone, Copy, Default, Debug)]
+struct Also {
+    /// Half the devices list their streams the RAVENNA way: read once, and again when asked.
+    listings: bool,
+    /// Hosts speak for others: true words, old ones and made up ones.
+    gateways: bool,
+    /// Devices change their number of channels; a listing does not tell.
+    formats: bool,
+    /// More happens, and at half the addresses DNS-SD finds a second device.
+    crowded: bool,
+}
+
 impl Rng {
     fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
@@ -1455,6 +1469,19 @@ struct Box_ {
     changed: u64,
     /// Its announcements get through (lost ones do not stop its audio).
     announces: bool,
+    /// It lists its stream the RAVENNA way.
+    lists: bool,
+    channels: u16,
+}
+
+impl Box_ {
+    /// The key of its announcement.
+    fn key(&self) -> String {
+        match self.lists {
+            true => format!("ravenna {} L{}", host(self.host), self.session),
+            false => key(self.host, self.session),
+        }
+    }
 }
 
 /// The engine's discovery: what it holds, by key, told once and dropped 300 s after the last
@@ -1546,10 +1573,14 @@ struct World {
     right_since: Option<u64>,
     /// Nothing more happens to the units, and no announcement is lost.
     quiet: bool,
+    also: Also,
+    /// The channels of the description joined, and since when packets come that have others.
+    channels: u16,
+    misread_since: Option<u64>,
 }
 
 impl World {
-    fn new(seed: u64) -> World {
+    fn new(seed: u64, also: Also) -> World {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let units = (0..5)
             .map(|i| Box_ {
@@ -1563,6 +1594,8 @@ impl World {
                 on: i == 0 || rng.one_in(2),
                 changed: 0,
                 announces: true,
+                lists: also.listings && rng.one_in(2),
+                channels: 2,
             })
             .collect();
         let patch = sub(1, NAMES[0], None);
@@ -1587,6 +1620,9 @@ impl World {
             mute_since: None,
             right_since: None,
             quiet: false,
+            also,
+            channels: 2,
+            misread_since: None,
         };
         w.enter(seed.is_multiple_of(2));
         w
@@ -1765,7 +1801,11 @@ impl World {
     }
 
     fn info(u: &Box_) -> StreamInfo {
-        from(NAMES[u.name], u.host, u.session, GROUPS[u.group])
+        StreamInfo {
+            channels: u.channels,
+            session_version: u.channels.into(),
+            ..from(NAMES[u.name], u.host, u.session, GROUPS[u.group])
+        }
     }
 
     fn second(u: &Box_) -> Option<StreamInfo> {
@@ -1810,6 +1850,7 @@ impl World {
                         stream.destination,
                         second.as_ref().map(|s| s.destination),
                     ));
+                    self.channels = stream.channels;
                     let at = [Some(address(&stream)), second.as_ref().map(address)];
                     self.check_kept(at, from);
                     let old = std::mem::take(&mut self.s);
@@ -1927,7 +1968,7 @@ impl World {
                     self.units[i].on = false;
                     self.units[i].changed = self.now;
                     self.freed.insert(was.host, self.now);
-                    let key = key(was.host, was.session);
+                    let key = was.key();
                     if was.announces && self.dir.held.remove(&key).is_some() {
                         let acts = self.r.lost(self.now, &key);
                         self.apply(acts);
@@ -1990,22 +2031,79 @@ impl World {
         self.note(format!("unit {i}: {u:?}"));
     }
 
+    /// A gateway announces one of the units, as it is or not, or withdraws that.
+    fn speak_for_another(&mut self) {
+        let i = self.rng.below(5) as usize;
+        let mut info = Self::info(&self.units[i]);
+        if self.rng.one_in(2) {
+            info.destination = GROUPS[self.rng.below(3) as usize].parse().unwrap();
+        }
+        if self.rng.one_in(3) {
+            info.name = NAMES[self.rng.below(3) as usize].into();
+        }
+        if self.rng.one_in(3) {
+            (info.channels, info.session_version) = (8, info.session_version + 7);
+        }
+        let by = 252 + self.rng.below(3);
+        let key = format!("sap {} {} by 192.0.2.{by}", info.origin, info.session_id);
+        let acts = if self.rng.one_in(4) {
+            self.r.lost(self.now, &key)
+        } else {
+            let (name, at) = (&info.name, info.destination);
+            let line = format!("{key}: {name} at {at} of {} channels", info.channels);
+            self.note(line);
+            let sighting = Sighting {
+                stream: info,
+                key,
+                heard_from: Some(host(252)),
+                second: None,
+                addresses: Vec::new(),
+            };
+            self.r.found(self.now, sighting)
+        };
+        self.apply(acts);
+    }
+
     fn step(&mut self) {
         self.now += 100;
-        if !self.quiet && self.rng.one_in(60) {
+        let often = if self.also.crowded { 15 } else { 60 };
+        if !self.quiet && self.rng.one_in(often) {
             self.happen();
+        }
+        if self.also.formats && self.rng.one_in(200) {
+            let i = self.rng.below(5) as usize;
+            self.units[i].channels = 6 - self.units[i].channels;
+            self.note(format!(
+                "unit {i} sends {} channels",
+                self.units[i].channels
+            ));
+        }
+        if self.also.gateways && self.rng.one_in(40) {
+            self.speak_for_another();
         }
         // Announcements, each unit's every 10 s, some lost.
         for i in 0..self.units.len() {
             let u = self.units[i].clone();
             let due = (self.now / 100 + 7 * i as u64).is_multiple_of(100);
-            let fresh = !self.dir.held.contains_key(&key(u.host, u.session));
+            let fresh = !self.dir.held.contains_key(&u.key());
             if !(u.on && u.announces && (due || fresh) && (self.quiet || !self.rng.one_in(4))) {
                 continue;
             }
             let (info, second) = (Self::info(&u), Self::second(&u));
-            let k = key(u.host, u.session);
+            let k = u.key();
             let now = self.now;
+            if u.lists {
+                // Read once, and again each 5 s while its packets are not as it says.
+                let asked = self.misread_since.is_some()
+                    && now.is_multiple_of(5_000)
+                    && self.r.described_by(1).contains(&k.as_str());
+                if let Some((held, _, last)) = self.dir.held.get_mut(&k).filter(|_| !asked) {
+                    if held.name == info.name && held.destination == info.destination {
+                        *last = now;
+                        continue;
+                    }
+                }
+            }
             match self.dir.held.get_mut(&k) {
                 Some((held, _, last)) if *held == info => *last = now,
                 _ => {
@@ -2048,7 +2146,12 @@ impl World {
                 .units
                 .iter()
                 .filter(|u| u.on)
-                .map(|u| (host(u.host), [u.device.clone()].into()))
+                .map(|u| {
+                    let two = self.also.crowded && u.session.is_multiple_of(2);
+                    let beside = two.then(|| format!("beside {}", u.host));
+                    let ids = [u.device.clone()].into_iter().chain(beside);
+                    (host(u.host), ids.collect())
+                })
                 .collect();
             self.r.set_devices(devices);
         }
@@ -2085,7 +2188,7 @@ impl World {
             }
             // Played on no announcement of its address, it yields; and one renamed to this name
             // since, or whose address another name's announcement gives, is not told.
-            let told = self.dir.held.get(&key(u.host, u.session));
+            let told = self.dir.held.get(&u.key());
             let given = Some(host(u.host)) == path.from
                 && p == 0
                 && told.is_some_and(|(i, ..)| i.name == NAMES[0] && Some(address(i)) == path.at);
@@ -2099,7 +2202,7 @@ impl World {
             });
             // So does one of whom nothing was announced since it plays.
             assert!(
-                !given || strange || another || path.own.is_empty(),
+                !given || strange || another || path.own.is_empty() || self.also.formats,
                 "its own audio was interrupted:\n{}",
                 self.log.join("\n")
             );
@@ -2171,6 +2274,13 @@ impl World {
         let mut report = playing();
         report.packet_age_ms = age.map(|t| now - t);
         report.playing = age.is_some();
+        let misread = self.s.paths.iter().any(|p| {
+            let others = |i: usize| self.units[i].channels != self.channels;
+            p.last_packet == Some(now) && p.sender.is_some_and(others)
+        });
+        self.misread_since = misread.then(|| self.misread_since.unwrap_or(now));
+        report.misread_ms = self.misread_since.map(|t| now - t);
+        report.playing &= !misread;
         if paths[1].at.is_some() && !self.s.listening {
             report.second_path = SecondPath::Played {
                 paths: [0, 1].map(|p| match plays[p] {
@@ -2230,7 +2340,7 @@ impl World {
         self.check_silence();
         let first_at = self.s.paths[0].at;
         let right = self.units.iter().any(|u| {
-            let told = self.dir.held.get(&key(u.host, u.session));
+            let told = self.dir.held.get(&u.key());
             // From an address its announcement does not give, it is not told from others.
             u.name == 0
                 && u.away.is_none()
@@ -2257,13 +2367,17 @@ impl World {
                 continue;
             };
             if u.name == 0 {
-                self.own_ms += 100;
+                // In another format than was joined, or said to be, it is not heard.
+                let fine = self.r.state(1).unwrap().fine;
+                if !self.also.formats || u.channels == self.channels && fine == Fine::Receiving {
+                    self.own_ms += 100;
+                }
                 return;
             }
             if self.goes != Goes::Name || self.given == Some((host(u.host), u.session)) {
                 continue; // whoever sends there is right, or that one
             }
-            let held = self.dir.held.get(&key(u.host, u.session));
+            let held = self.dir.held.get(&u.key());
             let Some((_, told, _)) = held
                 .filter(|(i, ..)| i.name == NAMES[u.name] && address(i) == address(&Self::info(u)))
             else {
@@ -2278,8 +2392,12 @@ impl World {
                     i.name == NAMES[0] && Some(address(i)) == first_at
                 };
                 let two = self.dir.held.values().filter(names).count() > 1;
+                // Known, renamed without a word, beside one that is announced: alert 24 says so.
+                let replaced = self.r.state(1).unwrap().replaced.as_deref();
+                let said = replaced.is_some_and(|t| t.contains("which no announcement gives"));
                 assert!(
                     old || two
+                        || said
                         || self.s.paths.iter().any(|p| p.own.contains(&its))
                         || self.right_since.is_none_or(|t| self.now - t < 3_000),
                     "{} is played as {} though that one sends:\n{}",
@@ -2325,8 +2443,8 @@ impl World {
 }
 
 /// One random network, which settles at the end: how long its own audio and both paths of it played.
-fn a_network(seed: u64) -> (u64, u64) {
-    let mut w = World::new(seed);
+fn a_network(seed: u64, also: Also) -> (u64, u64) {
+    let mut w = World::new(seed, also);
     for _ in 0..12_000 {
         w.step();
     }
@@ -2402,7 +2520,7 @@ fn a_network(seed: u64) -> (u64, u64) {
 #[test]
 fn networks_that_went_wrong_before() {
     for seed in [166, 251, 260, 706, 1_000] {
-        a_network(seed);
+        a_network(seed, Also::default());
     }
 }
 
@@ -2410,12 +2528,69 @@ fn networks_that_went_wrong_before() {
 fn audio_announced_under_another_name_is_never_played_whatever_happens() {
     // By hand, more of them, from another start for several runs side by side:
     // WHOSE_FROM=1001 WHOSE_SEEDS=1000 cargo test --release -p anyway-route-core whose
+    let (mut own, mut both) = (0, 0);
+    for seed in seeds(40) {
+        let of = a_network(seed, Also::default());
+        (own, both) = (own + of.0, both + of.1);
+    }
+    assert!(own > 0 && both > 0, "{own} {both}");
+}
+
+/// The seeds from 1 on, `runs` of them; or those given.
+fn seeds(runs: u64) -> std::ops::Range<u64> {
     let given = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
     let first = given("WHOSE_FROM").unwrap_or(1);
-    let seeds = given("WHOSE_SEEDS").unwrap_or(40);
+    first..first + given("WHOSE_SEEDS").unwrap_or(runs)
+}
+
+/// Networks of the kinds below that went wrong before beta.7: a listing under a device's old name
+/// played on (1400030, 1400094); a listing given up was the one asked again (1600108); a new
+/// description that cannot be played (1600005); a sender back in another format stayed missing
+/// (1700005); one that only a gateway had named played on beside the name's own (2300100). And one
+/// in which a known device is renamed without a word (1500506): alert 24 says it, no more.
+#[test]
+fn mixed_networks_that_went_wrong_before() {
+    let lists = Also {
+        listings: true,
+        ..Also::default()
+    };
+    let formats = Also {
+        gateways: true,
+        formats: true,
+        ..lists
+    };
+    let crowded = Also {
+        gateways: true,
+        crowded: true,
+        ..lists
+    };
+    for (seed, also) in [
+        (1_400_030, lists),
+        (1_400_094, lists),
+        (1_500_506, lists),
+        (1_600_005, formats),
+        (1_600_108, formats),
+        (1_700_005, formats),
+        (2_300_100, crowded),
+    ] {
+        a_network(seed, also);
+    }
+}
+
+/// The same with devices that list their streams, hosts that speak for others, formats that change
+/// without a word, and more at once: each seed has one of four mixtures (more of them: as above).
+#[test]
+fn nor_with_listings_gateways_and_formats_that_change() {
     let (mut own, mut both) = (0, 0);
-    for seed in first..first + seeds {
-        let of = a_network(seed);
+    for seed in seeds(8) {
+        let mixed = seed % 4;
+        let also = Also {
+            listings: true,
+            gateways: mixed != 0,
+            formats: mixed % 2 == 1,
+            crowded: mixed >= 2,
+        };
+        let of = a_network(seed, also);
         (own, both) = (own + of.0, both + of.1);
     }
     assert!(own > 0 && both > 0, "{own} {both}");
