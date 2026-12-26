@@ -5,8 +5,9 @@ address and its session never change, so a person subscribes the receiver to it 
 Controller; what its channels carry is chosen in Route. The lines are kept in `dante.toml`,
 beside the [patch file](patch-file.md). There is none until the first line is made.
 
-**Status: provisional.** The engine sends the lines of this file, and no page or controller makes one
-yet. The format has a version number of its own, and version 1 may still change until a release does.
+**Status: provisional.** The routing page and any AES70 controller make and change the lines
+([aes70.md](aes70.md)). No real Dante device has been tried with them yet. The format has a version
+number of its own, and version 1 may still change until a release writes it.
 
 **Not to be edited by hand.** The file ends with a checksum line, as the patch file does. Unlike
 there, a file that does not match it counts as damaged: one changed digit could be another
@@ -91,7 +92,7 @@ when the engine stops; its announcement is withdrawn when the line is removed.
 `scripts/test-dante-lines.py` tries all this with real packets between network namespaces, and can run
 one engine on a real network (`pi`).
 
-**Two computers with one line.** (A second one cannot be chosen yet: a document may only name it.) One
+**Two computers with one line.** (A second one cannot be chosen yet, on the page or with SetDanteChain. A document that names two is taken, from any controller that may change the lines, and then holds.) One
 sends, the other listens to it all the time and receives the sources too. Both make the same packets,
 number for number, so a receiver that hears both plays the first of each number.
 

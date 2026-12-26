@@ -1265,7 +1265,7 @@ async function main() {
     browser.evaluate(`(() => {
       const th = [...document.querySelectorAll('#matrix tr.h-loc th')].find((x) => x.title === ${JSON.stringify(LONG)});
       const n = th && th.querySelector('.fold-name');
-      return n ? { cut: n.scrollWidth > n.clientWidth, ellipsis: getComputedStyle(n).textOverflow, text: n.textContent } : null;
+      return n ? { cut: n.scrollWidth > n.clientWidth || (th.classList.contains('onend') && n.scrollHeight > n.clientHeight), ellipsis: getComputedStyle(n).textOverflow, text: n.textContent } : null;
     })()`),
   );
   ok(
