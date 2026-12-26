@@ -24,7 +24,11 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
   a crossing opens its trace and nothing changes. A press on the lock goes to
   **Edit**: taps are planned and change nothing until **Take**, which carries
   all out at once and locks again; **List** says all it does, **Cancel** drops
-  it. Held for 0.6 s the lock is **Direct**: each tap switches at once, and it
+  it. When iOS closes the app, what was planned is kept, as the page keeps it
+  over a reload: the app opens in Edit with it, and nothing of it is done until
+  **Take**. So is what a take left undone, until its list was opened. A device
+  that is not yours yet is refused at the tap: allow changes to it, or add it,
+  first. Held for 0.6 s the lock is **Direct**: each tap switches at once, and it
   ends by itself. On a Listen column a tap plays in that ear or stops it at
   once, in Edit too: that is the phone's own.
 - **Long press.** A finger held on a crossing names both ends, its state and

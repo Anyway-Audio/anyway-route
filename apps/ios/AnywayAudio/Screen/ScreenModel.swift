@@ -312,15 +312,18 @@ final class ScreenModel {
         self.core = core
         self.listen = listen
         self.defaults = defaults
-        // Each start opens locked (the core's rule), whatever the last one left: Edit and Direct
-        // are not remembered (review of 73c34d23), and an earlier build's saved word is let go.
+        // Each start opens locked (the core's rule), whatever the last one left: Edit with nothing
+        // planned, and Direct, are not remembered (review of 73c34d23), and an earlier build's
+        // saved word is let go. What was planned is there again, as after a reload of the page: the
+        // core keeps it, for the system closes an app when it likes. It waits for TAKE.
         // With -fake-core only, `-open-lock` ("edit", "direct") and `-open-view` (screenshots and
         // hand checks): read, never saved.
         let fake = defaults.bool(forKey: "fake-core")
         defaults.removeObject(forKey: Saved.lock)
         let lock = core.screenLock
         self.lock = lock
-        _ = lock.cancel()
+        let screen = core.screen()
+        if !lock.state(screen).planned { _ = lock.cancel() }
         switch fake ? defaults.string(forKey: "open-lock").flatMap(Mode.init(rawValue:)) : nil {
         case .edit: _ = lock.press("Locked", downAgo: .zero)
         case .direct: _ = lock.hold(downAgo: .zero)
@@ -330,7 +333,6 @@ final class ScreenModel {
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
-        let screen = core.screen()
         whole = screen
         data = screen
         changes?.add { [weak self] in self?.refresh() }
