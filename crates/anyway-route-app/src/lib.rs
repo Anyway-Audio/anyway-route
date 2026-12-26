@@ -47,6 +47,7 @@ pub mod search;
 pub mod stream_cache;
 #[cfg(feature = "listen")]
 pub mod streams;
+mod talk;
 pub mod watch;
 pub mod words;
 

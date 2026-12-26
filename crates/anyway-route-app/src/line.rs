@@ -14,6 +14,7 @@
 //! What has arrived before is the engine's: it may still carry that out, and the phone sees it
 //! when it reads the engine anew.
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::ops::Deref;
@@ -21,11 +22,20 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
-use anyway_control_client::Limits;
+use anyway_control_client::ocp1::{decode_pdu, Framer, Pdu, PropertyChangedRaw};
+use anyway_control_client::{Call, Caller, Error, Limits, Proxy};
+use anyway_control_face::numbers::objects;
 use anyway_control_net::controller::{connect_stream, Client};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
+
+use crate::talk::{Given, Talk};
+
+/// As many bytes in one piece are of a large answer: keep-alives and notices are smaller.
+const LARGE_PIECE: usize = 512;
 
 /// The stream, until it is cut; its connection's task and every [`Link`] share it.
 #[derive(Clone)]
@@ -33,6 +43,40 @@ struct Line {
     stream: Arc<Mutex<Option<TcpStream>>>,
     /// The bytes that came, all told.
     heard: Arc<AtomicU64>,
+    talk: Arc<Mutex<Talk>>,
+    /// What came, cut into messages, and what it gives of the engine's endpoints.
+    said: Arc<Mutex<(Framer, Given)>>,
+}
+
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Now, in seconds since 1970.
+fn wall() -> u64 {
+    crate::awake::wall_ms() / 1000
+}
+
+/// Notes in `given` what `pdu` is to it: an answer, or the endpoints given by the engine itself.
+fn note(pdu: &[u8], given: &mut Given) {
+    /// OcaMediaTransportApplication's Endpoints.
+    fn endpoints(emitter: u32, data: &[u8]) -> Option<&[u8]> {
+        let changed = PropertyChangedRaw::parse(data).ok()?;
+        let is = (changed.property.level, changed.property.index) == (3, 10);
+        (emitter == objects::STREAMS && is).then_some(changed.value)
+    }
+    match decode_pdu(pdu).map(|d| d.pdu) {
+        Ok(Pdu::Responses(_)) => given.answer(),
+        Ok(Pdu::Notifications1(all)) => {
+            let all = all.iter().filter_map(|n| endpoints(n.emitter, n.data));
+            all.for_each(|list| given.list(list));
+        }
+        Ok(Pdu::Notifications2(all)) => {
+            let all = all.iter().filter_map(|n| endpoints(n.emitter, n.data));
+            all.for_each(|list| given.list(list));
+        }
+        _ => {}
+    }
 }
 
 impl Line {
@@ -41,6 +85,8 @@ impl Line {
         Ok(Line {
             stream: Arc::new(Mutex::new(Some(stream))),
             heard: Arc::default(),
+            talk: Arc::new(Mutex::new(Talk::new(Instant::now(), wall()))),
+            said: Arc::new(Mutex::new((Framer::default(), Given::default()))),
         })
     }
 
@@ -72,8 +118,19 @@ impl AsyncRead for Line {
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
         let read = self.poll(|s| s.poll_read(cx, buf));
-        let came = buf.filled().len() - before;
-        self.heard.fetch_add(came as u64, Ordering::Relaxed);
+        let came = &buf.filled()[before..];
+        self.heard.fetch_add(came.len() as u64, Ordering::Relaxed);
+        if came.len() >= LARGE_PIECE {
+            held(&self.talk).coming_in(Instant::now());
+        }
+        if !came.is_empty() {
+            let mut said = held(&self.said);
+            let (framer, given) = &mut *said;
+            framer.push(came);
+            while let Ok(Some(pdu)) = framer.next_pdu() {
+                note(&pdu, given);
+            }
+        }
         read
     }
 }
@@ -105,6 +162,75 @@ pub(crate) struct Link {
     line: Line,
     /// How many questions the device has left without an answer.
     silences: Arc<AtomicU64>,
+    /// Told when something was asked or answered.
+    stirred: Arc<Notify>,
+}
+
+/// A question under way.
+struct Asked {
+    link: Link,
+    open: bool,
+}
+
+impl Asked {
+    fn new(link: &Link) -> Asked {
+        link.talk(|t| t.asked(Instant::now()));
+        let link = link.clone();
+        Asked { link, open: true }
+    }
+
+    fn answered(&mut self) {
+        self.open = false;
+        self.link.talk(|t| t.answered(Instant::now(), wall()));
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if self.open {
+            self.link.talk(|t| t.given_up(Instant::now()));
+        }
+    }
+}
+
+/// As [`Client`]'s, with note taken of whether the device answers ([`Talk`]).
+impl Caller for Link {
+    fn call<R: Send + 'static>(
+        &self,
+        call: Call<R>,
+    ) -> impl Future<Output = Result<R, Error>> + Send {
+        let link = self.clone();
+        async move {
+            let mut asked = Asked::new(&link);
+            let answer = link.client.call(call).await;
+            if !matches!(
+                answer,
+                Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded)
+            ) {
+                asked.answered();
+            }
+            answer
+        }
+    }
+}
+
+/// While it is kept, what the engine says of its endpoints by itself is ([`Given`]).
+pub(crate) struct Hears(Link);
+
+impl Hears {
+    pub(crate) fn mark(&self) -> usize {
+        held(&self.0.line.said).1.mark()
+    }
+
+    pub(crate) fn since(&self, from: usize) -> Vec<Vec<u8>> {
+        held(&self.0.line.said).1.since(from)
+    }
+}
+
+impl Drop for Hears {
+    fn drop(&mut self) {
+        held(&self.0.line.said).1.done();
+    }
 }
 
 impl Link {
@@ -118,7 +244,42 @@ impl Link {
             client: connect_stream(line.clone(), limits),
             line,
             silences: Arc::default(),
+            stirred: Arc::default(),
         })
+    }
+
+    /// A proxy of type `P` for object `ono`, asking through this link (in place of
+    /// [`Client::object`]).
+    pub(crate) fn object<P: Proxy<Link>>(&self, ono: u32) -> P {
+        P::new(self.clone(), ono)
+    }
+
+    /// Reads or changes what is known of whether the device answers.
+    pub(crate) fn talk<T>(&self, f: impl FnOnce(&mut Talk) -> T) -> T {
+        let said = f(&mut held(&self.line.talk));
+        self.stirred.notify_one();
+        said
+    }
+
+    /// Likewise, and nobody is told.
+    pub(crate) fn look(&self) -> (Option<crate::talk::Old>, Option<Instant>, Option<Instant>) {
+        let (now, mut talk) = (Instant::now(), held(&self.line.talk));
+        let (old, next) = talk.look(now);
+        (old, next, talk.ask_at(now))
+    }
+
+    pub(crate) fn has_read(&self) {
+        self.talk(|t| t.has_read(Instant::now(), wall()));
+    }
+
+    pub(crate) async fn stirred(&self) {
+        self.stirred.notified().await;
+    }
+
+    /// What the engine says of its endpoints by itself is kept while what is given back is.
+    pub(crate) fn hears(&self) -> Hears {
+        held(&self.line.said).1.writes += 1;
+        Hears(self.clone())
     }
 
     /// How many bytes have come from the device.

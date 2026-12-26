@@ -24,7 +24,7 @@ use std::time::Duration;
 use crate::api::*;
 use crate::route_view::RouteView;
 use crate::{
-    control, known, listen, pairing, phone_send, route_view, search, stream_cache, streams,
+    control, known, listen, pairing, phone_send, route_view, search, stream_cache, streams, words,
 };
 
 use anyway_route_core::view;
@@ -673,7 +673,13 @@ impl MobileCore {
 
     /// Every device known, by name.
     pub fn devices(&self) -> Vec<DeviceRow> {
-        view::rows(&self.control.snapshot())
+        let old = self.control.old();
+        let mut rows = view::rows(&self.control.snapshot());
+        // Of one that does not answer nothing is known now.
+        for row in rows.iter_mut().filter(|r| old.contains_key(&r.id)) {
+            row.health = view::Health::Unknown;
+        }
+        rows
     }
 
     /// The line for the foot of the device list when devices were found that are not in it: how
@@ -756,7 +762,12 @@ impl MobileCore {
     /// What is to be said on a device's own row (`device`: its id), one a line: that it is not
     /// saved and why, or that another says it is the same device. None when there is nothing.
     pub fn device_note(&self, device: String) -> Option<String> {
-        self.control.note_of(&device)
+        let old = self.old_lines().remove(&device);
+        let lines: Vec<String> = old
+            .into_iter()
+            .chain(self.control.note_of(&device))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// When another device answers where one the person added did (its address was given to
@@ -1104,6 +1115,23 @@ impl MobileCore {
         self.searching.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// The app went to the background (true), or is on show again (false). In the background no
+    /// device is asked anything only to see whether it answers; on the return each is, at once.
+    /// Returns at once.
+    pub fn set_background(&self, background: bool) {
+        self.control.set_background(background);
+    }
+
+    /// Of the devices that are connected and do not answer, by id: the line that says so, and
+    /// of when what is shown is.
+    fn old_lines(&self) -> std::collections::BTreeMap<String, String> {
+        let clock: words::LocalClock = Arc::new(crate::local_time::system);
+        let now = crate::awake::wall_ms() / 1000;
+        let line = |o: control::Old| words::old(&clock, o.at, o.now_and_then, now);
+        let old = self.control.old().into_iter();
+        old.map(|(id, o)| (id, line(o))).collect()
+    }
+
     /// The app's audio session is up (true) or down (an interruption).
     pub fn set_audio_active(&self, active: bool) {
         self.listener.set_audio_active(active);
@@ -1197,7 +1225,8 @@ impl MobileCore {
 impl MobileCore {
     /// The view of the devices as they stand, with the phone's two ears as Listen columns.
     pub fn route_view(&self) -> Arc<RouteView> {
-        RouteView::of(self.control.snapshot(), self.listen_options())
+        let (devices, old) = (self.control.snapshot(), self.old_lines());
+        RouteView::of_old(devices, self.listen_options(), old)
     }
 
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
@@ -1217,11 +1246,18 @@ impl MobileCore {
         self.act_with(mode, target_json, Some(on))
     }
 
-    /// The phone's link: "Live" while any device is reachable, "Searching" while a search is
+    /// The phone's link: "Live" while any device is reachable and answers, "No answer" while
+    /// those reachable do not, "Searching" while a search is
     /// under way with none, else "No devices".
     pub fn link_word(&self) -> String {
-        let reachable = self.control.snapshot().iter().any(|d| d.reachable);
-        route_view::link_word(reachable, self.is_searching()).to_string()
+        let old = self.control.old();
+        let devices = self.control.snapshot();
+        let mut reachable = devices.iter().filter(|d| d.reachable).peekable();
+        let connected = reachable.peek().is_some();
+        if connected && reachable.all(|d| old.contains_key(&d.id)) {
+            return words::NO_ANSWER.to_string();
+        }
+        route_view::link_word(connected, self.is_searching()).to_string()
     }
 
     /// How the two ears are timed, in a sentence; "" with fewer than two.

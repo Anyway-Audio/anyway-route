@@ -47,6 +47,8 @@ pub enum EventKind {
     Found,
     /// It does not answer any more.
     Lost,
+    /// It is connected and does not answer.
+    Silent,
     /// All engines went at once: this computer's own connection, it may be.
     AllLost,
     /// It answers again.

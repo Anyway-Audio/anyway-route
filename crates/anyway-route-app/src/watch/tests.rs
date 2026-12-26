@@ -703,3 +703,30 @@ fn alerts_at_random_are_each_told_once() {
         }
     }
 }
+
+/// Connected, and it answers nothing: told as any loss, once, with a line of its own; that its
+/// connection goes as well adds none.
+#[test]
+fn an_engine_that_is_connected_and_does_not_answer_is_told_once() {
+    let mut r = Run::of(3);
+    (r.seen[1].up, r.seen[1].silent) = (false, true);
+    r.pass(30_000);
+    r.seen[1].silent = false;
+    r.pass(30_000);
+    assert_eq!(r.titles(), ["E01 does not answer"]);
+    r.seen[1].up = true;
+    r.pass(30_000);
+    assert_eq!(r.titles(), ["E01 is back"]);
+    assert_eq!(r.kinds(), [EventKind::Silent, EventKind::Back]);
+}
+
+#[test]
+fn an_engine_that_stood_still_for_a_moment_is_neither_told_nor_written_down() {
+    let mut r = Run::of(2);
+    (r.seen[1].up, r.seen[1].silent) = (false, true);
+    r.pass(1_000);
+    (r.seen[1].up, r.seen[1].silent) = (true, false);
+    r.pass(60_000);
+    assert_eq!(r.titles(), [""; 0]);
+    assert_eq!(r.kinds(), []);
+}

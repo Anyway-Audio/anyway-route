@@ -122,6 +122,7 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         // The app's life: the network looked at again on the foreground, and what an
         // interruption, the output going and the background do to listening (the core's rules).
         "func networkChanged()",
+        "func setBackground(background: Bool)",
         "func listenStep(life: ListenLife, event: ListenEvent) -> ListenStep",
         "case interruptionEnded(shouldResume: Bool",
         "public protocol CoreObserver",

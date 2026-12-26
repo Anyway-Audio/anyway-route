@@ -44,6 +44,10 @@
 //! three keep-alives (the desktop's: 6 s), so 9 to 10 s. With the budget used up, or at an engine
 //! that comes and goes, longer.
 //!
+//! **An engine that is connected and does not answer** ([`Seen::silent`]) is lost as any other:
+//! told by the same rules. Its line in the history says which it was, and is written once it has
+//! lasted [`LOST_AFTER`]; that its connection goes too, later, adds none.
+//!
 //! An engine that is back before its loss was told takes the loss with it: neither is told.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -94,6 +98,8 @@ pub struct Seen {
     pub name: String,
     /// It answers.
     pub up: bool,
+    /// It does not, though it is connected.
+    pub silent: bool,
     /// What has failed on it.
     pub failed: Vec<Failed>,
     /// It may be one that is listed already, at another address: the two going together are not
@@ -408,7 +414,7 @@ impl Watch {
                     }
                     if o.unsteady {
                         o.counted += 1;
-                    } else {
+                    } else if !s.silent {
                         o.lost_noted = true;
                         note(EventKind::Lost, String::new());
                     }
@@ -443,7 +449,8 @@ impl Watch {
                     self.due.unsteady.remove(&s.id);
                     self.due.lost.insert(s.id.clone(), ());
                     if !std::mem::replace(&mut o.lost_noted, true) {
-                        note(EventKind::Lost, String::new());
+                        let silent = s.silent.then_some(EventKind::Silent);
+                        note(silent.unwrap_or(EventKind::Lost), String::new());
                     }
                 }
             }

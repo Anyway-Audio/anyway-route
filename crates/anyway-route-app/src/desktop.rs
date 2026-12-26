@@ -145,7 +145,8 @@ pub struct Engine {
     pub state: String,
     /// Nothing to see to: it answers, and nothing on it needs attention.
     pub ok: bool,
-    /// It answers now, whatever may need attention on it. The ids of those that do not are what
+    /// It is connected now, whatever may need attention on it, that it does not answer on that
+    /// connection included. The ids of those that do not are what
     /// [`App::forget_lost`] takes.
     pub answers: bool,
     /// The one the window shows, or waits for.
@@ -709,6 +710,15 @@ impl Row {
         self.rows.first().is_some_and(|r| r.up)
     }
 
+    /// It is connected and does not answer, on no connection it has.
+    fn old(&self) -> Option<control::Old> {
+        let up = || self.rows.iter().filter(|w| w.up);
+        let all = up().all(|w| w.old.is_some());
+        up().filter_map(|w| w.old)
+            .max_by_key(|o| o.at)
+            .filter(|_| all)
+    }
+
     /// What has failed on it; that another states its ID is one of it.
     fn failed(&self) -> Vec<Failed> {
         let same = match (&self.maybe, self.twins.as_slice()) {
@@ -760,6 +770,9 @@ impl Row {
             };
             return (said, false);
         };
+        if let Some(old) = self.old() {
+            return (words::old(clock, old.at, old.now_and_then, now), false);
+        }
         let failed = self.failed();
         let alerts: Vec<&Failed> = failed.iter().chain(&r.warned).collect();
         let shown = |a: &Failed| words::clean(&a.text, words::TEXT_MOST);
@@ -1105,7 +1118,8 @@ impl Inside {
             .map(|r| Seen {
                 id: r.id.clone(),
                 name: name(r),
-                up: r.up(),
+                up: r.up() && r.old().is_none(),
+                silent: r.old().is_some(),
                 failed: r.failed(),
                 again: r.again,
             })
@@ -1581,8 +1595,9 @@ impl Inside {
         let (mut off, mut ill) = (0, 0);
         for r in self.rows.values() {
             let (state, ok) = r.state(&self.clock, now);
-            off += usize::from(!r.up());
-            ill += usize::from(r.up() && !ok);
+            let answers = r.up() && r.old().is_none();
+            off += usize::from(!answers);
+            ill += usize::from(answers && !ok);
             engines.push(Engine {
                 id: r.id.clone(),
                 name: name(r),

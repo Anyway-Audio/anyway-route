@@ -6,11 +6,10 @@
 //! (`tools/anyway-route-page`). A bad input gives `{"error": "..."}`, never a panic. Also the
 //! words of the phone's own link and ears.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyway_route_core::view::matrix::{self, ListenOptions, Matrix, MatrixOptions};
-#[cfg(any(feature = "listen", test))]
 use anyway_route_core::view::status::{Status, StatusKind};
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
@@ -68,14 +67,44 @@ pub struct RouteView {
     /// Shared by a view and the views focused from it.
     pub(crate) devices: Arc<Vec<Device>>,
     pub(crate) matrix: Matrix,
+    /// By id of a device that is connected and does not answer: the line that says so.
+    old: Arc<BTreeMap<String, String>>,
 }
 
 impl RouteView {
     pub(crate) fn of(devices: Vec<Device>, listen: ListenOptions) -> Arc<RouteView> {
-        let matrix = drawn(&devices, Some(listen));
+        RouteView::of_old(devices, listen, BTreeMap::new())
+    }
+
+    /// [`RouteView::of`] where the devices in `old` do not answer, each with the line that says
+    /// so: their routes are shown as they were, and no state of them.
+    pub(crate) fn of_old(
+        mut devices: Vec<Device>,
+        listen: ListenOptions,
+        old: BTreeMap<String, String>,
+    ) -> Arc<RouteView> {
+        for d in devices.iter_mut().filter(|d| old.contains_key(&d.id)) {
+            d.states.clear();
+            d.statuses.clear();
+        }
+        let mut matrix = drawn(&devices, Some(listen));
+        let of = |col: &str| {
+            let device = col.split('\u{1}').nth(1)?;
+            old.get(device)
+        };
+        let routes = matrix.routes.values_mut().flatten();
+        for (status, line) in routes.filter_map(|(col, s)| Some((s, of(col)?))) {
+            *status = Status {
+                kind: StatusKind::Unknown,
+                words: crate::words::NOT_ANSWERING.to_string(),
+                reason: line.clone(),
+                heard_ms: None,
+            };
+        }
         Arc::new(RouteView {
             devices: Arc::new(devices),
             matrix,
+            old: Arc::new(old),
         })
     }
 }
@@ -112,6 +141,7 @@ impl RouteView {
         Arc::new(RouteView {
             devices: Arc::clone(&self.devices),
             matrix: fold::focus(&self.matrix, &device),
+            old: Arc::clone(&self.old),
         })
     }
 
@@ -172,7 +202,12 @@ impl RouteView {
 
     /// Engine `id` opened; None for a device that is no engine.
     pub fn device_page(&self, id: String) -> Option<String> {
-        device_page::device_page(&self.matrix, &self.devices, &id).map(|p| to_json(&p))
+        let mut page = device_page::device_page(&self.matrix, &self.devices, &id)?;
+        if let Some(line) = self.old.get(&id) {
+            let state = page.facts.iter_mut().filter(|f| f.label == "State");
+            state.for_each(|f| (f.value, f.problem) = (line.clone(), false));
+        }
+        Some(to_json(&page))
     }
 
     /// What to offer while a location is typed for device `except`.

@@ -554,6 +554,11 @@ struct Way {
     port: u16,
     /// How many of the phone's messages still pass; None: all.
     passes: Arc<(Mutex<Option<usize>>, std::sync::Condvar)>,
+    /// The engine stands still: it takes the phone's keep-alives and none of its commands, which
+    /// wait.
+    hangs: Arc<AtomicBool>,
+    /// When each of the phone's commands came, and each of its keep-alives.
+    came: Arc<Mutex<(Vec<Instant>, Vec<Instant>)>>,
     /// Cut at the phone's next change: what it asks before it passes, and it does not.
     at_change: Arc<AtomicBool>,
     /// This many more endpoints in every answer that lists an engine's: a large one.
@@ -574,6 +579,8 @@ impl Way {
         let way = Way {
             port: listener.local_addr().unwrap().port(),
             passes: Arc::default(),
+            hangs: Arc::default(),
+            came: Arc::default(),
             at_change: Arc::default(),
             more: Arc::default(),
             narrow: Arc::default(),
@@ -582,7 +589,7 @@ impl Way {
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
-        let narrow = way.narrow.clone();
+        let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -643,12 +650,37 @@ impl Way {
                     let _ = phone.shutdown(std::net::Shutdown::Both);
                 });
                 let (of, at_change) = (passes.clone(), at_change.clone());
+                let (hangs, came) = (hangs.clone(), came.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
-                    for (due, said) in asked {
+                    let mut waiting: Vec<Vec<u8>> = Vec::new();
+                    loop {
+                        let hung = hangs.load(Ordering::Relaxed);
+                        for pdu in waiting.drain(..if hung { 0 } else { waiting.len() }) {
+                            if engine.write_all(&pdu).is_err() {
+                                return;
+                            }
+                        }
+                        let next = asked.recv_timeout(Duration::from_millis(20));
+                        let (due, said) = match next {
+                            Ok(next) => next,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(_) => break,
+                        };
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
+                            // The type of a message is its 8th byte: 4, a keep-alive.
+                            let alive = pdu.get(7) == Some(&4);
+                            {
+                                let mut came = came.lock().unwrap();
+                                let which = if alive { &mut came.1 } else { &mut came.0 };
+                                which.push(Instant::now());
+                            }
+                            if !alive && hangs.load(Ordering::Relaxed) {
+                                waiting.push(pdu);
+                                continue;
+                            }
                             if changes(&pdu, &lists) && at_change.swap(false, Ordering::Relaxed) {
                                 *of.0.lock().unwrap() = Some(0);
                             }
@@ -672,6 +704,15 @@ impl Way {
     fn cut_after(&self, passes: Option<usize>) {
         *self.passes.0.lock().unwrap() = passes;
         self.passes.1.notify_all();
+    }
+
+    fn hangs(&self, hangs: bool) {
+        self.hangs.store(hangs, Ordering::Relaxed);
+    }
+
+    /// How many of the phone's commands have come.
+    fn commands(&self) -> usize {
+        self.came.lock().unwrap().0.len()
     }
 
     /// Cut when the phone's next change comes: the engine does not get it.
@@ -1013,6 +1054,136 @@ fn a_read_of_its_own_without_an_answer_ends_no_connection() {
     until("the change is read", || shown_on(&core, &id, 1).is_none());
     assert_eq!(connection(&core, &id), before);
     assert!(way.none_ended());
+}
+
+/// How the phone shows engine `id`: its health, and the line of it.
+fn shows(core: &MobileCore, id: &str) -> (anyway_route_app::Health, Option<String>) {
+    let row = core.devices().into_iter().find(|r| r.id == id).unwrap();
+    assert!(row.reachable);
+    (row.health, core.device_note(id.into()))
+}
+
+fn as_old(core: &MobileCore, id: &str) -> bool {
+    let (health, note) = shows(core, id);
+    let said = note.is_some_and(|n| n.starts_with("Not answering. Shown as of "));
+    assert_eq!(said, health == anyway_route_app::Health::Unknown);
+    said
+}
+
+/// An engine that goes on sending keep-alives and answers no question: what is shown of it is
+/// said to be old from the third second on, and the connection stays, however long it takes.
+#[test]
+fn an_engine_that_answers_keep_alives_only_is_said_not_to_answer() {
+    let dir = Folder::new("hangs");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = connection(&core, &id);
+    assert!(!as_old(&core, &id));
+    way.hangs(true);
+    {
+        let mut c = lock(&face.core);
+        let id = c.patch().subscriptions[0].id;
+        c.remove(5_000, 6_000, id).unwrap();
+    }
+    let began = Instant::now();
+    until("it is said not to answer", || as_old(&core, &id));
+    let after = began.elapsed();
+    assert!((2_900..4_000).contains(&after.as_millis()), "{after:?}");
+    assert_eq!(core.link_word(), "No answer");
+    // The route is shown as it was, and not as playing.
+    let matrix = core.route_view().matrix();
+    assert!(matrix.contains("\"words\":\"Not answering\""), "{matrix}");
+    let page = core.route_view().device_page(id.clone()).unwrap();
+    assert!(page.contains("Not answering. Shown as of "), "{page}");
+    while began.elapsed() < Duration::from_secs(35) {
+        assert!(as_old(&core, &id), "after {:?}", began.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+    way.hangs(false);
+    until("it answers", || !as_old(&core, &id));
+    until("what changed is read", || shown_on(&core, &id, 1).is_none());
+    assert_eq!(core.link_word(), "Live");
+    assert_eq!(connection(&core, &id), before);
+}
+
+/// The same where nothing changes, so that nothing is asked: the phone asks by itself, one
+/// small question every ten seconds, beside its keep-alive.
+#[test]
+fn an_engine_is_asked_now_and_then_whether_it_answers() {
+    let dir = Folder::new("idle");
+    let (_face, way, core, id) = Way::mirrored(&dir);
+    std::thread::sleep(Duration::from_secs(1));
+    let first = way.commands();
+    std::thread::sleep(Duration::from_secs(25));
+    let came = way.came.lock().unwrap().clone();
+    let asked = &came.0[first..];
+    assert!((2..=3).contains(&asked.len()), "{} questions", asked.len());
+    for at in asked {
+        let beside = |alive: &Instant| at.saturating_duration_since(*alive);
+        let nearest = came.1.iter().filter(|a| *a <= at).map(beside).min();
+        println!("asked {nearest:?} after a keep-alive");
+        assert!(nearest.is_some_and(|d| d < Duration::from_millis(500)));
+    }
+    way.hangs(true);
+    let began = Instant::now();
+    while !as_old(&core, &id) {
+        assert!(began.elapsed() < Duration::from_secs(16));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    way.hangs(false);
+    until("it answers", || !as_old(&core, &id));
+    assert!(way.none_ended());
+}
+
+/// The phone presses in the moment in which somebody else changes the engine: what the engine
+/// says of that comes between its answer to the phone's read and that to its change.
+#[test]
+fn a_change_of_somebody_else_at_the_same_moment_is_said() {
+    let dir = Folder::new("somebody");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    want(&core, &id, 2, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    way.there_and_back(800);
+    let press = {
+        let (core, id) = (core.clone(), id.clone());
+        std::thread::spawn(move || want(&core, &id, 2, false))
+    };
+    // Read at 400 ms, changed at 1,200 ms.
+    std::thread::sleep(Duration::from_millis(800));
+    {
+        let mut c = lock(&face.core);
+        let id = c.patch().subscriptions[0].id;
+        let left = vec![MapEntry {
+            output: 2,
+            channel: 1,
+        }];
+        c.set_map(5_000, 6_000, id, left).unwrap();
+    }
+    assert_eq!(
+        press.join().unwrap(),
+        Err(CoreError::Refused {
+            reason: "Somebody changed this at the same moment. Look.".into()
+        })
+    );
+    // The next one, with nobody else there, is as any.
+    assert_eq!(want(&core, &id, 1, false), Ok(()));
+    assert!(played_on(&face, 1).is_empty());
+}
+
+/// Many picks one after another, with nobody else there: the engine's own word of each is never
+/// taken for somebody else's change.
+#[test]
+fn the_phones_own_changes_are_not_taken_for_somebody_elses() {
+    let dir = Folder::new("nobody");
+    let (_face, _way, core, id) = Way::mirrored(&dir);
+    for round in 0..150 {
+        let (output, on) = (1 + round % 2, round / 2 % 2 == 0);
+        assert_eq!(want(&core, &id, output, on), Ok(()), "{round}");
+    }
 }
 
 /// The way goes in the moment the phone asks to listen: what is said tells the person to try
@@ -3839,4 +4010,21 @@ fn a_rename_and_a_channel_name_are_kept() {
         e.control.rename("192.0.2.9:65000", "Nobody"),
         Err(CoreError::NotFound)
     );
+}
+
+/// In the background (Listen plays on there) no engine is asked anything only to see whether it
+/// answers; back on show, each is at once.
+#[test]
+fn in_the_background_nothing_is_asked_for_the_sake_of_asking() {
+    let dir = Folder::new("background");
+    let (_face, way, core, _id) = Way::mirrored(&dir);
+    std::thread::sleep(Duration::from_secs(1));
+    core.set_background(true);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = way.commands();
+    std::thread::sleep(Duration::from_secs(22));
+    assert_eq!(way.commands(), before);
+    core.set_background(false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(way.commands(), before + 1);
 }
