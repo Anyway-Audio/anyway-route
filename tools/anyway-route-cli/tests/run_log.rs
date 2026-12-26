@@ -294,3 +294,154 @@ fn a_report_is_made_with_an_engine_running_and_with_none() {
         }
     }
 }
+
+/// The report never opens what is no file of the engine's own.
+#[cfg(unix)]
+#[test]
+fn a_report_reads_no_link_and_waits_for_no_pipe() {
+    let d = Dir::new("links");
+    let patch = d.file("patch.toml");
+    let e = start(&patch, &[]);
+    d.until(LOG, UP, 1);
+    drop(e);
+    let secret = d.file("secret");
+    std::fs::write(&secret, "root:TOPSECRET1:1\nx\nanna:TOPSECRET2:1\n").unwrap();
+    let all = [
+        "patch.crash",
+        "patch.mark",
+        "patch.toml",
+        "patch.toml.previous",
+        "patch.toml.lock",
+        LOG,
+        "patch.engine.1.log",
+        "patch.log",
+    ];
+    let make = |out: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
+            .args([
+                "report",
+                "--names",
+                "--patch",
+                patch.to_str().unwrap(),
+                "--out",
+            ])
+            .arg(d.file(out))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if began.elapsed() > SOON {
+                let _ = child.kill();
+                panic!("{out}: the report hangs");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        d.text(out)
+    };
+    for name in all {
+        let _ = std::fs::remove_file(d.file(name));
+        std::os::unix::fs::symlink(&secret, d.file(name)).unwrap();
+    }
+    let text = make("of-links.txt");
+    assert!(!text.contains("TOPSECRET"), "{text}");
+    assert!(text.contains("not read: patch.crash"), "{text}");
+    for name in all {
+        std::fs::remove_file(d.file(name)).unwrap();
+        let path = std::ffi::CString::new(d.file(name).to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo(3) on a path that ends with a null.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+    let text = make("of-pipes.txt");
+    assert!(text.contains("not read: patch.crash"), "{text}");
+}
+
+#[test]
+fn no_control_character_reaches_a_report() {
+    let d = Dir::new("escapes");
+    let patch = d.file("patch.toml");
+    let bad = "\u{1b}]0;PWNED\u{7}\u{1b}[2J";
+    std::fs::write(
+        d.file("patch.mark"),
+        format!("run 9\nversion 1{bad}\npid 1\nstarts 1\nwritten 1\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        d.file("patch.crash"),
+        format!("run 1, 2026{bad}, thread main, x.rs:1, 1 times\nx{bad}\n 0: {bad} frame\n\n"),
+    )
+    .unwrap();
+    std::fs::write(d.file("patch.log"), format!("old {bad}\n")).unwrap();
+    for more in [&[][..], &["--names"]] {
+        let out = d.file(&format!("r{}.txt", more.len()));
+        let of = [
+            "--patch",
+            patch.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        assert!(report(&[&of[..], more].concat()).status.success());
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            text.chars().all(|c| c == '\n' || !c.is_control()),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_list_of_names_left_from_before_costs_no_half_report() {
+    let d = Dir::new("old-list");
+    let patch = d.file("patch.toml");
+    std::fs::write(d.file("r-names-KEEP-PRIVATE.txt"), "old").unwrap();
+    let out = d.file("r.txt");
+    let of = [
+        "--patch",
+        patch.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let done = report(&of);
+    assert_eq!(done.status.code(), Some(1));
+    assert!(!out.exists(), "a report with no list of its own");
+    assert_eq!(d.text("r-names-KEEP-PRIVATE.txt"), "old");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_engine_is_told_as_killed_though_another_shares_its_folder_of_logs() {
+    let d = Dir::new("shared");
+    let logs = d.file("logs");
+    let there = ["--log-dir", logs.to_str().unwrap()];
+    let log = "logs/patch.engine.log";
+    let one = start(&d.file("a/patch.toml"), &there);
+    d.until(log, UP, 1);
+    let mut two = start(&d.file("b/patch.toml"), &there);
+    std::thread::sleep(Duration::from_secs(3));
+    signal(&two, libc::SIGTERM);
+    assert_eq!(two.0.wait().unwrap().code(), Some(0));
+    // Killed.
+    drop(one);
+    let _one = start(&d.file("a/patch.toml"), &there);
+    d.until(log, "the run before (", 1);
+    let text = d.text(log);
+    assert!(!text.contains("was stopped"), "{text}");
+    assert!(text.contains(") did not end in order"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_log_that_cannot_be_written_is_told_in_the_history() {
+    let d = Dir::new("told");
+    // A folder where the file goes: it can never be written.
+    std::fs::create_dir_all(d.file("logs/patch.engine.log")).unwrap();
+    let logs = d.file("logs");
+    let more = [&HERE[..], &["--log-dir", logs.to_str().unwrap()]].concat();
+    let out = std::fs::File::create(d.file("out")).unwrap();
+    let mut c = command(&d.file("patch.toml"), &more);
+    let _e = Engine(c.stdout(out).spawn().unwrap());
+    // The history's own form.
+    d.until("out", "[engine] the log ", 1);
+    assert!(d.text("out").contains("cannot be written"));
+}

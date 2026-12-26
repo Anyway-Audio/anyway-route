@@ -61,6 +61,32 @@ impl Files {
         Ok(())
     }
 
+    /// Whether the open file is no longer the one at its path: it was deleted or moved away.
+    /// The next write begins a new one.
+    pub fn is_gone(&mut self) -> bool {
+        let Some(file) = &self.file else {
+            return false;
+        };
+        let gone = match std::fs::metadata(&self.path) {
+            #[cfg(unix)]
+            Ok(there) => {
+                use std::os::unix::fs::MetadataExt;
+                file.metadata()
+                    .is_ok_and(|own| (own.dev(), own.ino()) != (there.dev(), there.ino()))
+            }
+            #[cfg(not(unix))]
+            Ok(_) => {
+                let _ = file;
+                false
+            }
+            Err(e) => e.kind() == ErrorKind::NotFound,
+        };
+        if gone {
+            self.file = None;
+        }
+        gone
+    }
+
     /// Writes whole lines, or nothing of them.
     pub fn write(&mut self, lines: &[u8], now_ms: u64) -> Result<()> {
         if self.file.is_none() {

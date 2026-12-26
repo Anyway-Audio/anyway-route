@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! How things stand, as entries of the log: the clock, and each route that is not well. A report
-//! made after a crash, or with no engine running, has nothing else to tell it by.
+//! How things stand, as entries of the log: the clock, what is wrong with the engine, and each
+//! route that is not wholly well. A report made after a crash, or with no engine running, has nothing else to tell it by.
 
 use anyway_route::core::core::Core;
-use anyway_route::core::line::{self, Built, Level, Line};
+use anyway_route::core::line::{self, Built, Line};
 use anyway_route::core::network::ClockRole;
-use anyway_route::core::resolve::Fine;
-use anyway_route::core::send_state::SendFine;
-use anyway_route::core::{entry, health::Health};
+use anyway_route::core::resolve::{Fine, State};
+use anyway_route::core::send_state::{SendFine, SendState};
+use anyway_route::core::{entry, health, health::Health};
 use anyway_route::log::report::SUMMARY;
 
 /// The first, once the routes have had their time.
@@ -95,38 +95,172 @@ pub fn lines(core: &Core) -> Vec<(u32, Line)> {
             core.health().alerts().len()
         ),
     )];
-    let bad = subs.iter().filter(|s| !hears(s.id)).map(|s| {
-        let fine = core.state(s.id).map(|s| format!("{:?}", s.fine));
-        (s.id, "subscription", &s.name, fine)
+    let of = |id: u32| {
+        let all = core.health().alerts().iter();
+        let bad = all.filter(|a| a.level() != health::Level::Info || a.endpoint == 0);
+        bad.filter(move |a| a.endpoint == id)
+    };
+    let engine = of(0).map(|a| {
+        let (level, area) = (a.line("").level, a.line("").area);
+        let line = entry!(Info, Engine, "{}{}", SUMMARY, a.line("alert: "));
+        (0, line.at(level).of(area))
     });
-    let unsent = sends.iter().filter(|s| !goes(s.id)).map(|s| {
-        let fine = core.send_state(s.id).map(|s| format!("{:?}", s.fine));
-        (s.id, "send", &s.name, fine)
+    let route = |id: u32, kind, name, wrong: Vec<Line>| {
+        let alerts = of(id).map(|a| a.line(""));
+        let why: Vec<Line> = wrong.into_iter().chain(alerts).collect();
+        (!why.is_empty()).then(|| {
+            let (name, why) = (line::name(name), line::joined(&why, "; "));
+            let line = entry!(Warn, Stream, "{}{} {}: {}", SUMMARY, kind, name, why);
+            (id, line)
+        })
+    };
+    let heard = subs.iter().filter_map(|s| {
+        let wrong = core.state(s.id).map(wrong_with).unwrap_or_default();
+        route(s.id, "subscription", &s.name, wrong)
     });
-    lines.extend(bad.chain(unsent).take(MOST).map(|(id, kind, name, fine)| {
-        let alerts = core.health().alerts().iter().filter(|a| a.endpoint == id);
-        let why: Vec<Line> = alerts.map(|a| a.line("; ")).collect();
-        let fine = Built(fine.unwrap_or_default().to_lowercase());
-        let why = line::joined(&why, "");
-        let line = entry!(
-            Info,
-            Stream,
-            "{}{} {}: {}{}",
-            SUMMARY,
-            kind,
-            line::name(name),
-            fine,
-            why
-        );
-        (id, line.at(Level::Warn))
-    }));
-    lines
+    let sent = sends.iter().filter_map(|s| {
+        let wrong = core.send_state(s.id).map(wrong_with_send);
+        route(s.id, "send", &s.name, wrong.unwrap_or_default())
+    });
+    let mut all = engine.chain(heard).chain(sent);
+    lines.extend(all.by_ref().take(MOST));
+    let more = all.count();
+    if more > 0 {
+        lines.push((0, entry!(Warn, Engine, "{}and {} more", SUMMARY, more)));
+    }
+    // One piece of work, however much is wrong.
+    let whole = lines.into_iter().map(|(id, line)| (id, line.of_work()));
+    whole.collect()
+}
+
+/// A state of this program's own, in words.
+fn words(state: impl std::fmt::Debug) -> Line {
+    let state = format!("{state:?}").to_lowercase();
+    entry!(Info, Stream, "{}", Built(state))
+}
+
+/// What is not well with a subscription, though it may play.
+fn wrong_with(s: &State) -> Vec<Line> {
+    let f = &s.flags;
+    let mut wrong: Vec<Line> = [
+        (f.first_path_down, "first path down"),
+        (f.second_path_down, "second path down"),
+        (f.second_path_not_played, "second path not played"),
+        (f.resyncing, "keeps resyncing"),
+        (f.clock_holdover, "its clock is lost"),
+        (f.name_conflict, "another source has its name"),
+        (f.unit_replaced, "another unit"),
+    ]
+    .into_iter()
+    .filter(|(is, _)| *is)
+    .map(|(_, words)| words.into())
+    .collect();
+    if !s.not_sent.is_empty() {
+        let channels = line::joined(&s.not_sent, ", ");
+        wrong.push(entry!(Info, Stream, "channels not sent: {}", channels));
+    }
+    if s.fine != Fine::Receiving {
+        wrong.insert(0, words(s.fine));
+    }
+    wrong
+}
+
+fn wrong_with_send(s: &SendState) -> Vec<Line> {
+    let mut wrong = Vec::new();
+    if s.fine != SendFine::Sending {
+        wrong.push(words(s.fine));
+    }
+    if s.flags.packets_failing {
+        wrong.push("packets fail to leave".into());
+    }
+    if s.flags.name_taken {
+        wrong.push("another source has its name".into());
+    }
+    wrong
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyway_route::core::health::AlertKind;
+    use anyway_route::core::patch::RouteLine;
+    use anyway_route::core::resolve::Flags;
+    use anyway_route::core::store::{Mode, Store};
+
+    #[test]
+    fn a_stream_that_plays_and_is_not_wholly_well_says_what_is_wrong() {
+        let well = State {
+            fine: Fine::Receiving,
+            flags: Flags::default(),
+            last_heard_unix_ms: None,
+            delay_ms: None,
+            counters: [0; 4],
+            taken: None,
+            untold: false,
+            again: false,
+            renamed: None,
+            announced_at: None,
+            stranger: None,
+            shared: None,
+            replaced: None,
+            elsewhere: None,
+            not_sent: Vec::new(),
+        };
+        assert!(wrong_with(&well).is_empty());
+        let flags = Flags {
+            second_path_down: true,
+            resyncing: true,
+            channels_missing: true,
+            ..Flags::default()
+        };
+        let half = State {
+            flags,
+            not_sent: vec![3, 4],
+            ..well.clone()
+        };
+        let wrong = wrong_with(&half);
+        let wrong = entry!(Info, Stream, "{}", line::joined(&wrong, "; "));
+        assert_eq!(
+            wrong,
+            "second path down; keeps resyncing; channels not sent: 3, 4"
+        );
+        let missing = State {
+            fine: Fine::Missing,
+            ..well
+        };
+        assert_eq!(wrong_with(&missing), ["missing"]);
+    }
+
+    #[test]
+    fn it_names_every_route_and_the_engines_own_alerts() {
+        let file = std::env::temp_dir().join(format!("anyway-sum-{}.toml", std::process::id()));
+        // Read-only: an alert of the engine's own.
+        let store = Store::at(file).with_mode(Mode::ReadOnly);
+        let outputs = (1..=64).map(|n| format!("Out {n}")).collect();
+        let mut core = Core::open(store, None, "x", None, outputs, true, 0, 1_000);
+        let routes: Vec<RouteLine> = (1..=32)
+            .map(|n| RouteLine {
+                output: n,
+                to: Some((format!("Stream {n}"), 1)),
+                expects: None,
+            })
+            .collect();
+        core.take(0, 1_000, &routes, None).unwrap();
+        core.tick(60_000, 60_000);
+        let all = lines(&core);
+        assert!(all
+            .iter()
+            .all(|(_, l)| l.is_of_work() && l.starts_with(SUMMARY)));
+        for n in 1..=32 {
+            let of = format!("subscription Stream {n}: ");
+            assert!(
+                all.iter().any(|(id, l)| *id != 0 && l.contains(&of)),
+                "{all:?}"
+            );
+        }
+        let own = |l: &Line| l.contains("alert: read-only: changes are kept in memory only");
+        assert!(all.iter().any(|(id, l)| *id == 0 && own(l)), "{all:?}");
+    }
 
     #[test]
     fn it_is_due_after_the_start_each_hour_and_soon_after_an_alert() {

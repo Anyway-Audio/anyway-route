@@ -105,6 +105,14 @@ impl RouteChange {
     }
 }
 
+/// A subscription or a send, as an event names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
+    /// "subscription" or "send".
+    pub is: &'static str,
+    pub name: String,
+}
+
 /// What happened. Version 1 of the kinds (see the module).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -113,8 +121,7 @@ pub enum Kind {
     EngineStopping,
     RouteChanged {
         change: RouteChange,
-        /// "subscription" or "send", and its name.
-        what: String,
+        what: Named,
     },
     LeaderChanged {
         from: Option<String>,
@@ -161,7 +168,9 @@ impl Kind {
         match self {
             Kind::EngineStarted => format!("engine started, version {}", env!("CARGO_PKG_VERSION")),
             Kind::EngineStopping => "engine stopping".to_string(),
-            Kind::RouteChanged { change, what } => format!("{what}: {}", change.words()),
+            Kind::RouteChanged { change, what } => {
+                format!("{} {:?}: {}", what.is, what.name, change.words())
+            }
             Kind::LeaderChanged { from, to } => format!(
                 "PTP leader changed from {} to {to}",
                 from.as_deref().unwrap_or("none")
@@ -186,11 +195,15 @@ impl Kind {
     pub fn line(&self) -> Line {
         match self {
             Kind::RouteChanged { change, what } => {
-                // `what` is "send" or "subscription" and the name.
-                let (kind, name) = what.split_once(' ').unwrap_or(("", what));
-                let kind = ["send", "subscription"].into_iter().find(|k| *k == kind);
-                let name = line::name(name.trim_matches('"'));
-                entry!(Info, Control, "{} \"{}\": {}", kind, name, change.words())
+                let name = line::name(&what.name);
+                entry!(
+                    Info,
+                    Control,
+                    "{} \"{}\": {}",
+                    what.is,
+                    name,
+                    change.words()
+                )
             }
             Kind::LeaderChanged { from, to } => {
                 let from = from.as_deref().unwrap_or("none");
@@ -327,10 +340,18 @@ mod tests {
     fn kinds_keep_their_numbers_and_say_themselves() {
         let route = Kind::RouteChanged {
             change: RouteChange::Added,
-            what: "subscription \"Desk\"".into(),
+            what: Named {
+                is: "subscription",
+                name: "Desk \"B\"".into(),
+            },
         };
         assert_eq!(route.number(), 3);
-        assert_eq!(route.text(), "subscription \"Desk\": added");
+        assert_eq!(route.text(), r#"subscription "Desk \"B\"": added"#);
+        // The log marks the name as every other line has it.
+        let line = route.line();
+        assert_eq!(line, r#"subscription "Desk "B"": added"#);
+        let mark = line.marks()[0];
+        assert_eq!(&line[mark.start..mark.end], "Desk \"B\"");
         let leader = Kind::LeaderChanged {
             from: None,
             to: "00-1D-C1-FF-FE-12-34-56".into(),

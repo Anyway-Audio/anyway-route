@@ -3108,7 +3108,7 @@ fn a_left_out_name_with_control_characters_cannot_forge_a_line() {
 
 #[test]
 fn the_event_log_says_the_start_the_patch_file_and_each_change_with_its_source() {
-    use crate::event_log::{Kind as EventKind, RouteChange, Source};
+    use crate::event_log::{Kind as EventKind, Named, RouteChange, Source};
     let d = Dir::new("event-log");
     {
         let mut c = open(&d);
@@ -3125,7 +3125,10 @@ fn the_event_log_says_the_start_the_patch_file_and_each_change_with_its_source()
             e[0].kind,
             EventKind::RouteChanged {
                 change: RouteChange::SourceSet,
-                what: "subscription \"Stream B\"".into()
+                what: Named {
+                    is: "subscription",
+                    name: "Stream B".into()
+                }
             }
         );
         assert!(matches!(

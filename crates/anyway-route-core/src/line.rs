@@ -112,8 +112,10 @@ pub struct Line {
     pub area: Area,
     /// In order, apart from each other.
     marks: Vec<Mark>,
-    /// The words it was made from; empty for a `String`. Lines of one kind have the same.
-    form: &'static str,
+    /// The words it was made from, after others of ours; empty for a `String`. Lines of one kind
+    /// have the same.
+    form: (&'static str, &'static str),
+    of_work: bool,
 }
 
 /// Around a private part while a line is made: no part can hold one, being freed of control
@@ -130,7 +132,8 @@ impl Line {
             level,
             area,
             marks: Vec::new(),
-            form,
+            form: ("", form),
+            of_work: false,
         };
         let made = made.to_string();
         let mut open = None;
@@ -188,8 +191,25 @@ impl Line {
         &self.marks
     }
 
-    pub fn form(&self) -> &'static str {
+    pub fn form(&self) -> (&'static str, &'static str) {
         self.form
+    }
+
+    /// The same line, of the kind that these words name.
+    pub fn of_kind(mut self, before: &'static str, words: &'static str) -> Line {
+        self.form = (before, words);
+        self
+    }
+
+    /// The same line as one of many that belong to one piece of work, which is not to be taken
+    /// for a fault that is said again and again: what a person changed, a summary, how a run ends.
+    pub fn of_work(mut self) -> Line {
+        self.of_work = true;
+        self
+    }
+
+    pub fn is_of_work(&self) -> bool {
+        self.of_work
     }
 
     /// Several lines as one, said by one thing at one moment: as urgent as the most urgent.
@@ -252,7 +272,8 @@ impl From<String> for Line {
             level: Level::Info,
             area: Area::Engine,
             marks,
-            form: "",
+            form: ("", ""),
+            of_work: false,
         }
     }
 }
@@ -265,7 +286,8 @@ impl From<&'static str> for Line {
             level: Level::Info,
             area: Area::Engine,
             marks: Vec::new(),
-            form: text,
+            form: ("", text),
+            of_work: false,
         }
     }
 }
@@ -407,6 +429,60 @@ pub fn sound_card<T: Display>(value: T) -> Marked<T> {
 
 pub fn url<T: Display>(value: T) -> Marked<T> {
     Marked(Kind::Url, value)
+}
+
+/// A network interface, or an address that stands for one. The names that systems give are shown
+/// ("enp3s0", "Ethernet 2"); any other, a bridge's or a tunnel's, was chosen by a person.
+pub fn interface(name: &str) -> Line {
+    if let Ok(address) = name.parse::<IpAddr>() {
+        return crate::entry!(Info, Network, "{}", address);
+    }
+    let mut line = crate::entry!(Info, Network, "{}", self::name(name));
+    if is_a_systems_own(name) {
+        line.marks.clear();
+    }
+    line
+}
+
+/// Whether a system names its interfaces so. Not one with a VLAN's number, which a person chose.
+fn is_a_systems_own(name: &str) -> bool {
+    let numbered = |of: &str, words: &[&str]| {
+        let n = words.iter().find_map(|w| of.strip_prefix(w));
+        n.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    // systemd's: where the card sits ("enP4p65s0", "wlp2s0f1np1"), or its hardware address.
+    let placed = ["en", "wl", "ww"].iter().find_map(|w| name.strip_prefix(w));
+    let placed = placed.is_some_and(|at| {
+        let mut parts = at.split_inclusive(|c: char| c.is_ascii_digit()).peekable();
+        let letters = |p: &str| p.trim_end_matches(|c: char| c.is_ascii_digit()).len() <= 2;
+        let hex = |a: &str| a.len() == 12 && a.bytes().all(|b| b.is_ascii_hexdigit());
+        at.strip_prefix('x').is_some_and(hex)
+            || (parts.peek().is_some()
+                && at.is_ascii()
+                && at.ends_with(|c: char| c.is_ascii_digit())
+                && parts.all(letters))
+    });
+    placed
+        || numbered(
+            name,
+            &[
+                "lo",
+                "eth",
+                "wlan",
+                "end",
+                "en",
+                "bridge",
+                "awdl",
+                "llw",
+                "utun",
+                "anpi",
+                "ap",
+                "Ethernet ",
+                "Wi-Fi ",
+                "Ethernet",
+                "Wi-Fi",
+            ],
+        )
 }
 
 /// Text the build decides, not the network or a person: a source file, a thread's name. Shown as
@@ -591,6 +667,50 @@ mod tests {
             joined(none, "")
         );
         assert_eq!(l, "1, 2");
+    }
+
+    #[test]
+    fn an_interface_is_shown_when_a_system_named_it() {
+        for own in [
+            "lo",
+            "lo0",
+            "eth0",
+            "en0",
+            "enp3s0",
+            "enP4p65s0",
+            "eno1",
+            "wlp2s0f1np1",
+            "wlan0",
+            "end0",
+            "enx001dc1123456",
+            "awdl0",
+            "utun3",
+            "Ethernet",
+            "Ethernet 2",
+            "Wi-Fi",
+        ] {
+            assert!(interface(own).marks().is_empty(), "{own}");
+        }
+        for chosen in [
+            "br-mallory",
+            "enanna",
+            "enanna1",
+            "eth0.20",
+            "wg-home",
+            "en",
+            "vlan20",
+            "Studio A",
+            "Ethernet Anna",
+            "ethanna0",
+            "tail7",
+            "",
+        ] {
+            let line = interface(chosen);
+            let marked = parts(&line) == [(Kind::Name, chosen)];
+            assert!(marked || matches!(chosen, "en" | ""), "{chosen}");
+        }
+        let line = interface("192.0.2.7");
+        assert_eq!(parts(&line), [(Kind::Address, "192.0.2.7")]);
     }
 
     #[test]

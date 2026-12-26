@@ -7,6 +7,7 @@
 //! alone. Nothing is sent anywhere.
 
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,10 +15,12 @@ use std::process::ExitCode;
 use anyway_route::core::entry;
 use anyway_route::core::history::rfc3339;
 use anyway_route::core::line::{self, Kind, Line};
-use anyway_route::core::patch::{Patch, Subscription};
-use anyway_route::core::store::{default_path, running_on, Loaded, Mode, Running, Store};
+use anyway_route::core::patch::{Patch, ReadError, Subscription};
+use anyway_route::core::read;
+use anyway_route::core::store::{default_path, running_on, Running, MAX_FILE_BYTES};
 use anyway_route::log::blank::Blank;
-use anyway_route::log::{names, report, tail};
+use anyway_route::log::mark::Mark;
+use anyway_route::log::{crash_file, mark_file, names, report};
 use clap::Args;
 
 /// The form of the file.
@@ -26,7 +29,7 @@ const FORMAT: u32 = 1;
 const SYSTEM_STATE: &str = "/var/lib/anyway-route";
 const SYSTEM_LOG: &str = "/run/anyway-route";
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct Report {
     /// The patch file, as `run --patch`
     #[arg(long, conflicts_with = "state_dir")]
@@ -52,13 +55,81 @@ struct Place {
     log: PathBuf,
 }
 
+/// The folder a file is in.
+fn folder(file: &Path) -> &Path {
+    let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
+    folder.unwrap_or(Path::new("."))
+}
+
 impl Place {
     fn state(&self) -> &Path {
-        self.patch.parent().unwrap_or(Path::new("."))
+        folder(&self.patch)
     }
 
     fn stem(&self) -> String {
         stem(&self.patch)
+    }
+
+    /// The previous copy of the patch, which stands in for one that is damaged.
+    fn previous(&self) -> PathBuf {
+        let mut name = self.patch.as_os_str().to_owned();
+        name.push(".previous");
+        name.into()
+    }
+
+    /// Every file that a report reads.
+    fn files(&self) -> Vec<PathBuf> {
+        let stem = self.stem();
+        let log = names(&self.log, &stem);
+        let mut lock = self.patch.as_os_str().to_owned();
+        lock.push(".lock");
+        let mut all = vec![
+            self.patch.clone(),
+            self.previous(),
+            lock.into(),
+            mark_file(self.state(), &stem),
+            crash_file(self.state(), &stem),
+            log.log,
+            log.old,
+        ];
+        if self.log != self.state() {
+            all.push(mark_file(&self.log, &stem));
+        }
+        all.extend(self.old_logs());
+        all
+    }
+
+    /// The history logs of versions before this one: named after the patch file, or in a folder
+    /// of its own always so.
+    fn old_logs(&self) -> Vec<PathBuf> {
+        let mut files = vec![format!("{}.log", self.stem()), "patch.log".to_string()];
+        files.dedup();
+        let files = files.iter().flat_map(|f| [f.clone(), format!("{f}.1")]);
+        files.map(|f| self.log.join(f)).collect()
+    }
+
+    /// The command that makes a report of this place.
+    fn command(&self, r: &Report) -> String {
+        let mut line = "anyway-route report".to_string();
+        if r.names {
+            line.push_str(" --names");
+        }
+        let out = r.out.as_deref().map(|o| (" --out ", o));
+        let given = [(" --patch ", &*self.patch), (" --log-dir ", &*self.log)];
+        for (option, path) in given.into_iter().chain(out) {
+            line.push_str(option);
+            line.push_str(&quoted(&path.to_string_lossy()));
+        }
+        line
+    }
+}
+
+/// An argument as a shell takes it.
+fn quoted(arg: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:=@".contains(c);
+    match !arg.is_empty() && arg.chars().all(plain) {
+        true => arg.to_string(),
+        false => format!("'{}'", arg.replace('\'', r"'\''")),
     }
 }
 
@@ -68,10 +139,11 @@ pub fn stem(patch: &Path) -> String {
     stem.to_string_lossy().into_owned()
 }
 
-/// The place given, or the first of the usual ones that has something in it.
-fn place(r: &Report, usual: PathBuf) -> Place {
+/// The place given, or the first of the usual ones that has something in it; and the other one,
+/// if it has too: `system` is the unit's.
+fn place(r: &Report, usual: PathBuf, system: Place) -> (Place, Option<Place>) {
     let beside = |patch: PathBuf| {
-        let log = patch.parent().unwrap_or(Path::new("")).to_path_buf();
+        let log = folder(&patch).to_path_buf();
         Place { patch, log }
     };
     let given = match (&r.patch, &r.state_dir) {
@@ -83,17 +155,23 @@ fn place(r: &Report, usual: PathBuf) -> Place {
     let mut place = beside(given.unwrap_or(usual));
     let is_there = |p: &Place| p.patch.exists() || names(&p.log, &p.stem()).log.exists();
     // One that may not be looked into is there too.
-    let system = [SYSTEM_STATE, SYSTEM_LOG].map(|d| std::fs::symlink_metadata(d).is_ok());
-    if !is_given && !is_there(&place) && system.contains(&true) {
-        place = Place {
-            patch: Path::new(SYSTEM_STATE).join("patch.toml"),
-            log: SYSTEM_LOG.into(),
-        };
+    let folders = [system.state(), &system.log].map(|d| std::fs::symlink_metadata(d).is_ok());
+    let mut other = (!is_given && folders.contains(&true)).then_some(system);
+    if !is_there(&place) {
+        place = other.take().unwrap_or(place);
     }
     if let Some(d) = &r.log_dir {
         place.log = d.clone();
     }
-    place
+    (place, other)
+}
+
+/// The place of the packages' system unit.
+fn system() -> Place {
+    Place {
+        patch: Path::new(SYSTEM_STATE).join("patch.toml"),
+        log: SYSTEM_LOG.into(),
+    }
 }
 
 /// A folder or file of the place that this user may not read.
@@ -101,7 +179,7 @@ fn refused(p: &Place) -> bool {
     let n = names(&p.log, &p.stem());
     let denied = |e: std::io::Error| e.kind() == ErrorKind::PermissionDenied;
     let folder = |d: &Path| std::fs::read_dir(d).err().is_some_and(denied);
-    let file = |f: &Path| std::fs::File::open(f).err().is_some_and(denied);
+    let file = |f: &Path| read::open(f).err().is_some_and(denied);
     folder(p.state()) || folder(&p.log) || file(&p.patch) || file(&n.log)
 }
 
@@ -121,26 +199,55 @@ pub fn command(r: &Report, computer: Option<String>) -> ExitCode {
 
 /// Makes the files; what is to be said, or why it cannot be.
 fn make(r: &Report, computer: Option<&str>) -> Result<String, String> {
-    let place = place(r, default_path());
+    let (place, other) = place(r, default_path(), system());
     if refused(&place) {
-        let names = if r.names { " --names" } else { "" };
         return Err(format!(
-            "this user may not read the engine's files. Run:\n  sudo anyway-route report{names} --patch {} --log-dir {}",
-            place.patch.display(),
-            place.log.display()
+            "this user may not read the engine's files. Run:\n  sudo {}",
+            place.command(r)
         ));
     }
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = rfc3339(unix.map_or(0, |d| d.as_millis() as u64));
     let mut blank = Blank::new(r.names, computer);
-    let text = text(&place, &now, &mut blank);
+    let mut text = text(&place, &now, &mut blank);
+    let other = other.map(|o| {
+        text.push_str("\n== Another engine\nthe system unit's has files on this computer too: they are not in this report\n");
+        format!(
+            "This computer has files of a system unit's engine too, which are not in this report. For a report of that one:\n  sudo {}\n",
+            o.command(&Report { out: None, ..r.clone() })
+        )
+    });
     let compact: String = now[..19].chars().filter(char::is_ascii_digit).collect();
     let file = r
         .out
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("anyway-route-report-{compact}.txt")));
     let cannot = |f: &Path, e| format!("{} cannot be written: {e}", f.display());
-    private(&file, &text).map_err(|e| cannot(&file, e))?;
+    // The list first: without it nobody could say what the codes of the report stand for.
+    let mut list_file = None;
+    if !r.names {
+        let mut list = String::from(
+            "Never send this file: it says what the codes in the report stand for. It is for you alone.\n\n",
+        );
+        for (code, value) in blank.given() {
+            let _ = writeln!(
+                list,
+                "{code}  {}",
+                value.replace(char::is_control, "\u{FFFD}")
+            );
+        }
+        let mut name = file.file_stem().unwrap_or_default().to_owned();
+        name.push("-names-KEEP-PRIVATE.txt");
+        let at = file.with_file_name(name);
+        private(&at, &list).map_err(|e| cannot(&at, e))?;
+        list_file = Some(at);
+    }
+    if let Err(e) = private(&file, &text) {
+        if let Some(list) = list_file {
+            let _ = std::fs::remove_file(list);
+        }
+        return Err(cannot(&file, e));
+    }
     let shown = std::path::absolute(&file).unwrap_or(file.clone());
     let mut said = format!(
         "read: {} and the log in {}\nwritten: {}\n",
@@ -148,20 +255,11 @@ fn make(r: &Report, computer: Option<&str>) -> Result<String, String> {
         place.log.display(),
         shown.display()
     );
-    if r.names {
+    said.push_str(&other.unwrap_or_default());
+    let Some(list_file) = list_file else {
         said.push_str("Names and addresses are in it as they are (--names).\n");
         return Ok(said);
-    }
-    let mut list = String::from(
-        "Never send this file: it says what the codes in the report stand for. It is for you alone.\n\n",
-    );
-    for (code, value) in blank.given() {
-        let _ = writeln!(list, "{code}\t{value}");
-    }
-    let mut name = file.file_stem().unwrap_or_default().to_owned();
-    name.push("-names-KEEP-PRIVATE.txt");
-    let list_file = file.with_file_name(name);
-    private(&list_file, &list).map_err(|e| cannot(&list_file, e))?;
+    };
     let shown = std::path::absolute(&list_file).unwrap_or(list_file);
     let _ = writeln!(
         said,
@@ -172,7 +270,8 @@ fn make(r: &Report, computer: Option<&str>) -> Result<String, String> {
     Ok(said)
 }
 
-/// Writes a new file that only this person can read. One that is there is not written over.
+/// Writes a new file that only this person can read: whoever called sudo, not root. One that is
+/// there is not written over. No control character is in it that a terminal would obey.
 fn private(file: &Path, text: &str) -> std::io::Result<()> {
     let mut how = std::fs::OpenOptions::new();
     how.write(true).create_new(true);
@@ -181,7 +280,29 @@ fn private(file: &Path, text: &str) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         how.mode(0o600);
     }
-    how.open(file)?.write_all(text.as_bytes())
+    let clean = |c: char| c.is_control() && c != '\n';
+    let mut file = how.open(file)?;
+    own(&file)?;
+    file.write_all(text.replace(clean, "\u{FFFD}").as_bytes())
+}
+
+/// Under sudo, gives a file to the person who called it.
+#[cfg(unix)]
+fn own(file: &File) -> std::io::Result<()> {
+    // SAFETY: geteuid(2) reads nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let id = |name| std::env::var(name).ok()?.parse::<u32>().ok();
+    let (Some(user), Some(group)) = (id("SUDO_UID"), id("SUDO_GID")) else {
+        return Ok(());
+    };
+    std::os::unix::fs::fchown(file, Some(user), Some(group))
+}
+
+#[cfg(not(unix))]
+fn own(_file: &File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// The report. Every part that is not made of words of ours goes through `blank`.
@@ -205,6 +326,14 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
         log.skipped
     );
 
+    for file in place.files() {
+        let why = read::open(&file).err();
+        if let Some(why) = why.filter(|e| e.kind() != ErrorKind::NotFound) {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let _ = writeln!(t, "not read: {}: {why}", blank.net(&name));
+        }
+    }
+
     head(&mut t, "Program");
     let _ = writeln!(t, "this program: version {}", env!("CARGO_PKG_VERSION"));
     let _ = match running_on(&place.patch) {
@@ -212,7 +341,7 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
         Running::Version(v) => writeln!(t, "an engine runs: version {}", blank.net(&v)),
         Running::Unknown => writeln!(t, "an engine runs, of a version not known"),
     };
-    if let Some(mark) = report::mark(&[place.state(), &place.log], &stem) {
+    if let Some(mark) = Mark::newest(place.state(), Some(&place.log), &stem) {
         let _ = writeln!(
             t,
             "last run: {}, version {}",
@@ -233,7 +362,7 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
 
     head(&mut t, "Computer");
     for (what, is) in computer(&place.log) {
-        let _ = writeln!(t, "{what}: {}", blank.net(is.trim()));
+        let _ = writeln!(t, "{what}: {}", blank.facts(is.trim()));
     }
 
     head(&mut t, "Network");
@@ -250,7 +379,7 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
             };
             format!(", {up}{speed}, /{}", i.prefix_len)
         });
-        let line = entry!(Info, Network, "{}: {}", line::Built(name), address);
+        let line = entry!(Info, Network, "{}: {}", line::interface(&name), address);
         let _ = writeln!(t, "{}, {link}{more}", blank.line(&line));
     }
     if seen == 0 {
@@ -258,22 +387,20 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
     }
 
     head(&mut t, "Patch");
-    match Store::at(place.patch.clone())
-        .with_mode(Mode::ReadOnly)
-        .load()
-    {
-        Loaded::Patch(p) => patch(&mut t, &p, blank),
-        Loaded::Recovered(p, why) => {
-            let _ = writeln!(
-                t,
-                "read from its previous copy: {}",
-                blank.part(Kind::Other, &why)
-            );
-            patch(&mut t, &p, blank);
-        }
-        Loaded::Absent => t.push_str("no patch file\n"),
-        Loaded::Unreadable(why) => {
-            let _ = writeln!(t, "cannot be read: {}", blank.part(Kind::Other, &why));
+    match read_patch(&place.patch) {
+        Ok(p) => patch(&mut t, &p, blank),
+        Err(why) => {
+            let previous = read_patch(&place.previous());
+            if why.is_none() && previous.is_err() {
+                t.push_str("no patch file\n");
+            } else {
+                let why = why.unwrap_or("it is missing".into());
+                let _ = writeln!(t, "cannot be read: {}", blank.line(&why));
+            }
+            if let Ok(p) = previous {
+                t.push_str("this is its previous copy:\n");
+                patch(&mut t, &p, blank);
+            }
         }
     }
 
@@ -297,12 +424,8 @@ fn head(t: &mut String, of: &str) {
 /// The history log of versions before this one: its size and dates; the text, which has no marks,
 /// only with names.
 fn old_log(t: &mut String, place: &Place, blank: &Blank) {
-    // Named after the patch file, or in a folder of its own always so.
-    let mut files = vec![format!("{}.log", place.stem()), "patch.log".to_string()];
-    files.dedup();
-    let files = files.iter().flat_map(|f| [f.clone(), format!("{f}.1")]);
-    for file in files.map(|n| place.log.join(n)) {
-        let Ok(m) = std::fs::metadata(&file) else {
+    for file in place.old_logs() {
+        let Ok(m) = read::open(&file).and_then(|f| f.metadata()) else {
             continue;
         };
         let changed = m.modified().ok();
@@ -312,8 +435,31 @@ fn old_log(t: &mut String, place: &Place, blank: &Blank) {
         head(t, "History log of an earlier version");
         let _ = writeln!(t, "{name}: {} bytes, last written {changed}", m.len());
         if blank.shows() {
-            t.push_str(&tail(&file, 1 << 20).unwrap_or_default());
+            t.push_str(&read::tail(&file, 1 << 20).unwrap_or_default());
         }
+    }
+}
+
+/// The patch in a file, or why there is none; no reason: there is no file.
+fn read_patch(file: &Path) -> Result<Patch, Option<Line>> {
+    let other = |why: &dyn std::fmt::Display| Some(entry!(Warn, File, "{}", line::other(why)));
+    let bytes = read::whole(file, MAX_FILE_BYTES).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => None,
+        _ => other(&e),
+    })?;
+    let text = String::from_utf8(bytes).map_err(|e| other(&e))?;
+    match Patch::parse_file(&text) {
+        Ok((patch, _)) => Ok(patch),
+        Err(ReadError::Newer(v)) => {
+            let line = entry!(
+                Warn,
+                File,
+                "it is version {}, newer than this program knows",
+                v
+            );
+            Err(Some(line))
+        }
+        Err(ReadError::Contradicts(why) | ReadError::Syntax(why)) => Err(other(&why)),
     }
 }
 
@@ -543,6 +689,7 @@ mod tests {
     use anyway_route::core::core::Core;
     use anyway_route::core::line::Sink;
     use anyway_route::core::patch::{Follow, MapEntry, PathEntry};
+    use anyway_route::core::store::Store;
     use anyway_route::log::mark::How;
     use anyway_route::log::{Log, Options, Time};
     use std::sync::Arc;
@@ -676,7 +823,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             state.join("patch.crash"),
-            format!("run 1, 2027-01-15T08:00:00.000Z, thread main, src/x.rs:1, 1 times\n{} broke\n  at /home/wanda/src/x.rs\n", names[0]),
+            format!("run 1, 2027-01-15T08:00:00.000Z, thread main, src/x.rs:1, 1 times\n{} broke\n  at /home/wanda/src/x.rs\nZebra is no line of a trace\n", names[0]),
         )
         .unwrap();
         // Lines the net has to find: an entry whose marks were lost says nothing at all.
@@ -754,7 +901,12 @@ mod tests {
             out: None,
         };
         let at = |r: Report| {
-            let p = place(&r, "/usual/patch.toml".into());
+            let none = Place {
+                patch: "/no/patch.toml".into(),
+                log: "/no".into(),
+            };
+            let (p, other) = place(&r, "/usual/patch.toml".into(), none);
+            assert_eq!(other, None);
             (p.patch, p.log)
         };
         let is = |a: &str, b: &str| (PathBuf::from(a), PathBuf::from(b));
@@ -763,5 +915,42 @@ mod tests {
             at(r(None, Some("/s"), Some("/ram"))),
             is("/s/patch.toml", "/ram")
         );
+        // Beside a file with no folder: this one, whose disk can be asked for its room.
+        assert_eq!(at(r(Some("x.toml"), None, None)), is("x.toml", "."));
+        #[cfg(unix)]
+        assert!(free_mb(Path::new(".")).is_some());
+    }
+
+    #[test]
+    fn the_other_engine_is_named_and_its_command_can_be_pasted() {
+        let d = std::env::temp_dir().join(format!("anyway-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let own = d.join("own/patch.toml");
+        let unit = || Place {
+            patch: d.join("Anna's unit/patch.toml"),
+            log: d.join("run"),
+        };
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(unit().state()).unwrap();
+        let none = Report {
+            patch: None,
+            state_dir: None,
+            log_dir: None,
+            names: true,
+            out: Some("a b.txt".into()),
+        };
+        // With nothing of the person's own it is the unit's; with both, the other is named.
+        assert_eq!(place(&none, own.clone(), unit()), (unit(), None));
+        std::fs::write(&own, "").unwrap();
+        let (first, other) = place(&none, own.clone(), unit());
+        assert_eq!((&first.patch, other), (&own, Some(unit())));
+        let d = d.display().to_string();
+        assert_eq!(
+            unit().command(&none),
+            format!(
+                r"anyway-route report --names --patch '{d}/Anna'\''s unit/patch.toml' --log-dir {d}/run --out 'a b.txt'"
+            )
+        );
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

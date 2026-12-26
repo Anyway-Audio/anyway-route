@@ -4,7 +4,12 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Instant;
 
+use anyway_route_core::core::Core;
+use anyway_route_core::event_log::Source;
+use anyway_route_core::health::{Alert, AlertKind};
 use anyway_route_core::line::name;
+use anyway_route_core::patch::RouteLine;
+use anyway_route_core::store::Store;
 
 use super::*;
 
@@ -15,6 +20,9 @@ struct Hands {
     /// How far the computer's clock is from the other.
     apart_ms: AtomicI64,
     slept_ms: Option<AtomicU64>,
+    /// While a test has this, the writer stands still, as on a disk that does not answer: it
+    /// asks for [`Time::synced`] as it opens its files and each [`COMPARE_MS`].
+    held: Mutex<()>,
 }
 
 const NEW_YEAR: i64 = 1_800_000_000_000;
@@ -40,6 +48,11 @@ impl Time for Hands {
 
     fn slept_ms(&self) -> Option<u64> {
         self.slept_ms.as_ref().map(|s| s.load(Ordering::Relaxed))
+    }
+
+    fn synced(&self) -> Option<bool> {
+        drop(lock(&self.held));
+        None
     }
 }
 
@@ -154,11 +167,14 @@ fn a_file_that_cannot_be_written_costs_entries_and_says_how_many() {
         told.starts_with("the log could not be written from 2027-"),
         "{told}"
     );
-    // Every entry is there or counted: the start's line and the trouble, 200, and the two after.
+    // Every entry is there or counted: the start's line, 200, and the two after.
     let (_, after) = told.split_once("Z: ").unwrap();
     let missing: usize = after.split(' ').next().unwrap().parse().unwrap();
     assert!(missing > 100);
-    assert_eq!(missing + said.len() - 1, 2 + 200 + 2, "{told}");
+    assert_eq!(missing + said.len() - 1, 1 + 200 + 2, "{told}");
+    // And people were told, once each way.
+    assert!(log.news().unwrap().ends_with("is written again"));
+    assert_eq!(log.news(), None);
 }
 
 /// Needs a small disk of its own: scripts/test-log-disk.sh.
@@ -221,7 +237,7 @@ fn a_tail_cut_short_or_of_nothing_harms_only_itself() {
 fn the_files_stay_within_their_limit_and_so_does_a_storm() {
     let (d, t) = (Dir::new("storm"), Hands::new());
     let log = d.open(&t);
-    t.go(STARTING_MS);
+    t.go(flood::STARTING_MS);
     let began = Instant::now();
     let mut said = 0u64;
     // Of ever new kinds, or the rest would only be counted.
@@ -269,8 +285,8 @@ fn whoever_speaks_never_waits_for_the_disk() {
     let (d, t) = (Dir::new("held"), Hands::new());
     let log = d.open(&t);
     log.flush(SOON);
-    // The writer stands where it takes its notes in, before it writes.
-    let held = lock(&log.0.notes);
+    let held = lock(&t.held);
+    t.go(COMPARE_MS);
     log.say("one");
     let began = Instant::now();
     for n in 0..5_000u32 {
@@ -312,7 +328,7 @@ fn a_file_that_cannot_be_renamed_is_written_on_to_twice_its_limit() {
             .open(&n.log)
             .unwrap()
     };
-    t.go(STARTING_MS);
+    t.go(flood::STARTING_MS);
     let fill = |times: u32| {
         for k in 0..times {
             log.say(format!("{k:5} {}", "q".repeat(1000)));
@@ -392,6 +408,10 @@ fn a_quiet_day_with_a_clock_that_drifts_says_nothing_and_a_sleep_is_told() {
         compared: (0, NEW_YEAR as u64, Some(0)),
         sync_waits: false,
         sync_at_ms: 0,
+        marks: None,
+        notes: crash::Notes::new(None, 1),
+        brief: None,
+        told_written: true,
     };
     // 24 hours at 100 ppm.
     for _ in 0..8_640 {
@@ -433,7 +453,7 @@ fn two_logs_of_one_name_do_not_write_one_file() {
 }
 
 #[test]
-fn started_again_and_again_a_start_is_one_line() {
+fn started_again_and_again_a_start_is_a_few_lines() {
     let (d, t) = (Dir::new("again"), Hands::new());
     let mut lines = Vec::new();
     for _ in 0..8 {
@@ -441,14 +461,16 @@ fn started_again_and_again_a_start_is_one_line() {
         for _ in 0..30 {
             log.start("a line of the start");
         }
-        log.end(How::Stopped, "".into(), SOON);
+        log.end(How::Error, "why".into(), SOON);
         lines.push(d.said().len());
         t.go(2_000);
     }
     let more: Vec<usize> = lines.windows(2).map(|w| w[1] - w[0]).collect();
     assert!(more[..2].iter().all(|m| *m > 30), "{more:?}");
-    assert!(more[4..].iter().all(|m| *m == 1), "{more:?}");
-    assert!(d.said().last().unwrap().starts_with("started again, "));
+    // That it started, how the one before ended, how many were left out, and its own end.
+    assert!(more[4..].iter().all(|m| *m == 4), "{more:?}");
+    let left_out = "30 entries of this start were left out".to_string();
+    assert!(d.said().contains(&left_out), "{:?}", d.said());
 }
 
 #[test]
@@ -577,4 +599,299 @@ fn a_panic_on_the_main_thread_is_noted_with_the_way_there() {
     log.flush(SOON);
     let told = "ended with a fault in the program: a panic in thread main, at ";
     assert!(d.said().iter().any(|l| l.contains(told)), "{:?}", d.said());
+}
+
+/// An alert as the engine's history says it.
+fn alert(kind: AlertKind, endpoint: u32, text: &str) -> Line {
+    let alert = Alert {
+        seq: 1,
+        kind,
+        endpoint,
+        since_unix_ms: 0,
+        text: text.into(),
+        said: None,
+    };
+    alert.line("alert: ")
+}
+
+#[test]
+fn in_a_storm_of_one_alert_each_other_one_is_still_told() {
+    let (d, t) = (Dir::new("alerts"), Hands::new());
+    let log = d.open(&t);
+    t.go(flood::STARTING_MS);
+    for id in 1..=200 {
+        log.line(id, alert(AlertKind::Silence, id, "silence: no packets"));
+    }
+    log.line(
+        0,
+        alert(AlertKind::ClockUnlocked, 0, "the PTP clock is not locked"),
+    );
+    t.go(MOVE);
+    log.say("a minute later");
+    log.flush(SOON);
+    let said = d.said();
+    assert!(
+        said.iter().any(|l| l.contains("clock is not locked")),
+        "{said:?}"
+    );
+    // Every stream a patch may have is named, and the count says of what the rest are.
+    let named = said
+        .iter()
+        .filter(|l| *l == "alert: silence: no packets")
+        .count();
+    assert!((32..200).contains(&named), "{named}");
+    let count = said.iter().find(|l| l.contains(" more ")).unwrap();
+    assert!(
+        count.starts_with(&format!("{} more ", 200 - named)),
+        "{count}"
+    );
+    assert!(count.contains("silence: no packets"), "{count}");
+}
+
+#[test]
+fn why_the_watchdog_ends_the_program_is_never_left_out() {
+    let (d, t) = (Dir::new("watchdog"), Hands::new());
+    let log = d.open(&t);
+    t.go(flood::STARTING_MS);
+    for n in 0..500 {
+        log.say(line_of!(
+            Warn,
+            Sound,
+            "{}",
+            Built(format!("the output ran empty {n} times"))
+        ));
+    }
+    let why = "watchdog: hung; ending the program";
+    log.line(0, line_of!(Error, Engine, "{}", Built(why)));
+    log.end(How::Watchdog, why.into(), SOON);
+    assert!(d.said().iter().any(|l| l == why), "{:?}", d.said().last());
+}
+
+#[test]
+fn what_the_start_used_up_silences_nothing_after_it() {
+    let (d, t) = (Dir::new("used-up"), Hands::new());
+    let log = d.open(&t);
+    let missing = |n: u32| line_of!(Warn, Stream, "missing for {} s", n);
+    for n in 0..500 {
+        log.line(n, missing(n));
+    }
+    log.flush(SOON);
+    t.go(flood::STARTING_MS + 1_000);
+    log.line(7, missing(9_999));
+    log.flush(SOON);
+    assert!(d.said().contains(&"missing for 9999 s".into()));
+}
+
+#[test]
+fn what_was_left_out_is_counted_at_the_end_too() {
+    let (d, t) = (Dir::new("count-at-end"), Hands::new());
+    let log = d.open(&t);
+    t.go(flood::STARTING_MS);
+    for n in 0..500u32 {
+        log.line(n, line_of!(Error, Stream, "failed: {}", n));
+    }
+    log.end(How::Stopped, "".into(), SOON);
+    let said = d.said();
+    let kept = said.iter().filter(|l| l.starts_with("failed: ")).count();
+    let counted = said
+        .iter()
+        .find_map(|l| l.split_once(" more "))
+        .expect("a count");
+    assert_eq!(counted.0.parse::<usize>().unwrap() + kept, 500);
+}
+
+#[test]
+fn takes_of_64_routes_are_in_the_log_whole() {
+    let (d, t) = (Dir::new("take"), Hands::new());
+    let log = d.open(&t);
+    t.go(flood::STARTING_MS);
+    let outputs = (1..=64).map(|n| format!("Out {n}")).collect();
+    let store = Store::at(d.0.join("patch.toml"));
+    let sink: Arc<dyn Sink> = Arc::new(log.clone());
+    let mut core = Core::open(store, Some(sink), "x", None, outputs, true, 0, 1_000);
+    let mut who = Source::Aes70.who();
+    (who.kind, who.name) = (2, "desk".into());
+    for channel in [1, 2, 3] {
+        let to = |output| RouteLine {
+            output,
+            to: Some(("Stage".into(), channel)),
+            expects: None,
+        };
+        let lines: Vec<RouteLine> = (1..=64).map(to).collect();
+        let taken = core.made_by(who.clone(), |c| c.take(2_000, 2_000, &lines, None));
+        assert_eq!(taken.unwrap().outputs.len(), 64);
+    }
+    log.flush(SOON);
+    let said = d.said();
+    assert_eq!(
+        said.iter().filter(|l| l.starts_with("output ")).count(),
+        3 * 64
+    );
+}
+
+#[test]
+fn a_run_that_was_stopped_is_no_part_of_a_loop() {
+    let (d, t) = (Dir::new("by-hand"), Hands::new());
+    for _ in 0..8 {
+        let log = d.open(&t);
+        log.end(How::Stopped, "".into(), SOON);
+        t.go(2_000);
+    }
+    let log = d.open(&t);
+    log.start("a line of the start");
+    log.flush(SOON);
+    let said = d.said();
+    assert!(
+        !said.iter().any(|l| l.starts_with("started again")),
+        "{said:?}"
+    );
+    assert_eq!(said.last().unwrap(), "a line of the start");
+}
+
+#[test]
+fn in_a_loop_a_warning_stays() {
+    let (d, t) = (Dir::new("loop-warns"), Hands::new());
+    for _ in 0..6 {
+        let log = d.open(&t);
+        log.start(line_of!(Warn, Sound, "real-time priority: refused"));
+        log.start("an ordinary line");
+        log.end(How::Error, "no address".into(), SOON);
+        t.go(2_000);
+    }
+    let said = d.said();
+    assert!(said.iter().any(|l| l.starts_with("started again")));
+    let count = |of: &str| said.iter().filter(|l| l.contains(of)).count();
+    assert_eq!(count("real-time priority: refused"), 6);
+    // Each start but the first says how the one before ended.
+    assert_eq!(count("ended with an error: no address"), 5);
+    assert!(count("an ordinary line") < 6);
+}
+
+#[test]
+fn two_logs_in_one_folder_never_tell_of_each_others_end() {
+    let (d, t) = (Dir::new("one-log-dir"), Hands::new());
+    let of = |who: &str| {
+        let state = d.0.join(who);
+        std::fs::create_dir_all(&state).unwrap();
+        Options {
+            state: Some(state),
+            ..d.options(&t)
+        }
+    };
+    // The first runs, and the second beside it is stopped in order, several times.
+    let (first, trouble) = Log::open(of("a"));
+    assert_eq!(trouble, None);
+    for _ in 0..3 {
+        let (second, trouble) = Log::open(of("b"));
+        assert!(trouble.is_some());
+        second.end(How::Stopped, "".into(), SOON);
+        t.go(1_000);
+    }
+    first.flush(SOON);
+    // The first is killed: its file is let go of, and its marks have no end.
+    let marks = [d.0.join("a"), d.0.clone()].map(|f| mark_file(&f, "patch"));
+    let marks = marks.map(|m| (std::fs::read(&m).unwrap(), m));
+    first.end(How::Stopped, "".into(), SOON);
+    for (was, mark) in marks {
+        std::fs::write(mark, was).unwrap();
+    }
+    t.go(1_000);
+    // The second has the folder of logs to itself, and is stopped in order there.
+    let (second, trouble) = Log::open(of("b"));
+    assert_eq!(trouble, None);
+    second.end(How::Stopped, "".into(), SOON);
+    let (first, _) = Log::open(of("a"));
+    first.flush(SOON);
+    let said = d.said();
+    let told = said.iter().rfind(|l| l.contains("the run before")).unwrap();
+    assert!(told.starts_with("the run before (1, "), "{told}");
+    assert!(told.contains("did not end in order"), "{told}");
+}
+
+#[test]
+fn a_run_that_ends_writes_what_it_kept_if_the_disk_can_again() {
+    let (d, t) = (Dir::new("last-write"), Hands::new());
+    let file = names(&d.0, "patch").log;
+    std::fs::create_dir_all(&file).unwrap();
+    let (log, trouble) = Log::open(d.options(&t));
+    assert!(trouble.is_some());
+    log.say("said meanwhile");
+    log.flush(SOON);
+    std::fs::remove_dir(&file).unwrap();
+    t.go(20_000);
+    log.end(How::Error, "the reason".into(), SOON);
+    let said = d.said();
+    assert!(said.contains(&"said meanwhile".into()), "{said:?}");
+    assert!(
+        said.contains(&"the program ends: the reason".into()),
+        "{said:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_log_that_is_deleted_is_begun_anew() {
+    let (d, t) = (Dir::new("deleted"), Hands::new());
+    let log = d.open(&t);
+    log.flush(SOON);
+    std::fs::remove_file(names(&d.0, "patch").log).unwrap();
+    t.go(COMPARE_MS);
+    log.say("said after");
+    log.flush(SOON);
+    let said = d.said();
+    assert!(said.contains(&"said after".into()), "{said:?}");
+    assert!(said.iter().any(|l| l.contains("was deleted")), "{said:?}");
+}
+
+#[test]
+fn an_entry_after_the_clock_was_set_stands_after_the_line_that_says_so() {
+    let (d, t) = (Dir::new("set"), Hands::new());
+    let log = d.open(&t);
+    log.flush(SOON);
+    t.go(3_000);
+    t.apart_ms.fetch_add(3 * 3_600_000, Ordering::Relaxed);
+    log.say("after the set");
+    log.flush(SOON);
+    let said = d.said();
+    let at = |of: &str| said.iter().position(|l| l.contains(of));
+    assert!(at("clock moved by +3 h").expect("told") < at("after the set").unwrap());
+}
+
+#[test]
+fn a_disk_that_does_not_answer_holds_neither_the_start_nor_the_end() {
+    let (d, t) = (Dir::new("hangs"), Hands::new());
+    let held = lock(&t.held);
+    let began = Instant::now();
+    let (log, trouble) = Log::open(d.options(&t));
+    assert!(trouble.unwrap().contains("does not answer"));
+    // Far more than there is room for: one line waits for it, and not each.
+    for _ in 0..2_000 {
+        log.start(line_of!(Info, Engine, "{}", Built("s".repeat(100))));
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        began.elapsed()
+    );
+    drop(held);
+    log.flush(SOON);
+    assert!(d.said()[0].starts_with("the program starts"));
+    log.news();
+    log.say("and on");
+    log.flush(SOON);
+    // It hangs again as the program ends.
+    let held = lock(&t.held);
+    t.go(COMPARE_MS);
+    let began = Instant::now();
+    log.end(How::Stopped, "".into(), Duration::from_millis(200));
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    drop(held);
+    log.flush(SOON);
+    assert!(d
+        .said()
+        .contains(&"the program ends, as it was told".into()));
 }

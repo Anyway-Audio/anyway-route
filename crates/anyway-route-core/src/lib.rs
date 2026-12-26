@@ -30,6 +30,7 @@ pub mod nmos;
 pub mod patch;
 pub mod profile;
 pub mod reach;
+pub mod read;
 pub mod resolve;
 pub mod running;
 #[cfg(test)]

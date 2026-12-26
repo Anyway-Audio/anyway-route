@@ -4,7 +4,8 @@
 //! The program's log: one for as long as it runs, whatever engines come and go in it. Whoever says
 //! something puts it in a queue and goes on; a thread of the log's own writes it, at once, so
 //! that it is in the file even if the program is killed the next moment. A disk that is full or
-//! gone costs entries, which are counted, and never the engine its time.
+//! gone costs entries, which are counted, and never the engine its time: that thread alone
+//! touches the log's files, and the program starts and ends at most a second or two later for it.
 //!
 //! Beside it, [`mark`] tells the next start how this run ended, and `crash` what broke.
 
@@ -22,12 +23,14 @@ mod tests;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyway_route_core::entry as line_of;
 use anyway_route_core::history::rfc3339;
-use anyway_route_core::line::{other, path, Built, Level, Line, Sink};
+use anyway_route_core::line::{other, path, Area, Built, Level, Line, Sink};
+use anyway_route_core::read;
 
 use entry::Stamp;
 use files::Files;
@@ -39,11 +42,9 @@ const COMPARE_MS: u64 = 10_000;
 const JUMP_MS: u64 = 200;
 /// The disk is made to keep what was written after an error, this often at most.
 const SYNC_MS: u64 = 10_000;
-/// As long the program is taken to be starting, for [`Floods`].
-const STARTING_MS: u64 = 30_000;
 /// After several starts in a row, the ordinary lines of a start are left out for so long.
 const BRIEF_MS: u64 = 60_000;
-/// How long a line of the start waits for room in the queue.
+/// How long the start waits for the log's files, and a line of it for room in the queue.
 const START_WAITS: Duration = Duration::from_secs(1);
 
 /// The clocks the log goes by.
@@ -118,11 +119,12 @@ struct Queue {
     /// Left out for want of room, of each level.
     left_out: [u64; 3],
     floods: Floods,
-    /// Ordinary lines left out of a brief start.
-    brief: u64,
+    /// A line of the start waited in vain for room: until there is some, the next do not.
+    waited: bool,
     /// The writer has taken lines and not done with them.
     writing: bool,
-    ends: bool,
+    /// The run ends, how and why.
+    ends: Option<(How, Line)>,
     /// The run ended and the writer is gone, its file let go of.
     gone: bool,
 }
@@ -131,17 +133,17 @@ struct Inner {
     queue: Mutex<Queue>,
     changed: Condvar,
     slot: crash::Slot,
-    notes: Mutex<crash::Notes>,
-    marks: Mutex<Option<Marks>>,
+    /// A panic on the main thread, whole.
+    main_panic: Mutex<Option<crash::Panic>>,
     last_panic: Mutex<Option<Line>>,
     panics: fn(&Line),
     time: Arc<dyn Time>,
     began_ms: u64,
     most_bytes: usize,
-    /// Several starts in a row: one short line of each.
-    brief: bool,
     /// The entries go into a file, as of the last attempt.
     writes: AtomicBool,
+    /// That they do not, or do again: the newest, until it is asked for.
+    news: Mutex<Option<Line>>,
 }
 
 /// The log, as everybody holds it.
@@ -156,109 +158,65 @@ impl Log {
     /// Opens the log and says how the run before ended. The second value is what stands in the
     /// way of its file, if anything does: the log then goes on in memory, and tries again.
     pub fn open(o: Options) -> (Log, Option<Line>) {
-        let time = o.time;
-        let (began_ms, wall_ms) = time.now();
-        let (limit, memory) = if o.small {
-            (1 << 20, 64 << 10)
-        } else {
-            (4 << 20, 256 << 10)
-        };
-        let mut files = o.folder.as_deref().map(|f| {
-            let n = names(f, &o.stem);
-            Files::new(n.log, n.old, limit)
-        });
-        let opened = files.as_mut().map(|f| (f.open(), f.path().to_path_buf()));
-        let trouble = opened.and_then(|(done, at)| {
-            done.err().map(|e| {
-                let (at, why) = (path(&at), other(&e));
-                let line = match files::is_held(&e) {
-                    true => line_of!(Warn, File, "another program writes the log {}: this run's is kept in memory until that ends", at),
-                    false => line_of!(Warn, File, "the log {} cannot be written ({}): it is kept in memory, and tried again every minute", at, why),
-                };
-                (line, reason(&e))
-            })
-        });
-        let (trouble, reason) = trouble.unzip();
-        let last = o
-            .folder
-            .as_deref()
-            .map_or(0, |f| last_run(&names(f, &o.stem)));
-        let marks = o.state.as_ref().map(|state| {
-            let mut places = vec![mark_file(state, &o.stem)];
-            let beside = o.folder.as_deref().map(|f| mark_file(f, &o.stem));
-            places.extend(beside.filter(|b| *b != places[0]));
-            Marks::begin(places, last, o.version, o.boot, wall_ms)
-        });
-        let run = marks.as_ref().map_or(last + 1, Marks::run);
-        let in_a_row = marks.as_ref().and_then(Marks::starts_in_a_row);
-        let before = marks.as_ref().and_then(Marks::before);
-        let crash = o.state.as_deref().map(|s| crash_file(s, &o.stem));
+        let (began_ms, wall_ms) = o.time.now();
         let log = Log(Arc::new(Inner {
             queue: Mutex::default(),
             changed: Condvar::new(),
             slot: crash::Slot::new(),
-            notes: Mutex::new(crash::Notes::new(crash, run)),
-            marks: Mutex::new(marks),
+            main_panic: Mutex::new(None),
             last_panic: Mutex::new(None),
             panics: o.panics,
-            time: time.clone(),
+            time: o.time.clone(),
             began_ms,
-            most_bytes: memory,
-            brief: in_a_row.is_some(),
-            writes: AtomicBool::new(files.is_some() && trouble.is_none()),
+            most_bytes: if o.small { 64 << 10 } else { 256 << 10 },
+            writes: AtomicBool::new(false),
+            news: Mutex::new(None),
         }));
-        let failed = reason.map(|why| Failing {
-            why,
-            from_ms: wall_ms,
-            again_ms: began_ms + files::RETRY.as_millis() as u64,
-            missing: 0,
-        });
-        let writer = Writer {
-            log: log.clone(),
-            run,
-            number: 0,
-            files,
-            failing: failed,
-            kept: VecDeque::new(),
-            kept_bytes: 0,
-            synced: time.synced(),
-            compared: (began_ms, wall_ms, time.slept_ms()),
-            sync_waits: false,
-            sync_at_ms: 0,
-        };
-        // With no thread to be had there is no log, and the engine runs.
-        let thread = std::thread::Builder::new().name("route-log".into());
-        if thread.spawn(move || writer.run()).is_err() {
-            lock(&log.0.queue).gone = true;
-            log.0.writes.store(false, Ordering::Relaxed);
+        {
+            let mut q = lock(&log.0.queue);
+            q.floods.starts(began_ms);
+            // The first entries are the writer's own.
+            q.writing = true;
         }
-        let version = Built(o.version);
-        match in_a_row {
-            Some(n) => log.start(line_of!(
-                Error,
-                Engine,
-                "started again, {} times in 10 minutes: version {}, its start is not told again",
-                n,
-                version
+        let (opened, answer) = sync_channel(1);
+        let own = log.clone();
+        let thread = std::thread::Builder::new()
+            .name("route-log".into())
+            .spawn(move || Writer::open(own, o, wall_ms, &opened).run());
+        let trouble = match answer.recv_timeout(START_WAITS) {
+            Ok(trouble) => trouble,
+            Err(RecvTimeoutError::Timeout) => Some(line_of!(
+                Warn,
+                File,
+                "the log's disk does not answer: the log is kept in memory until it does"
             )),
-            None => {
-                let pid = std::process::id();
-                log.start(line_of!(
-                    Info,
-                    Engine,
-                    "the program starts: version {}, process {}",
-                    version,
-                    pid
-                ));
+            Err(RecvTimeoutError::Disconnected) => {
+                Some("there is no log: the system gives no thread for it".into())
             }
+        };
+        if thread.is_err() {
+            // The engine runs without.
+            lock(&log.0.queue).gone = true;
         }
-        if let Some(before) = before {
-            log.start(before);
-        }
-        if let Some(t) = &trouble {
-            log.start(t.clone());
+        if trouble.is_some() {
+            lock(&log.0.news).clone_from(&trouble);
         }
         (log, trouble)
+    }
+
+    /// An engine starts, the first or, on a new address, another.
+    pub fn engine_starts(&self) {
+        let (mono_ms, wall_ms) = self.0.time.now();
+        let mut q = lock(&self.0.queue);
+        for over in q.floods.starts(mono_ms) {
+            q.push(mono_ms, wall_ms, 0, over);
+        }
+    }
+
+    /// What is new of the log's own file: that it cannot be written, or can again. For the
+    /// history, which people see.
+    pub fn news(&self) -> Option<Line> {
+        lock(&self.0.news).take()
     }
 
     /// Whether the entries go into a file now.
@@ -280,8 +238,6 @@ impl Log {
     fn put(&self, id: u32, line: Line, wait: Duration) {
         let inner = &*self.0;
         let (mono_ms, wall_ms) = inner.time.now();
-        let since_ms = mono_ms.saturating_sub(inner.began_ms);
-        let starting = since_ms < STARTING_MS;
         let bytes = line.len() + APART;
         // An error finds room where others do not.
         let most = match line.level {
@@ -292,22 +248,19 @@ impl Log {
         if q.gone {
             return;
         }
-        if inner.brief && since_ms < BRIEF_MS && line.level != Level::Error {
-            q.brief += 1;
-            return;
-        }
-        for over in q.floods.minute_over(mono_ms) {
+        for over in q.floods.over(mono_ms, false) {
             q.push(mono_ms, wall_ms, 0, over);
         }
-        if !q.floods.keeps(&line, starting) {
+        if !q.floods.keeps(&line) {
             return;
         }
-        if q.bytes + bytes > most && !wait.is_zero() {
-            let room = |q: &mut Queue| q.bytes + bytes > most;
-            q = match inner.changed.wait_timeout_while(q, wait, room) {
+        if q.bytes + bytes > most && !wait.is_zero() && !q.waited {
+            let full = |q: &mut Queue| q.bytes + bytes > most;
+            q = match inner.changed.wait_timeout_while(q, wait, full) {
                 Ok((q, _)) => q,
                 Err(p) => p.into_inner().0,
             };
+            q.waited = q.bytes + bytes > most;
         }
         if q.bytes + bytes > most {
             q.left_out[line.level as usize] += 1;
@@ -321,11 +274,13 @@ impl Log {
     /// Waits until all that was said is written, for `most` at most.
     pub fn flush(&self, most: Duration) {
         let q = lock(&self.0.queue);
+        self.0.changed.notify_all();
         let _ = self.0.changed.wait_timeout_while(q, most, |q| {
             !q.gone
                 && (q.writing
                     || self.0.slot.waits()
-                    || q.ends
+                    || lock(&self.0.main_panic).is_some()
+                    || q.ends.is_some()
                     || !q.lines.is_empty()
                     || q.left_out != [0; 3])
         });
@@ -348,19 +303,16 @@ impl Log {
             How::Error => Some(line_of!(Error, Engine, "the program ends: {}", why)),
         };
         if let Some(line) = line {
-            self.say(line);
+            self.say(line.of_work());
         }
-        lock(&self.0.queue).ends = true;
+        // The first word stands.
+        lock(&self.0.queue).ends.get_or_insert((how, why));
         self.0.changed.notify_all();
-        let (_, wall_ms) = self.0.time.now();
-        if let Some(marks) = lock(&self.0.marks).as_mut() {
-            marks.end(how, why, wall_ms);
-        }
         self.flush(most);
     }
 
-    /// For the panic hook. On the main thread the note is written at once, since its panic may
-    /// end the program; on any other nothing is waited for, and the writer makes it.
+    /// For the panic hook. A panic on the main thread may end the program: it is noted with the
+    /// way there, and waited for, if not for long. On any other nothing is waited for.
     pub fn panicked(&self, info: &std::panic::PanicHookInfo) {
         if std::thread::current().name() != Some("main") {
             self.0.slot.leave(info);
@@ -368,15 +320,9 @@ impl Log {
             return;
         }
         let whole = crash::whole(info);
-        let line = told(&whole);
-        *lock(&self.0.last_panic) = Some(line.clone());
-        let (mono_ms, wall_ms) = self.0.time.now();
-        let since_ms = mono_ms.saturating_sub(self.0.began_ms);
-        let new = lock(&self.0.notes).add(wall_ms, since_ms, whole);
-        if new {
-            (self.0.panics)(&line);
-            self.say(line);
-        }
+        *lock(&self.0.last_panic) = Some(told(&whole));
+        *lock(&self.0.main_panic) = Some(whole);
+        self.flush(START_WAITS);
     }
 
     /// What the last panic on the main thread said.
@@ -391,10 +337,6 @@ impl Sink for Log {
     }
 }
 
-fn reason(e: &std::io::Error) -> Line {
-    line_of!(Warn, File, "{}", other(e))
-}
-
 fn told(p: &crash::Panic) -> Line {
     let (thread, place) = (Built(&p.thread), Built(&p.place));
     line_of!(
@@ -405,6 +347,27 @@ fn told(p: &crash::Panic) -> Line {
         place,
         other(&p.message)
     )
+    .of_work()
+}
+
+/// What stands in the way of the log's file.
+fn cannot(at: &Path, e: &std::io::Error) -> Line {
+    let (at, why) = (path(at), other(e));
+    match files::is_held(e) {
+        true => line_of!(
+            Warn,
+            File,
+            "another program writes the log {}: this run's is kept in memory until that ends",
+            at
+        ),
+        false => line_of!(
+            Warn,
+            File,
+            "the log {} cannot be written ({}): it is kept in memory, and tried again every minute",
+            at,
+            why
+        ),
+    }
 }
 
 /// The last run that the log's files tell of; 0 for none.
@@ -412,23 +375,12 @@ fn last_run(names: &Names) -> u32 {
     [&names.log, &names.old]
         .iter()
         .find_map(|f| {
-            let end = tail(f, 64 << 10)?;
+            let end = read::tail(f, 64 << 10).ok()?;
             end.lines()
                 .rev()
                 .find_map(|l| entry::read(l).map(|e| e.run))
         })
         .unwrap_or(0)
-}
-
-/// The last `most` bytes of a file, as text.
-pub fn tail(file: &Path, most: u64) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(file).ok()?;
-    let len = f.seek(SeekFrom::End(0)).ok()?;
-    f.seek(SeekFrom::Start(len.saturating_sub(most))).ok()?;
-    let mut bytes = Vec::new();
-    f.take(most).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 impl Queue {
@@ -445,11 +397,25 @@ impl Queue {
 
 /// The file cannot be written.
 struct Failing {
+    /// For people, once.
+    told: Line,
     why: Line,
     from_ms: u64,
     again_ms: u64,
     /// Entries that memory had no room for.
     missing: u64,
+}
+
+impl Failing {
+    fn new(at: &Path, e: &std::io::Error, mono_ms: u64, wall_ms: u64) -> Failing {
+        Failing {
+            told: cannot(at, e),
+            why: line_of!(Warn, File, "{}", other(e)),
+            from_ms: wall_ms,
+            again_ms: mono_ms + files::RETRY.as_millis() as u64,
+            missing: 0,
+        }
+    }
 }
 
 /// The log's thread.
@@ -469,17 +435,99 @@ struct Writer {
     /// An error was written and the disk was not made to keep it yet.
     sync_waits: bool,
     sync_at_ms: u64,
+    marks: Option<Marks>,
+    notes: crash::Notes,
+    /// Several starts in a row: of this one the ordinary lines are left out, so many so far.
+    brief: Option<u64>,
+    /// Whether the file is written, as was told.
+    told_written: bool,
 }
 
 impl Writer {
+    /// Opens the files, answers what stands in their way, and begins the log.
+    fn open(log: Log, o: Options, wall_ms: u64, opened: &SyncSender<Option<Line>>) -> Writer {
+        let began_ms = log.0.began_ms;
+        let folder = o.folder.as_deref();
+        let mut files = folder.map(|f| {
+            let n = names(f, &o.stem);
+            Files::new(n.log, n.old, if o.small { 1 << 20 } else { 4 << 20 })
+        });
+        let failing = files.as_mut().and_then(|f| {
+            let e = f.open().err()?;
+            Some(Failing::new(f.path(), &e, began_ms, wall_ms))
+        });
+        let last = folder.map_or(0, |f| last_run(&names(f, &o.stem)));
+        // Beside the log only by whoever writes it.
+        let beside = folder.filter(|_| failing.is_none());
+        let state = o.state.as_deref();
+        let marks = state
+            .map(|s| Marks::begin(s, beside, &o.stem, last, o.version, o.boot.clone(), wall_ms));
+        let run = marks.as_ref().map_or(last + 1, Marks::run);
+        let in_a_row = marks.as_ref().and_then(Marks::starts_in_a_row);
+        let before = marks.as_ref().and_then(Marks::before);
+        let crash = state.map(|s| crash_file(s, &o.stem));
+        let mut writer = Writer {
+            run,
+            number: 0,
+            files,
+            failing,
+            kept: VecDeque::new(),
+            kept_bytes: 0,
+            synced: o.time.synced(),
+            compared: (began_ms, wall_ms, o.time.slept_ms()),
+            sync_waits: false,
+            sync_at_ms: 0,
+            marks,
+            notes: crash::Notes::new(crash, run),
+            brief: in_a_row.map(|_| 0),
+            told_written: true,
+            log,
+        };
+        let version = Built(o.version);
+        let first = match in_a_row {
+            Some(n) => line_of!(Error, Engine, "started again, {} times in 10 minutes: version {}; the ordinary lines of the first minute are left out", n, version),
+            None => {
+                let pid = std::process::id();
+                line_of!(Info, Engine, "the program starts: version {}, process {}", version, pid)
+            }
+        };
+        for line in std::iter::once(first).chain(before) {
+            writer.add(began_ms, wall_ms, 0, &line);
+        }
+        writer
+            .log
+            .0
+            .writes
+            .store(writer.writes(), Ordering::Relaxed);
+        let trouble = writer.failing.as_ref().map(|f| f.told.clone());
+        let fine = trouble.is_none();
+        // Nobody listens any more: that the disk does not answer was told.
+        let late = opened.send(trouble).is_err();
+        writer.told_written = fine && !late;
+        writer.write(began_ms, wall_ms, false);
+        writer.tell();
+        // After the first entries: the disk is made to keep it, which may take a while.
+        if let Some(marks) = &mut writer.marks {
+            marks.write(wall_ms);
+        }
+        writer
+    }
+
     fn run(mut self) {
         loop {
             let (lines, left_out, ends) = self.take();
             let inner = self.log.0.clone();
             let (mono_ms, wall_ms) = inner.time.now();
+            let since_ms = mono_ms.saturating_sub(inner.began_ms);
             self.compare(mono_ms, wall_ms);
             let mut urgent = false;
             for w in lines {
+                if let Some(brief) = &mut self.brief {
+                    if w.line.level == Level::Info && !w.line.is_of_work() {
+                        *brief += 1;
+                        continue;
+                    }
+                }
                 urgent |= w.line.level == Level::Error;
                 self.add(w.mono_ms, w.wall_ms, w.id, &w.line);
             }
@@ -489,18 +537,30 @@ impl Writer {
                 self.add(mono_ms, wall_ms, 0, &line);
             }
             urgent |= self.panics(mono_ms, wall_ms);
-            self.write(mono_ms, wall_ms);
-            let writes = self.files.is_some() && self.failing.is_none();
-            inner.writes.store(writes, Ordering::Relaxed);
+            if ends.is_some() || since_ms >= BRIEF_MS {
+                if let Some(n) = self.brief.take().filter(|n| *n > 0) {
+                    let line = line_of!(Info, Engine, "{} entries of this start were left out", n);
+                    self.add(mono_ms, wall_ms, 0, &line);
+                }
+            }
+            self.write(mono_ms, wall_ms, ends.is_some());
+            self.tell();
+            let is_last = ends.is_some();
+            if let Some(marks) = &mut self.marks {
+                match ends {
+                    Some((how, why)) => marks.end(how, why, wall_ms),
+                    None => marks.goes_on(since_ms, wall_ms),
+                }
+            }
             self.sync_waits |= urgent;
-            if ends || (self.sync_waits && mono_ms >= self.sync_at_ms) {
+            if is_last || (self.sync_waits && mono_ms >= self.sync_at_ms) {
                 self.sync_waits = false;
                 self.sync_at_ms = mono_ms + SYNC_MS;
                 if let Some(f) = &self.files {
                     f.sync();
                 }
             }
-            if ends {
+            if is_last {
                 self.files = None;
                 lock(&inner.queue).gone = true;
                 inner.changed.notify_all();
@@ -510,12 +570,13 @@ impl Writer {
     }
 
     /// Waits for something to write, or until the clocks are to be compared.
-    fn take(&mut self) -> (VecDeque<Waiting>, [u64; 3], bool) {
+    fn take(&mut self) -> (VecDeque<Waiting>, [u64; 3], Option<(How, Line)>) {
         let inner = &self.log.0;
         let mut q = lock(&inner.queue);
         q.writing = false;
         inner.changed.notify_all();
-        if q.lines.is_empty() && q.left_out == [0; 3] && !q.ends {
+        let panicked = inner.slot.waits() || lock(&inner.main_panic).is_some();
+        if q.lines.is_empty() && q.left_out == [0; 3] && q.ends.is_none() && !panicked {
             let wait = Duration::from_millis(COMPARE_MS);
             q = match inner.changed.wait_timeout(q, wait) {
                 Ok((q, _)) => q,
@@ -523,23 +584,13 @@ impl Writer {
             };
         }
         let (mono_ms, wall_ms) = inner.time.now();
-        let since_ms = mono_ms.saturating_sub(inner.began_ms);
-        for over in q.floods.minute_over(mono_ms) {
+        let ends = q.ends.take();
+        for over in q.floods.over(mono_ms, ends.is_some()) {
             q.push(mono_ms, wall_ms, 0, over);
-        }
-        if inner.brief && since_ms >= BRIEF_MS && q.brief > 0 {
-            let n = std::mem::take(&mut q.brief);
-            let line = line_of!(
-                Info,
-                Engine,
-                "this start goes on: {} entries of it were left out",
-                n
-            );
-            q.push(mono_ms, wall_ms, 0, line);
         }
         q.writing = true;
         q.bytes = 0;
-        let ends = std::mem::take(&mut q.ends);
+        q.waited = false;
         let taken = std::mem::take(&mut q.lines);
         let left_out = std::mem::take(&mut q.left_out);
         drop(q);
@@ -550,18 +601,37 @@ impl Writer {
 
     /// Says when the computer's clock was set, or the computer slept: the times before and after
     /// do not fit together.
-    fn compare(&mut self, mono_ms: u64, wall_ms: u64) {
+    fn compare(&mut self, mut mono_ms: u64, mut wall_ms: u64) {
+        let time = self.log.0.time.clone();
         let (mono_was, wall_was, slept_was) = self.compared;
-        let passed = mono_ms.saturating_sub(mono_was);
-        if passed < COMPARE_MS {
+        let apart = |mono_ms: u64, wall_ms: u64| {
+            wall_ms as i64 - wall_was as i64 - mono_ms.saturating_sub(mono_was) as i64
+        };
+        let is_far = |by: i64| by.unsigned_abs() > JUMP_MS;
+        if is_far(apart(mono_ms, wall_ms)) {
+            // The two are read one after the other, and a busy computer may have stopped this
+            // thread between.
+            (mono_ms, wall_ms) = time.now();
+        }
+        let mut moved = apart(mono_ms, wall_ms);
+        let due = mono_ms.saturating_sub(mono_was) >= COMPARE_MS;
+        if !due && !is_far(moved) {
             return;
         }
-        let time = self.log.0.time.clone();
+        if due && self.files.as_mut().is_some_and(Files::is_gone) {
+            let line =
+                "the log's file was deleted or moved away while the program ran: this is a new one";
+            self.add(
+                mono_ms,
+                wall_ms,
+                0,
+                &Line::from(line).at(Level::Warn).of(Area::File),
+            );
+        }
         let slept = time.slept_ms();
         self.synced = time.synced();
         self.compared = (mono_ms, wall_ms, slept);
         let told_apart = slept.zip(slept_was).map(|(is, was)| is.saturating_sub(was));
-        let mut moved = wall_ms as i64 - wall_was as i64 - passed as i64;
         if let Some(slept) = told_apart.filter(|s| *s > JUMP_MS) {
             moved -= slept as i64;
             let line = line_of!(
@@ -572,7 +642,7 @@ impl Writer {
             );
             self.add(mono_ms, wall_ms, 0, &line);
         }
-        if moved.unsigned_abs() > JUMP_MS {
+        if is_far(moved) {
             let sign = if moved < 0 { "-" } else { "+" };
             let by = Built(length(moved.unsigned_abs()));
             let or_slept = moved > 0 && told_apart.is_none() && time.sleep_stops_it();
@@ -593,25 +663,48 @@ impl Writer {
         }
     }
 
-    /// Notes of the panics that threads left.
+    /// Tells and notes the panics that threads left.
     fn panics(&mut self, mono_ms: u64, wall_ms: u64) -> bool {
-        let since_ms = mono_ms.saturating_sub(self.log.0.began_ms);
-        let left = self.log.0.slot.take();
         let inner = self.log.0.clone();
-        let mut notes = lock(&inner.notes);
-        let Some(p) = left else {
-            notes.write(since_ms, false);
-            return false;
-        };
-        let line = told(&p);
-        let new = notes.add(wall_ms, since_ms, p);
-        drop(notes);
-        inner.slot.told();
-        if new {
-            (inner.panics)(&line);
-            self.add(mono_ms, wall_ms, 0, &line);
+        let since_ms = mono_ms.saturating_sub(inner.began_ms);
+        let mut any = false;
+        for p in [lock(&inner.main_panic).take(), inner.slot.take()] {
+            let Some(p) = p else { continue };
+            if self.notes.is_new(&p) {
+                any = true;
+                let line = told(&p);
+                (inner.panics)(&line);
+                self.add(mono_ms, wall_ms, 0, &line);
+            }
+            self.notes.add(wall_ms, since_ms, p);
         }
-        new
+        inner.slot.told();
+        self.notes.write(since_ms, false);
+        any
+    }
+
+    fn writes(&self) -> bool {
+        self.files.is_some() && self.failing.is_none()
+    }
+
+    /// For the history: that the file is not written any more, or is again.
+    fn tell(&mut self) {
+        let writes = self.writes();
+        self.log.0.writes.store(writes, Ordering::Relaxed);
+        let Some(files) = &self.files else { return };
+        if writes != self.told_written {
+            self.told_written = writes;
+            let line = match &self.failing {
+                Some(f) => f.told.clone(),
+                None => line_of!(
+                    Info,
+                    File,
+                    "the log {} is written again",
+                    path(files.path())
+                ),
+            };
+            *lock(&self.log.0.news) = Some(line);
+        }
     }
 
     /// Makes an entry of a line, to be written.
@@ -641,8 +734,9 @@ impl Writer {
         }
     }
 
-    fn write(&mut self, mono_ms: u64, wall_ms: u64) {
-        let ready = self.failing.as_ref().is_none_or(|f| mono_ms >= f.again_ms);
+    /// `is_last`: the run ends, and there is no other time to try.
+    fn write(&mut self, mono_ms: u64, wall_ms: u64, is_last: bool) {
+        let ready = self.failing.as_ref().is_none_or(|f| mono_ms >= f.again_ms) || is_last;
         if self.files.is_none() || !ready || (self.kept.is_empty() && self.failing.is_none()) {
             return;
         }
@@ -663,12 +757,8 @@ impl Writer {
             return;
         }
         if let Err(e) = self.put(mono_ms) {
-            self.failing = Some(Failing {
-                why: reason(&e),
-                from_ms: wall_ms,
-                again_ms: mono_ms + files::RETRY.as_millis() as u64,
-                missing: 0,
-            });
+            let at = self.files.as_ref().map_or(Path::new(""), Files::path);
+            self.failing = Some(Failing::new(at, &e, mono_ms, wall_ms));
         }
     }
 

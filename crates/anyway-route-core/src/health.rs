@@ -492,7 +492,16 @@ impl AlertKind {
             | AlertKind::OutputAway
             | AlertKind::OutputFailed
             | AlertKind::SparePlays => Area::Sound,
-            _ => Area::Stream,
+            // Each is named, so that a new one is not filed here by chance.
+            AlertKind::Silence
+            | AlertKind::Resyncing
+            | AlertKind::MarginLow
+            | AlertKind::AddressTaken
+            | AlertKind::UnitReplaced
+            | AlertKind::AddressShared
+            | AlertKind::PatchOverProfile
+            | AlertKind::MayBeAnother
+            | AlertKind::ChannelsMissing => Area::Stream,
         }
     }
 
@@ -666,7 +675,10 @@ impl Alert {
             Level::Warn => line::Level::Warn,
             Level::Info => line::Level::Info,
         };
-        line.at(level).of(self.kind.area())
+        // Each alert is a kind of its own, whatever its sentence was made from.
+        line.at(level)
+            .of(self.kind.area())
+            .of_kind(before, self.kind.words())
     }
 }
 

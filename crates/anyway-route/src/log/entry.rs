@@ -47,19 +47,39 @@ pub fn write(at: &Stamp, id: u32, line: &Line) -> String {
         line.level.letter(),
         line.area.word(),
     );
-    let mut between = '\t';
-    for m in marks.iter().filter(|m| m.start < text.len()) {
-        // The end of a text cut short is private if what was cut was.
-        let end = if m.end > kept(line) {
-            text.len()
-        } else {
-            m.end
-        };
-        out.push_str(&format!("{between}{}:{}-{end}", m.kind.word(), m.start));
-        between = ' ';
+    // The end of a text cut short is private if what was cut was.
+    let whole = kept(line);
+    let end = |m: &Mark| if m.end > whole { text.len() } else { m.end };
+    let marks = marks.iter().filter(|m| m.start < text.len());
+    let marks: Vec<Mark> = marks.map(|m| Mark { end: end(m), ..*m }).collect();
+    if !marks.is_empty() {
+        out.push('\t');
+        out.push_str(&ranges(&marks));
     }
     out.push('\n');
     out
+}
+
+/// The private parts by their bytes: "name:16-20 addr:24-33".
+pub fn ranges(marks: &[Mark]) -> String {
+    let marks = marks
+        .iter()
+        .map(|m| format!("{}:{}-{}", m.kind.word(), m.start, m.end));
+    marks.collect::<Vec<_>>().join(" ")
+}
+
+/// Back from [`ranges`]; None for what is not of that form.
+pub fn read_ranges(text: &str) -> Option<Vec<Mark>> {
+    let mark = |m: &str| -> Option<Mark> {
+        let (kind, range) = m.split_once(':')?;
+        let (start, end) = range.split_once('-')?;
+        Some(Mark {
+            kind: Kind::ALL.into_iter().find(|k| k.word() == kind)?,
+            start: start.parse().ok()?,
+            end: end.parse().ok()?,
+        })
+    };
+    text.split_whitespace().map(mark).collect()
 }
 
 /// How many bytes of the line's own text are kept.
@@ -121,21 +141,11 @@ pub fn read(whole: &str) -> Option<Read<'_>> {
         return None;
     }
     let text = &entry[at..];
-    let mark = |m: &str| -> Option<Mark> {
-        let (kind, range) = m.split_once(':')?;
-        let (start, end) = range.split_once('-')?;
-        Some(Mark {
-            kind: Kind::ALL.into_iter().find(|k| k.word() == kind)?,
-            start: start.parse().ok()?,
-            end: end.parse().ok()?,
-        })
-    };
-    let marks: Option<Vec<Mark>> = marks.split_whitespace().map(mark).collect();
     Some(Read {
         head: &entry[..at],
         run: run.parse().ok()?,
         text,
-        line: marks.and_then(|m| Line::read(text, m)),
+        line: read_ranges(marks).and_then(|m| Line::read(text, m)),
     })
 }
 

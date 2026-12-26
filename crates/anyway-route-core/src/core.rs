@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::entry;
-use crate::event_log::{EventLog, Kind, RouteChange, Source};
+use crate::event_log::{EventLog, Kind, Named, RouteChange, Source};
 use crate::guards::{self, Guards};
 use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput, ROUTE_AGAIN};
 use crate::history::History;
@@ -906,7 +906,7 @@ impl Core {
             let change = core.health.stand(kind, unix_ms, detail);
             core.take_change(unix_ms, change);
         }
-        let loaded: Vec<(u32, String)> = core
+        let loaded: Vec<(u32, Named)> = core
             .patch
             .subscriptions
             .iter()
@@ -1876,7 +1876,7 @@ impl Core {
         unix_ms: u64,
         id: u32,
         source: Source,
-        what: String,
+        what: Named,
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         let gone = copy.remove_send(id)?;
@@ -3216,7 +3216,7 @@ impl Core {
         self.notices.push(Notice::Event(seq));
     }
 
-    fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: String) {
+    fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: Named) {
         if let Some(held) = &mut self.held_back {
             held.any = true;
             return;
@@ -4071,8 +4071,11 @@ fn face_states(states: &[DeviceState]) -> Vec<FaceDeviceState> {
 }
 
 /// A subscription as an event names it.
-fn subscription_words(name: &str) -> String {
-    format!("subscription {name:?}")
+fn subscription_words(name: &str) -> Named {
+    Named {
+        is: "subscription",
+        name: name.to_string(),
+    }
 }
 
 /// What is counted of one stream's dropouts: numbers and words of ours.
@@ -4086,8 +4089,11 @@ fn send_line(name: &str) -> Line {
 }
 
 /// A send as an event names it.
-fn send_words(name: &str) -> String {
-    format!("send {name:?}")
+fn send_words(name: &str) -> Named {
+    Named {
+        is: "send",
+        name: name.to_string(),
+    }
 }
 
 /// The computer's name as a send's name: no control characters, at most MAX_TEXT bytes.

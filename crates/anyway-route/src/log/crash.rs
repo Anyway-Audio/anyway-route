@@ -3,7 +3,7 @@
 
 //! What is kept of a panic. It may come on a thread that plays, which can wait for nothing: there
 //! its words are copied into a place that is ready, and the log's writer makes the note. Only the
-//! main thread, whose panic ends the program, writes its own.
+//! main thread, whose panic may end the program, waits for it, and leaves the way there too.
 
 use std::io::Write;
 use std::panic::PanicHookInfo;
@@ -13,11 +13,14 @@ use std::sync::{Mutex, TryLockError};
 
 use anyway_route_core::history::rfc3339;
 use anyway_route_core::ident::write_whole;
+use anyway_route_core::read;
 
 /// The notes of one run: the first two, and the last.
 const NOTES: usize = 3;
 /// The first note of an earlier run stays until a run has lasted this long.
 const KEEP_FIRST_MS: u64 = 600_000;
+/// A file of notes, each with the way there, is no longer than this.
+pub const MOST: u64 = 256 << 10;
 /// Counts, and notes after the first two, are written this seldom.
 const SELDOM_MS: u64 = 60_000;
 
@@ -67,6 +70,12 @@ pub struct Panic {
     pub place: String,
     pub message: String,
     pub trace: Option<String>,
+}
+
+impl Panic {
+    fn is_at(&self, other: &Panic) -> bool {
+        self.place == other.place && self.thread == other.thread
+    }
 }
 
 fn message<'a>(info: &'a PanicHookInfo) -> &'a str {
@@ -171,9 +180,24 @@ pub struct Notes {
 /// What begins a note.
 const HEAD: &str = "run ";
 
+/// Whether a line of the file is a note's first, as [`Notes::write`] makes it.
+pub fn is_head(line: &str) -> bool {
+    let run = line.strip_prefix(HEAD).and_then(|l| l.split_once(", "));
+    run.is_some_and(|(n, _)| n.parse::<u32>().is_ok())
+        && line.contains(", thread ")
+        && line.ends_with(" times")
+}
+
+/// Whether it is one of a backtrace: "  12: a::function" or "      at src/file.rs:12:5".
+pub fn is_of_a_trace(line: &str) -> bool {
+    let line = line.trim_start();
+    let step = line.split_once(": ").map(|(n, _)| n);
+    line.starts_with("at ") || step.is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 impl Notes {
     pub fn new(file: Option<PathBuf>, run: u32) -> Notes {
-        let there = file.as_ref().and_then(|f| std::fs::read(f).ok());
+        let there = file.as_ref().and_then(|f| read::whole(f, MOST).ok());
         let there = String::from_utf8_lossy(&there.unwrap_or_default()).into_owned();
         // Up to the second note.
         let next = there.get(1..).and_then(|t| t.find(&format!("\n\n{HEAD}")));
@@ -188,20 +212,22 @@ impl Notes {
         }
     }
 
-    /// Takes a panic in. True for one of a new place.
-    pub fn add(&mut self, unix_ms: u64, since_ms: u64, panic: Panic) -> bool {
+    /// Whether it is of a new place.
+    pub fn is_new(&self, panic: &Panic) -> bool {
+        !self.notes.iter().any(|(_, n)| n.is_at(panic))
+    }
+
+    /// Takes a panic in.
+    pub fn add(&mut self, unix_ms: u64, since_ms: u64, panic: Panic) {
         self.waits = true;
-        let same = |n: &&mut (u64, Panic)| n.1.place == panic.place && n.1.thread == panic.thread;
-        if let Some((_, known)) = self.notes.iter_mut().find(same) {
+        if let Some((_, known)) = self.notes.iter_mut().find(|(_, n)| n.is_at(&panic)) {
             known.times = known.times.saturating_add(panic.times);
-            self.write(since_ms, false);
-            return false;
+            return self.write(since_ms, false);
         }
         let soon = self.notes.len() + 1 < NOTES || panic.trace.is_some();
         self.notes.truncate(NOTES - 1);
         self.notes.push((unix_ms, panic));
         self.write(since_ms, soon);
-        true
     }
 
     /// Writes what waits, if it is time or `now`.
@@ -264,9 +290,11 @@ mod tests {
         let file = d.join("patch.crash");
         let text = || std::fs::read_to_string(&file).unwrap();
         let mut n = Notes::new(Some(file.clone()), 1);
-        assert!(n.add(1_000, 10, panic("a.rs:1")));
+        assert!(n.is_new(&panic("a.rs:1")));
+        n.add(1_000, 10, panic("a.rs:1"));
+        assert!(!n.is_new(&panic("a.rs:1")));
         for ms in 0..1_300 {
-            assert!(!n.add(1_000, 20 + ms * 50, panic("a.rs:1")));
+            n.add(1_000, 20 + ms * 50, panic("a.rs:1"));
         }
         assert_eq!(text().matches("run 1,").count(), 1);
         assert!(
@@ -275,7 +303,7 @@ mod tests {
             text()
         );
         for place in ["b.rs:2", "c.rs:3", "d.rs:4"] {
-            assert!(n.add(2_000, 70_000, panic(place)));
+            n.add(2_000, 70_000, panic(place));
         }
         n.write(70_001, true);
         assert_eq!(text().matches("run 1,").count(), 3);

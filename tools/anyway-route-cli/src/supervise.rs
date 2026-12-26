@@ -354,12 +354,16 @@ fn end(why: &str, core: &Shared, notify: &Notify) -> ! {
     if ender.is_err() {
         std::process::exit(EXIT_HUNG);
     }
-    let line = format!(
-        "watchdog: {why}; ending the program (status {EXIT_HUNG}) so that its supervisor starts it again"
-    );
+    let line = entry!(
+        Error,
+        Engine,
+        "watchdog: {}; ending the program (status {}) so that its supervisor starts it again",
+        Built(why),
+        EXIT_HUNG
+    )
+    .of_work();
     output::last(format!("anyway-route: {line}"));
     // Said in the history only if the core is free (a hang may hold it), in the log always.
-    let line = entry!(Error, Engine, "{}", Built(line));
     match core.try_lock() {
         Ok(mut c) => c.say(unix_ms(), 0, line.clone()),
         Err(_) => journal::note(line.clone()),

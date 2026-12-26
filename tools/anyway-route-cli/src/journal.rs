@@ -82,9 +82,11 @@ pub fn open(folder: Option<&Path>, state: Option<&Path>, stem: &str, small: bool
     trouble
 }
 
-/// Where every engine's history goes too.
+/// Where the history of an engine that starts now goes too.
 pub fn sink() -> Option<Arc<dyn Sink>> {
-    LOG.get().map(|l| Arc::new(l.clone()) as Arc<dyn Sink>)
+    let log = LOG.get()?;
+    log.engine_starts();
+    Some(Arc::new(log.clone()))
 }
 
 pub fn log() -> Option<&'static Log> {

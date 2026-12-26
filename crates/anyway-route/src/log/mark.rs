@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 
 use anyway_route_core::entry;
 use anyway_route_core::ident::write_whole;
-use anyway_route_core::line::{Kind, Level, Line, Mark as Private};
+use anyway_route_core::line::{Level, Line};
+use anyway_route_core::read;
+
+use super::entry::{ranges, read_ranges};
+use super::mark_file;
 
 /// So many starts within [`LOOP_MS`] are a program that cannot run.
 const LOOP_STARTS: usize = 5;
@@ -37,6 +41,9 @@ const HOWS: [(How, &str); 5] = [
     (How::Panic, "panic"),
 ];
 
+/// A mark is no longer than this.
+const MOST: u64 = 64 << 10;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mark {
     pub run: u32,
@@ -45,33 +52,38 @@ pub struct Mark {
     /// None: not known on this system.
     pub boot: Option<String>,
     pub ended: Option<(How, Line)>,
-    /// When the last runs started, this one last; unix milliseconds.
+    /// When the last runs started that did not end in order, and this one last; unix
+    /// milliseconds.
     pub starts: Vec<u64>,
     /// When this file was written.
     written_ms: u64,
+    /// Written in a restart loop: runs after this one may have left nothing here.
+    more_may_follow: bool,
+    /// Whose it is: the state folder. Several engines may share a folder of logs.
+    of: String,
 }
 
 impl Mark {
     fn text(&self) -> String {
         let starts: Vec<String> = self.starts.iter().map(u64::to_string).collect();
         let mut text = format!(
-            "run {}\nversion {}\npid {}\nstarts {}\nwritten {}\n",
+            "run {}\nversion {}\npid {}\nstarts {}\nwritten {}\nof {}\n",
             self.run,
             self.version,
             self.pid,
             starts.join(" "),
-            self.written_ms
+            self.written_ms,
+            self.of,
         );
         if let Some(boot) = &self.boot {
             text.push_str(&format!("boot {boot}\n"));
         }
+        if self.more_may_follow {
+            text.push_str("more may follow\n");
+        }
         if let Some((how, why)) = &self.ended {
             let how = HOWS.iter().find(|(h, _)| h == how).map_or("", |(_, w)| w);
-            let marks = why.marks().iter();
-            let marks: Vec<String> = marks
-                .map(|m| format!("{}:{}-{}", m.kind.word(), m.start, m.end))
-                .collect();
-            text.push_str(&format!("ended {how} {}\t{}\n", marks.join(","), why));
+            text.push_str(&format!("ended {how} {}\t{why}\n", ranges(why.marks())));
         }
         text
     }
@@ -86,21 +98,7 @@ impl Mark {
             let (how, why) = e.split_once('\t')?;
             let (how, marks) = how.split_once(' ')?;
             let how = HOWS.iter().find(|(_, w)| *w == how)?.0;
-            let mark = |m: &str| {
-                let (kind, range) = m.split_once(':')?;
-                let (start, end) = range.split_once('-')?;
-                Some(Private {
-                    kind: Kind::ALL.into_iter().find(|k| k.word() == kind)?,
-                    start: start.parse().ok()?,
-                    end: end.parse().ok()?,
-                })
-            };
-            let marks: Option<Vec<_>> = marks
-                .split(',')
-                .filter(|m| !m.is_empty())
-                .map(mark)
-                .collect();
-            let line = marks.and_then(|m| Line::read(why, m));
+            let line = read_ranges(marks).and_then(|m| Line::read(why, m));
             Some((how, line.unwrap_or_else(|| why.to_string().into())))
         });
         Some(Mark {
@@ -114,55 +112,99 @@ impl Mark {
                 .filter_map(|s| s.parse().ok())
                 .collect(),
             written_ms: field("written")?.parse().ok()?,
+            more_may_follow: field("more").is_some(),
+            of: field("of")?.to_string(),
         })
     }
 
-    pub fn read(path: &Path) -> Option<Mark> {
-        Mark::parse(&std::fs::read_to_string(path).ok()?)
+    fn read(path: &Path) -> Option<Mark> {
+        let text = read::whole(path, MOST).ok()?;
+        Mark::parse(&String::from_utf8_lossy(&text))
+    }
+
+    /// The mark of the engine whose state folder this is: there, or beside its log. Of the same
+    /// run the one that says more.
+    pub fn newest(state: &Path, beside: Option<&Path>, stem: &str) -> Option<Mark> {
+        let of = whose(state);
+        let beside = beside.and_then(|f| Mark::read(&mark_file(f, stem)));
+        let beside = beside.filter(|m| m.of == of);
+        let all = Mark::read(&mark_file(state, stem))
+            .into_iter()
+            .chain(beside);
+        all.max_by_key(|m| (m.run, !m.more_may_follow))
+    }
+
+    /// It was told to end.
+    fn in_order(&self) -> bool {
+        matches!(self.ended, Some((How::Stopped | How::AtOnce, _)))
     }
 }
 
-/// The mark's places: the state folder, which survives a restart of the computer, and the log's,
-/// which may be in memory; often one.
+/// How a mark names its state folder: the same however the folder was given.
+fn whose(state: &Path) -> String {
+    let state = match state.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => state,
+    };
+    let whole = std::fs::canonicalize(state).or_else(|_| std::path::absolute(state));
+    let whole = whole.unwrap_or(state.to_path_buf());
+    whole.to_string_lossy().replace(char::is_control, "?")
+}
+
+/// This run's mark, and its places: the state folder, which survives a restart of the computer,
+/// and the log's, which may be in memory.
 pub struct Marks {
-    places: Vec<PathBuf>,
+    state: PathBuf,
+    beside: Option<PathBuf>,
     now: Mark,
     /// The run before, as it left its mark.
     before: Option<Mark>,
+    /// One of several starts in a row, and has not run for [`LOOP_MS`] yet.
+    loops: bool,
 }
 
 impl Marks {
-    /// Reads what the run before left in `places` (the state folder's first), and writes this
-    /// run's. `at_least`: the last run the log itself tells of.
+    /// Reads what the run before left. `beside`: the log's folder, if it is another and this run
+    /// alone writes there. `at_least`: the last run the log itself tells of. Nothing is written
+    /// before [`Marks::write`].
     pub fn begin(
-        places: Vec<PathBuf>,
+        state: &Path,
+        beside: Option<&Path>,
+        stem: &str,
         at_least: u32,
         version: &str,
         boot: Option<String>,
         now_ms: u64,
     ) -> Marks {
-        let before = places.iter().filter_map(|p| Mark::read(p));
-        let before = before.max_by_key(|m| m.run);
-        let mut starts = before.as_ref().map_or(Vec::new(), |m| m.starts.clone());
+        let beside = beside.filter(|b| whose(b) != whose(state));
+        let before = Mark::newest(state, beside, stem);
+        // One that was told to end, or that the computer's start cut off, is no part of a loop.
+        let looped = before.as_ref().filter(|m| {
+            let again = m.boot.as_ref().zip(boot.as_ref());
+            !m.in_order() && again.is_none_or(|(was, is)| was == is)
+        });
+        let mut starts = looped.map_or(Vec::new(), |m| m.starts.clone());
         starts.push(now_ms);
         // The clock may have been set back since: the newest are kept, whatever they say.
         let old = starts.len().saturating_sub(LOOP_STARTS + 1);
         starts.drain(..old);
         let run = before.as_ref().map_or(0, |m| m.run).max(at_least);
         let mut marks = Marks {
-            places,
+            state: mark_file(state, stem),
+            beside: beside.map(|b| mark_file(b, stem)),
             now: Mark {
                 run: run.wrapping_add(1).max(1),
                 version: version.to_string(),
                 pid: std::process::id(),
                 boot,
-                ended: None,
                 starts,
-                written_ms: 0,
+                of: whose(state),
+                ..Mark::default()
             },
             before,
+            loops: false,
         };
-        marks.write(now_ms);
+        marks.loops = marks.starts_in_a_row().is_some();
         marks
     }
 
@@ -178,27 +220,36 @@ impl Marks {
         (n >= LOOP_STARTS).then_some(n)
     }
 
-    fn write(&mut self, now_ms: u64) {
-        let looping = self.starts_in_a_row().is_some();
-        for (n, place) in self.places.iter().enumerate() {
-            // A disk that wears is spared while the program starts every few seconds.
-            if looping && n + 1 < self.places.len() {
-                let there = Mark::read(place).map(|m| m.written_ms);
-                if there.is_some_and(|t| now_ms.abs_diff(t) < LOOP_MS) {
-                    continue;
-                }
-            }
-            self.now.written_ms = now_ms;
-            let _ = write_whole(place, self.now.text().as_bytes());
+    pub fn write(&mut self, now_ms: u64) {
+        self.now.written_ms = now_ms;
+        // A disk that wears is spared while the program starts every few seconds, as long as the
+        // log's folder has each mark and the one there says that it may not be the last.
+        self.now.more_may_follow = self.loops && self.beside.is_some() && !self.now.in_order();
+        let spared = self.now.more_may_follow
+            && Mark::read(&self.state)
+                .is_some_and(|m| m.more_may_follow && now_ms.abs_diff(m.written_ms) < LOOP_MS);
+        if !spared {
+            let _ = write_whole(&self.state, self.now.text().as_bytes());
+        }
+        if let Some(beside) = &self.beside {
+            self.now.more_may_follow = false;
+            let _ = write_whole(beside, self.now.text().as_bytes());
         }
     }
 
-    /// This run ends, and how; the first word stands.
-    pub fn end(&mut self, how: How, why: Line, now_ms: u64) {
-        if self.now.ended.is_none() {
-            self.now.ended = Some((how, why));
+    /// The run goes on, for `since_ms` now: once that is long enough it is no loop, and the state
+    /// folder has its mark.
+    pub fn goes_on(&mut self, since_ms: u64, now_ms: u64) {
+        if self.loops && since_ms >= LOOP_MS {
+            self.loops = false;
             self.write(now_ms);
         }
+    }
+
+    /// This run ends, and how.
+    pub fn end(&mut self, how: How, why: Line, now_ms: u64) {
+        self.now.ended = Some((how, why));
+        self.write(now_ms);
     }
 
     /// What is known of how the run before ended.
@@ -214,6 +265,15 @@ impl Mark {
     pub fn told_by(&self, boot: Option<&str>) -> Line {
         let (run, version) = (self.run, &self.version);
         let version = anyway_route_core::line::Built(version);
+        if self.more_may_follow {
+            return entry!(
+                Warn,
+                Engine,
+                "the program was started again and again (run {}, version {}, and maybe more); how the last of these runs ended is not known",
+                run,
+                version
+            );
+        }
         match &self.ended {
             Some((How::Stopped, _)) => {
                 entry!(
@@ -282,7 +342,18 @@ impl Mark {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyway_route_core::line::name;
+    use anyway_route_core::line::{name, Kind};
+
+    /// Begins a run on boot `boot` with its state in `d` and its log in `d`/log, and leaves its
+    /// mark.
+    fn begin(d: &Path, boot: Option<&str>, now_ms: u64) -> Marks {
+        let log = d.join("log");
+        std::fs::create_dir_all(&log).unwrap();
+        let boot = boot.map(str::to_string);
+        let mut m = Marks::begin(d, Some(&log), "patch", 0, "9.9", boot, now_ms);
+        m.write(now_ms);
+        m
+    }
 
     fn folder(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("anyway-mark-{}-{tag}", std::process::id()));
@@ -294,16 +365,11 @@ mod tests {
     #[test]
     fn each_end_is_told_by_the_next_start() {
         let d = folder("ends");
-        let at = vec![d.join("patch.mark")];
-        let begin = |boot: Option<&str>, now| {
-            Marks::begin(at.clone(), 0, "9.9", boot.map(str::to_string), now)
-        };
+        let begin = |boot: Option<&str>, now| begin(&d, boot, now);
         let minutes = |n: u64| 1_000_000_000 + n * 3_600_000;
         let mut m = begin(Some("a"), minutes(0));
         assert_eq!((m.run(), m.before()), (1, None));
         m.end(How::Stopped, "".into(), minutes(0));
-        // The first word stands.
-        m.end(How::Panic, "x".into(), minutes(0));
         let tell = |m: &Marks| {
             let l = m.before().unwrap();
             (l.level, l.to_string())
@@ -348,14 +414,14 @@ mod tests {
     #[test]
     fn started_again_and_again_the_state_folder_is_written_seldom() {
         let d = folder("loop");
-        let (state, log) = (d.join("state.mark"), d.join("log.mark"));
-        let at = vec![state.clone(), log.clone()];
+        let (state, log) = (mark_file(&d, "patch"), mark_file(&d.join("log"), "patch"));
         let mut writes = 0;
         let mut last = None;
         for n in 0..300u64 {
-            let m = Marks::begin(at.clone(), 0, "9.9", None, 5_000_000 + n * 2_000);
+            let mut m = begin(&d, None, 5_000_000 + n * 2_000);
             assert_eq!(m.run(), n as u32 + 1, "each run has its number");
             assert_eq!(m.starts_in_a_row().is_some(), n >= 4);
+            m.end(How::Error, "no address".into(), 5_001_000 + n * 2_000);
             let text = std::fs::read_to_string(&state).unwrap();
             writes += u32::from(last.as_ref() != Some(&text));
             last = Some(text);
@@ -365,9 +431,93 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Four runs that end with an error at once, and a fifth.
+    fn after_a_loop(d: &Path) -> Marks {
+        for n in 0..4u64 {
+            let mut m = begin(d, Some("a"), 5_000_000 + n * 2_000);
+            m.end(How::Error, "no address".into(), 5_001_000 + n * 2_000);
+        }
+        begin(d, Some("a"), 5_008_000)
+    }
+
+    #[test]
+    fn a_loop_leaves_no_false_end_in_the_state_folder() {
+        let d = folder("loop-end");
+        // The computer starts anew, and the folder of the log was in its memory.
+        let next = || {
+            std::fs::remove_file(mark_file(&d.join("log"), "patch")).unwrap();
+            begin(&d, Some("b"), 9_000_000).before().unwrap()
+        };
+        // The power goes soon after the fifth start.
+        after_a_loop(&d);
+        let told = next();
+        assert!(
+            !told.contains("(4, ") && !told.contains("no address"),
+            "{told}"
+        );
+        assert!(told.contains("is not known"), "{told}");
+        // Stopped by a person within the ten minutes.
+        after_a_loop(&d).end(How::Stopped, "".into(), 5_120_000);
+        assert!(next().ends_with(" was stopped"));
+        // It ran on for 30 days.
+        let mut m = after_a_loop(&d);
+        m.goes_on(LOOP_MS - 1, 5_608_000 - 1);
+        assert!(Mark::read(&mark_file(&d, "patch")).unwrap().more_may_follow);
+        m.goes_on(LOOP_MS, 5_608_000);
+        let told = next();
+        assert!(
+            told.starts_with(&format!("the run before ({}, ", m.run())),
+            "{told}"
+        );
+        assert!(
+            told.ends_with("in order; the computer has been started since"),
+            "{told}"
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_loop_is_of_starts_that_did_not_end_in_order() {
+        let d = folder("in-order");
+        for n in 0..8u64 {
+            let mut m = begin(&d, None, 5_000_000 + n * 2_000);
+            assert_eq!(m.starts_in_a_row(), None);
+            m.end(How::Stopped, "".into(), 5_001_000 + n * 2_000);
+        }
+        // Nor of a computer that is switched on again and again.
+        for n in 0..8u64 {
+            let m = begin(&d, Some(&n.to_string()), 6_000_000);
+            assert_eq!(m.starts_in_a_row(), None);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn another_engines_mark_beside_the_log_is_not_read() {
+        let d = folder("whose");
+        let (a, b, log) = (d.join("a"), d.join("b"), d.join("log"));
+        for f in [&a, &b, &log] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let begin = |state: &Path| {
+            let mut m = Marks::begin(state, Some(&log), "patch", 0, "9.9", None, 1);
+            m.write(1);
+            m
+        };
+        begin(&a);
+        for _ in 0..3 {
+            begin(&b).end(How::Stopped, "".into(), 2);
+        }
+        let told = begin(&a).before().unwrap();
+        assert!(told.starts_with("the run before (1, "), "{told}");
+        assert!(told.contains("did not end in order"), "{told}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_mark_cut_short_is_none() {
-        let m = Marks::begin(Vec::new(), 7, "9.9", None, 1);
+        let none = Path::new("/no such folder");
+        let m = Marks::begin(none, None, "patch", 7, "9.9", None, 1);
         assert_eq!(m.run(), 8, "after the last run the log tells of");
         let text = m.now.text();
         assert_eq!(Mark::parse(&text), Some(m.now.clone()));

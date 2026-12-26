@@ -2281,9 +2281,9 @@ fn paths_moved_line(
                 Network,
                 "the {} path on {} ({}), last time on {} ({})",
                 which,
-                line::Built(&n.0),
+                line::interface(&n.0),
                 n.1,
-                line::Built(&w.0),
+                line::interface(&w.0),
                 w.1
             )
         })
@@ -2367,13 +2367,13 @@ fn same_network_line(
             addresses
                 .iter()
                 .filter(|(a, _)| on(*a, mask) == on(address, mask))
-                .map(move |(a, _)| entry!(Info, Network, "{} ({})", line::Built(name), *a))
+                .map(move |(a, _)| entry!(Info, Network, "{} ({})", line::interface(name), *a))
         })
         .collect();
     if others.is_empty() {
         return None;
     }
-    Some(entry!(Warn, Network, "interface: {} on the same network as {} ({}): the engine serves {} only, and is announced there only; this computer's own name may give the other address", line::joined(&others, ", "), line::Built(own), address, address
+    Some(entry!(Warn, Network, "interface: {} on the same network as {} ({}): the engine serves {} only, and is announced there only; this computer's own name may give the other address", line::joined(&others, ", "), line::interface(own), address, address
     ))
 }
 
@@ -2595,7 +2595,7 @@ fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<Str
             Info,
             Network,
             "interface: {} ({}), chosen by the program; --interface <name or address> chooses another",
-            line::Built(&name),
+            line::interface(&name),
             address
         ));
         Some(name)
@@ -2672,7 +2672,7 @@ fn wait_for_address(
             Warn,
             Network,
             "the interface {} has no IPv4 address",
-            line::Built(n)
+            line::interface(n)
         ),
     };
     if wait_s == Some(0) {
@@ -2721,7 +2721,7 @@ fn wait_for_address(
                 Info,
                 Network,
                 "interface {}: {} is there after {} s",
-                line::Built(arg),
+                line::interface(&arg.to_string()),
                 a,
                 (program.clock.now_ms() - began) / 1000
             ));
@@ -2766,7 +2766,7 @@ async fn start_nmos(
                 Warn,
                 Control,
                 "NMOS: the hardware address of {} cannot be read here: a stand-in, locally administered address is listed",
-                line::Built(&name)
+                line::interface(&name)
             ));
             // The interface's index in the last byte: two stand-ins never share a port_id.
             let mut mac = stand_in_mac(&aid);
@@ -3384,6 +3384,9 @@ fn session(
                 };
                 lines.into_iter().for_each(|(id, line)| log.line(id, line));
                 granted::lines().for_each(|line| log.say(line));
+                if let Some(line) = log.news() {
+                    lock(&core).say(clock.now().1, 0, line);
+                }
             }
             if let Some((line, ready)) = newer.take() {
                 let line = entry!(Info, Engine, "{}", line::Built(line));
@@ -3413,7 +3416,7 @@ fn session(
                         lock(&core).say(
                             clock.now().1,
                             0,
-                            entry!(Info, Network, "interface: {} ({}) is a better choice than {}; the engine starts again on it", line::Built(&to_name), to, line::Built(&name)),
+                            entry!(Info, Network, "interface: {} ({}) is a better choice than {}; the engine starts again on it", line::interface(&to_name), to, line::interface(name)),
                         );
                         rechosen = Some(to_name);
                         moved = Some(to);
@@ -3424,7 +3427,7 @@ fn session(
                     lock(&core).say(
                         clock.now().1,
                         0,
-                        entry!(Warn, Network, "interface {}: the address changed from {} to {}; the engine starts again on it", line::Built(&name), address, to),
+                        entry!(Warn, Network, "interface {}: the address changed from {} to {}; the engine starts again on it", line::interface(name), address, to),
                     );
                     moved = Some(to);
                     break;

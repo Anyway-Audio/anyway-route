@@ -185,7 +185,8 @@ impl History {
 }
 
 /// The line with who made it, as the log says it: nothing for the engine itself; else
-/// ` (by <name or kind> <principal> via <transport> from <peer>)`, the parts it has.
+/// ` (by <name or kind> <principal> via <transport> from <peer>)`, the parts it has. What somebody
+/// did is work, however many lines it takes.
 fn by(line: Line, source: &Source) -> Line {
     if *source == Source::device() {
         return line;
@@ -214,6 +215,7 @@ fn by(line: Line, source: &Source) -> Line {
         via,
         from
     ))
+    .of_work()
 }
 
 #[cfg(test)]
