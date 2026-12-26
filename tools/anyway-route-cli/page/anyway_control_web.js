@@ -1596,18 +1596,20 @@ export function refusalText(text) {
  * @param {string} peer
  * @param {string} name
  * @param {string} to
+ * @param {boolean} shared
  * @param {number} channel
  * @param {number} output
  * @param {boolean} on
  * @returns {string}
  */
-export function routePlan(peer, name, to, channel, output, on) {
-    let deferred7_0;
-    let deferred7_1;
+export function routePlan(peer, name, to, shared, channel, output, on) {
+    let deferred8_0;
+    let deferred8_1;
     try {
-        const val4 = +channel;
-        const val5 = +output;
-        const val6 = +on;
+        const val4 = +shared;
+        const val5 = +channel;
+        const val6 = +output;
+        const val7 = +on;
         let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
             ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -1622,12 +1624,12 @@ export function routePlan(peer, name, to, channel, output, on) {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.routePlan(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
-        deferred7_0 = ret[0];
-        deferred7_1 = ret[1];
+        const ret = wasm.routePlan(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6, val7);
+        deferred8_0 = ret[0];
+        deferred8_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
-        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
+        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
     }
 }
 
@@ -2120,4 +2122,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "64a68e88de2a42a2";
+export const PAGE_ID = "4280f8453a471c36";
