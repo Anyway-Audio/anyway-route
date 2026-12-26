@@ -56,6 +56,16 @@ fn on_air_both(sim: &mut Sim, one: &[u8], two: &[(u8, u8)]) -> Vec<Action> {
 /// The same, each host with the stream it sends on the first path too: another number is another
 /// start, or another unit at that address.
 fn on_air_as(sim: &mut Sim, one: &[(u8, u8)], two: &[(u8, u8)]) -> Vec<Action> {
+    on_air_beside(sim, one, two, None)
+}
+
+/// The same, with those heard where it listens beside what plays (rule 26).
+fn on_air_beside(
+    sim: &mut Sim,
+    one: &[(u8, u8)],
+    two: &[(u8, u8)],
+    beside: Option<&[u8]>,
+) -> Vec<Action> {
     sim.now += LISTEN_MS;
     let now = sim.now;
     let of = |n: u8, ssrc: u8| sends(host(n), ssrc.into(), now);
@@ -92,6 +102,10 @@ fn on_air_as(sim: &mut Sim, one: &[(u8, u8)], two: &[(u8, u8)]) -> Vec<Action> {
     if j.listening || quiet || closed || j.watch {
         report.look = Look { number: now, paths };
     }
+    report.beside = beside.map(|hosts| Window {
+        number: now,
+        heard: hosts.iter().map(|n| of(*n, *n)).collect(),
+    });
     let mut acts = sim.report(1, report);
     acts.extend(sim.at(now));
     acts
@@ -1022,6 +1036,217 @@ fn a_spare_is_played_and_flagged_until_a_person_accepts_it() {
     assert!(!sim.flags(1).unit_replaced);
 }
 
+/// Host `n` sends "Pulpit" to a group of its own from `after` ms on, and announces it `told` ms
+/// after that; DNS-SD finds it as `device` then.
+#[derive(Clone, Copy)]
+struct Twin {
+    n: u8,
+    after: u64,
+    told: u64,
+    device: &'static str,
+}
+
+impl Twin {
+    fn stream(self) -> StreamInfo {
+        let group = if self.n == 1 { GROUP } else { "239.10.0.2" };
+        from("Pulpit", self.n, 11 * u64::from(self.n), group)
+    }
+}
+
+/// `ms` of a network of `twins`: who plays at each step of 100 ms.
+fn with_twins(sim: &mut Sim, twins: &[Twin], ms: u64) -> Vec<Option<u8>> {
+    let begin = sim.now;
+    let steps = ms / LISTEN_MS;
+    let step = |sim: &mut Sim| {
+        let now = sim.now - begin;
+        for t in twins.iter().filter(|t| t.after + t.told == now) {
+            sim.found(&t.stream(), t.n);
+        }
+        let told = twins.iter().filter(|t| now >= t.after + t.told);
+        let ids: Vec<(u8, &str)> = told.map(|t| (t.n, t.device)).collect();
+        with_devices(sim, &ids);
+        let at = sim.r.subs[&1].joined.as_ref().map(|j| address(&j.stream));
+        let on = twins.iter().filter(|t| now >= t.after);
+        let there = on.clone().filter(|t| Some(address(&t.stream())) == at);
+        let there: Vec<(u8, u8)> = there.map(|t| (t.n, t.n)).collect();
+        let beside = sim.r.beside(1).map(|at| {
+            let there = on.filter(|t| address(&t.stream()) == at);
+            there.map(|t| t.n).collect::<Vec<u8>>()
+        });
+        on_air_beside(sim, &there, &[], beside.as_deref());
+        plays(sim).map(|a| a.octets()[3])
+    };
+    (0..steps).map(|_| step(sim)).collect()
+}
+
+/// Rule 26: after a start the device that a person picked plays, though a namesake is heard first,
+/// by its announcement or by DNS-SD, and whenever its own announcement comes.
+#[test]
+fn a_namesake_heard_first_after_a_start_is_not_played() {
+    for (told, first) in [(0, 0), (0, 5_000), (100, 200), (300, 25_000), (1_000, 0)] {
+        let mut sim = started_with_aa("");
+        let of = |n, told, device| Twin {
+            n,
+            after: 0,
+            told,
+            device,
+        };
+        let twins = [of(2, told, "bb"), of(1, first, "aa")];
+        let who = with_twins(&mut sim, &twins, 60_000);
+        assert!(who.iter().all(|w| *w != Some(2)), "{told} {first}: {who:?}");
+        assert!(who[5..].iter().all(|w| *w == Some(1)), "{told} {first}");
+        assert!(!sim.flags(1).unit_replaced);
+    }
+}
+
+/// Rule 26: a namesake plays when the one picked is not there after a start, 2 s later than it did,
+/// flagged; and gives way to that one if it comes within the first minutes. Later it plays on.
+#[test]
+fn a_namesake_plays_after_a_start_until_the_one_picked_has_started_too() {
+    for (after, told) in [
+        (3_000, 0),
+        (40_000, 0),
+        (40_000, 28_000),
+        (290_000, 0),
+        (310_000, 0),
+    ] {
+        let mut sim = started_with_aa("");
+        let b = Twin {
+            n: 2,
+            after: 0,
+            told: 0,
+            device: "bb",
+        };
+        let a = Twin {
+            n: 1,
+            after,
+            told,
+            device: "aa",
+        };
+        let who = with_twins(&mut sim, &[b, a], after);
+        let began = who.iter().position(|w| *w == Some(2));
+        assert!(began.is_some_and(|i| i <= 25), "{began:?}");
+        assert!(who[began.unwrap()..].iter().all(|w| *w == Some(2)));
+        assert!(sim.flags(1).unit_replaced, "and that is said");
+        let mut a = a;
+        a.after = 0;
+        // (The namesake was announced before.)
+        let b = Twin { told: 1, ..b };
+        let who = with_twins(&mut sim, &[b, a], 60_000);
+        let back = who.iter().position(|w| *w == Some(1));
+        if after > 300_000 {
+            assert_eq!(back, None, "the namesake plays on");
+            assert!(sim.flags(1).unit_replaced);
+            continue;
+        }
+        // Its address alone does not say that it is not another device there.
+        let known = (told / LISTEN_MS) as usize;
+        let soon = back.is_some_and(|i| (known..=known + 35).contains(&i));
+        assert!(soon, "{after} {told}: {back:?}");
+        let silent = who.iter().filter(|w| w.is_none()).count();
+        assert!(silent <= 3, "a short break only: {silent}");
+        assert!(who[back.unwrap()..].iter().all(|w| *w == Some(1)));
+        assert!(!sim.flags(1).unit_replaced);
+    }
+}
+
+/// The network in which a namesake, host 2, plays 5 s after a start, and `more` is what the patch
+/// says of the unit known.
+fn guessed(more: &str) -> (Sim, Twin) {
+    let mut sim = started_with_aa(more);
+    let b = Twin {
+        n: 2,
+        after: 0,
+        told: 0,
+        device: "bb",
+    };
+    let who = with_twins(&mut sim, &[b], 5_000);
+    assert_eq!(who.last(), Some(&Some(2)));
+    (sim, Twin { told: 1, ..b })
+}
+
+/// Rule 26: the one picked is announced and does not send yet: what plays is not touched for that.
+/// It stops again once it has been gone back to: the namesake plays again.
+#[test]
+fn a_namesake_is_not_left_for_one_that_does_not_send() {
+    let (mut sim, b) = guessed("");
+    sim.found(&from("Pulpit", 1, 11, GROUP), 1);
+    let who = with_twins(&mut sim, &[b], 60_000);
+    assert!(who.iter().all(|w| *w == Some(2)), "{who:?}");
+    let a = Twin {
+        n: 1,
+        after: 0,
+        told: 1,
+        device: "aa",
+    };
+    let who = with_twins(&mut sim, &[b, a], 2_100);
+    assert_eq!(who.last(), Some(&None), "listening there: {who:?}");
+    let who = with_twins(&mut sim, &[b], 60_000);
+    let again = who.iter().position(|w| *w == Some(2));
+    assert!(again.is_some_and(|i| i <= 25), "{again:?}");
+    assert!(who[again.unwrap()..].iter().all(|w| *w == Some(2)));
+    // And it is gone back to when it sends on.
+    let who = with_twins(&mut sim, &[b, a], 10_000);
+    assert_eq!(who.last(), Some(&Some(1)));
+}
+
+/// Rule 26: a person who says that the namesake is right ends the guess.
+#[test]
+fn a_namesake_accepted_by_a_person_plays_on() {
+    let (mut sim, b) = guessed("");
+    sim.call(|r, now| r.accept(now, 1));
+    assert_eq!(sim.r.beside(1), None);
+    let a = Twin {
+        n: 1,
+        device: "aa",
+        ..b
+    };
+    let who = with_twins(&mut sim, &[b, a], 60_000);
+    assert!(who.iter().all(|w| *w == Some(2)), "{who:?}");
+    assert!(!sim.flags(1).unit_replaced);
+}
+
+/// Rules 22 and 26: another device at the address of the one picked, refused before the start, is
+/// not gone back to, whether DNS-SD names it or nobody; the namesake plays. The one picked is, once
+/// DNS-SD finds it there.
+#[test]
+fn a_namesake_is_not_left_for_one_that_is_refused() {
+    for (device, more) in [
+        (Some("cc"), ";refused"),
+        (None, ";refused"),
+        (Some("cc"), ""),
+    ] {
+        let (mut sim, b) = guessed(more);
+        let at_its = |sim: &mut Sim, device: Option<&str>, ms: u64| -> Vec<Option<u8>> {
+            let step = |sim: &mut Sim| {
+                let its = device.map(|d| (1, d));
+                let ids: Vec<(u8, &str)> = [(2, "bb")].into_iter().chain(its).collect();
+                with_devices(sim, &ids);
+                let at = sim.r.subs[&1].joined.as_ref().map(|j| address(&j.stream));
+                let there = if at == Some(address(&b.stream())) {
+                    2
+                } else {
+                    1
+                };
+                let beside = sim.r.beside(1).map(|_| [1u8]);
+                on_air_beside(
+                    sim,
+                    &[(there, there)],
+                    &[],
+                    beside.as_ref().map(|b| b.as_slice()),
+                );
+                plays(sim).map(|a| a.octets()[3])
+            };
+            (0..ms / LISTEN_MS).map(|_| step(sim)).collect()
+        };
+        let who = at_its(&mut sim, device, 120_000);
+        assert!(who.iter().all(|w| *w == Some(2)), "{device:?}: {who:?}");
+        let who = at_its(&mut sim, Some("aa"), 5_000);
+        assert_eq!(who.last(), Some(&Some(1)), "{device:?}");
+        assert!(!sim.flags(1).unit_replaced);
+    }
+}
+
 /// "Pulpit" from host 1, which DNS-SD finds as device "aa", falls silent for 10 s; `gone`: DNS-SD
 /// says that it left. Then a device started since sends from there.
 fn stood_in_for(filter: bool, gone: bool) -> Sim {
@@ -1531,6 +1756,9 @@ struct Also {
     /// The engine starts again often, and DNS-SD tells it who is where up to 20 s later, or a
     /// device that has just started.
     starts: bool,
+    /// Half the devices have the entry's name, on addresses of their own, and now and then the power
+    /// of everything is cut: the engine and the devices start again, each of them 0 to 90 s later.
+    namesakes: bool,
 }
 
 impl Rng {
@@ -1684,6 +1912,11 @@ struct World {
     /// After a start, while the one known sends as before: since when it is waited for.
     awaited: Option<u64>,
     starts: Starts,
+    /// Whom it played last, and where that one sent; the start judged; and who gets its power back
+    /// when.
+    played: Option<(String, (Address, Ipv4Addr))>,
+    judged: Option<Judged>,
+    dark: Vec<(u64, usize)>,
 }
 
 /// What became of the engine's starts.
@@ -1693,6 +1926,36 @@ struct Starts {
     waits: Vec<u64>,
     /// For how long another device was heard from its address.
     others_ms: u64,
+    /// Rule 26: what was heard while the device that played before a start could be, until it was.
+    picked: Picked,
+}
+
+/// Rule 26: one judge for every version of the resolver, by who really sends: of the starts of the
+/// engine, for 5 minutes each or until the device that played before is heard.
+#[derive(Default)]
+struct Picked {
+    starts: u64,
+    /// While that device sends, with nobody else at its address: for how long a namesake was heard,
+    /// and nobody.
+    wrong_ms: u64,
+    silent_ms: u64,
+    /// From the moment it sent until it was heard, each; and those never heard.
+    waits: Vec<u64>,
+    never: u64,
+    /// While it does not send and a namesake does, announced: for how long nobody was heard.
+    spare_silent_ms: u64,
+    /// The same with no other device of the name about: it moved, say.
+    alone_silent_ms: u64,
+}
+
+/// The start that is judged now.
+struct Judged {
+    device: String,
+    since: u64,
+    /// Where it sent, and from which address.
+    was: Option<(Address, Ipv4Addr)>,
+    /// For how long it has sent and not been heard.
+    waited_ms: u64,
 }
 
 impl World {
@@ -1700,7 +1963,11 @@ impl World {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let units = (0..5)
             .map(|i| Box_ {
-                name: if i == 0 { 0 } else { rng.below(3) as usize },
+                name: match i {
+                    0 => 0,
+                    _ if also.namesakes && rng.one_in(2) => 0,
+                    _ => rng.below(3) as usize,
+                },
                 host: 1 + i as u8,
                 group: rng.below(3) as usize,
                 session: 100 + i,
@@ -1744,6 +2011,9 @@ impl World {
             other_since: None,
             awaited: None,
             starts: Starts::default(),
+            played: None,
+            judged: None,
+            dark: Vec::new(),
         };
         w.enter(seed.is_multiple_of(2));
         w
@@ -1894,6 +2164,7 @@ impl World {
             });
         }
         (self.s, self.right_since) = (Session::default(), None);
+        (self.played, self.judged) = (None, None);
         if way > 5 {
             return self.start_again();
         }
@@ -2054,6 +2325,130 @@ impl World {
             self.finds_from = self.now + late;
         }
         self.awaited = self.known_sends().map(|_| self.now);
+        self.judge_ends();
+        // The one that a person picked, or that was the first of the name, told from all others.
+        let unit = self.patch.identity.as_deref().and_then(Unit::parse);
+        let its = |(_, (at, a)): &(String, (Address, Ipv4Addr))| {
+            let unit = unit.as_ref().filter(|u| !u.disputed && u.from == Some(*a));
+            let last = unit.and_then(|u| u.last);
+            last.is_some_and(|l| l.at == *at && l.from.0 == *a)
+        };
+        let by_name = self.goes == Goes::Name && !self.set;
+        let played = self.played.clone().filter(|p| by_name && its(p));
+        self.judged = played.map(|(device, was)| {
+            self.starts.picked.starts += 1;
+            Judged {
+                device,
+                since: self.now,
+                was: Some(was),
+                waited_ms: 0,
+            }
+        });
+    }
+
+    /// Everything loses its power, and the engine and the devices start again.
+    fn power_cut(&mut self) {
+        self.note("the power is cut".into());
+        self.dark.clear();
+        for i in 0..self.units.len() {
+            let u = &mut self.units[i];
+            if u.on {
+                (u.on, u.changed) = (false, self.now);
+                self.freed.insert(u.host, self.now);
+                let after = [1_000, 10_000, 90_000][self.rng.below(3) as usize];
+                self.dark.push((self.now + 500 + self.rng.below(after), i));
+            }
+        }
+        self.start_again();
+    }
+
+    /// Those whose power is back, as they were, each under a new session.
+    fn power_back(&mut self) {
+        let now = self.now;
+        let (due, dark) = (self.dark.iter().copied()).partition(|(at, _)| *at <= now);
+        self.dark = dark;
+        let due: Vec<(u64, usize)> = due;
+        for (_, i) in due {
+            let host = self.units[i].host;
+            if self.units[i].on || self.units.iter().any(|u| u.on && u.host == host) {
+                continue;
+            }
+            let u = &mut self.units[i];
+            (u.on, u.changed, u.session) = (true, now, 1_000 + now / 100);
+            let u = u.clone();
+            self.note(format!("unit {i}, its power is back: {u:?}"));
+        }
+    }
+
+    fn judge_ends(&mut self) {
+        if let Some(j) = self.judged.take().filter(|j| j.waited_ms > 0) {
+            self.starts.picked.never += u64::from(j.waited_ms > 1_000);
+        }
+    }
+
+    /// Rule 26: who is heard after a start, and who could be.
+    fn judge(&mut self) {
+        let heard = self.s.paths.iter();
+        let heard = heard.filter(|p| p.last_packet == Some(self.now));
+        let heard = heard.filter_map(|p| p.sender).next();
+        if let Some(u) = heard.map(|i| &self.units[i]).filter(|u| u.name == 0) {
+            if let Some(sent) = Self::sends(u, 0) {
+                self.played = Some((u.device.clone(), sent));
+            }
+        }
+        let Some(mut j) = self.judged.take() else {
+            return;
+        };
+        let its = self.units.iter().position(|u| u.device == j.device);
+        let Some(its) = its else {
+            return;
+        };
+        let t = &mut self.starts.picked;
+        if heard == Some(its) {
+            if j.waited_ms > 0 {
+                t.waits.push(j.waited_ms);
+            }
+            return;
+        }
+        let announced = |u: &Box_| {
+            let told = self.dir.held.get(&u.key());
+            told.is_some_and(|(i, ..)| i.name == NAMES[0] && address(i) == address(&Self::info(u)))
+        };
+        // With nobody else at its address by any name, as far as anything says.
+        let clear = |i: usize| {
+            let at = address(&Self::info(&self.units[i]));
+            let mut all = self.units.iter().enumerate();
+            !all.any(|(k, u)| k != i && Self::sends(u, 0).is_some_and(|(to, _)| to == at))
+                && !(self.dir.held.values()).any(|(s, ..)| s.name != NAMES[0] && address(s) == at)
+        };
+        let can = |i: usize| {
+            let u = &self.units[i];
+            u.on && u.name == 0 && clear(i)
+        };
+        let sent = Self::sends(&self.units[its], 0);
+        if can(its) && (announced(&self.units[its]) || sent == j.was) {
+            j.waited_ms += 100;
+            match heard {
+                Some(i) if self.units[i].name == 0 => t.wrong_ms += 100,
+                None => t.silent_ms += 100,
+                _ => {}
+            }
+        } else if heard.is_none() && !self.units[its].on {
+            let mut spares = 0..self.units.len();
+            if spares.any(|i| i != its && can(i) && announced(&self.units[i])) {
+                t.spare_silent_ms += 100;
+            }
+        }
+        let others = self.units.iter().enumerate();
+        let mut others = others.filter(|(i, u)| *i != its && u.on && u.name == 0);
+        if heard.is_none() && can(its) && announced(&self.units[its]) && others.next().is_none() {
+            t.alone_silent_ms += 100;
+        }
+        let over = self.now - j.since > 300_000;
+        self.judged = Some(j);
+        if over {
+            self.judge_ends();
+        }
     }
 
     /// The device the entry is known by, and the address it was at.
@@ -2250,6 +2645,12 @@ impl World {
         self.now += 100;
         if self.also.starts && !self.quiet && self.rng.one_in(200) {
             self.start_again();
+        }
+        if self.also.namesakes {
+            if !self.quiet && self.rng.one_in(1_500) {
+                self.power_cut();
+            }
+            self.power_back();
         }
         let often = if self.also.crowded { 15 } else { 60 };
         if !self.quiet && self.rng.one_in(often) {
@@ -2494,6 +2895,12 @@ impl World {
                 }
             }
         }
+        report.beside = self.r.beside(1).map(|at| Window {
+            number: now,
+            heard: (self.on_path(0, at).iter())
+                .map(|(i, a)| sends(*a, *i as u32, now))
+                .collect(),
+        });
         let acts = self.r.report(self.now, 1, report);
         self.apply(acts);
     }
@@ -2526,6 +2933,7 @@ impl World {
         if self.also.starts {
             self.check_known();
         }
+        self.judge();
         let first_at = self.s.paths[0].at;
         let right = self.units.iter().any(|u| {
             let told = self.dir.held.get(&u.key());
@@ -2657,6 +3065,7 @@ fn settled(seed: u64, also: Also) -> World {
     for u in &mut w.units {
         u.on = false;
     }
+    w.dark.clear();
     let u = &mut w.units[0];
     (u.on, u.announces, u.name, u.host, u.session) = (true, true, 0, 250, 999_999);
     // An entry that goes by its address is played from there.
@@ -2768,6 +3177,44 @@ fn nor_after_many_starts_of_the_engine() {
     assert!(at(900) <= 200 && at(970) <= 1_000, "{waits:?}");
 }
 
+/// Rule 26: networks in which half the devices have one name, the engine starts again often, and the
+/// power of everything is cut now and then: the device that played before a start is heard after it,
+/// and a namesake only while that one cannot be.
+#[test]
+fn the_one_that_played_before_a_start_plays_after_it() {
+    let mut all = Picked::default();
+    for seed in seeds(16) {
+        let also = Also {
+            starts: true,
+            namesakes: true,
+            listings: seed % 2 == 1,
+            crowded: seed % 4 >= 2,
+            gateways: seed % 8 >= 4,
+            ..Also::default()
+        };
+        let one = settled(seed, also).starts.picked;
+        all.starts += one.starts;
+        all.wrong_ms += one.wrong_ms;
+        all.silent_ms += one.silent_ms;
+        all.never += one.never;
+        all.spare_silent_ms += one.spare_silent_ms;
+        all.alone_silent_ms += one.alone_silent_ms;
+        all.waits.extend(one.waits);
+    }
+    let late = all.waits.iter().filter(|w| **w > 1_000).count() as u64 + all.never;
+    println!(
+        "{} starts; while the one that played before sends: a namesake heard for {} s, nobody for {} s ({} s of it with no namesake about); not heard within 1 s {late} times, {} of them never; while it does not and a namesake does: nobody heard for {} s",
+        all.starts, all.wrong_ms / 1_000, all.silent_ms / 1_000, all.alone_silent_ms / 1_000,
+        all.never, all.spare_silent_ms / 1_000
+    );
+    // (Before the rule: 160 ms a start, and one start of 25 late.)
+    assert!(
+        all.wrong_ms / all.starts <= 50,
+        "a namesake is heard in its place"
+    );
+    assert!(late * 50 <= all.starts, "{late} late");
+}
+
 /// The seeds from 1 on, `runs` of them; or those given.
 fn seeds(runs: u64) -> std::ops::Range<u64> {
     let given = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
@@ -2834,7 +3281,7 @@ fn nor_with_listings_gateways_and_formats_that_change() {
             gateways: mixed != 0,
             formats: mixed % 2 == 1,
             crowded: mixed >= 2,
-            starts: false,
+            ..Also::default()
         };
         let of = a_network(seed, also);
         (own, both) = (own + of.0, both + of.1);

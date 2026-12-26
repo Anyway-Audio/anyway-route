@@ -98,6 +98,7 @@ fn playing() -> Report {
         player: 1,
         second_path: SecondPath::None,
         look: Default::default(),
+        beside: None,
     }
 }
 
@@ -3036,6 +3037,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         player: 1,
         second_path: SecondPath::None,
         look: Default::default(),
+        beside: None,
     };
     for ms in (0..=PTP_WAIT_MS).step_by(500) {
         sim.now = ms;

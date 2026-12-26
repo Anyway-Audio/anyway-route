@@ -182,6 +182,16 @@
 //!   (`Resolver::admit`). Another name announced so at an address only keeps a
 //!   sender that nothing tells from being played there. (That the addresses agree is no proof: they
 //!   can be forged on the same network.)
+//! - **Rule 26, after a start.** An engine just started hears the devices one after the other, in any
+//!   order. So the stream its patch gives has [`MISSING_AFTER_MS`] to be heard there before a namesake
+//!   at another address is followed, as every silence has; only its own announcement from a new address is
+//!   followed at once. A namesake that plays after that is a guess, flagged by rule 22, for
+//!   [`GUESS_MS`] from the start: the other may take longer to start. For so long the runner
+//!   listens at that one's address beside what plays ([`Action::Beside`]), and once its own
+//!   device has sent there for [`BACK_AFTER_MS`] the subscription goes back to it: known by DNS-SD or an
+//!   announcement of the name, or by its address alone if it has no device ID. So nothing is left for an
+//!   address where nobody sends. After that, or once the device has been
+//!   heard, the ordinary rule holds: who plays, plays on until a person picks again.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -261,6 +271,11 @@ pub const START_SEEN_MS: u64 = 1_500;
 pub const ANOTHER_STANDS_MS: u64 = 3_000;
 /// Rule 22: how long after a start one refused before it stays refused with no word of DNS-SD.
 pub const REFUSED_WAITS_MS: u64 = 10_000;
+/// Rule 26: how long after a start of the engine a namesake that plays is a guess. Big switches take
+/// some minutes to start, consoles and computers one or two.
+pub const GUESS_MS: u64 = 300_000;
+/// Rule 26: how long the device that played before has to have sent again before it is gone back to.
+pub const BACK_AFTER_MS: u64 = 2_000;
 /// Rule 24: the most addresses its device has left that a subscription remembers.
 const LEFT_MOST: usize = 8;
 /// Rule 25: who sent it, for the key of a SAP announcement sent from another address than the
@@ -494,6 +509,16 @@ pub struct Report {
     pub second_path: SecondPath,
     /// Rule 21: the newest window of listening.
     pub look: Look,
+    /// Rule 26: the newest window at the address asked for with [`Action::Beside`].
+    pub beside: Option<Window>,
+}
+
+/// Rule 26: who sent to one address in a window of [`LISTEN_MS`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    /// Rises with each window.
+    pub number: u64,
+    pub heard: Vec<Heard>,
 }
 
 /// Rule 21: who sent to each multicast path in the runner's newest window of [`LISTEN_MS`].
@@ -578,6 +603,12 @@ pub enum Action {
     Watch {
         id: u32,
         on: bool,
+    },
+    /// Rule 26: listen at this stream's address too, all the time, beside what plays; None: no more.
+    /// It ends with a Leave, and goes on over a Join.
+    Beside {
+        id: u32,
+        stream: Option<StreamInfo>,
     },
     /// Rule 21: its name has been announced: store that it is followed by it (`follow`), which
     /// the patch did not say.
@@ -680,6 +711,8 @@ struct Joined {
     from: [Option<Ipv4Addr>; 2],
     /// Rule 21: the runner was told to look beside it.
     watch: bool,
+    /// Rule 26: where the runner was told to listen beside it.
+    beside: Option<Address>,
     /// Rule 21: the last window taken in.
     look: u64,
     /// Rule 21: since when the session has these senders and could have brought their audio.
@@ -717,6 +750,28 @@ struct Begun {
     since_ms: u64,
     /// Since when DNS-SD finds only another device there.
     other_ms: Option<u64>,
+}
+
+/// Rule 26: the stream the patch gave when the engine started, until its device has been heard, or a
+/// person says otherwise, or [`GUESS_MS`] have passed.
+struct Before {
+    since_ms: u64,
+    stream: StreamInfo,
+    second: Option<StreamInfo>,
+    /// Who sent it.
+    from: Ipv4Addr,
+    /// What that one was announced as. (The description may be another's at the same address.)
+    session: Option<(Ipv4Addr, u64)>,
+    /// That is the unit it is known by.
+    is_unit: bool,
+    /// Another device was found at its address: only DNS-SD can say that it is back.
+    refused: bool,
+    /// It has the time that every silence has to be heard before a namesake is followed.
+    waits: bool,
+    /// Heard beside a namesake: the window, since when, and when last.
+    heard: (u64, Option<(u64, u64)>),
+    /// When it was last gone back to.
+    back_ms: Option<u64>,
 }
 
 /// Per subscription: the stored facts, the current state and its timers.
@@ -814,6 +869,7 @@ struct Sub {
     another: bool,
     /// Until DNS-SD has found the device at its address, or it falls silent.
     begun: Option<Begun>,
+    before: Option<Before>,
     /// The time now, as of the call under way.
     now_ms: u64,
     /// Rule 21: that its name is announced for another stream than its SDP's has been said.
@@ -947,6 +1003,7 @@ impl Sub {
             silence: None,
             start: None,
             begun: None,
+            before: None,
             another: false,
             now_ms: 0,
             namesake_said: false,
@@ -1028,7 +1085,7 @@ impl Sub {
         self.left.clear();
         (self.renewed_ms, self.elsewhere) = (None, None);
         (self.silence, self.start, self.another) = (None, None, false);
-        self.begun = None;
+        (self.begun, self.before) = (None, None);
         self.state.stranger = None;
         self.state.shared = None;
         self.unannounced_said = false;
@@ -1494,7 +1551,11 @@ impl Sub {
         Action::Join {
             id: self.id,
             second,
-            wait_for_ptp_ms: if self.last_ptp { PTP_WAIT_MS } else { 0 },
+            // Rule 26: nor is a stream that plays left for one that waits.
+            wait_for_ptp_ms: match self.last_ptp && !self.goes_back() {
+                true => PTP_WAIT_MS,
+                false => 0,
+            },
             stream_clock: force_stream_clock || !names_ptp,
             stream,
             // Filled in by `settle`, which sees every join before the runner does.
@@ -1533,6 +1594,7 @@ impl Sub {
             listening: false,
             from: [None; 2],
             watch: false,
+            beside: None,
             look: 0,
             from_ms: now,
         });
@@ -1644,6 +1706,9 @@ impl Sub {
             });
             self.plays_since = None;
             self.under_of = None;
+            if let Some(before) = self.before.as_mut() {
+                before.waits = false;
+            }
             // Rule 22: of a device that played from the address it is known at.
             let device = self.unit.as_ref().is_some_and(|u| u.device.is_some());
             if device && self.last_from == self.known_from() {
@@ -1883,6 +1948,22 @@ fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
     }
     let at = |stream: &StreamInfo| streams.iter().find(|g| same_address(&g[0].stream, stream));
     let follow = |g: &Vec<&'a Source>| Target::Follow(best(sub, g));
+    // Rule 26: only namesakes are announced yet.
+    let before = sub.before.as_ref().filter(|b| {
+        let joined = sub.joined.as_ref();
+        b.waits
+            && joined.is_none_or(|j| same_address(&j.stream, &b.stream))
+            && at(&b.stream).is_none()
+            && misfit(&sub.map, &b.stream).is_none()
+    });
+    if let (Some(before), false) = (before, streams.is_empty()) {
+        let its = streams.iter().flatten().filter(|s| sub.is_its(before, s));
+        return match its.max_by_key(|s| s.seen) {
+            Some(its) => Target::Follow(its),
+            None if sub.joined.is_some() => Target::Wait,
+            None => Target::Nothing,
+        };
+    }
     match streams.as_slice() {
         [] => Target::Nothing,
         [one] => follow(one), // Rules 2, 3, 7
@@ -2026,6 +2107,9 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
         taken = taken_by(sub, sources, now);
     }
     if let Some(other) = taken {
+        if let Some(before) = sub.before.as_mut() {
+            before.waits = false;
+        }
         if sub.state.taken.as_ref() != Some(&other) {
             let line = format!("{} is gone; its address is now used by {other}", sub.name);
             sub.drop_out(acts);
@@ -2081,7 +2165,8 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                 .iter()
                 .filter(named)
                 .any(|s| Some(s.key.as_str()) == j.key.as_deref());
-            if !announced && !key_held {
+            let back = sub.before.as_ref().is_some_and(|b| b.waits);
+            if !announced && !key_held && !back {
                 j.pending = None;
             }
         }
@@ -2306,6 +2391,152 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
         }
     }
     acts.extend(remember);
+}
+
+impl Before {
+    /// Of a subscription as the patch gives it, at a start of the engine.
+    fn of(sub: &Sub, now: u64) -> Option<Before> {
+        let stream = sub.stored.clone().filter(|_| !sub.is_bare())?;
+        let unit = sub.unit.clone().unwrap_or_default();
+        let last = unit.last.filter(|l| l.at == address(&stream));
+        let its = |a: &Ipv4Addr| *a == sender(&stream) || unit.session == Some(session(&stream));
+        let from = last.map(|l| l.from.0).or(unit.from.filter(its));
+        let from = from.unwrap_or(sender(&stream));
+        let is_unit = unit.from == Some(from);
+        let described = (from == sender(&stream)).then_some(session(&stream));
+        Some(Before {
+            since_ms: now,
+            session: unit.session.filter(|_| is_unit).or(described),
+            second: sub.second.clone(),
+            from,
+            is_unit,
+            refused: unit.refused,
+            waits: true,
+            heard: (0, None),
+            back_ms: None,
+            stream,
+        })
+    }
+}
+
+/// Rule 26.
+impl Sub {
+    /// Whether this announcement of its name is the one of the device that played before the start.
+    fn is_its(&self, before: &Before, s: &Announced) -> bool {
+        let from = sender(&s.stream);
+        let gone = self.has_left(from) || self.another && self.known_from() == Some(from);
+        let same = from == before.from || before.session == Some(session(&s.stream));
+        !gone && (same || before.is_unit && self.device_at.contains(&from))
+    }
+
+    /// Whether it is being gone back to.
+    fn goes_back(&self) -> bool {
+        let before = self.before.as_ref();
+        before.is_some_and(|b| b.waits && b.back_ms.is_some())
+    }
+
+    /// Where the device that played before the start is looked for, while a namesake is at another
+    /// address: where it is announced, or else where it was.
+    fn its_place<'a>(&self, sources: &'a [Source]) -> Option<(StreamInfo, Option<&'a Source>)> {
+        let before = self.before.as_ref().filter(|b| b.is_unit && !b.waits)?;
+        let j = self.joined.as_ref()?;
+        let named = sources.iter().filter(|s| s.stream.name == self.name);
+        let its = named.filter(|s| self.is_its(before, s) && !self.is_untold(s));
+        let its = its.max_by_key(|s| s.seen);
+        let stream = its.map_or(&before.stream, |s| &s.stream);
+        let elsewhere = !same_address(stream, &j.stream);
+        (elsewhere && stream.destination.is_multicast()).then(|| (stream.clone(), its))
+    }
+
+    /// The device that played before the start is there, or the time for it is over.
+    fn weigh_before(&mut self) {
+        let Some(before) = self.before.as_ref() else {
+            return;
+        };
+        let its = |a: Ipv4Addr| a == before.from || before.is_unit && self.device_at.contains(&a);
+        let j = self.joined.as_ref();
+        let plays = j.filter(|_| self.state.fine == Fine::Receiving);
+        let heard = plays.is_some_and(|j| match j.from[0] {
+            Some(a) => its(a),
+            None => same_address(&j.stream, &before.stream),
+        });
+        let over = self.now_ms.saturating_sub(before.since_ms) >= GUESS_MS;
+        if heard || (over && !self.goes_back()) {
+            self.before = None;
+        }
+    }
+
+    /// A window at its place: it is gone back to once it has sent for a while, or at once where
+    /// nobody plays.
+    fn heard_beside(
+        &mut self,
+        window: &Window,
+        sources: &[Source],
+        now: u64,
+        acts: &mut Vec<Action>,
+    ) {
+        let Some((stream, source)) = self.its_place(sources) else {
+            return;
+        };
+        let time = stream.packet_time_us();
+        let steady = window.heard.iter().filter(|h| h.is_steady(time));
+        let steady: Vec<Heard> = steady.copied().collect();
+        let mut there = group(self, sources, 0, address(&stream), stream.source, now);
+        // What plays says nothing of who sends there.
+        (there.confirmed, there.waited) = (None, None);
+        let who = who::first(&there, &steady);
+        let certain = |a: Ipv4Addr| who::is_certain(&there, a);
+        // Rule 22: another device may be at its address by now. What plays is not left for one that
+        // neither DNS-SD nor an announcement of the name says to be there.
+        let refused = self.before.as_ref().is_some_and(|b| b.refused);
+        let own = there.own.as_deref().unwrap_or_default();
+        let told = |a| match self.begun {
+            _ if self.device_at.contains(&a) => true,
+            _ if refused => false,
+            Some(begun) => begun.other_ms.is_none() && own.contains(&a),
+            None => true,
+        };
+        let its = matches!(who, Who::Play(a) if certain(a) && told(a));
+        let receiving = self.state.fine == Fine::Receiving;
+        let Some(before) = self.before.as_mut() else {
+            return;
+        };
+        if std::mem::replace(&mut before.heard.0, window.number) == window.number {
+            return;
+        }
+        let since = before
+            .heard
+            .1
+            .filter(|(_, last)| now.saturating_sub(*last) <= 1_000);
+        if !its {
+            before.heard.1 = since;
+            return;
+        }
+        let (since, _) = *before.heard.1.insert((since.map_or(now, |(t, _)| t), now));
+        // One that stops again as soon as it plays is not tried without end.
+        let tried = before
+            .back_ms
+            .is_some_and(|t| now.saturating_sub(t) < REJOIN_MISSING_MS);
+        if tried || (receiving && now.saturating_sub(since) < BACK_AFTER_MS) {
+            return;
+        }
+        (before.waits, before.back_ms, before.heard.1) = (true, Some(now), None);
+        before.stream = stream.clone();
+        self.streak = None;
+        self.say("its own device sends now: going back to it");
+        if let Some(source) = source {
+            return follow(self, source, now, acts);
+        }
+        // Nothing announces it yet: as it was described.
+        let second = self.before.as_ref().and_then(|b| b.second.clone());
+        let sdp = stream.to_sdp();
+        self.leave(acts);
+        self.join(acts, stream.clone(), second, None, now);
+        if let Some(j) = self.joined.as_mut() {
+            j.pending = Some((sdp, stream));
+        }
+        self.set_fine(Fine::Found, "joining it as it was described");
+    }
 }
 
 /// Rule 25: the announcements that subscription `id` looks at: those of the streams' own hosts, and
@@ -3865,6 +4096,9 @@ impl Resolver {
             full_said: false,
             most: MAX_SOURCES,
         };
+        for sub in r.subs.values_mut() {
+            sub.before = Before::of(sub, now_ms);
+        }
         r.set_held(held);
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
@@ -4238,6 +4472,7 @@ impl Resolver {
             (sub.accept_next, sub.vouched) = (true, true);
             (sub.renewed_ms, sub.elsewhere) = (None, None);
             (sub.silence, sub.begun, sub.another) = (None, None, false);
+            sub.before = None;
             sub.not_rival = sub.rival;
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
@@ -4310,6 +4545,7 @@ impl Resolver {
         (sub.known, sub.certain) = ([None; 2], [false; 2]);
         (sub.confirmed, sub.doubt) = ([None; 2], None);
         (sub.silence, sub.begun, sub.start) = (None, None, None);
+        sub.before = None;
         sub.say(format!("changing over to its device at {to}"));
         evaluate(
             sub,
@@ -4461,6 +4697,11 @@ impl Resolver {
         }
         if fresh {
             sub.heard_playing(view(&self.views, &self.sources, sub.id), &report);
+        }
+        sub.weigh_before();
+        if let Some(window) = &report.beside {
+            let sources = view(&self.views, &self.sources, sub.id);
+            sub.heard_beside(window, sources, now_ms, &mut acts);
         }
         settle(
             sub,
@@ -4739,6 +4980,12 @@ impl Resolver {
         Some((&j.stream, j.second.as_ref()))
     }
 
+    /// Rule 26: where it listens beside what plays.
+    #[cfg(test)]
+    pub(crate) fn beside(&self, id: u32) -> Option<Address> {
+        self.subs.get(&id)?.joined.as_ref()?.beside
+    }
+
     #[cfg(test)]
     pub(crate) fn takes(&self, id: u32) -> [Option<Ipv4Addr>; 2] {
         let j = self.subs.get(&id).and_then(|s| s.joined.as_ref());
@@ -4783,6 +5030,19 @@ impl Resolver {
                     acts.push(Action::Watch {
                         id: sub.id,
                         on: watch,
+                    });
+                }
+            }
+            sub.weigh_before();
+            let beside = sub.its_place(view(&self.views, &self.sources, sub.id));
+            let beside = beside.map(|(stream, _)| stream);
+            if let Some(j) = sub.joined.as_mut() {
+                let at = beside.as_ref().map(address);
+                if j.beside != at {
+                    j.beside = at;
+                    acts.push(Action::Beside {
+                        id: sub.id,
+                        stream: beside,
                     });
                 }
             }

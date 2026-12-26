@@ -474,6 +474,13 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                     }),
                 };
             }
+            rep.beside = r.beside(1).map(|at| Window {
+                number: now,
+                heard: (units.iter().enumerate())
+                    .filter(|(_, u)| u.on && address(&info(u)) == at)
+                    .map(|(i, u)| sends(host(u.from), i as u32, now))
+                    .collect(),
+            });
             let a = r.report(now, 1, rep);
             take(a, &mut patch, &mut log, now);
         }

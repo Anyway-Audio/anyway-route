@@ -122,6 +122,15 @@ listed at its end.
   found it there, and it alone, for 3 s.
 - The known device is played as soon after a start as before.
 
+### Fixed: after a restart of the engine another device of the same name played
+
+- Two devices send streams of one name, one of them picked. After a restart the engine played whichever it
+  heard of first, so now and then the other one, with "unit replaced", for good (also in beta.5 and beta.6).
+  Now the picked one plays. The other plays, with the alert, only if the picked one is not heard within 2 s.
+- After a power cut the picked device may take longer to start than its namesake. Within 5 minutes of the
+  engine's start the engine goes back to it once it has sent for 2 s, with a break of a fraction of a second.
+  After that the namesake plays on until you pick again.
+
 ### Fixed: five minutes of silence after a device's address changed
 
 - When a running engine got another address (a DHCP renewal), the others were silent on its

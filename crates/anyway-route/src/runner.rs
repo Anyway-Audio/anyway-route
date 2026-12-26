@@ -15,7 +15,7 @@ use anyway_route_core::control::host::ENGINE_PRIORITY1;
 use anyway_route_core::dropouts::Sample;
 use anyway_route_core::patch::ClockPin;
 use anyway_route_core::resolve::{
-    self, Action, Heard, Look, PathState, Report, SecondPath, StreamClockWhy, LISTEN_MS,
+    self, Action, Heard, Look, PathState, Report, SecondPath, StreamClockWhy, Window, LISTEN_MS,
     LOOK_EVERY_MS,
 };
 use anyway_stream::follower::LockState;
@@ -371,6 +371,8 @@ pub struct Runner {
     /// Why there is no sink.
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
+    /// Where else each subscription listens, beside what it plays (`Action::Beside`).
+    beside: BTreeMap<u32, (StreamInfo, Ear)>,
     /// What the joins just left played. A sender that moves is a Leave and a Join in one pass,
     /// and a sound device that goes away a Leave, with the Join once it is back: kept until the
     /// end of a pass with a device.
@@ -2017,6 +2019,7 @@ fn report(
         player: sample.feed,
         second_path,
         look: held.ear.look.clone(),
+        beside: None,
     };
     (report, sample)
 }
@@ -2189,6 +2192,7 @@ impl Runner {
             remade_for: None,
             device_error: None,
             held: BTreeMap::new(),
+            beside: BTreeMap::new(),
             left: BTreeMap::new(),
             ptp: BTreeMap::new(),
             serve: None,
@@ -2668,7 +2672,15 @@ impl Runner {
                 *over_running,
             ),
             Action::Leave { id } => {
+                self.beside.remove(id);
                 self.leave_minding(*id);
+                return Ok(());
+            }
+            Action::Beside { id, stream } => {
+                self.beside.remove(id);
+                if let Some(stream) = stream {
+                    self.beside.insert(*id, (stream.clone(), Ear::default()));
+                }
                 return Ok(());
             }
             Action::Refeed { id } => return self.refeed(*id, feed_map),
@@ -2942,7 +2954,14 @@ impl Runner {
                 }
             }
             settle_outgoing(cards, held, now_ns);
-            let (report, sample) = report(cards, held, ptp.as_deref(), now_ns);
+            let (mut report, sample) = report(cards, held, ptp.as_deref(), now_ns);
+            if let Some((stream, ear)) = self.beside.get_mut(id) {
+                ear.look([Some((interfaces.first, stream)), None], true, now_ns);
+                report.beside = Some(Window {
+                    number: ear.look.number,
+                    heard: ear.look.paths[0].clone(),
+                });
+            }
             reports.push((*id, report));
             self.samples.push((*id, sample));
         }
@@ -3392,6 +3411,53 @@ pub(crate) mod tests {
             assert!(began.elapsed() < DEADLINE, "never played");
             card.run();
         }
+    }
+
+    /// The resolver's rule 26 on real sockets: beside what plays it is told who sends at another
+    /// address, over a join made again, until that is not asked any more or the stream is left; and
+    /// nothing is lost of what plays.
+    #[test]
+    fn another_address_is_listened_to_beside_what_plays() {
+        let Some(interface) = interface() else { return };
+        let of = |name: &str, last, port| {
+            Sender::start(interface, name, Ipv4Addr::new(239, 69, 251, last), port)
+        };
+        let plays = of("anyway-route runner plays", 41, 5141);
+        let beside = of("anyway-route runner beside", 42, 5142);
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let mut card = Card::new(&sink, 2);
+        let map = Some(vec![Some(0), None]);
+        runner.apply(&join(&plays.stream), map.clone()).unwrap();
+        until_playing(&mut runner, &mut card);
+        assert_eq!(report(&mut runner).beside, None);
+        let ask = |stream| Action::Beside { id: 1, stream };
+        let hears = |r: &Report, n| {
+            let w = r.beside.as_ref().filter(|w| w.number >= n);
+            w.is_some_and(|w| {
+                w.heard
+                    .iter()
+                    .any(|h| h.from == interface && h.is_steady(1_000))
+            })
+        };
+        let there = Some(beside.stream.clone());
+        runner.apply(&ask(there), None).unwrap();
+        let r = until_report(&mut runner, &mut card, "windows beside", |r| hears(r, 3));
+        assert!(r.playing);
+        assert_eq!(r.counters[0], 0, "it lost packets: {r:?}");
+        // The join made again.
+        runner.apply(&join(&plays.stream), map.clone()).unwrap();
+        until_report(&mut runner, &mut card, "beside a new join", |r| {
+            r.playing && hears(r, 1)
+        });
+        runner.apply(&ask(None), None).unwrap();
+        assert_eq!(report(&mut runner).beside, None);
+        runner
+            .apply(&ask(Some(beside.stream.clone())), None)
+            .unwrap();
+        runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+        runner.apply(&join(&plays.stream), map).unwrap();
+        assert_eq!(report(&mut runner).beside, None);
     }
 
     /// The resolver's rule 21 on real sockets: listening tells who sends, and so does a look at a
