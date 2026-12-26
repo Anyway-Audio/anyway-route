@@ -31,6 +31,8 @@ page = []
 # libpipewire-0.3 (0.3.49 or newer) and libclang to build. Without it `--card virtual` runs the
 # null card.
 pipewire = ["anyway-route/pipewire"]
+# See anyway-route-core: for the lab, not for a release.
+two-computers = ["anyway-route/two-computers"]
 
 [[bin]]
 name = "anyway-route"

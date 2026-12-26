@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! The file of the Dante lines (docs/dante-lines-file.md): what this Anyway Route writes, byte for
-//! byte, in `tests/golden/dante-v1/`, and the seeds of its fuzz target, which are read. Version 1 is
-//! provisional: until a released program writes the file, the golden may change with it
+//! byte, in `tests/golden/dante-v1/`, and the seeds of its fuzz target, which are read. Until
+//! 0.1.0-beta.8 is released, the first program that writes the file, the golden may change with it
 //! (`UPDATE_GOLDEN=1 cargo test -p anyway-route-core --test dante_file_golden`). From then on it is
 //! frozen as the patch file's are.
 

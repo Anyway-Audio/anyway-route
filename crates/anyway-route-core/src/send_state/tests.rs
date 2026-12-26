@@ -43,6 +43,7 @@ fn sent(sent: u64) -> SendReport {
         failed: 0,
         resyncs: 0,
         source_gaps: 0,
+        late: 0,
         sdp: Some("v=0 (an invented description)".to_string()),
         died: None,
         generation: 0,
@@ -1541,7 +1542,11 @@ fn sounding(heard: &[Heard]) -> Vec<LineHeard> {
 
 impl Sim {
     fn line(&mut self, delay_ms: u16) -> Vec<SendAction> {
-        self.call(|m, now| m.upsert_line(now, LINE, &line(), delay_ms))
+        self.call(|m, now| {
+            let acts = m.upsert_line(now, LINE, &line(), delay_ms);
+            m.line_lacks(LINE, true, false);
+            acts
+        })
     }
     fn heard(&mut self, hosts: &[u8]) -> Vec<SendAction> {
         let heard: Vec<Heard> = hosts.iter().map(|n| from(*n)).collect();

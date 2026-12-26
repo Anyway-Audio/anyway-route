@@ -670,8 +670,13 @@ members!(lenient DanteLineEntry {
     "state" => state: num,
     "text" => text: text,
 });
-members!(lenient DanteCarrierEntry { "deviceId" => device_id: aid, "name" => name: text });
+members!(lenient DanteCarrierEntry {
+    "deviceId" => device_id: aid,
+    "name" => name: text,
+    "state" => state: num,
+});
 members!(lenient DanteLinesEntry {
+    "system" => system: aid,
     "delay" => delay_ms: num,
     "chain" => chain: |v| list(v, record::<DanteCarrierEntry>),
     "maxLines" => max_lines: num,

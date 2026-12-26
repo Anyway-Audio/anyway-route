@@ -459,6 +459,22 @@ fn who(d: &Device) -> String {
     }
 }
 
+/// The same of what `output` is of: a Dante line's, the line too, as its number may be another's later.
+fn who_at(d: &Device, output: u16) -> String {
+    match super::lines::line_at(d, output) {
+        Some((l, _)) => [&who(d), LINE, &crate::ident::hex(&l.uid)].concat(),
+        None => who(d),
+    }
+}
+
+/// The device's part of it.
+fn device_of(who: &str) -> &str {
+    who.split_once(LINE).map_or(who, |x| x.0)
+}
+
+/// What stands between a device and its line in [`who_at`].
+const LINE: &str = "\u{2}";
+
 /// Why an edit does not stand.
 type Not = (Fit, String);
 
@@ -534,12 +550,16 @@ impl Edit {
         const NOT_SEEN: &str = " not seen";
         let mut e = self.clone();
         let d = read(devices, &self.device, &self.device_name)?;
-        e.who = who(d);
-        if !first && e.who != self.who {
+        e.who = who_at(d, self.output);
+        if !first && device_of(&e.who) != device_of(&self.who) {
             return not(Fit::Changed, &self.device_name, ANOTHER);
         }
         if super::lines::port(d, self.output).is_none() {
             return not(Fit::Gone, &self.receive(), NOT_SEEN);
+        }
+        // Another line has its number.
+        if !first && e.who != self.who {
+            return not(Fit::Changed, &self.receive(), " was removed");
         }
         // Said here, of this line alone: `planned` refuses all of a device's.
         if let Some(why) = unopened(d, self.output).filter(|_| self.on) {
@@ -965,7 +985,7 @@ impl Take {
         }
         for t in &mut self.last {
             let there = asked(devices, &t.edit.device);
-            let Some(d) = there.filter(|d| who(d) == t.edit.who) else {
+            let Some(d) = there.filter(|d| who_at(d, t.edit.output) == t.edit.who) else {
                 // Read again when it is back.
                 t.now = None;
                 t.silent = false;

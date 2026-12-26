@@ -71,7 +71,7 @@ fn booth() -> Device {
         chain: vec![DanteCarrierEntry {
             device_id: BOOTH,
             name: "Booth".into(),
-            state: 1,
+            state: dante_carrier::SENDS,
         }],
         max_lines: 16,
         lines: vec![line(1, "Stage left amp"), line(2, "Lobby")],
@@ -257,6 +257,59 @@ fn an_edit_of_a_line_that_was_changed_since_is_left_out() {
     assert_eq!(t.count(), 0);
 }
 
+/// The line is removed and another one gets its number, for another receiver: what waits is for the line
+/// it was planned on, before TAKE, in the engine's turn, and after a reload. It never comes back.
+#[test]
+fn an_edit_never_goes_to_another_line_of_its_number() {
+    let anew = |d: &mut Device| {
+        let l = d.dante.as_mut().unwrap();
+        l.lines[1] = DanteLineEntry {
+            uid: [0x99; 16],
+            ..line(2, "Truck")
+        };
+    };
+    let planned = |d: &Device| {
+        let mut t = Take::default();
+        t.press("Locked", 1_000, 1_000, true);
+        let said = t.edit(&drawn(d), std::slice::from_ref(d), &row(1), &col(2, 1));
+        assert!(said.ends_with("→ Booth Lobby 1"), "{said}");
+        t
+    };
+    // Seen before TAKE; the line gone for a while between.
+    let mut d = booth();
+    let mut t = planned(&d);
+    let gone = d.dante.as_mut().unwrap().lines.pop().unwrap();
+    t.check(&drawn(&d), std::slice::from_ref(&d), 3_000, true);
+    t.check(&drawn(&d), std::slice::from_ref(&d), 20_000, true);
+    assert_eq!(t.count(), 0);
+    d.dante.as_mut().unwrap().lines.push(gone);
+    anew(&mut d);
+    for now in [21_000, 40_000] {
+        t.check(&drawn(&d), std::slice::from_ref(&d), now, true);
+        assert_eq!(t.count(), 0, "{}", t.word());
+    }
+    // Replaced between two looks, and after a reload.
+    for reload in [false, true] {
+        let mut d = booth();
+        let mut t = planned(&d);
+        if reload {
+            t = Take::restored(&t.saved(), "");
+        }
+        anew(&mut d);
+        t.check(&drawn(&d), std::slice::from_ref(&d), 3_000, true);
+        assert_eq!(t.count(), 0, "reload: {reload}");
+        let bad = t.state(&drawn(&d), 9_000, true).bad;
+        assert!(bad.contains("Lobby 1 was removed"), "{bad}");
+    }
+    // Between the press and the engine's turn.
+    let mut d = booth();
+    let mut t = planned(&d);
+    t.check(&drawn(&d), std::slice::from_ref(&d), 3_000, true);
+    assert!(t.press("Take 1", 5_000, 5_000, true));
+    anew(&mut d);
+    assert_eq!(t.plan(std::slice::from_ref(&d), "booth:1").unwrap(), []);
+}
+
 #[test]
 fn a_source_that_the_engine_does_not_hear_is_refused_and_one_that_is_gone_is_drawn() {
     let mut d = booth();
@@ -333,10 +386,17 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
         ("239.69.12.1", "1, 2")
     );
     assert_eq!((r.state.as_str(), r.bad), ("sent", false));
-    assert!(r.steps[0].contains("RTP Multicast Address Prefix 239.69"));
-    assert!(r.steps[1].contains("Anyway Out 1 (239.69.12.1)"));
+    for case in [
+        "AES67 Mode Enabled",
+        "mode AES67, RTP Latency 2 ms",
+        "cannot take a line",
+    ] {
+        assert!(r.steps[0].contains(case), "{}", r.steps[0]);
+    }
+    assert!(r.steps[1].contains("RTP Multicast Address Prefix 239.69"));
+    assert!(r.steps[2].contains("Anyway Out 1 (239.69.12.1)"));
     assert_eq!(
-        r.steps[2],
+        r.steps[3],
         "Connect its channels 1, 2 to channels 1, 2 of Stage left amp."
     );
     // Faults, in the engine's words.
@@ -364,7 +424,7 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
         ),
         (
             |d| d.dante.as_mut().unwrap().wait = 12,
-            "Looking for other lines first (30 s)",
+            "Looking for other lines first, for 35 s at most",
         ),
         (
             |d| d.devices_found.clear(),
@@ -375,6 +435,133 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
         does(&mut d);
         assert_eq!(of(&d).why_not, want);
     }
+}
+
+/// The engine is gone: nothing it said is said as if it were so.
+#[test]
+fn the_panel_of_an_engine_that_is_gone_says_so_in_every_row() {
+    let mut d = booth();
+    d.reachable = false;
+    let p = panel(std::slice::from_ref(&d), "booth:1");
+    assert!(!p.reachable);
+    for r in &p.rows {
+        assert_eq!(r.state, "not known: Booth is not reachable");
+        assert!(r.bad && !r.reachable);
+    }
+}
+
+/// Another device than the one chosen: the source as the channel has it, once for both channels.
+#[test]
+fn a_source_that_may_be_another_device_is_given_again_as_it_is() {
+    let mut d = booth();
+    let line = &mut d.dante.as_mut().unwrap().lines[0];
+    for (n, state) in [
+        (0, dante_source::ANOTHER),
+        (1, dante_source::MAY_BE_ANOTHER),
+    ] {
+        line.channels[n].source = source(n as u16 + 1);
+        line.channels[n].state = state;
+        line.channels[n].text = "another device".into();
+    }
+    let p = panel(std::slice::from_ref(&d), "booth:1");
+    let want = Right {
+        channel: 1,
+        stream: "Stage box : 1".into(),
+        origin: "192.0.2.21".into(),
+        session: "21".into(),
+        from: 1,
+    };
+    assert_eq!(p.rows[0].right, [want]);
+    assert!(p.rows[0].bad && p.rows[1].right.is_empty());
+    let s = drawn(&d).route(&row(2), &col(1, 2)).unwrap().clone();
+    assert_eq!(s.kind, StatusKind::Dropouts);
+}
+
+/// Another computer's lines are announced, and the page does not reach it: none is offered here.
+#[test]
+fn no_line_is_offered_beside_another_computers() {
+    let mut d = booth();
+    d.dante = Some(DanteLinesEntry {
+        max_lines: 16,
+        ..DanteLinesEntry::default()
+    });
+    d.devices_found = vec![FoundDeviceEntry {
+        name: "Amp".into(),
+        aid: dante_id(3),
+        caps: 1 << caps::DANTE_FOUND,
+        ..FoundDeviceEntry::default()
+    }];
+    let p = panel(std::slice::from_ref(&d), "booth:1");
+    assert_eq!(
+        p.why_not,
+        "192.0.2.10 carries the Dante lines (Anyway Out 1): add it there"
+    );
+    d.streams_seen.pop();
+    let p = panel(std::slice::from_ref(&d), "booth:1");
+    assert_eq!((p.why_not.as_str(), p.carrier.as_str()), ("", "Booth"));
+}
+
+/// "Rack", which has a copy of the lines by which `carrier` carries them.
+fn rack(carrier: [u8; 16], state: u8) -> Device {
+    let mut d = booth();
+    (d.id, d.name) = ("rack:1".into(), "Rack".into());
+    d.info.as_mut().unwrap().aid = [6; 16];
+    let l = d.dante.as_mut().unwrap();
+    l.system = [1; 16];
+    l.chain[0].device_id = carrier;
+    l.chain[0].state = state;
+    l.text = match carrier == [6; 16] {
+        true => String::new(),
+        false => "Booth carries the Dante lines".into(),
+    };
+    d
+}
+
+/// The way back when the computer that carries the lines is gone, and only what exists: nothing while it
+/// sends and the page does not reach it; one that sends the same lines is told to stop where it is reached.
+#[test]
+fn the_lines_can_be_carried_here_when_their_computer_is_gone() {
+    let of = |all: &[Device]| panel(all, "rack:1");
+    let p = of(&[rack(BOOTH, dante_carrier::NOT_HERE)]);
+    assert_eq!(
+        (p.carry.engine.as_str(), p.carry.name.as_str()),
+        ("rack:1", "Rack")
+    );
+    assert_eq!(p.carry.device_id, "06".repeat(16));
+    assert!(p.carry.stop.is_empty() && p.note.is_empty());
+    let p = of(&[rack(BOOTH, dante_carrier::SENDS)]);
+    assert_eq!(p.carry, Carry::default());
+    // Its own computer is here: nothing to bring back.
+    let mut b = booth();
+    b.dante.as_mut().unwrap().system = [1; 16];
+    let p = of(&[rack(BOOTH, dante_carrier::SENDS), b.clone()]);
+    assert_eq!(
+        (p.engine.as_str(), &p.carry),
+        ("booth:1", &Carry::default())
+    );
+    // The one before came back, and sends them as well.
+    let p = of(&[b.clone(), rack([6; 16], dante_carrier::READY)]);
+    assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2));
+    assert_eq!(
+        (p.carry.engine.as_str(), p.carry.stops.as_str()),
+        ("rack:1", "Booth")
+    );
+    assert_eq!(p.carry.stop, ["booth:1"]);
+    assert_eq!(
+        p.note,
+        "Booth sends the same lines as Rack, and one computer is to"
+    );
+    // Two computers with lines of their own: all are listed, each asked of its own engine.
+    b.dante.as_mut().unwrap().system = [2; 16];
+    let p = of(&[b, rack([6; 16], dante_carrier::SENDS)]);
+    assert_eq!(p.carry, Carry::default());
+    let engines: Vec<&str> = p.rows.iter().map(|r| r.engine.as_str()).collect();
+    assert_eq!(engines, ["rack:1", "rack:1", "booth:1", "booth:1"]);
+    assert!(
+        p.note.contains("each carry Dante lines of their own"),
+        "{}",
+        p.note
+    );
 }
 
 /// Before the first line the panel is the one of the engine the page is of; with none that does lines

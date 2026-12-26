@@ -8,7 +8,7 @@
 use std::net::Ipv4Addr;
 
 use anyway_control_face::numbers::{
-    dante_carrier, dante_document, dante_line, dante_line_flags, dante_receiver, dante_source,
+    dante_carrier, dante_line, dante_line_flags, dante_receiver, dante_source,
 };
 use anyway_control_face::wire::{
     DanteCarrierEntry, DanteChannelEntry, DanteLineEntry, DanteLinesEntry, DanteReceiverEntry,
@@ -19,7 +19,7 @@ use anyway_control_face::{Applied, Change, Refused as FaceRefused};
 use super::host::wire_time;
 use crate::core::lines::{Carrier, LineNow};
 use crate::core::{Core, Refused};
-use crate::dante::document::{session_of, Computer, Holds, Id, LineError, Receiver};
+use crate::dante::document::{session_of, Id, LineError, Receiver};
 use crate::dante::line::{ReceiverState, SourceState};
 use crate::send_state::SendFine;
 
@@ -35,6 +35,7 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         LineError::BadChannels(_)
         | LineError::BadDelay(_)
         | LineError::BadChain
+        | LineError::NobodyHere
         | LineError::NotThatOne
         | LineError::NoSource(_) => FaceRefused::OutOfRange,
         LineError::BadText(_)
@@ -51,6 +52,9 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         | LineError::OtherSystem(_)
         | LineError::SameAddress(_)
         | LineError::NotCarrier(_)
+        | LineError::Elsewhere { .. }
+        | LineError::StillSent(_)
+        | LineError::NoDocument(_)
         | LineError::Namesake { .. } => FaceRefused::InTheWay,
         LineError::NoAddress | LineError::Newer(_) => FaceRefused::Failed,
     }
@@ -95,27 +99,11 @@ pub(super) fn edit(
             done(core.accept_line_receiver(now_ms, unix_ms, Id(*uid), Id(*device_id)))
         }
         Change::SetDanteDelay { ms } => done(core.set_line_delay(now_ms, unix_ms, *ms)),
-        Change::SetDanteChain(ids) => {
-            let named = |id: &[u8; 16]| Computer {
-                id: Id(*id),
-                name: core.computer_name(Id(*id)),
-            };
-            let computers = ids.iter().map(named).collect();
-            done(core.set_line_carriers(now_ms, unix_ms, computers))
-        }
-        Change::PutDanteDocument(document) => match std::str::from_utf8(document) {
-            Ok(text) => core.take_lines(now_ms, unix_ms, text).map(|holds| {
-                Applied::DanteDocument(match holds {
-                    Holds::Given => dante_document::GIVEN,
-                    Holds::Kept => dante_document::KEPT,
-                    Holds::Joined => dante_document::JOINED,
-                })
-            }),
-            Err(e) => {
-                let why = LineError::Unreadable(format!("the document is not text: {e}"));
-                Err(core.line_refused(unix_ms, why.into()))
-            }
+        Change::SetDanteChain(ids) => match ids.as_slice() {
+            [id] => done(core.choose_carrier(now_ms, unix_ms, Id(*id))),
+            _ => Err(core.line_refused(unix_ms, LineError::BadChain.into())),
         },
+        Change::PutDanteDocument(_) => Err(core.refuse_document(unix_ms)),
         _ => return None,
     })
 }
@@ -173,7 +161,8 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
     ] {
         flags |= if on { bit } else { 0 };
     }
-    let channels = (1..=of.channels).zip(l.channels).map(|(c, (state, text))| {
+    let all = (1..=of.channels).zip(l.channels).zip(l.acceptable);
+    let channels = all.map(|((c, (state, text)), acceptable)| {
         let source = of.route(c).map(|r| {
             let session = session_of(r.sdp.as_deref());
             DanteSourceEntry {
@@ -187,6 +176,8 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
             source: source.unwrap_or_default(),
             // Those with no number of their own are silent, and their text says why.
             state: match state {
+                SourceState::Sent if acceptable => dante_source::MAY_BE_ANOTHER,
+                _ if acceptable => dante_source::ANOTHER,
                 SourceState::Unknown => dante_source::UNKNOWN,
                 SourceState::None => dante_source::NONE,
                 SourceState::Sent => dante_source::SENT,

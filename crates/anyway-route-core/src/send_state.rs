@@ -138,6 +138,9 @@ const TAKES_OFTEN_MS: u64 = 600_000;
 /// S10: a channel whose audio has not gone out for this long is not sent, nor one of which less than
 /// half has in a span of this length. (A pass is far shorter.)
 pub const NOT_CARRIED_MS: u64 = 1_000;
+/// S10: a packet of a line that leaves later than this after it was due reaches a Dante receiver, which
+/// gives it 1 ms, too late.
+pub const LEFT_LATE_NS: i64 = 800_000;
 /// S10: over how long it is counted how much of a channel's audio came too late.
 const SOME_LATE_MS: u64 = 10_000;
 /// S10: one that has lost more than one frame in a hundred in this many such spans in a row loses audio
@@ -316,6 +319,8 @@ pub struct SendReport {
     pub failed: u64,
     pub resyncs: u64,
     pub source_gaps: u64,
+    /// Packets that left later than [`LEFT_LATE_NS`] after they were due, since the open.
+    pub late: u64,
     pub sdp: Option<String>,
     /// The path died, and why.
     pub died: Option<String>,
@@ -505,8 +510,12 @@ struct LineSend {
     deaf: bool,
     /// How many windows since have not had them.
     empty: u32,
+    /// Several computers may carry it ([`LineGroup::several`]).
+    several: bool,
     /// Another computer may send it too, and a channel that has a source is silent here.
     lacks: bool,
+    /// Of its packets that left, how many left too late for a Dante receiver.
+    lateness: Lateness,
     /// What each other computer that sends the line has of it, beside this one's.
     sound: BTreeMap<Ipv4Addr, Beside>,
     /// What one that stands by finds of the packets of the one that sends.
@@ -619,6 +628,43 @@ fn part(of: u64, all: u64) -> String {
             "about {} %",
             near.iter().min_by_key(|m| n.abs_diff(**m)).unwrap_or(&100)
         ),
+    }
+}
+
+/// S10: how many of a line's packets left late, over spans of [`SOME_LATE_MS`].
+#[derive(Clone, Debug, Default)]
+struct Lateness {
+    began: Option<(u64, u64, u64)>,
+    spans: u32,
+    whole: u32,
+    said: Option<String>,
+}
+
+impl Lateness {
+    fn told(&mut self, now_ms: u64, sent: u64, late: u64) {
+        let (began, had, was) = *self.began.get_or_insert((now_ms, sent, late));
+        if sent < had || late < was {
+            // Opened again.
+            *self = Lateness {
+                began: Some((now_ms, sent, late)),
+                ..Lateness::default()
+            };
+            return;
+        }
+        if now_ms.saturating_sub(began) < SOME_LATE_MS {
+            return;
+        }
+        let (all, late_now) = (sent - had, late - was);
+        let much = late_now * 100 > all;
+        self.spans = if much { self.spans + 1 } else { 0 };
+        self.whole = if much { 0 } else { self.whole + 1 };
+        if self.spans >= LOSES_SPANS {
+            let how = part(late_now, all);
+            self.said = Some(format!("{how} of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help"));
+        } else if self.whole >= WHOLE_SPANS {
+            self.said = None;
+        }
+        self.began = Some((now_ms, sent, late));
     }
 }
 
@@ -741,7 +787,9 @@ impl LineSend {
             window_ms: 0,
             deaf: false,
             empty: 0,
+            several: false,
             lacks: false,
+            lateness: Lateness::default(),
             sound: BTreeMap::new(),
             backs: Backs::default(),
             count: Count::default(),
@@ -771,6 +819,7 @@ impl LineSend {
             self.stands = Standing::New { since_ms: now };
             (self.count, self.backs) = (Count::default(), Backs::default());
         }
+        self.lateness = Lateness::default();
     }
 
     /// What this computer has of the line beside each other one that sends it, by the packets of both,
@@ -838,6 +887,7 @@ impl LineSend {
                 ours,
                 ssrc,
                 stands,
+                several: self.several,
                 sound: &sound,
             },
             &steady,
@@ -852,6 +902,14 @@ impl LineSend {
                 }
             }
             OnLine::Beside(_) | OnLine::Intruder(_) => {
+                match self.stands {
+                    Standing::New { since_ms }
+                        if !self.several && since(since_ms) >= LINE_SETTLE_MS =>
+                    {
+                        self.stands = Standing::Settled { beside_ms: None };
+                    }
+                    _ => {}
+                }
                 if let Standing::Settled { beside_ms } = &mut self.stands {
                     // A device that has come beside them is no reason to begin again.
                     let copy = steady
@@ -1522,10 +1580,16 @@ impl SendMachine {
 
     /// S10: whether a channel of a line that has a source is silent here, and another computer of the
     /// chain may have it.
-    pub(crate) fn line_lacks(&mut self, id: u32, lacks: bool) {
+    pub(crate) fn line_lacks(&mut self, id: u32, several: bool, lacks: bool) {
         if let Some(l) = self.sends.get_mut(&id).and_then(|s| s.line.as_mut()) {
-            l.lacks = lacks;
+            (l.several, l.lacks) = (several, lacks);
         }
+    }
+
+    /// S10: that too much of an open line leaves this computer late.
+    pub(crate) fn line_leaves_late(&self, id: u32) -> Option<&str> {
+        let send = self.sends.get(&id).filter(|s| s.open.is_some())?;
+        send.line.as_ref()?.lateness.said.as_deref()
     }
 
     /// S10: what is wrong with a line as the other computer sends it, while this one stands by.
@@ -1720,6 +1784,9 @@ impl SendMachine {
             now_ms.saturating_sub(from) >= STALL_MS
         };
         o.seen_ms = now_ms;
+        if let Some(l) = &mut send.line {
+            l.lateness.told(now_ms, report.sent, report.late);
+        }
         if failing {
             send.set_flag(
                 |f| &mut f.packets_failing,

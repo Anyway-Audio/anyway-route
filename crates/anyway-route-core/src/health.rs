@@ -439,7 +439,12 @@ impl AlertKind {
 
     /// Whether it is about the Dante lines: about the engine, then, though several may stand.
     pub fn is_of_lines(self) -> bool {
-        (39..=47).contains(&self.number())
+        AlertKind::is_number_of_lines(self.number())
+    }
+
+    /// The same by a kind's number, as a controller reads it.
+    pub fn is_number_of_lines(kind: u8) -> bool {
+        (39..=48).contains(&kind)
     }
 
     /// Its name, as /metrics labels it.

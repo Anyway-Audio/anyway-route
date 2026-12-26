@@ -1,6 +1,7 @@
 version = 1
 system = "9f3a5c0e7b2d4a6188c1d0e2f4a6b8c0"
 own_id = "0123456789abcdef0123456789abcdef"
+last_number = 3
 
 [chain]
 rules = 1

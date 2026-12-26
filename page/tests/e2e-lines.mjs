@@ -6,6 +6,7 @@
 // "lines": the Dante lines, from a Dante device found to its channel routed, with a real engine; the
 // devices are made up here, and announce what every Dante device does over multicast DNS.
 import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import dgram from "node:dgram";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -88,7 +89,7 @@ function announcement(label, id, address) {
 }
 
 export async function danteLines(browser, t) {
-  const { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS } = t;
+  const { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS, temp } = t;
   // A cable of its own in this namespace, by a name that a wired one has: a line is sent on no other.
   const ip = (...a) => execFileSync("ip", a);
   ip("link", "add", "eth0", "type", "veth", "peer", "name", "e2e1");
@@ -129,6 +130,14 @@ export async function danteLines(browser, t) {
     ok(cut.length === 0, `lines: the group names over two columns are read whole (${JSON.stringify(cut)})`);
     const near = await browser.evaluate(`(() => { const at = (x) => { const r = document.createRange(); r.selectNodeContents(x); return r.getBoundingClientRect(); }; const h = [...document.querySelectorAll('.ln.head > span')].filter((x) => x.textContent).map(at); return Math.min(...h.slice(1).map((b, i) => b.left - h[i].right)); })()`);
     ok(near >= 8, `lines: the panel's heads stand apart (${near} px)`);
+    // The keyboard keeps its place when the panel is drawn again.
+    await browser.evaluate(`document.querySelector('#lines-body [data-focus^="name "]').focus()`);
+    const at = () => browser.evaluate(`document.activeElement?.dataset.focus ?? document.activeElement?.tagName`);
+    const [before, was] = [await at(), await browser.evaluate(`document.activeElement.getAttribute('aria-expanded')`)];
+    await browser.evaluate(`document.activeElement.click()`);
+    await until("the panel drawn again", () => browser.evaluate(`document.querySelector('#lines-body [data-focus^="name "]').getAttribute('aria-expanded') !== ${JSON.stringify(was)}`));
+    ok((await at()) === before && before.startsWith("name "), `lines: the keyboard stays on the receiver pressed (${before})`);
+    await browser.evaluate(`document.activeElement.click()`);
     const heads = await browser.evaluate(`[...document.querySelectorAll('#matrix thead th')].map((x) => x.textContent.trim())`);
     ok(heads.some((h) => h.includes("Dante lines")) && heads.some((h) => h.includes("Stage left amp")) && heads.includes("Out 1"), "lines: it is a Receive column under the receiver's name, in a section of its own");
     // A press routes; another takes it off.
@@ -182,8 +191,88 @@ export async function danteLines(browser, t) {
     await until("the line is gone", () => peer.danteLines?.lines.length === 0);
     await until("and its column", () => browser.evaluate(`![...document.querySelectorAll('#matrix thead th')].some((x) => x.textContent.includes('Dante lines'))`));
     ok(true, "lines: removed after a question, its column goes too");
+    await peer.call("ApplyEndpointCommand", [1, "Start"]);
+    await until("the source again", () => (peer.streamsSeen ?? []).some((x) => x.name === "Console mix"), 60000);
+    // What waits for TAKE is for the line it was planned on, not for the next one.
+    await press("Add");
+    const planned = await until("a line to plan on", () => peer.danteLines?.lines[0]);
+    const colOf = (l) => `o\u0001${normalUrl(`ws://${HERE}:${A.web}/`)}\u0001${40000 + 8 * (l.number - 1)}`;
+    await until("its column", () => browser.evaluate(`Boolean(document.querySelector('#matrix button.x[data-col=${JSON.stringify(colOf(planned))}]'))`));
+    ok(planned.number === 2, `lines: the number of the removed line is not given again (${planned.name})`);
+    await lockTo(browser, "locked");
+    await lockTo(browser, "edit");
+    await sleep(1000);
+    await settled(browser);
+    const cell = await cellAt(browser, "Console mix 2", colOf(planned));
+    await settled(browser);
+    await browser.click(cell);
+    await until("a plan for the line", () => browser.evaluate(`/1/.test(document.getElementById('lock').textContent)`)).catch(async (e) => {
+      throw new Error(`${e.message}: ${await browser.evaluate(`document.getElementById('lock').textContent + ' | ' + document.getElementById('status').textContent`)}`);
+    });
+    await peer.changeLines("removeDanteLine", ["a", planned.uid]);
+    const other = planned.receiver.name.includes("left") ? there[1] : there[0];
+    await peer.changeLines("addDanteLine", ["a", other[1].padEnd(32, "0")], ["s", other[0]], ["s", ""], ["h", 2]);
+    const next = await until("another line", () => peer.danteLines?.lines.find((l) => l.uid !== planned.uid));
+    await sleep(1500);
+    await browser.evaluate(`document.getElementById('lock').click()`);
+    await sleep(3000);
+    ok(next.channels.length === 2 && peer.danteLines.lines[0].channels.every((c) => c.source.channel === 0), "lines: an edit planned for a line that was removed goes to no other line");
+    await browser.evaluate(`document.getElementById('cancel')?.click()`);
+    await carriedHere(browser, t, { A, peer, web, line: next, press, panel });
   } finally {
     clearInterval(telling);
     mdns.close();
   }
+}
+
+/** Of two computers: the one that carried the lines is gone, and the page of the other brings them back; it returns, and is told to stop. */
+async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
+  const { ok, until, startEngine, checker, freePort, viewport, lockTo, screenshot, PAGE, SHOTS, temp } = t;
+  const stop = async (e) => {
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+    await until("the engine's end", () => e.child.exitCode !== null || e.child.signalCode !== null, 20000);
+  };
+  const said = (words) => until(words, async () => (await panel()).includes(words), 60000);
+  const say = (words) => browser.evaluate(`[...document.querySelectorAll('#lines-body button')].some((b) => b.textContent === ${JSON.stringify(words)} && !b.disabled)`);
+  await stop(A);
+  await until("the panel says that the engine is gone", async () => /not known: .* is not reachable/.test(await panel()), 60000);
+  ok(!(await say("Remove")), "lines: of an engine that is gone no state is given, and nothing can be pressed");
+  peer.stop?.();
+  // Its folder's lines on another computer, which has an ID of its own.
+  const RACK = "10.0.0.2";
+  execFileSync("ip", ["addr", "add", `${RACK}/24`, "dev", "eth0"]);
+  mkdirSync(join(temp, "DLB"), { recursive: true });
+  writeFileSync(join(temp, "DLB", "device-id"), `${"6b".repeat(16)}\n`);
+  copyFileSync(join(temp, "DL", "dante.toml"), join(temp, "DLB", "dante.toml"));
+  const B = await startEngine("DLB", ["--page", PAGE, "--domain", "42"], await freePort(RACK), { name: "Rack", at: RACK });
+  const b = await checker(B);
+  await viewport(browser, false);
+  await browser.navigate(`http://${RACK}:${B.web}/`);
+  await until("the page of Rack", () => browser.evaluate(`Boolean(document.getElementById('lines')) && !document.getElementById('lines').hidden`), 30000);
+  await browser.evaluate(`document.getElementById('lines').open = true`);
+  await said("Booth carries the Dante lines");
+  await lockTo(browser, "direct");
+  await until("the way back", () => say("Carry them on this computer"), 60000);
+  if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
+  if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-carry.png"));
+  const carry = async () => {
+    await press("Carry them on this computer");
+    await browser.evaluate(`document.getElementById('confirm-yes')?.click()`);
+  };
+  await sleep(12000);
+  await carry();
+  await until("Rack sends the line", () => b.danteLines?.lines[0]?.state === 1, 60000);
+  const now = b.danteLines.lines[0];
+  ok(now.uid === line.uid && now.group === line.group, `lines: carried on this computer, at the same address (${now.group})`);
+  // The first one is switched on again: it still has them.
+  const again = await startEngine("DL", ["--page", PAGE, "--domain", "42"], web, { name: "Booth", at: HERE });
+  const a = await checker(again);
+  await until("Booth stands by", () => a.danteLines?.lines[0]?.state === 5, 60000);
+  ok(b.danteLines.lines[0].state === 1, "lines: the one before, back again, does not send beside it");
+  await said("Booth sends the same lines as Rack");
+  await until("the button for both", () => say("Carry them on this computer"), 30000);
+  await carry();
+  await until("Booth has given them away", () => a.danteLines?.text.includes("Rack carries the Dante lines"), 60000);
+  ok(true, "lines: the other computer is told to stop, and says who carries them");
 }

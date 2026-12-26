@@ -3685,7 +3685,7 @@ async function movedUnderThePointer(browser) {
 }
 
 /** The part of the page loaded on demand, and the Dante lines (e2e-lines.mjs). */
-const lines = (browser, scene) => scene(browser, { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS });
+const lines = (browser, scene) => scene(browser, { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS, temp });
 
 /** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
 const take = (browser, scene = takes) =>

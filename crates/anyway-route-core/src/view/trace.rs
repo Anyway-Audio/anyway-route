@@ -374,6 +374,11 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
     let port = d.and_then(|d| ports_of(d).0.into_iter().find(|p| p.index == output));
     let (label, words, mark) = match port {
         Some(p) => (p.name, "—", Mark::NotMeasured),
+        None if super::lines::is_line(output) => (
+            "Dante line".to_string(),
+            "this Dante line was removed",
+            Mark::Problem,
+        ),
         None => (
             format!("Out {output}"),
             "the card no longer has this output",

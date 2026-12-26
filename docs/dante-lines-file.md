@@ -5,9 +5,13 @@ address and its session never change, so a person subscribes the receiver to it 
 Controller; what its channels carry is chosen in Route. The lines are kept in `dante.toml`,
 beside the [patch file](patch-file.md). There is none until the first line is made.
 
-**Status: provisional.** The routing page and any AES70 controller make and change the lines
-([aes70.md](aes70.md)). No real Dante device has been tried with them yet. The format has a version
-number of its own, and version 1 may still change until a release writes it.
+**Status.** The routing page and any AES70 controller make and change the lines ([aes70.md](aes70.md)). No
+real Dante device has been tried with them yet. The format has a version number of its own; from
+0.1.0-beta.8 on, a change that an older program could not read gets a new number.
+
+**One computer carries the lines.** What is said below of two computers with one line, and of copies that
+meet, is built and tried in the lab, and out of reach in a release: no document is taken from another
+computer, and a file that names two computers sends nothing and says so.
 
 **Not to be edited by hand.** The file ends with a checksum line, as the patch file does. Unlike
 there, a file that does not match it counts as damaged: one changed digit could be another
@@ -21,6 +25,7 @@ computer's patch.
 
 ```toml
 version = 1
+last_number = 3                              # the highest a line has had
 system = "9f3a5c0e7b2d4a6188c1d0e2f4a6b8c0"  # made at random with the first line
 own_id = "0123456789abcdef0123456789abcdef"  # this computer's device ID; not passed on
 gone = ["5d41402abc4b2a76b9719d911017c592"]  # lines removed
@@ -76,6 +81,9 @@ sdp = "..."                                  # its description as last known (le
 `kept_chains` and `kept_lines` hold what was chosen on another computer while the two were apart
 and does not hold (below), at most 16 versions of each.
 
+**A removed line's number is not given again** (up to 3,190 lines): a Dante receiver may still ask for a
+transmitter of that name. `last_number` keeps it, also when no line is left.
+
 **What never changes.** A line's `number`, `session_id`, `origin`, `group`, `port` and `channels` are
 what its receiver was subscribed to. No text brings others for a line that is there: another
 computer's document that has them is refused, and a file that has them counts as damaged.
@@ -92,7 +100,7 @@ when the engine stops; its announcement is withdrawn when the line is removed.
 `scripts/test-dante-lines.py` tries all this with real packets between network namespaces, and can run
 one engine on a real network (`pi`).
 
-**Two computers with one line.** (A second one cannot be chosen yet, on the page or with SetDanteChain. A document that names two is taken, from any controller that may change the lines, and then holds.) One
+**Two computers with one line** (in the lab alone, a build with the feature `two-computers`). One
 sends, the other listens to it all the time and receives the sources too. Both make the same packets,
 number for number, so a receiver that hears both plays the first of each number.
 
@@ -114,6 +122,13 @@ If the two carry different sources, by two versions of this file, both are heard
 gives way, and by rule that may be the one with the newer version. So a second computer waits for a check
 that both have the same version.
 
+**With one computer,** as in every release, none of that holds: what another one sends is nobody's word, as
+the SSRC is in every packet. A line that is sent stays, whoever sends beside it (alert 39). One that is
+found sent when the engine starts waits until that has stopped. So after a power cut an old computer that
+still has the lines, and is up first, sends them: a known limit. The page's **Carry them on this
+computer** tells it to stop where the page reaches it; else switch it off. Of two with a copied disk that
+start within 3 s of each other the one of the lower address sends.
+
 ## Reading and writing
 
 - Written whole or not at all, with the file before it as `dante.toml.previous`.
@@ -132,7 +147,10 @@ that both have the same version.
 
 **The device ID.** The engine sends the lines only if its own ID is among `computers`. Its ID is in the
 file `device-id`; when that is missing or damaged it is taken from `own_id`. When `device-id` reads and
-`own_id` is another, the file came from another computer, and this one sends nothing until it is chosen.
+`own_id` is another, the file came from another computer, and this one sends nothing until it is chosen: **Carry them on this computer** on the page, or
+SetDanteChain with its ID. It is refused while another is heard sending them. To give a copied disk an ID of
+its own, delete `device-id`, `dante.toml` and `dante.toml.previous`: while one of the last two is there, the
+ID comes back from it.
 
 ## When two copies meet
 

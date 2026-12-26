@@ -66,6 +66,8 @@ pub(crate) const MAX_BEFORE: usize = 256;
 pub const DELAYS_MS: [u16; 2] = [5, 10];
 /// What a Dante receiver in AES67 mode adds of its own (measured on an adapter's default).
 pub const DANTE_AES67_LATENCY_MS: u16 = 2;
+/// The highest number a line gets: past it, those that are free again.
+pub const MOST_NUMBER: u16 = 3_190;
 /// A line's name, before its number.
 pub const LINE_NAME: &str = "Anyway Out";
 
@@ -171,6 +173,10 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+fn is_no_number(n: &u16) -> bool {
+    *n == 0
+}
+
 impl Past {
     /// That of a version made from all of `versions`; its own mark is still to be made.
     fn after<'a>(versions: impl Iterator<Item = &'a Past>) -> Past {
@@ -223,6 +229,10 @@ pub struct Document {
     /// The device ID of the computer this copy is on: this copy's own, never passed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_id: Option<Id>,
+    /// The highest number a line of this system has had. One that is removed leaves its number unused: a
+    /// receiver may still ask for a transmitter of that name.
+    #[serde(default, skip_serializing_if = "is_no_number")]
+    pub last_number: u16,
     pub chain: Chain,
     /// By number, then `uid`.
     #[serde(default, rename = "line", skip_serializing_if = "Vec::is_empty")]
@@ -261,7 +271,7 @@ pub struct Computer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub uid: Id,
-    /// "Anyway Out 3"; the lowest that was free, from 1. Like all to `channels`, never changed.
+    /// "Anyway Out 3"; one that no line had before. Like all to `channels`, never changed.
     pub number: u16,
     pub session_id: u64,
     /// The address in the session's `o=` line: that of the computer that made it.
@@ -389,6 +399,17 @@ pub enum LineError {
     SameAddress(u16),
     /// Another computer carries the lines: this one.
     NotCarrier(String),
+    /// Another computer announces this line: a second one makes none.
+    Elsewhere {
+        at: Ipv4Addr,
+        line: String,
+    },
+    /// The computer at this address still sends the lines.
+    StillSent(Ipv4Addr),
+    /// No computer here has the ID that is to carry them.
+    NobodyHere,
+    /// One computer carries the lines (which, where that is known), and no document changes that.
+    NoDocument(Option<String>),
     /// It was written by a newer program (the reason): left as it is.
     Newer(String),
     /// It does not read (the reason).
@@ -471,6 +492,23 @@ impl std::fmt::Display for LineError {
             LineError::NotCarrier(who) => {
                 write!(f, "{who} carries the Dante lines: add it there")
             }
+            LineError::Elsewhere { at, line } => write!(
+                f,
+                "{at} carries the Dante lines ({line}): add it there. When that computer is off for good, its lines are forgotten here within five minutes"
+            ),
+            LineError::StillSent(at) => write!(
+                f,
+                "{at} sends them, and one computer does: stop it there first, or switch that computer off"
+            ),
+            LineError::NobodyHere => write!(f, "no computer found here has that ID"),
+            LineError::NoDocument(Some(who)) => write!(
+                f,
+                "one computer carries the Dante lines, {who}, and no document changes that"
+            ),
+            LineError::NoDocument(None) => write!(
+                f,
+                "one computer carries the Dante lines: add them on the one that is to"
+            ),
             LineError::Newer(why) | LineError::Unreadable(why) => f.write_str(why),
             LineError::NoAddress => write!(f, "this computer has no network address"),
             LineError::NotHere => write!(f, "this engine carries no Dante lines"),
@@ -833,6 +871,7 @@ impl Document {
             version: DOCUMENT_VERSION,
             system: Id::random(random),
             own_id: Some(own),
+            last_number: 0,
             chain: Chain {
                 rules: RULES,
                 delay_ms: DELAYS_MS[0],
@@ -971,6 +1010,8 @@ impl Document {
         }
         self.gone.drain(..over);
         self.lines.sort_by_key(|l| (l.number, l.uid));
+        let most = self.lines.iter().map(|l| l.number).max().unwrap_or(0);
+        self.last_number = self.last_number.max(most.min(MOST_NUMBER));
     }
 
     /// Whether both have the same address, session and number for each line that both know; else
@@ -1100,6 +1141,7 @@ impl Document {
         both.kept_lines.extend(other.lines.iter().cloned());
         both.kept_lines.extend(other.kept_lines.iter().cloned());
         both.gone.extend(&other.gone);
+        both.last_number = both.last_number.max(other.last_number);
         both.settle();
         both.check().map_err(LineError::Unreadable)?;
         Ok(both)
@@ -1221,7 +1263,7 @@ impl Document {
             l.past = Past::after(std::iter::once(&l.past));
             count(&mut l.changes, own);
             l.by = own;
-            l.confirmed = over.map_or(l.confirmed, |o| o.max(l.confirmed) + 1);
+            l.confirmed = over.map_or(l.confirmed, |o| o.max(l.confirmed).saturating_add(1));
             l.mark();
         }
     }
@@ -1275,7 +1317,8 @@ impl Document {
         }
         let free =
             |n: &u16| !self.lines.iter().any(|l| l.number == *n) && !(avoid.name)(&line_name(*n));
-        let number = (1..=u16::MAX).find(free);
+        let new = self.last_number.saturating_add(1)..=MOST_NUMBER;
+        let number = new.chain(1..=MOST_NUMBER).find(free);
         let number = number.ok_or(LineError::TooManyLines { of: most })?;
         let mut taken = avoid.sessions.clone();
         taken.extend(self.lines.iter().map(|l| l.session_id));
@@ -1430,19 +1473,6 @@ impl Document {
             r.model.clear();
         }
         self.count_line(own, uid);
-        Ok(())
-    }
-
-    /// The other version of a line, chosen on another computer while the two were apart, holds
-    /// from here on.
-    pub fn use_kept(&mut self, own: Id, uid: Id) -> Result<(), LineError> {
-        let kept = self.kept_lines.iter().find(|l| l.uid == uid);
-        let kept = kept.cloned().ok_or(LineError::UnknownLine)?;
-        let line = self.lines.iter_mut().find(|l| l.uid == uid);
-        let line = line.ok_or(LineError::UnknownLine)?;
-        self.kept_lines.push(std::mem::replace(line, kept));
-        self.count_line(own, uid);
-        self.settle();
         Ok(())
     }
 

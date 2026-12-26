@@ -46,6 +46,8 @@ struct Unit {
     on: bool,
     /// Its rate, and the frames of a packet.
     format: (u32, u32),
+    /// The gateway that announces it.
+    by: Option<u8>,
 }
 
 impl Unit {
@@ -59,6 +61,7 @@ impl Unit {
             left_ms: None,
             on: true,
             format: (48_000, 48),
+            by: None,
         }
     }
     fn stream(&self) -> StreamInfo {
@@ -82,7 +85,10 @@ impl Unit {
         }
     }
     fn key(&self) -> String {
-        format!("sap {} {}", host(self.host), self.session)
+        let by = self
+            .by
+            .map_or(String::new(), |g| format!(" by {}", host(g)));
+        format!("sap {} {}{by}", host(self.host), self.session)
     }
 }
 
@@ -132,6 +138,8 @@ struct Rig {
     listens: BTreeMap<u32, (Ipv4Addr, Listening)>,
     /// Other computers that send a line: from where, to where, its SSRC.
     others: Vec<(u8, Ipv4Addr, u32)>,
+    /// The channels that those have sound on, a bit each.
+    others_sound: u8,
     routes: BTreeMap<u32, Vec<Option<(u32, u16)>>>,
     device: bool,
     looks: u64,
@@ -142,6 +150,8 @@ struct Rig {
     /// Nothing listens on the lines' groups; no path opens.
     deaf: bool,
     broken: bool,
+    /// Of a hundred packets, how many leave late.
+    late: u64,
     /// The path of the lines leaves from an address the engine was not given.
     odd_address: bool,
     relay: Relay,
@@ -197,6 +207,7 @@ impl Rig {
             opened: 0,
             listens: BTreeMap::new(),
             others: Vec::new(),
+            others_sound: 0,
             routes: BTreeMap::new(),
             device: false,
             looks: 0,
@@ -204,6 +215,7 @@ impl Rig {
             quiet: false,
             deaf: false,
             broken: false,
+            late: 0,
             odd_address: false,
             relay: Relay::Goes,
             carried: BTreeMap::new(),
@@ -251,7 +263,7 @@ impl Rig {
             let sighting = Sighting {
                 stream,
                 key,
-                heard_from: Some(host(u.host)),
+                heard_from: Some(host(u.by.unwrap_or(u.host))),
                 second: None,
                 addresses: Vec::new(),
             };
@@ -433,6 +445,7 @@ impl Rig {
                 failed: 0,
                 resyncs: 0,
                 source_gaps: 0,
+                late: *sent * self.late / 100,
                 sdp: None,
                 died: None,
                 generation: spec.generation,
@@ -464,9 +477,12 @@ impl Rig {
                     timestamp: 0,
                 });
             }
-            let of = |heard| LineHeard {
+            let of = |heard: Heard| LineHeard {
                 heard,
-                sounds: 0,
+                sounds: match self.others.iter().any(|o| host(o.0) == heard.from) {
+                    true => self.others_sound,
+                    false => 0,
+                },
                 age: None,
             };
             let heard: Vec<LineHeard> = heard.into_iter().map(of).collect();
@@ -615,10 +631,33 @@ fn an_engine_looks_for_other_lines_before_it_numbers_one() {
         stream: theirs,
         ..sighting("x")
     };
+    let key = sighting.key.clone();
     c.found(7_000, 7_000, sighting);
+    // Another computer carries lines: none is made here while they are announced.
     let now = 1_000 + LOOK_FIRST_MS;
+    let refused = c.add_line(now, now, receiver(1), 2).unwrap_err();
+    let said = refused.to_string();
+    assert!(
+        said.starts_with("192.0.2.30 carries the Dante lines (Anyway Out 1): add it there"),
+        "{said}"
+    );
+    c.lost(now, now, &key);
     c.add_line(now, now, receiver(1), 2).unwrap();
-    assert_eq!(c.lines().unwrap().lines[0].line.number, 2);
+    // One that has some goes on, past the numbers of others.
+    let mut theirs = Unit::new("Anyway Out 2", 30).stream();
+    theirs.destination = "239.69.40.2".parse().unwrap();
+    let two = Sighting {
+        stream: theirs,
+        key: "y".into(),
+        heard_from: None,
+        second: None,
+        addresses: Vec::new(),
+    };
+    c.found(now, now, two);
+    c.add_line(now, now, receiver(2), 2).unwrap();
+    let lines = c.lines().unwrap().lines;
+    let numbers: Vec<u16> = lines.iter().map(|l| l.line.number).collect();
+    assert_eq!(numbers, [1, 3]);
 }
 
 /// It is sent with silence from the start, and a change of routes opens and closes nothing.
@@ -1498,6 +1537,7 @@ mod found;
 mod pair;
 mod runner;
 mod second;
+mod third;
 
 #[test]
 fn a_line_never_carries_anything_but_what_a_person_chose() {

@@ -105,12 +105,16 @@ fn a_new_line_takes_what_nobody_has() {
             .unwrap();
         assert_eq!(d.line(uid).unwrap().number, number);
     }
-    // A removed line's number is free again; its uid, group and session are not used again.
+    // Nothing of a removed line is given again, its number not until all have been.
     let old = d.lines[0].clone();
     d.remove_line(old.uid).unwrap();
     let uid = add(&mut d, own(), 4, &mut random).unwrap();
     let new = d.line(uid).unwrap();
-    assert_eq!(new.number, 1);
+    assert_eq!(new.number, 6);
+    let mut full = d.clone();
+    full.last_number = MOST_NUMBER;
+    let uid = add(&mut full, own(), 6, &mut random).unwrap();
+    assert_eq!(full.line(uid).unwrap().number, 1);
     assert_ne!((new.uid, new.group), (old.uid, old.group));
 
     // Every group but one is announced.
@@ -394,7 +398,7 @@ fn copies_that_were_apart_become_one() {
     assert_eq!(merged.kept_lines.len(), 1);
     // Taking the other is a change like any other, and settles it on both.
     let mut chosen = merged.clone();
-    chosen.use_kept(own(), one).unwrap();
+    set(&mut chosen, own(), one, "B again");
     assert_eq!(plays(&chosen, one), "B again");
     assert!(chosen.kept_lines.is_empty());
     let settled = b.merge(&chosen).unwrap();

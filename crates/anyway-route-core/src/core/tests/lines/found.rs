@@ -18,7 +18,7 @@ fn own_sub(r: &mut Rig, name: &str) -> u32 {
 }
 
 /// With a sound device, past the first look for other systems' lines.
-fn with_device(tag: &str, units: &[Unit]) -> Rig {
+pub(super) fn with_device(tag: &str, units: &[Unit]) -> Rig {
     let mut r = Rig::new(tag, units);
     r.device = true;
     r.restart();
@@ -26,7 +26,7 @@ fn with_device(tag: &str, units: &[Unit]) -> Rig {
     r
 }
 
-fn dante(n: u8, name: &str, at: u8) -> FoundEngine {
+pub(super) fn dante(n: u8, name: &str, at: u8) -> FoundEngine {
     FoundEngine {
         name: name.into(),
         address: host(at).to_string(),
@@ -409,7 +409,7 @@ fn a_line_that_is_not_sent_says_why() {
             r.open.clear();
             r.listens.clear();
             r.c = start(&r.d, r.now, false, computer(8));
-        }, "choose this computer to carry them"),
+        }, "press Carry them on this computer"),
         ("a send of the patch file has its address", |r| {
             r.c.set_inputs(r.now, r.now, vec!["In 1".into()]).unwrap();
             let mic = NewSend { name: "Mic".into(), sources: vec![1], enabled: true };

@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec};
+use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec, LEFT_LATE_NS};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net::{local_now_ns, system_tai_ns};
 use anyway_stream::proto::sdp::StreamInfo;
@@ -137,6 +137,8 @@ struct Shared {
     failed: AtomicU64,
     resyncs: AtomicU64,
     gaps: AtomicU64,
+    /// Packets that left later than `LEFT_LATE_NS` after they were due.
+    late: AtomicU64,
     grandmaster_changes: AtomicU64,
     died: Mutex<Option<String>>,
     /// The description as the session announces it over SAP (`SendSession::description`),
@@ -297,6 +299,9 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
             Ok(sent) => {
                 if sent.failed {
                     shared.failed.fetch_add(1, Ordering::Relaxed);
+                }
+                if sent.late_ns > LEFT_LATE_NS {
+                    shared.late.fetch_add(1, Ordering::Relaxed);
                 }
                 if sent.resynced {
                     shared.resyncs.fetch_add(1, Ordering::Relaxed);
@@ -748,6 +753,7 @@ impl SendPath for SessionSends {
                         failed: s.failed.load(Ordering::Relaxed),
                         resyncs: s.resyncs.load(Ordering::Relaxed),
                         source_gaps: s.gaps.load(Ordering::Relaxed),
+                        late: s.late.load(Ordering::Relaxed),
                         sdp: None,
                         died: Some(died.unwrap_or_else(|| "the send thread ended".to_string())),
                         generation: r.generation,
@@ -787,6 +793,7 @@ impl SendPath for SessionSends {
                     failed: s.failed.load(Ordering::Relaxed),
                     resyncs: s.resyncs.load(Ordering::Relaxed),
                     source_gaps: s.gaps.load(Ordering::Relaxed),
+                    late: s.late.load(Ordering::Relaxed),
                     sdp: Some(r.sdp.clone()),
                     died: None,
                     generation: r.generation,

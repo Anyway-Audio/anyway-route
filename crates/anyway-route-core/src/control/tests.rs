@@ -2240,6 +2240,7 @@ fn sent(packets: u64, generation: u64) -> SendReport {
         failed: 0,
         resyncs: 1,
         source_gaps: 2,
+        late: 0,
         sdp: Some("v=0\r\ns=Stage mix\r\n".into()),
         died: None,
         generation,

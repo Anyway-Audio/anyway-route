@@ -390,6 +390,9 @@ pub struct LineGroup<'a> {
     /// The SSRC of the line's packets, the same whichever computer makes them.
     pub ssrc: u32,
     pub stands: Stands,
+    /// Several computers may carry it, and which of them does is told by what they send. Else what
+    /// another one sends is nobody's word: the SSRC is in every packet, for all to copy.
+    pub several: bool,
     /// Beside each other computer that sends it.
     pub sound: &'a dyn Fn(Ipv4Addr) -> Sound,
 }
@@ -422,6 +425,9 @@ pub fn line(g: LineGroup<'_>, heard: &[Heard]) -> OnLine {
     let lower = |a: Ipv4Addr| g.ours.first().is_none_or(|own| a < *own);
     // Whether the line is to be left to this computer.
     let first = |a: &Ipv4Addr| match ((g.sound)(*a), g.stands) {
+        // One that is sent stays. Of two that open together, which a copied disk makes, one does.
+        (_, Stands::Settled(_)) if !g.several => false,
+        (_, Stands::New(_)) if !g.several => lower(*a),
         (Sound::Less(ms), _) if ms >= LINE_LESS_MS => true,
         (Sound::More { ms, silent }, Stands::Waits) => !silent || ms < LINE_COVERS_MS,
         (_, Stands::Waits) => true,
@@ -639,6 +645,7 @@ mod tests {
                 ours: &ours,
                 ssrc: LINE,
                 stands,
+                several: true,
                 sound: &|_| Sound::Alike { silent: false },
             };
             assert_eq!(line(g, &all), want, "{what}");
@@ -683,6 +690,7 @@ mod tests {
                 ours: &[at(10)],
                 ssrc: LINE,
                 stands,
+                several: true,
                 sound: &|_| sound,
             };
             assert_eq!(line(g, &all), want, "{what}");
@@ -695,6 +703,7 @@ mod tests {
             ours: &[at(10)],
             ssrc: LINE,
             stands: Waits,
+            several: true,
             sound: &sound,
         };
         assert_eq!(line(g, &all), Standby(at(12)));

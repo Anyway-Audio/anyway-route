@@ -312,11 +312,12 @@ export const ENGINE_CALLS = Object.freeze({
   acknowledgeAlert: { name: "AcknowledgeAlert", method: 8 },
   clearEvents: { name: "ClearEvents", method: 10 },
   moveSpeakers: { name: "MoveSpeakers", method: 18 },
-  addDanteLine: { name: "AddDanteLine", method: 20 },
+  addDanteLine: { name: "AddDanteLine", method: 20, inputs: 2 },
   removeDanteLine: { name: "RemoveDanteLine", method: 21 },
-  setDanteRoute: { name: "SetDanteRoute", method: 22 },
+  setDanteRoute: { name: "SetDanteRoute", method: 22, inputs: 3 },
   acceptDanteReceiver: { name: "AcceptDanteReceiver", method: 23 },
   setDanteDelay: { name: "SetDanteDelay", method: 24 },
+  setDanteChain: { name: "SetDanteChain", method: 25, inputs: 1 },
 });
 
 /** An OCP.1 string: its count of characters (code points), then its UTF-8 bytes. */
@@ -2863,7 +2864,7 @@ export class Peer {
 
   /** A change of the Dante lines (class version 5); they are read again after it. */
   changeLines(m, ...inputs) {
-    return this.callEngine(ENGINE_CALLS[m], m === "addDanteLine" ? 2 : inputs.length, inputBytes(...inputs), () => this.readMember("danteLines"), "danteLines");
+    return this.callEngine(ENGINE_CALLS[m], ENGINE_CALLS[m].inputs ?? inputs.length, inputBytes(...inputs), () => this.readMember("danteLines"), "danteLines");
   }
 
   /** One call of a plan: the transport object's, but for a Dante line's channel. */
@@ -3421,11 +3422,34 @@ export class Network {
     try {
       await peer.changeLines(m, ...inputs);
     } catch (err) {
+      // Given up, or its connection went: it may have been carried out.
+      if (/^(no answer|the connection is closed|the page closed)/.test(err?.message)) {
+        if (peer.reachable) peer.readMember("danteLines");
+        throw new Error("No answer: maybe made. Look before you press again.");
+      }
       await new Promise((r) => setTimeout(r, 300));
+      if (m === "removeDanteLine" && !peer.danteLines?.lines.some((l) => l.uid === inputs[0][1])) throw new Error("it is gone already");
       const said = (peer.history ?? []).find((l) => BigInt(l.seq) > BigInt(before) && /Dante line|delay to Dante/.test(l.line));
       throw said ? new Error(said.line.slice(said.line.indexOf(": ") + 2)) : err;
     } finally {
       this.onChange();
+    }
+  }
+
+  /**
+   * Engine `c.engine` carries the lines from here on (lines.rs, Carry): those that send them are told to
+   * stop first, and it is asked until it hears them no more, for 40 s at most.
+   */
+  async carryLines(c) {
+    const to = [["h", 1], ["a", c.deviceId]];
+    for (const key of c.stop) await this.changeLines(key, "setDanteChain", ...to);
+    for (const from = Date.now(); ; ) {
+      try {
+        return await this.changeLines(c.engine, "setDanteChain", ...to);
+      } catch (err) {
+        if (!c.stop.length || Date.now() - from > 40000 || !/ sends them/.test(err.message)) throw err;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
     }
   }
 
@@ -6069,12 +6093,14 @@ function start() {
     const s = el("select");
     for (const [v, words] of options) s.append(new Option(words, v, false, String(v) === String(value)));
     s.addEventListener("change", () => change(s.value));
+    s.dataset.focus = `pick ${label}`;
     l.append(s);
     return l;
   }
 
   function drawLines(v) {
-    const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines);
+    // Nothing of it for a person without Dante.
+    const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
     ui.lines.hidden = !able;
     ui.linesKey.hidden = !v.receives.some((d) => d.line);
     if (!able || !ui.lines.open) return;
@@ -6094,25 +6120,30 @@ function start() {
     const sig = JSON.stringify([p, free, lineOpen, lineForm]);
     if (sig === linesShown) return;
     linesShown = sig;
-    const change = (what, m, ...inputs) => act(what, network.changeLines(p.engine, m, ...inputs));
+    const change = (what, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs));
     const parts = [];
-    const button = (words, press, cls = "small") => {
+    // `focus` tells it from the others when all is drawn again.
+    const button = (words, focus, reachable, press, cls = "small") => {
       const b = el("button", cls, words);
       b.type = "button";
-      b.disabled = !free;
+      b.dataset.focus = focus;
+      b.disabled = !free || !reachable;
       if (!free) b.title = LOCKED_WHY;
       b.addEventListener("click", press);
       return b;
     };
     if (p.rows.length) {
       const list = el("div", "lines");
-      const head = el("div", "ln head");
-      head.append(...["", "Receiver", "Name in Dante", "Address", "Channels", "State", ""].map((x) => el("span", "", x)));
+      const role = (x, r) => (x.setAttribute("role", r), x);
+      role(list, "table").setAttribute("aria-label", "Dante lines");
+      const head = role(el("div", "ln head"), "row");
+      head.append(...["", "Receiver", "Name in Dante", "Address", "Channels", "State", ""].map((x) => role(el("span", "", x), "columnheader")));
       list.append(head);
       for (const r of p.rows) {
-        const row = el("div", "ln");
+        const row = role(el("div", "ln"), "row");
         const name = el("button", "text");
         name.type = "button";
+        name.dataset.focus = `name ${r.uid}`;
         name.textContent = r.receiver;
         name.setAttribute("aria-expanded", String(lineOpen === r.uid));
         name.title = `What to do in Dante Controller for ${r.receiver}`;
@@ -6122,20 +6153,41 @@ function start() {
         });
         const state = el("span", r.bad ? "bad" : "quiet", r.state);
         if (r.accept) {
-          state.append(" ", button("It is the replacement", () => change(`${r.name}: ${r.receiver} accepted`, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept])));
+          state.append(" ", button("It is the replacement", `accept ${r.uid}`, r.reachable, () => change(`${r.name}: ${r.receiver} accepted`, r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept])));
         }
-        const gone = button("Remove", () => ask(`Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, "removeDanteLine", ["a", r.uid])), "text");
-        row.append(el("span", "quiet", String(r.number)), name, el("span", "", r.name), el("span", "", r.address), el("span", "", r.channels), state, gone);
+        // Another device in a source's place: the source given again as it is.
+        for (const s of r.right) {
+          const b = button("It is the right one", `right ${r.uid} ${s.channel}`, r.reachable, () => change(`${r.name}: ${s.stream} accepted`, r.engine, "setDanteRoute", ["a", r.uid], ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
+          b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
+          state.append(" ", b);
+        }
+        const gone = button("Remove", `remove ${r.uid}`, r.reachable, () => ask(`Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
+        gone.setAttribute("aria-label", `Remove ${r.name}, ${r.receiver}`);
+        const cells = [el("span", "quiet", String(r.number)), el("span"), el("span", "", r.name), el("span", "", r.address), el("span", "", r.channels), state, el("span")];
+        cells[1].append(name);
+        cells[6].append(gone);
+        row.append(...cells.map((x) => role(x, "cell")));
         list.append(row);
         if (lineOpen === r.uid) {
-          const box = el("div", "once");
+          const box = role(el("div", "once"), "row");
+          const all = role(el("div"), "cell");
           const ol = el("ol");
           for (const s of r.steps) ol.append(el("li", "", s));
-          box.append(el("p", "cap", `Once, in Dante Controller, for ${r.receiver}`), ol, el("p", "quiet", "From then on choose what it plays here, in the matrix. The address never changes."));
+          all.append(el("p", "cap", `Once, in Dante Controller, for ${r.receiver}`), ol, el("p", "quiet", "From then on choose what it plays here, in the matrix. The address never changes."));
+          box.append(all);
           list.append(box);
         }
       }
       parts.push(list);
+    }
+    if (p.note) parts.push(el("p", "bad", p.note));
+    if (p.carry.engine) {
+      const c = p.carry;
+      const here = c.engine === network.homeKey;
+      const stops = c.stops ? `${c.stops} stops sending them` : "The computer that carried them has to stay off, or else have its Dante lines removed first";
+      const ends = el("p");
+      ends.append(button(here ? "Carry them on this computer" : `Carry them on ${c.name}`, "carry", true, () => ask(`${c.name} sends the Dante lines from here on, at the same addresses: nothing changes in Dante Controller. ${stops}.`, () => act(`Dante lines carried by ${c.name}`, network.carryLines(c)), "Carry")));
+      parts.push(ends);
     }
     const add = el("div", "add");
     if (p.whyNot) add.append(el("p", "quiet", p.whyNot));
@@ -6144,11 +6196,11 @@ function start() {
       add.append(
         picker("Add a receiver", to, lineForm.receiver, (x) => (lineForm.receiver = x)),
         picker("Channels", [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n]), lineForm.channels, (x) => (lineForm.channels = Number(x))),
-        button("Add", () => {
+        button("Add", "add", true, () => {
           const r = p.receivers.find((x) => x.deviceId === lineForm.receiver);
           if (!r) return;
           linesBefore = new Set(p.rows.map((x) => x.uid));
-          change(`Dante line for ${r.name}`, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
+          change(`Dante line for ${r.name}`, p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
         }),
       );
     }
@@ -6158,11 +6210,16 @@ function start() {
       p.delaysMs.forEach((ms, i) => {
         if (i) foot.append(" · ");
         if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));
-        else foot.append(button(`${ms} ms`, () => ask(`Every Dante line gets a delay of ${ms} ms, with a short gap.`, () => change(`delay to Dante ${ms} ms`, "setDanteDelay", ["h", ms]), "Change"), "text"));
+        else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(`Every Dante line gets a delay of ${ms} ms, with a short gap.`, () => change(`delay to Dante ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
       });
       parts.push(foot);
+    } else if (!p.whyNot) {
+      parts.push(el("p", "quiet", `${p.carrier} will carry them: it has to stay on.`));
     }
+    // Drawn again, what had the keyboard has it still.
+    const had = ui.linesBody.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
     ui.linesBody.replaceChildren(...parts);
+    if (had) [...ui.linesBody.querySelectorAll("[data-focus]")].find((x) => x.dataset.focus === had)?.focus({ preventScroll: true });
   }
   ui.lines.addEventListener("toggle", () => queueDraw());
 

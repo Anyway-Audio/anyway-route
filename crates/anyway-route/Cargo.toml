@@ -43,6 +43,8 @@ default = ["ptp"]
 # `PtpPolicy::Never` is the only policy: packet-timed only, no PTP socket, nothing sent to UDP
 # 319 or 320.
 ptp = []
+# See anyway-route-core.
+two-computers = ["anyway-route-core/two-computers"]
 # The system's virtual sound card on Linux, through PipeWire (see src/pipewire_card.rs).
 pipewire = ["dep:pipewire"]
 

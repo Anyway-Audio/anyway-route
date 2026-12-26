@@ -98,6 +98,7 @@ impl Machine {
 impl Net {
     /// `n` computers of one chain, not started.
     fn new(tag: &str, n: u8, seed: u64, t: Timing) -> Net {
+        crate::core::lines::SEVERAL.with(|s| s.set(true));
         let mut random = numbers(seed);
         let mut one = doc(1);
         one.chain.computers = (1..=n)
@@ -149,6 +150,7 @@ impl Net {
     /// Two of which one's disk is a copy of the other's: one device ID, a chain of one.
     fn clones(tag: &str, seed: u64, t: Timing) -> Net {
         let mut net = Net::new(tag, 2, seed, t);
+        crate::core::lines::SEVERAL.with(|s| s.set(false));
         for m in &mut net.all {
             m.id = computer(1);
             DanteStore::beside(&m.d.file(), Mode::Normal)
@@ -304,6 +306,7 @@ impl Net {
             failed: 0,
             resyncs: 0,
             source_gaps: 0,
+            late: 0,
             sdp: None,
             died: None,
             generation: spec.generation,
@@ -698,8 +701,12 @@ fn history(seed: u64) -> Result<(), String> {
     net.zero();
     net.run(40_000);
     let end = (net.count(), net.none, net.both);
+    // One of two with a copied disk that both sent on two sides of a cut goes on, and so does the other:
+    // nobody takes a line from the only computer that is to carry it. Both say so.
+    let told = || net.all.iter().all(|m| m.alerts() == [39]);
     match end {
         (1, 0, 0) => Ok(()),
+        (2, 0, _) if seed % 4 == 1 && told() => Ok(()),
         _ => Err(format!("seed {seed}, {t:?}: {end:?}")),
     }
 }

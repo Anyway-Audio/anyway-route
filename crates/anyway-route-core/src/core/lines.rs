@@ -59,6 +59,28 @@ const ASK_AGAIN_MS: u64 = 30_000;
 const TELL_AGAIN_MS: u64 = 10_000;
 /// The lines an alert names, and the changes it tells, at most.
 const NAMED: usize = 6;
+/// The panel's button by which a person says that the device found for a line's channel is the right one
+/// (the source it has, given again), and the one that has this computer carry the lines
+/// ([`Core::choose_carrier`]).
+pub const RIGHT_ONE: &str = "It is the right one";
+pub const CARRY_HERE: &str = "Carry them on this computer";
+
+#[cfg(test)]
+thread_local! {
+    /// The tests of several computers in one chain say so, each in its thread.
+    pub(crate) static SEVERAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a file that names several computers for the lines is followed: two that stand by for each
+/// other. Not in a release: what a second one plays while the two differ is not settled, and no real Dante
+/// device was tried with it. The lab (`scripts/test-dante-lines.py`) builds the engine with it.
+fn several_computers() -> bool {
+    #[cfg(test)]
+    let test = SEVERAL.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let test = false;
+    test || cfg!(feature = "two-computers")
+}
 
 /// The subscription a source is received by.
 struct SourceSub {
@@ -77,6 +99,8 @@ struct Watch {
     /// The last window, and how many without the line since it was heard.
     window_ms: Option<u64>,
     empty: u32,
+    /// Who sent it last.
+    from: Option<Ipv4Addr>,
     /// It has been heard since this began.
     heard: bool,
 }
@@ -204,6 +228,9 @@ pub struct LineNow<'a> {
     pub why: Option<String>,
     /// Each channel's state, and why it is silent, or what is in doubt of what it carries.
     pub channels: Vec<(SourceState, Option<String>)>,
+    /// Which of them have a source that is another device than the one chosen, or may be: the source given
+    /// again accepts it.
+    pub acceptable: Vec<bool>,
     pub receiver: ReceiverState,
     /// Another system announces a line of this name, or this one has two of it.
     pub name_taken: bool,
@@ -240,7 +267,14 @@ impl Lines {
                 doc.chain.rules
             ));
         }
-        if doc.is_carried_by(self.own) {
+        let n = doc.chain.computers.len();
+        if n > 1 && !several_computers() {
+            return Some(format!(
+                "dante.toml names {n} computers for the Dante lines, and one carries them: none is sent. Press {CARRY_HERE}"
+            ));
+        }
+        // One without lines is nobody's.
+        if doc.is_carried_by(self.own) || doc.lines.is_empty() {
             return None;
         }
         Some(format!("{} carries the Dante lines", carrier(doc)))
@@ -306,7 +340,13 @@ fn carrier(doc: &Document) -> String {
 
 /// Whose a line's packets are that come from `a`, where this computer alone is to send them.
 fn copy_words(a: Ipv4Addr, name: &str) -> String {
-    format!("{a} sends {name}, though only this computer is to. Either it still has the lines as they were before this computer was chosen: choose this one there too. Or its folder or its disk is a copy of this one's: switch it off")
+    format!("{a} sends {name}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off. Where the page reaches that computer, {CARRY_HERE} under Dante lines tells it to stop")
+}
+
+/// Words of a subscription's that end in what a person does with one, for a line's channel.
+fn right_one(words: String) -> String {
+    let its = format!("If it is the right one, press {RIGHT_ONE} under Dante lines");
+    words.replace(ROUTE_AGAIN, &its)
 }
 
 /// What a computer that stands by has to say of a line as the one at `a` sends it.
@@ -533,8 +573,17 @@ impl Core {
             return Err(LineError::Looking(wait.div_ceil(1_000)).into());
         }
         // It would be in this copy alone, and sent by nobody.
-        if let Some(doc) = l.doc.as_ref().filter(|d| !d.is_carried_by(l.own)) {
+        let lines = l.doc.as_ref().filter(|d| !d.lines.is_empty());
+        if let Some(doc) = lines.filter(|d| !d.is_carried_by(l.own)) {
             return Err(LineError::NotCarrier(carrier(doc)).into());
+        }
+        // One computer carries lines. (One that has some here already goes on, whoever says what.)
+        if lines.is_none() {
+            let mut others = self.resolver.lines_elsewhere(self.own_address);
+            if let Some((at, line)) = others.next() {
+                let line = line.to_string();
+                return Err(LineError::Elsewhere { at, line }.into());
+            }
         }
         let origin = self.own_address.filter(|a| !a.is_unspecified());
         let origin = origin.ok_or(LineError::NoAddress)?;
@@ -549,10 +598,16 @@ impl Core {
             .collect();
         let most = self.patch.profile.lines();
         let name = self.patch.name.clone();
-        let first = l.doc.is_none() && l.not_read.is_none();
+        // Without a line it is no system any more, whoever carried it; but for the numbers it gave.
+        let mut nobodys = l.doc.as_ref().filter(|d| !d.is_carried_by(l.own));
+        let last = nobodys.take().map(|d| d.last_number);
+        let first = (l.doc.is_none() || last.is_some()) && l.not_read.is_none();
+        let was = l.doc.clone().filter(|_| first);
         if first {
             // Not kept unless the line is.
-            l.doc = Some(Document::new(l.own, &name, &mut random_u64));
+            let mut new = Document::new(l.own, &name, &mut random_u64);
+            new.last_number = last.unwrap_or(0);
+            l.doc = Some(new);
         }
         let made = self.edit_lines(now_ms, unix_ms, |doc, own| {
             let avoid = Avoid {
@@ -572,7 +627,7 @@ impl Core {
         });
         if made.is_err() && first {
             if let Some(l) = self.lines.as_mut() {
-                l.doc = None;
+                l.doc = was;
             }
         }
         let uid = made?;
@@ -623,16 +678,8 @@ impl Core {
     ) -> Result<(), Refused> {
         let most = self.patch.profile.line_sources();
         let audio = self.patch.profile.line_audio_bytes();
-        // Any of the lines, whatever it is announced as.
-        if let Some(s) = &source {
-            let mut at = self.resolver.announced_as(&s.stream);
-            let (groups, sessions) = (self.line_groups(), self.line_sessions());
-            let is = |a: &anyway_stream_proto::sdp::StreamInfo| {
-                groups.contains(&a.destination) || sessions.contains(&(a.origin, a.session_id))
-            };
-            if at.any(is) {
-                return Err(LineError::Loop.into());
-            }
+        if source.as_ref().is_some_and(|s| self.is_a_line(s)) {
+            return Err(LineError::Loop.into());
         }
         let words = match &source {
             Some(s) => format!("{} channel {}", s.stream, s.from),
@@ -680,9 +727,44 @@ impl Core {
                 self.follow_lines(now_ms, unix_ms);
             }
         } else if let Some(id) = sources.get(&name).map(|s| s.id) {
+            self.keep_unit(now_ms, &name, id);
             self.on_lines(now_ms, unix_ms, |r| r.accept(now_ms, id));
         }
         Ok(())
+    }
+
+    /// The unit of a source that plays, given again, back into the document, which forgot it for that word:
+    /// the resolver tells it only when it changes.
+    fn keep_unit(&mut self, now_ms: u64, name: &str, id: u32) {
+        let state = self.resolver_of(id).state(id);
+        let plays = state.is_some_and(|s| s.fine == Fine::Receiving);
+        let Some(mut l) = self.lines.take() else {
+            return;
+        };
+        let unit = l.sources.get(name).and_then(|s| s.unit.clone());
+        if let Some((unit, doc)) = unit.filter(|_| plays).zip(l.doc.as_mut()) {
+            if doc.learn_source(name, Some(&unit), None) {
+                (l.unsaved, l.saved_ms) = (true, None);
+                self.save_learned(&mut l, now_ms);
+            }
+        }
+        self.lines = Some(l);
+    }
+
+    /// Whether what a person picked is one of the lines, whatever it is announced as: by its own session, or
+    /// its address; not by what else is announced under its name, which anybody may.
+    fn is_a_line(&self, s: &LineSource) -> bool {
+        let (groups, sessions) = (self.line_groups(), self.line_sessions());
+        let doc = self.lines.as_ref().and_then(|l| l.doc.as_ref());
+        let known = || doc.and_then(|d| d.known_session(&s.stream));
+        let picked = session_of(s.sdp.as_deref()).or_else(known);
+        if let Some(p) = picked {
+            // (Its address, [`Document::set_route`] looks at.)
+            return sessions.contains(&p);
+        }
+        self.resolver.announced_as(&s.stream).any(|a| {
+            groups.contains(&a.destination) || sessions.contains(&(a.origin, a.session_id))
+        })
     }
 
     /// Whether `s`, picked for a channel, is another device than the one of its name that the lines
@@ -813,7 +895,7 @@ impl Core {
         Ok(())
     }
 
-    /// The computer that carries the lines.
+    /// The computer that carries the lines, without a look at who sends them ([`Core::choose_carrier`]).
     pub fn set_line_carriers(
         &mut self,
         now_ms: u64,
@@ -843,6 +925,54 @@ impl Core {
         let name = name.unwrap_or_default();
         self.say(unix_ms, 0, format!("Dante lines are carried by {name}"));
         Ok(())
+    }
+
+    /// The one computer that carries the lines from here on, by its ID: this one, or one that is found here.
+    /// Not this one while another is heard sending them: there would be two.
+    pub fn choose_carrier(&mut self, now_ms: u64, unix_ms: u64, id: Id) -> Result<(), Refused> {
+        let may = self.may_carry(now_ms, id).map_err(Refused::from);
+        self.said(unix_ms, "who carries the Dante lines was not changed", may)?;
+        let name = self.computer_name(id);
+        self.set_line_carriers(now_ms, unix_ms, vec![Computer { id, name }])
+    }
+
+    fn may_carry(&self, now_ms: u64, id: Id) -> Result<(), LineError> {
+        let l = self.lines.as_ref().ok_or(LineError::NotHere)?;
+        if id != l.own {
+            let found = self.engines.iter().any(|e| Id(e.aid) == id);
+            return found.then_some(()).ok_or(LineError::NobodyHere);
+        }
+        // What it listens to tells, not what is announced: that stands for minutes after a power cut.
+        let heard = l
+            .watched
+            .values()
+            .filter_map(|w| w.from.filter(|_| w.empty == 0));
+        if let Some(at) = heard.min() {
+            return Err(LineError::StillSent(at));
+        }
+        let first = l.watched.values().any(|w| w.window_ms.is_none());
+        let wait = self.lines_wait_s(now_ms);
+        (!first || wait == 0)
+            .then_some(())
+            .ok_or(LineError::Looking(wait))
+    }
+
+    /// No document of another computer's is taken: one computer carries the lines, and no other needs a
+    /// copy. ([`Core::take_lines`] is for when a second one stands by.)
+    pub fn refuse_document(&mut self, unix_ms: u64) -> Refused {
+        let from = remote_session(&self.who).unwrap_or_else(|| "another computer".to_string());
+        let what = format!("a document of the Dante lines from {from} was not taken");
+        let doc = self.lines.as_ref().and_then(|l| Some((l, l.doc.as_ref()?)));
+        let here = doc.filter(|(_, d)| !d.lines.is_empty()).map(|(l, d)| {
+            let at = self.own_address.filter(|_| d.is_carried_by(l.own));
+            at.map_or_else(|| carrier(d), |at| format!("{} at {at}", carrier(d)))
+        });
+        let elsewhere = || self.resolver.lines_elsewhere(self.own_address).next();
+        let who = here.or_else(|| elsewhere().map(|(at, _)| at.to_string()));
+        match self.said::<()>(unix_ms, &what, Err(LineError::NoDocument(who).into())) {
+            Err(e) => e,
+            Ok(()) => LineError::NotHere.into(),
+        }
     }
 
     /// Another computer's copy of the document, joined with this one's; whose holds now. What it
@@ -1053,10 +1183,31 @@ impl Core {
                 let twin = |t: &&Line| t.number == line.number && t.uid != line.uid;
                 self.name_elsewhere(d, line).is_some() || d.lines.iter().any(|t| twin(&t))
             }),
+            acceptable: (1..=line.channels)
+                .map(|c| {
+                    line.route(c)
+                        .is_some_and(|r| self.is_acceptable(l, line, r))
+                })
+                .collect(),
             two_versions: l.doc.as_ref().is_some_and(|d| {
                 let mut kept = d.kept_lines.iter().filter(|k| k.uid == line.uid);
                 kept.any(|k| !k.says_the_same(line))
             }),
+        }
+    }
+
+    /// Whether the source of route `r`, given again, plays, or is in doubt no more.
+    fn is_acceptable(&self, l: &Lines, line: &Line, r: &Route) -> bool {
+        let states = l.channels.get(&line.uid);
+        match states.and_then(|s| s.get(usize::from(r.channel) - 1)) {
+            Some(SourceState::Sent) => self.in_doubt(l, &r.stream).is_some(),
+            Some(SourceState::Silent) => {
+                let sub = l.sources.get(&r.stream);
+                let state = sub.and_then(|s| self.resolver_of(s.id).state(s.id));
+                let why = state.and_then(|st| not_played(&r.stream, st));
+                why.is_some_and(|w| w.ends_with(ROUTE_AGAIN))
+            }
+            _ => false,
         }
     }
 
@@ -1196,8 +1347,8 @@ impl Core {
                 .any(|c| c.name == self.patch.name);
             let why = match (others, mine) {
                 (false, _) => why,
-                (true, true) => format!("{why}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): choose this computer to carry them"),
-                (true, false) => format!("{why}, and it is not heard on the network: switch it on, or choose another computer to carry them"),
+                (true, true) => format!("{why}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): press {CARRY_HERE}"),
+                (true, false) => format!("{why}, and it is not heard on the network: switch it on, or press {CARRY_HERE}"),
             };
             return vec![silent(why, true, after_ms)];
         }
@@ -1223,7 +1374,10 @@ impl Core {
                 return loses.into_iter().collect();
             }
             OnLine::Standby(a) => {
-                let why = format!("{}. {name} is not sent beside it", copy_words(a, &name));
+                let why = format!(
+                    "{}. {name} is not sent beside it, and starts here by itself once that one has stopped",
+                    copy_words(a, &name)
+                );
                 return vec![shared(why, false, LINE_SILENT_MS)];
             }
             OnLine::Intruder(a) => {
@@ -1248,6 +1402,12 @@ impl Core {
                 return out;
             }
             None => {}
+        }
+        if let Some(how) = self.sends.line_leaves_late(id) {
+            out.push(Remark {
+                kind: AlertKind::LineLoses,
+                ..shared(format!("{name}: {how}"), false, 0)
+            });
         }
         let states = l.channels.get(&line.uid).into_iter().flatten();
         for (channel, state) in (1u16..).zip(states) {
@@ -1361,7 +1521,7 @@ impl Core {
                     "{stream} is not received: the lines carry {} different sources already, the most",
                     self.patch.profile.line_sources()
                 ),
-                Some(st) => not_played(stream, st).unwrap_or_else(|| match st.fine {
+                Some(st) => not_played(stream, st).map(right_one).unwrap_or_else(|| match st.fine {
                     Fine::Conflict => format!("two sources are named {stream}: route the right one again, or give one of them another name"),
                     Fine::FormatMismatch => match self.other_rate(sub, stream) {
                         Some(rate) => format!("{stream} is at {rate} Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz"),
@@ -1452,8 +1612,10 @@ impl Core {
         let watched = self.lines.iter_mut().flat_map(|l| l.watched.values_mut());
         if let Some(w) = watched.into_iter().find(|w| w.id == id) {
             let its = |h: &&LineHeard| h.heard.ssrc == w.ssrc && h.heard.is_steady(LINE_PACKET_US);
-            let sent = heard.iter().filter(its).any(|h| Some(h.heard.from) != own);
-            w.window_ms = Some(now_ms);
+            let from = heard.iter().filter(its).map(|h| h.heard.from);
+            let from = from.filter(|a| Some(*a) != own).min();
+            let sent = from.is_some();
+            (w.window_ms, w.from) = (Some(now_ms), from.or(w.from));
             w.heard |= sent;
             w.empty = if sent { 0 } else { w.empty.saturating_add(1) };
             return;
@@ -1604,6 +1766,7 @@ impl Core {
                 ssrc,
                 window_ms: None,
                 empty: 0,
+                from: None,
                 heard: false,
             };
             l.watched.insert(uid, w);
@@ -1697,13 +1860,22 @@ impl Core {
             // Another computer's document names the unit alone: of two that have the name, that one.
             let sdp = sdp.or_else(|| self.unit_announced(l, name));
             let described = sdp.is_some();
+            // One that a gateway announces goes by its description, as a person's own subscription does: by the
+            // name it would be another one's that announces itself. Any other by the name, after a start
+            // too, when nothing is announced yet: so it goes back to the unit it had.
+            let there = session_of(sdp.as_deref());
+            let there = there.is_some_and(|s| self.resolver.is_announced_by_another(name, s));
+            let follow = match there {
+                true => self.follow_of(name, sdp.as_deref()),
+                false => Follow::Name,
+            };
             let sub = Subscription {
                 id,
                 label: String::new(),
                 name: name.to_string(),
                 identity: unit.clone(),
                 enabled: true,
-                follow: Some(Follow::Name),
+                follow: Some(follow),
                 last_ptp: true,
                 redundant_set: 0,
                 map: Vec::new(),
@@ -1921,7 +2093,7 @@ impl Core {
         }
         self.send_actions.append(&mut told);
         for (id, lacks) in lacking {
-            self.sends.line_lacks(id, lacks);
+            self.sends.line_lacks(id, several, lacks);
         }
         self.line_routes.extend(changed);
         if now != l.channels {
@@ -2202,7 +2374,7 @@ impl Core {
             if let Some(why) = self.in_doubt(l, name) {
                 let of = |line: &&Line| line.routes.iter().any(|r| r.stream == *name);
                 let on: Vec<String> = doc.lines.iter().filter(of).map(Line::name).collect();
-                let text = format!("on {}, {why}. If that is the right one, route it to the channel again; if not, route the right one", first_few(&on));
+                let text = format!("on {}, {why}. If it is the right one, press {RIGHT_ONE} under Dante lines; if not, route the right one", first_few(&on));
                 out.push((AlertKind::LineSource, text));
             }
         }

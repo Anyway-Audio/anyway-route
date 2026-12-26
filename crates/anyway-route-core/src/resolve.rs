@@ -5088,13 +5088,56 @@ impl Resolver {
     }
 
     /// The sessions of every stream announced as a Dante line, whoever's: one of them is a line under
-    /// whatever other name it is announced again.
-    pub(crate) fn line_sessions(&self) -> BTreeSet<(Ipv4Addr, u64)> {
-        let named = |a: &&Arc<Announced>| crate::dante::document::is_line_name(&a.stream.name);
-        let lines = self.held.iter().filter(named);
+    /// whatever other name it is announced again. Not by the word of another host (over SAP, or in a
+    /// listing of its own) on a session that is announced under a name of no line's too: one packet of
+    /// anybody's would make a source a line.
+    pub(crate) fn line_sessions(&self) -> BTreeSet<crate::dante::document::Session> {
+        use crate::dante::document::is_line_name;
+        let of = |a: &Announced| (a.stream.origin, a.stream.session_id);
+        let by_itself = |a: &Announced| {
+            let its = |h: Ipv4Addr| h == a.stream.origin || h == sender(&a.stream);
+            announced_by_another(&a.key).is_none() && a.heard_from.is_none_or(its)
+        };
+        let (mut lines, mut told) = (BTreeSet::new(), BTreeSet::new());
+        for a in self.held.iter().filter(|a| is_line_name(&a.stream.name)) {
+            match by_itself(a) {
+                true => lines.insert(of(a)),
+                false => told.insert(of(a)),
+            };
+        }
+        if !told.is_empty() {
+            let others = self.held.iter().filter(|a| !is_line_name(&a.stream.name));
+            others.for_each(|a| {
+                told.remove(&of(a));
+            });
+        }
+        lines.extend(told);
         lines
-            .map(|a| (a.stream.origin, a.stream.session_id))
-            .collect()
+    }
+
+    /// The Dante lines that another computer than the one at `own` announces: from where, and the name.
+    pub(crate) fn lines_elsewhere(
+        &self,
+        own: Option<Ipv4Addr>,
+    ) -> impl Iterator<Item = (Ipv4Addr, &str)> {
+        let lines = self.held.iter();
+        let lines = lines.filter(|a| crate::dante::document::is_line_name(&a.stream.name));
+        let from = |a: &Arc<Announced>| a.heard_from.unwrap_or_else(|| sender(&a.stream));
+        let all = lines.map(move |a| (from(a), a.stream.name.as_str()));
+        all.filter(move |(at, _)| Some(*at) != own)
+    }
+
+    /// Whether the stream of this name and session is announced now by a host that is not its own, a
+    /// gateway.
+    pub(crate) fn is_announced_by_another(
+        &self,
+        name: &str,
+        session: crate::dante::document::Session,
+    ) -> bool {
+        self.by_others.iter().any(|a| {
+            let s = &a.stream;
+            s.name == name && (s.origin, s.session_id) == session
+        })
     }
 
     /// Who announces a stream of this session at this group.

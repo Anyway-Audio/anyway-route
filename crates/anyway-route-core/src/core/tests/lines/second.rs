@@ -206,7 +206,7 @@ fn a_namesake_of_the_one_picked_is_said() {
         assert_eq!(r.on(uid), Some((0, 1)), "{cut:?}");
         let said = r.alert(AlertKind::LineSource).unwrap_or_default();
         assert!(said.contains("on Anyway Out 1, X: "), "{cut:?}: {said}");
-        assert!(said.contains("route it to the channel again"), "{said}");
+        assert!(said.contains("press It is the right one"), "{said}");
         assert!(r.word(uid, 1).1.is_some());
         // It is back, and is picked again: that one, and nothing is in doubt.
         r.units[1].on = true;

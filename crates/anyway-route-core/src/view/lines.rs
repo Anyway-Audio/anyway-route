@@ -13,9 +13,11 @@
 //! [`StatusKind::Unknown`], the grey square; one that is silent or loses audio is red, with the
 //! engine's words.
 
-use anyway_control_face::numbers::{caps, dante_line, dante_receiver, dante_source};
-use anyway_control_face::wire::{DanteLineEntry, DanteSourceEntry};
+use anyway_control_face::numbers::{caps, dante_carrier, dante_line, dante_receiver, dante_source};
+use anyway_control_face::wire::{DanteLineEntry, DanteLinesEntry, DanteSourceEntry};
 use serde::Serialize;
+
+use crate::dante::document::MOST_NUMBER;
 
 use super::matrix::{col_key, BlockKind, ColBlock, ColChannel, ColTarget, ReceiveDevice};
 use super::status::{Status, StatusKind};
@@ -28,8 +30,8 @@ pub const SECTION_KEY: &str = "lines";
 /// The first number of a line's output, past every sound device's (256 each, from 1).
 const FROM: u16 = 40_000;
 const CHANNELS: u16 = 8;
-/// The names of what the engines announce the lines as.
-const MOST_NUMBER: u16 = (u16::MAX - FROM) / CHANNELS - 1;
+/// Their numbers end where the outputs' do.
+const _: () = assert!(MOST_NUMBER == (u16::MAX - FROM) / CHANNELS - 1);
 
 /// The output number of channel `channel` (from 1) of the line numbered `number`; none for a number
 /// no line has.
@@ -159,7 +161,9 @@ pub(super) fn status(d: &Device, line: &DanteLineEntry, channel: u16) -> Status 
             "the page cannot reach this engine now".to_string(),
         ),
         (_, dante_source::SENT) if c.text.is_empty() => (StatusKind::Unknown, "Sent", not_known),
-        (_, dante_source::SENT) => (StatusKind::Dropouts, "Sent", c.text.clone()),
+        (_, dante_source::SENT | dante_source::MAY_BE_ANOTHER) => {
+            (StatusKind::Dropouts, "Sent", c.text.clone())
+        }
         (_, dante_source::UNKNOWN) if line.state == dante_line::NOT_OUR_TURN => {
             let why = "another computer of the system sends it".to_string();
             (StatusKind::Unknown, "Sent", why)
@@ -239,8 +243,11 @@ pub(super) fn is_a_line(devices: &[&Device], destination: &str) -> bool {
     all.flat_map(|l| &l.lines).any(|l| l.group == group)
 }
 
-/// How a line stands, in words, and whether that needs attention.
-fn state_words(line: &DanteLineEntry) -> (String, bool) {
+/// How a line of `d` stands, in words, and whether that needs attention.
+fn state_words(d: &Device, line: &DanteLineEntry) -> (String, bool) {
+    if !d.reachable {
+        return (format!("not known: {} is not reachable", d.name), true);
+    }
     if !line.text.is_empty() {
         return (line.text.clone(), true);
     }
@@ -286,9 +293,41 @@ pub struct LineRow {
     pub bad: bool,
     /// What to do in Dante Controller, once.
     pub steps: Vec<String>,
+    /// The engine that has it, by its key; and whether that can be asked now.
+    pub engine: String,
+    pub reachable: bool,
+    /// The sources that another device than the one chosen stands for, or may: each given again to its
+    /// channel says that it is the right one.
+    pub right: Vec<Right>,
     /// The device that answers to the receiver's name now, where it is another: what accepting it
     /// takes; else "".
     pub accept: String,
+}
+
+/// A source that a channel has, to be given again as it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Right {
+    /// Of the line.
+    pub channel: u16,
+    pub stream: String,
+    pub origin: String,
+    /// In decimal digits.
+    pub session: String,
+    pub from: u16,
+}
+
+/// The way back, where the computer that is to carry the lines does not: another one does.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Carry {
+    /// The engine that is to carry them from here on, its device ID and its name; "": nothing is offered.
+    pub engine: String,
+    pub device_id: String,
+    pub name: String,
+    /// Those that send the same lines and are told first to stop, and their names.
+    pub stop: Vec<String>,
+    pub stops: String,
 }
 
 /// A Dante device that a line can be made for.
@@ -309,8 +348,12 @@ pub struct Panel {
     pub receivers: Vec<Receiver>,
     /// Why none can be added now ("" when one can).
     pub why_not: String,
-    /// The computer that carries them, or is to.
+    /// The computer that carries them, or will.
     pub carrier: String,
+    pub reachable: bool,
+    pub carry: Carry,
+    /// That another computer carries lines too ("" when none does).
+    pub note: String,
     pub delay_ms: u16,
     pub delays_ms: [u16; 2],
 }
@@ -320,9 +363,11 @@ fn hex(id: &[u8; 16]) -> String {
 }
 
 /// What a person does in Dante Controller, once, for a line. By Audinate's public user guide
-/// (webhelp, "AES67 Config" and "RTP Config", read 2026-12-26): the tab's two names, AES67 Mode, and
-/// that the prefix has to match or the subscription only seems to succeed. How the line reads in the
-/// Routing view is UNVERIFIED against the program.
+/// (webhelp, "AES67 Config" and "RTP Config", read 2026-12-26): a device has one of the two tabs, the
+/// second with a mode in place of AES67 Mode and with an RTP Latency, which our delays count as 2 ms; the
+/// prefix has to match, or the subscription only seems to succeed; and a device without AES67, or one that a
+/// Dante domain manages, has neither. How the line reads in the Routing view, and which RTP Latency a
+/// device starts with, are UNVERIFIED.
 fn steps(line: &DanteLineEntry, channels: &str) -> Vec<String> {
     let to = display_name(&line.receiver.name);
     let name = display_name(&line.name);
@@ -330,58 +375,136 @@ fn steps(line: &DanteLineEntry, channels: &str) -> Vec<String> {
     let prefix = [group.next().unwrap_or(""), group.next().unwrap_or("")].join(".");
     let s = if line.channels.len() > 1 { "s" } else { "" };
     vec![
-        format!("Device View of {to}, AES67 Config (or RTP Config): AES67 Mode Enabled, RTP Multicast Address Prefix {prefix}. Restart the device if it asks for that."),
+        format!("Device View of {to}, tab AES67 Config: AES67 Mode Enabled. Or tab RTP Config: mode AES67, RTP Latency 2 ms. Neither tab: this device cannot take a line (it has no AES67, or a Dante domain manages it)."),
+        format!("On the same tab: RTP Multicast Address Prefix {prefix}. With another one it looks subscribed and stays silent. Restart the device if it asks for that."),
         format!("Routing: find the transmitter {name} ({}).", line.group),
         format!("Connect its channel{s} {channels} to channel{s} {channels} of {to}."),
     ]
+}
+
+fn row(d: &Device, line: &DanteLineEntry) -> LineRow {
+    let all: Vec<String> = (1..=line.channels.len()).map(|n| n.to_string()).collect();
+    let channels = all.join(", ");
+    let (state, bad) = state_words(d, line);
+    let mut right: Vec<Right> = Vec::new();
+    for (channel, c) in (1..).zip(&line.channels) {
+        let another = [dante_source::ANOTHER, dante_source::MAY_BE_ANOTHER].contains(&c.state);
+        // Accepted once, it is for every channel that has it.
+        if d.reachable && another && right.iter().all(|r| r.stream != c.source.stream) {
+            right.push(Right {
+                channel,
+                stream: c.source.stream.clone(),
+                origin: c.source.origin.clone(),
+                session: c.source.session.to_string(),
+                from: c.source.channel,
+            });
+        }
+    }
+    LineRow {
+        uid: hex(&line.uid),
+        number: line.number,
+        receiver: display_name(&line.receiver.name),
+        name: display_name(&line.name),
+        address: line.group.clone(),
+        steps: steps(line, &channels),
+        engine: d.id.clone(),
+        reachable: d.reachable,
+        right,
+        channels,
+        state,
+        bad,
+        accept: match line.receiver_state {
+            dante_receiver::OTHER_UNIT => hex(&line.heard),
+            _ => String::new(),
+        },
+    }
+}
+
+/// Whether `d` carries lines, by its own word.
+fn carries(d: &Device) -> bool {
+    !carried(d).is_empty()
+}
+
+/// Whether both have the lines of one system.
+fn one_system(a: &Device, b: &Device) -> bool {
+    let of = |d: &Device| d.dante.as_ref().map(|l| l.system).filter(|s| *s != [0; 16]);
+    of(a).is_some() && of(a) == of(b)
+}
+
+/// Who is to carry the lines of `d` instead, where that can be done from here: this computer where the one
+/// that is to is not heard; or `d` itself where others that the page reaches send its lines too.
+fn carry(devices: &[Device], d: &Device, l: &DanteLinesEntry, home: &str) -> Carry {
+    let id = |d: &Device| d.info.as_ref().map(|i| i.aid);
+    let to = if carries(d) {
+        d
+    } else {
+        // Another one sends them, and the page does not reach it.
+        let sends = l
+            .chain
+            .first()
+            .is_some_and(|c| c.state == dante_carrier::SENDS);
+        if sends || l.lines.is_empty() {
+            return Carry::default();
+        }
+        let mut here = devices.iter().filter(|x| x.id == home && one_system(x, d));
+        here.next().unwrap_or(d)
+    };
+    // (One with this one's ID, a copied disk, is not told apart by it.)
+    let others = devices.iter().filter(|x| {
+        x.id != to.id && x.reachable && carries(x) && one_system(x, to) && id(x) != id(to)
+    });
+    let others: Vec<&Device> = others.collect();
+    let Some(device_id) = id(to).filter(|_| to.reachable) else {
+        return Carry::default();
+    };
+    if carries(to) && others.is_empty() {
+        return Carry::default();
+    }
+    let names: Vec<&str> = others.iter().map(|x| x.name.as_str()).collect();
+    Carry {
+        engine: to.id.clone(),
+        device_id: hex(&device_id),
+        name: to.name.clone(),
+        stop: others.iter().map(|x| x.id.clone()).collect(),
+        stops: names.join(", "),
+    }
 }
 
 /// The panel, of the engine that carries the lines; before the first line of the one the controller is
 /// connected to (`home`).
 pub fn panel(devices: &[Device], home: &str) -> Panel {
     let able = || devices.iter().filter(|d| d.dante.is_some());
-    let empty = |d: &&Device| d.dante.as_ref().is_some_and(|l| l.chain.is_empty());
-    let carries = |d: &&Device| {
-        let first = d.dante.as_ref().and_then(|l| l.chain.first());
-        first
-            .zip(d.info.as_ref())
-            .is_some_and(|(c, i)| c.device_id == i.aid)
-    };
+    let has = |d: &&Device| d.dante.as_ref().is_some_and(|l| !l.lines.is_empty());
     let at_home = |d: &&Device| d.id == home;
     // With lines somewhere, their own computer; else, where it is not here, one that knows them.
     let d = able()
-        .find(carries)
-        .or_else(|| able().find(|d| !empty(d)))
+        .find(|d| carries(d) && at_home(d))
+        .or_else(|| able().find(|d| carries(d)))
+        .or_else(|| able().find(|d| has(d) && at_home(d)))
+        .or_else(|| able().find(has))
         .or_else(|| able().find(at_home))
         .or_else(|| able().next());
     let Some((d, l)) = d.and_then(|d| Some((d, d.dante.as_ref()?))) else {
         return Panel::default();
     };
-    let rows = l.lines.iter().map(|line| {
-        let all: Vec<String> = (1..=line.channels.len()).map(|n| n.to_string()).collect();
-        let channels = all.join(", ");
-        let (state, bad) = state_words(line);
-        LineRow {
-            uid: hex(&line.uid),
-            number: line.number,
-            receiver: display_name(&line.receiver.name),
-            name: display_name(&line.name),
-            address: line.group.clone(),
-            steps: steps(line, &channels),
-            channels,
-            state,
-            bad,
-            accept: match line.receiver_state {
-                dante_receiver::OTHER_UNIT => hex(&line.heard),
-                _ => String::new(),
-            },
+    let mut rows: Vec<LineRow> = l.lines.iter().map(|line| row(d, line)).collect();
+    let mut note = String::new();
+    for x in able().filter(|x| x.id != d.id && carries(x)) {
+        let same = one_system(x, d);
+        note = match same {
+            true => format!("{} sends the same lines as {}, and one computer is to", x.name, d.name),
+            false => format!("{} and {} each carry Dante lines of their own, and one computer is to: remove those of one, then add them on the other", d.name, x.name),
+        };
+        if !same {
+            rows.extend(carried(x).iter().map(|line| row(x, line)));
         }
-    });
+    }
     let mut receivers: Vec<Receiver> = Vec::new();
     for f in &d.devices_found {
         let dante = (f.caps >> caps::DANTE_FOUND) & 1 == 1 && f.aid != [0; 16];
-        let has = l.lines.iter().any(|x| x.receiver.device_id == f.aid);
         let device_id = hex(&f.aid);
+        let all = devices.iter().flat_map(carried).chain(&l.lines);
+        let has = all.into_iter().any(|x| x.receiver.device_id == f.aid);
         if dante && !has && receivers.iter().all(|r| r.device_id != device_id) {
             let name = f.name.clone();
             receivers.push(Receiver { name, device_id });
@@ -395,19 +518,35 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
     } else if l.lines.len() >= usize::from(l.max_lines) {
         format!("{0} of {0} Dante lines in use", l.max_lines)
     } else if l.wait > 0 {
-        "Looking for other lines first (30 s)".to_string()
+        "Looking for other lines first, for 35 s at most".to_string()
+    } else if receivers.is_empty() && rows.is_empty() {
+        "No Dante device is found".to_string()
     } else if receivers.is_empty() {
         "No other Dante device is found".to_string()
     } else {
         String::new()
     };
-    let carrier = l.chain.first().map(|c| c.name.clone());
+    // Another computer's, which the page may not reach: the engine would refuse one of its own.
+    let theirs = d.streams_seen.iter().filter(|_| rows.is_empty());
+    let mut theirs = theirs.filter(|s| crate::dante::document::is_line_name(&s.name));
+    let why_not = match theirs.next().filter(|_| why_not.is_empty()) {
+        Some(s) => format!(
+            "{} carries the Dante lines ({}): add it there",
+            s.origin, s.name
+        ),
+        None => why_not,
+    };
+    let named = l.chain.first().filter(|_| !l.lines.is_empty());
+    let named = named.map(|c| c.name.clone()).filter(|n| !n.is_empty());
     Panel {
         engine: d.id.clone(),
-        rows: rows.collect(),
+        rows,
         receivers,
         why_not,
-        carrier: display_name(&carrier.unwrap_or_else(|| d.name.clone())),
+        carrier: display_name(&named.unwrap_or_else(|| d.name.clone())),
+        reachable: d.reachable,
+        carry: carry(devices, d, l, home),
+        note,
         delay_ms: l.delay_ms,
         delays_ms: crate::dante::document::DELAYS_MS,
     }

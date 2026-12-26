@@ -1675,7 +1675,7 @@ button.small,
   text-transform: none;
 }
 
-.ln .bad {
+#lines-body .bad {
   color: var(--red);
 }
 
@@ -1740,6 +1740,11 @@ button.small,
   .ln > :last-child {
     grid-column: 3;
     grid-row: 1;
+  }
+
+  #lines-body button,
+  #lines-body select {
+    min-height: 44px;
   }
 }
 

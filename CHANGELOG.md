@@ -23,9 +23,19 @@ listed at its end.
   was up first.
 - An engine with no lines does nothing new. Over AES70: AnywayEngine class version 5, methods 3.19 to
   3.27 ([docs/aes70.md](docs/aes70.md)); the file is `dante.toml` ([docs/dante-lines-file.md](docs/dante-lines-file.md)).
-- **Known limits:** one computer carries the lines; a second one as a spare cannot be chosen yet. Only
-  48 kHz sources timed by the same PTP leader. Not tried yet with a Dante device through the page. A
-  change of route has a gap of 2 to 7 ms until Anyway Stream 0.1.0-beta.17.
+- **One computer carries the lines.** A line added on a second one is refused while the first one's are
+  announced, with its address. Where the computer that carried them is gone, **Carry them on this
+  computer** under Dante lines brings them back at the same addresses: nothing changes in Dante Controller.
+- **Known limits:**
+  - Never tried with a real Dante device. The steps for Dante Controller are from Audinate's guide.
+  - Only 48 kHz sources timed by the same PTP leader.
+  - A change of source has a gap: 2 to 7 ms where a line has the new source already, else 47 to 210 ms
+    (measured between network namespaces; a switch may add its own time).
+  - Where an old computer still has the lines, the one that is up first after a power cut sends them. The
+    other says so, and whom to switch off.
+- **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
+  where there is one. To give a copied disk an ID of its own, delete both
+  ([docs/aes70.md](docs/aes70.md), alert 25).
 
 ### Changed
 
@@ -90,19 +100,6 @@ Known limits:
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Fixed** Windows: repairing the installation while Anyway Route runs no longer needs a restart of the computer.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
-
-### Prepared: Dante lines (off unless there is a line, and no page or controller makes one yet)
-
-- "Dante through Route": a line is a stream with a fixed address for one Dante receiver, which a person
-  subscribes to it once in Dante Controller. What it carries is chosen on Route: channels of other streams,
-  each sample as it came, with its own time and 3 or 8 ms more. The engine sends the lines that are in
-  `dante.toml` beside the patch file ([dante-lines-file.md](docs/dante-lines-file.md)); with no such file
-  nothing of it runs. Alerts 39 to 47 say what is wrong with a line.
-- Two computers can carry the same lines: one sends, the other takes over when it is not heard for a
-  second (in namespaces on one machine: a hole of 1.0 to 1.2 s; not tried with a Dante device).
-- A line needs PTP, as a send does, and lets the engine lead when nobody else serves a clock.
-- **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
-  where there is one. Without one, a new ID is made, as before.
 
 ### Fixed: a click about 2 s after one path of a redundant pair was lost
 
