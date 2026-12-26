@@ -3453,10 +3453,14 @@ async function movedUnderThePointer(browser) {
     // A real wheel, as the browser hears a user's: down, by whichever box scrolls under the
     // pointer (the window, or the matrix's own box in a low window).
     const scrollY = () => browser.evaluate(`Math.round(window.scrollY + document.getElementById('matrix').parentElement.scrollTop)`);
+    // The row aimed at stays clear of the matrix's head, which stands still in a low window: room to
+    // scroll is made first.
+    await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); document.getElementById('matrix').parentElement.scrollTop -= 120`);
+    await settled(browser);
     const y0 = await scrollY();
     let q = await where("Tree desk 1");
     await browser.move(q);
-    await browser.wheel(q, 4000);
+    await browser.wheel(q, 48);
     await until("the wheel's scroll", async () => (await scrollY()) !== y0);
     // The press comes as soon as the scroll has ended (two looks 60 ms apart the same).
     await until("the scroll at its end", async () => {
