@@ -11,7 +11,8 @@ a promise of what a later version will do.
 
 - It finds the Anyway engines on your network and opens the page of the one you choose, in its own
   window. Every engine it found is in the menus and the tray icon; you can change over from one to another.
-- It says when an engine is lost, and when it is back, with a notification.
+- It says when an engine is lost, and when it is back, with a notification. Pressing one opens the window (on a
+  Mac this has not been tried by a person yet).
 - It is a program of its own beside the engine. Closing the window, quitting the app or updating it
   never stops the engine's audio or changes your routes.
 - It remembers the size and place of its window (on Linux with Wayland, only the size).
@@ -21,7 +22,7 @@ a promise of what a later version will do.
 
 - It does not make the engine, the sound card or your routes: those are the engine's, in its own
   page or its own program.
-- On a Mac, pressing a notification does nothing yet. On Linux, GNOME as it comes has no tray icon:
+- On Linux, GNOME as it comes has no tray icon:
   the window is minimized instead, and the app says so.
 - Links in an engine's page that lead elsewhere are asked about before they open in your browser; the
   page cannot open windows, downloads, your camera or microphone.

@@ -17,6 +17,12 @@ listed at its end.
   The app's licence notices (`THIRD-PARTY-NOTICES.txt`) are made from its own workspace for each
   system. Not released by any job; see `docs/packaging/desktop-parity.md`.
 
+### Changed: the engine's Debian package
+
+- `anyway-route` for Debian and Ubuntu adds `/etc/apt/apt.conf.d/60anyway-route`: `apt autoremove` never
+  takes the engine. It would have, once the app that recommended it is removed. Removing it by name
+  works as before.
+
 ### Added: when a device on the phone last answered
 
 - The iPhone app's core notes when each device the person added last answered, to the hour,
@@ -97,6 +103,10 @@ listed at its end.
   is and asks the person whether it is the one they mean. A device that is no Anyway device
   says no ID, so another of that kind in its place is not told apart; changes there wait for
   the person's yes.
+- **What the phone's own Bonjour browser hears is held to the rule for found devices.** The iPhone app
+  gives it to the core (`found_nearby`) by the service's name, and tells it again of what it
+  still hears every 20 s; it learns each address by DNS-SD and no longer opens a connection to
+  every device that announces itself before the rule is asked.
 - **No device takes another's place on the phone for what it says of itself.** One found that
   claims the device ID of one the person added is listed beside it, and a line says so; so are
   two of the person's own that answer at once with one ID (cards cloned from one image).
@@ -1237,9 +1247,7 @@ words come from the core (`view::link::link_summary`), for the phone too.
   only on a network the phone is on, until it is added again.
   What the phone's own Bonjour browser hears is held to the same rule and the same limit of 64
   through a call of its own in the phone's core (`found_nearby`), where it was taken as the
-  person's. The iPhone app calls it, by the service's name, and tells it again of what it
-  still hears every 20 s; it learns each address by DNS-SD and no longer opens a connection to
-  every device that announces itself before the rule is asked.
+  person's; the app does not call it yet.
 - **A search on the phone finds engines, it does not choose them.** What it finds is held to the
   same rule and is not saved, where it was taken as the person's own; the name an engine
   claims is followed only to an address the rule takes, and only what answers as an engine is mirrored.

@@ -1722,11 +1722,6 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -w /src -v "$RUNNER_TEMP/releases:/releases:ro" alpine:3.23 \
             sh packaging/musl/test-musl.sh /releases "$VERSION"
 
-  # Whether there is a release to make: every job named here passed. Asked in one place, and
-  # asked in the rehearsal too (a run by hand on `main`), where the job "release" itself never
-  # runs: 0.1.0-beta.4 had every job green and no release, as that job's own condition was false.
-  # It asks in a step, not in an `if`: there `needs.*` takes in the jobs further up as well, and
-  # one of those is skipped on every tag (the unsigned Mac package).
   # The desktop app's packages (docs/packaging/desktop-linux.md, packaging/desktop/, and the
   # product archive of docs/packaging/macos.md), built from the app (apps/desktop), which
   # this job needs in the tree. ONLY in a run by hand with
@@ -1821,6 +1816,11 @@ jobs:
           path: out/anyway-*-aarch64-apple-darwin.pkg
           if-no-files-found: error
 
+  # Whether there is a release to make: every job named here passed. Asked in one place, and
+  # asked in the rehearsal too (a run by hand on `main`), where the job "release" itself never
+  # runs: 0.1.0-beta.4 had every job green and no release, as that job's own condition was false.
+  # It asks in a step, not in an `if`: there `needs.*` takes in the jobs further up as well, and
+  # one of those is skipped on every tag (the unsigned Mac package).
   ready:
     name: Would this be released
     needs: [version, mac-sign, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, upgrade-test, aur, pacman-test, musl-test]
