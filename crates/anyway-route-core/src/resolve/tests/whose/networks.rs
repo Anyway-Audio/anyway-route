@@ -412,7 +412,9 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                 log.push(format!("{now:>8} the outputs fail: {fails}"));
             }
             if hand.one_in(60) {
-                patch.map[0].output = 1 + hand.below(64) as u16;
+                // Another than it had.
+                let had = patch.map[0].output;
+                patch.map[0].output = 1 + (had + hand.below(63) as u16) % 64;
                 log.push(format!("{now:>8} routed to {}", patch.map[0].output));
                 let was = r.subs[&1].joined.as_ref();
                 let was = was.filter(|j| j.retry_at_ms.is_some());
