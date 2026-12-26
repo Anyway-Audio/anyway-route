@@ -43,7 +43,7 @@ pub struct Report {
     /// Leave names and addresses as they are, and add the history log of earlier versions
     #[arg(long)]
     names: bool,
-    /// The file to write [default: `anyway-route-report-<time>.txt` in this folder]
+    /// The file to write (default: `anyway-route-report-<time>.txt` in this folder)
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
 }
