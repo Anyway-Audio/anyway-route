@@ -317,6 +317,21 @@ fn silent_ms(heard: &[f32]) -> usize {
     heard.chunks(48).filter(|ms| quiet(ms)).count()
 }
 
+/// Each stretch of those: from which ms, and how many.
+fn gaps(heard: &[f32]) -> Vec<(usize, usize)> {
+    let mut all: Vec<(usize, usize)> = Vec::new();
+    for (at, ms) in heard.chunks(48).enumerate() {
+        if silent_ms(ms) == 0 {
+            continue;
+        }
+        match all.last_mut() {
+            Some((from, n)) if *from + *n == at => *n += 1,
+            _ => all.push((at, 1)),
+        }
+    }
+    all
+}
+
 /// A change of map never takes away the sound of an output it keeps, with every byte taken: the
 /// change is made within the memory the stream has, or in part, and the rest waits.
 #[test]
@@ -632,10 +647,18 @@ fn a_join_takes_along_only_what_is_still_its_own() {
     rig.runner.apply(&leave, None).unwrap();
     let rest = map([None, Some(1), Some(2), Some(3)]);
     rig.runner.apply(&join(1, 0), rest).unwrap();
+    let before_it = waits();
     rig.hear(1_000);
     let heard = rig.hear(1_000);
     // Output 61 is the other stream's, 62 played on, and what 61 had is room for 63.
-    assert_eq!(heard.map(|o| silent_ms(&o)), [0, 0, 0, 1_000]);
+    let silent = heard.each_ref().map(|o| silent_ms(o));
+    assert_eq!(
+        silent,
+        [0, 0, 0, 1_000],
+        "a thread waited {} ms for a processor; silent from, for (ms): {:?}",
+        waited_ms(&before_it),
+        heard.map(|o| gaps(&o))
+    );
     stop.store(true, Ordering::Relaxed);
     for sender in senders {
         sender.join().unwrap();
