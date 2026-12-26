@@ -339,7 +339,7 @@ export async function hands(browser, t) {
     await sleep(900);
     await page.press(800);
     const heldLong = await page.word();
-    await ev(`Object.defineProperty(Event.prototype, 'timeStamp', window.__stamp)`);
+    await ev(`void Object.defineProperty(Event.prototype, 'timeStamp', window.__stamp)`);
     ok(lagged === "Edit" && heldLong === "Direct", `busy: with event times 1 s behind, 0.2 s is a press and 0.8 s a hold (${js([lagged, heldLong])})`);
     // The second press of a double one on TAKE, heard a second after the first: it unlocks nothing.
     await plan(three.slice(0, 1));
@@ -351,13 +351,12 @@ export async function hands(browser, t) {
 
   // --- a call that is out as the connection goes: nobody knows whether it was made
   await part("unsure", async () => {
-    const WARNS = "No answer: it may have been made. Look before you press again.";
-    /** The next call to the amp (after the question whether it answers): made or lost, and then `end` (a statement; `w`: the socket). */
+    const WARNS = "No answer: maybe made. Look before you press again.";
+    /** The next route asked of the amp: made or lost, and then `end` (a statement; `w`: the socket). */
     const lose = (made, end) => ev(`(() => {
       const real = WebSocket.prototype.send;
-      let n = 0;
       WebSocket.prototype.send = function (d) {
-        if (!this.url.includes(':${C.web}/') || ++n < 2) return real.call(this, d);
+        if (!this.url.includes(':${C.web}/') || !new TextDecoder('latin1').decode(d).includes('anyway-route-stream')) return real.call(this, d);
         WebSocket.prototype.send = real;
         if (${made}) real.call(this, d);
         const w = this;
@@ -394,15 +393,17 @@ export async function hands(browser, t) {
     list = await page.list();
     ok(list?.text.includes(`${WARNS} Off as before`) && !list.text.includes(".."), `unsure: the list says it, and what plays (${js(list)})`);
     // On a phone the whole warning is in sight.
-    await page.open(3, { phone: true });
-    await plan([]);
-    await lockTo(browser, "direct");
-    await lose(false, "w.close()");
-    await page.cell("Stage 1", col(C, 1));
-    await until("said", async () => (await page.lock()).line.includes("No answer")).catch(() => {});
-    const fits = await ev(`(() => { const s = document.getElementById('status'), r = s.getBoundingClientRect(), x = document.createRange(), w = document.createTreeWalker(s, NodeFilter.SHOW_TEXT); let out = ''; for (let n; (n = w.nextNode()); ) for (let i = 0; i < n.length; i++) { x.setStart(n, i); x.setEnd(n, i + 1); if (x.getBoundingClientRect().right <= r.right + 0.5) out += n.data[i]; } return out; })()`);
-    ok(fits.startsWith(WARNS), `unsure: at 390 px the warning is whole (${js(fits)})`);
-    if (SHOTS) await screenshot(browser, join(SHOTS, "hands-phone-unsure.png"), { x: 0, y: 0, width: 390, height: 300 });
+    for (const width of [390, 360]) {
+      await page.open(3, { phone: true, width });
+      await plan([]);
+      await lockTo(browser, "direct");
+      await lose(false, "w.close()");
+      await page.cell("Stage 1", col(C, 1));
+      await until("said", async () => (await page.lock()).line.includes("No answer")).catch(() => {});
+      const fits = await ev(`(() => { const s = document.getElementById('status'), r = s.getBoundingClientRect(), x = document.createRange(), w = document.createTreeWalker(s, NodeFilter.SHOW_TEXT); let out = ''; for (let n; (n = w.nextNode()); ) for (let i = 0; i < n.length; i++) { x.setStart(n, i); x.setEnd(n, i + 1); if (x.getBoundingClientRect().right <= r.right + 0.5) out += n.data[i]; } return out; })()`);
+      ok(fits.startsWith(WARNS), `unsure: at ${width} px the warning is whole (${js(fits)})`);
+      if (SHOTS) await screenshot(browser, join(SHOTS, `hands-phone-unsure-${width}.png`), { x: 0, y: 0, width, height: 300 });
+    }
     await page.open(3);
   });
 

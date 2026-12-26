@@ -4,6 +4,29 @@ What `page/page.mjs` would otherwise say in long comments: the page ships its so
 is bounded (`scripts/page.sh`, `page_mjs_gzip_max`). The page itself is described in
 [routing-page.md](../routing-page.md).
 
+## The file
+
+`page/page.mjs` is one module. A crosspoint matrix, every channel on its own: rows are Send (each
+stream's channels), columns are Receive (each engine's outputs). Three parts:
+
+- pure functions, exported, with no DOM and no engine: reading the device core's answers (its
+  AnywayDevice and AnywayEngine objects; the numbers are anyway-control-face's register, copied in
+  page/numbers.json), the view built from what the devices say, and the calls a click makes.
+  page/tests/view.test.mjs tests them under Node;
+- `Peer` and `Network`: one anyway-control-web engine (a live mirror) per Anyway device, each over its
+  own WebSocket; no DOM, so a script can drive them too;
+- `start()`, the browser part: it draws and takes clicks, taps and keys. It runs only when there is a
+  `document`.
+
+`PAGE_ID` is the ID of the build the file is of: 16 hex digits that scripts/page.sh works out from the
+page's sources and its module before the split, and writes there, in index.html
+(`<meta name="anyway-page">`), in the names the module's first part exports to the second
+(`__rest_<id>_…`), in the name the second imports them under (`first-<id>`) and at the end of the glue.
+So the parts of two builds do not link, the page knows its glue and its module as its own before
+either runs (`glueFault`, `pairFault`), and it compares itself, not what it was first told, with what
+the engine serves (/version.json). Empty in the source, which node's tests load: nothing is checked
+then.
+
 ## The view
 
 `buildView` gives:
@@ -127,7 +150,7 @@ What it does is the core's (`view::take`): the page draws it and tells it of pre
 - `drawLock` asks the core for the button's word, the line's words and the marks, after each draw
   and after each press, against the view last drawn. It draws no matrix.
 - A press on the button is judged by the core by the word that stood there as it went down
-  (`Take::press`), and at the time the event itself gives (`madeAtTime`): so a count that changed under the finger makes no take. The button is the one
+  (`Take::press`), and at the time it was made (`madeAtTime`: how long ago, by the events' own clock, which may not be the page's): so a count that changed under the finger makes no take. The button is the one
   control the press guard leaves out.
 - `pressLock` sends every engine its part at once (`Network.edit`, in the queue of each engine), from
   a plan made of what that engine, and those whose sends it is to play, say at that moment
@@ -138,7 +161,7 @@ What it does is the core's (`view::take`): the page draws it and tells it of pre
   given up when nothing at all is heard of it for 1.5 s (on a slow way the answer waits behind
   others): with no answer nothing is sent, so nothing is carried out when a lost link is
   back. The plan is made after the answer, from all that was changed before it. A call that is given
-  up ends the connection; what was on its way may still be carried out (a
+  up ends the connection; that, or a connection that goes while the call is out, is unsure: what was on its way may still be carried out (a
   browser cannot take it back): that is said, and the device, read anew, says what is so.
 - Until a device that was reconnected has said again who it is and its states (`Peer.unread`), its
   snapshot says `endpointsStale`: no plan is made from what the device before it said.

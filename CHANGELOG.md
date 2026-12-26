@@ -28,6 +28,8 @@ listed at its end.
 - **What was not taken is not carried out later.** A device whose link was lost for some seconds
   carried out a given-up take or press when it was back, over whatever was set meanwhile. It is asked
   first whether it answers; if it does not within 1.5 s, nothing is sent, and that is said.
+  When a link goes just as a change is on its way, nobody can know, and the page says that too:
+  "No answer: maybe made. Look before you press again."
 - **A key held down is one press**: Enter held on a crosspoint switched the route on and off again
   and again.
 - What takes an edit out is said: somebody else's change ("changed since"), or that it is done

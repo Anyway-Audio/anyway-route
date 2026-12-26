@@ -226,12 +226,12 @@ test("nothing is sent to a device that does not answer, and a plan is made after
   fake.silent = false;
   fake.serve = (id) => fake.push({ type: "answer", request: id, ok: false, error: "no answer within the command timeout" });
   const two = () => ((planned += 1), { ops: [{ method: "Try", args: [] }, { method: "Try", args: [] }] });
-  await assert.rejects(net.runNow(peer, two, "a route"), /^Error: No answer: it may have been made\. Look before you press again\.$/);
+  await assert.rejects(net.runNow(peer, two, "a route"), /^Error: No answer: maybe made\. Look before you press again\.$/);
   assert.deepEqual([planned, tried(), ended], [1, 1, 2]);
   // The connection goes while the call is out: it may have been made as well; it is made again by itself.
   for (const error of ["the connection is closed: the transport failed", "the connection is closed: nothing heard from the device for three keep-alive intervals"]) {
     fake.serve = (id) => fake.push({ type: "answer", request: id, ok: false, error });
-    await assert.rejects(net.runNow(peer, plan, "a route"), /^Error: No answer: it may have been made\./);
+    await assert.rejects(net.runNow(peer, plan, "a route"), /^Error: No answer: maybe made\./);
   }
   assert.equal(ended, 2);
   // A refusal is one.

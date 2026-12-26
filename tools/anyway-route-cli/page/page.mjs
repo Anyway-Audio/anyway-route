@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-// The routing page: one module. A crosspoint matrix, every channel on its
-// own: rows are Send (each stream's channels, each engine's inputs), columns
-// are Receive (each engine's outputs, each of its sends' channels).
-//
-// Three parts:
-// - pure functions, exported, with no DOM and no engine: reading the
-//   device core's answers (its AnywayDevice and AnywayEngine objects; the
-//   numbers are anyway-control-face's register, copied in page/numbers.json),
-//   the view built from what the devices say, and the calls a click
-//   makes. page/tests/view.test.mjs tests them under Node;
-// - `Peer` and `Network`: one anyway-control-web engine (a live mirror) per
-//   Anyway device, each over its own WebSocket; no DOM, so a script can
-//   drive them too;
-// - `start()`, the browser part: it draws and takes clicks, taps and keys. It runs only when there is a `document`.
+// The routing page: one module (docs/design/page-code.md, "The file").
 //
 // Strings from the network (names, addresses, reasons) are untrusted: they
 // go into the page only as text (textContent, setAttribute), never as markup.
@@ -1615,17 +1602,8 @@ export const REST_RETRY_MAX_MS = 60000;
 /** A fetch of the rest that has not ended by then has failed. */
 export const REST_FETCH_MS = 20000;
 
-/**
- * The ID of the build this file is of: 16 hex digits that scripts/page.sh works out from the
- * page's sources and its module before the split, and writes here, in index.html
- * (`<meta name="anyway-page">`), in the names the module's first part exports to the second
- * (`__rest_<id>_…`), in the name the second imports them under (`first-<id>`) and at the end
- * of the glue. So the parts of two builds do not link, the page knows its glue and its module
- * as its own before either runs (glueFault, pairFault), and it compares
- * itself, not what it was first told, with what the engine serves (/version.json). Empty in
- * the source (page/page.mjs, which node's tests load): nothing is checked then.
- */
-export const PAGE_ID = "2eb0e46bafa0481e";
+/** The ID of the build this file is of, written by scripts/page.sh; empty in the source (page-code.md, "The file"). */
+export const PAGE_ID = "7d4da1ca1202c9b0";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3235,11 +3213,11 @@ export class Network {
     } catch (err) {
       if (!sent) throw err;
       let why = err;
-      // Given up: nothing that waits behind it is sent on that connection. What is on its way may
-      // still be carried out: the device says so when it is read again.
-      if (/^no answer/.test(err?.message)) {
-        peer.connectAgain();
-        why = new Error("No answer: it may have been made. Look before you press again.");
+      // Given up, or its connection went: what was on its way may have been carried out, or still
+      // be. The device says so when it is read again; nothing more is sent on that connection.
+      if (/^(no answer|the connection is closed|the page closed)/.test(err?.message)) {
+        if (/^no/.test(err.message)) peer.connectAgain();
+        why = new Error("No answer: maybe made. Look before you press again.");
       }
       peer.error = refusalText(why && why.message);
       throw why;
@@ -3804,18 +3782,22 @@ function start() {
   // Direct. The core judges the press by the word that stood there as it went down.
   const HOLD_DIRECT_MS = 600;
   let holding = null;
-  /** When a press was made: a busy page hears of it later. */
-  const madeAtTime = (ev) => Math.min(ev.timeStamp, now());
+  /** When a press was made, by the page's clock: a busy page hears of it later. The events' clock may
+      be another (after a sleep), so only how long ago is taken from it, and nothing past 2 s. */
+  const madeAtTime = (ev) => {
+    const ago = new Event("x").timeStamp - ev.timeStamp;
+    return now() - (ago > 0 && ago < 2000 ? ago : 0);
+  };
   /** The result that is open as the button goes down has been read: what is said next is not hidden
       by it. Not one that came while edits wait: the next take says it again. */
   const listSeen = () => listOpen && !lockIs.planned && lockDo("opened");
   function lockDown(ev) {
     if (holding || !lock) return;
     listSeen();
-    const h = { id: ev.pointerId, at: madeAtTime(ev), word: lockIs.word, fired: false, timers: [] };
+    const h = { id: ev.pointerId, at: madeAtTime(ev), stamp: ev.timeStamp, word: lockIs.word, fired: false, timers: [] };
     holding = h;
     const after = (f, at) => h.timers.push(setTimeout(f, at - now()));
-    let due = Math.max(h.at + HOLD_DIRECT_MS, now() + 100);
+    let due = now() + HOLD_DIRECT_MS;
     const held = () => {
       // Late: the page was busy, and the release may be waiting to be heard.
       if (now() > due + 100) return after(held, (due = now() + 100));
@@ -3844,7 +3826,7 @@ function start() {
     if (!h) return;
     if (h.fired) holding = null;
     else if (!on) letGo();
-    else if (madeAtTime(on) - h.at >= HOLD_DIRECT_MS) letGo(lockDo("hold", "", "", h.at));
+    else if (on.timeStamp - h.stamp >= HOLD_DIRECT_MS) letGo(lockDo("hold", "", "", h.at));
     else pressLock(h.word, h.at);
   }
   function pressLock(word, at) {
@@ -5349,7 +5331,7 @@ function start() {
     const sections = [];
     steps.forEach(([heading, kind, what, mark, red, after, cancel, also], n) => {
       if (sections.at(-1)?.heading !== heading) sections.push({ heading, steps: [] });
-      const parts = [red, after].filter(Boolean).map((words) => ({ words }));
+      const parts = [red, red.endsWith(".") ? after.replace(/^\./, "") : after].filter(Boolean).map((words) => ({ words }));
       const lines = [{ mark, problem: red !== "", parts }];
       if (also) lines.push({ parts: [{ words: also }] });
       sections.at(-1).steps.push({ kind, what: [{ words: what }], lines, cancel, n });
@@ -5450,7 +5432,8 @@ function start() {
       .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
       .catch((err) => {
         const why = refusalText(err && err.message);
-        say(`${what} · ${why.startsWith("No answer") ? "" : "not done: "}${why}`);
+        // Cut on a phone: what to do comes before what it was.
+        say(why.startsWith("No answer") ? `${why} ${what}` : `${what} · not done: ${why}`);
       })
       .finally(() => {
         if (after) after();
