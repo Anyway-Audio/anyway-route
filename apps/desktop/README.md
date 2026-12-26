@@ -75,6 +75,8 @@ It is somebody else's content.
 - When the process that draws a page ends, or the page gives no sign of life for some 15 s (60 s just
   after it was loaded, and with the window out of sight), the app says so and loads the page again.
   After three times in ten minutes the page stands still until the person opens it again.
+- When the app's own page gives no sign of life for that long, its window is made again and goes on to
+  what it was to show; after three times in ten minutes, once a minute.
 - The title, the menus and the tray are the system's own, drawn from the core: they hold when the web
   engine does not. What does not work on this computer (a full disk, notifications the system does
   not take) is said in all three.

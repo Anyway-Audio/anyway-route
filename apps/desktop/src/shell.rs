@@ -520,7 +520,8 @@ pub fn key(app: &AppHandle, key: &str) -> bool {
     is_one
 }
 
-/// Notices an engine's page that no longer runs, in sight or not. `turn` counts.
+/// Notices a page that no longer runs, in sight or not: an engine's, and the app's own, without which
+/// the window says nothing and opens none. `turn` counts.
 fn watch_page(app: &AppHandle, turn: u32) {
     later(app, ALIVE_EVERY, move |app| {
         watch_page(app, turn.wrapping_add(1));
@@ -529,7 +530,11 @@ fn watch_page(app: &AppHandle, turn: u32) {
             return;
         };
         let seen = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
-        if !lock(&shell.guard).on_page() {
+        let guard = lock(&shell.guard);
+        let (page, own) = (guard.on_page(), guard.on_own_page());
+        drop(guard);
+        // The app's own page has ended too often: it waits its time (`ended`).
+        if !page && shell.ended.load(Ordering::SeqCst) {
             return shell.alive(app);
         }
         // Into sight or out of it: counted anew, for the count goes by another measure.
@@ -544,23 +549,30 @@ fn watch_page(app: &AppHandle, turn: u32) {
         }
         let missed = shell.missed.fetch_add(times, Ordering::SeqCst);
         let lived = shell.lived.load(Ordering::SeqCst);
-        if missed
-            >= if lived {
-                ALIVE_MISSED * times
-            } else {
-                ALIVE_FIRST
-            }
-        {
+        // The app's own page has little to do: once there, it answers.
+        let most = if own || (page && lived) {
+            ALIVE_MISSED * times
+        } else {
+            ALIVE_FIRST
+        };
+        if missed >= most {
             shell.alive(app);
-            return shell.ended(&w, false);
+            // What holds the app's own page holds its window: another one.
+            return shell.ended(&w, !page);
         }
-        if !lived && missed >= ALIVE_MISSED && !shell.busy.swap(true, Ordering::SeqCst) {
+        if !page && !own {
+            // It is on its way, and says itself when it is there.
+            return;
+        }
+        if page && !lived && missed >= ALIVE_MISSED && !shell.busy.swap(true, Ordering::SeqCst) {
             refresh_soon(app);
         }
         let to = app.clone();
         let answer = move |_| {
             let shell = to.state::<Shell>();
-            shell.lived.store(true, Ordering::SeqCst);
+            if page {
+                shell.lived.store(true, Ordering::SeqCst);
+            }
             shell.alive(&to);
         };
         said("a sign of life", w.eval_with_callback("1", answer));
@@ -932,6 +944,7 @@ impl Shell {
     /// To the app's own page from whatever is in the window, which is out of sight at once.
     fn leave(&self, window: &WebviewWindow) -> tauri::Result<()> {
         self.covered.store(true, Ordering::SeqCst);
+        self.alive(window.app_handle());
         said("the page left", web(window).hide());
         if lock(&self.guard).on_page() && !driven() {
             said("the page left", system::end_page(window));
@@ -944,6 +957,7 @@ impl Shell {
 
     /// The app's own page is there: into sight with it, and on to the engine's.
     fn own_is_there(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        self.alive(window.app_handle());
         self.draw_own(window);
         if self.covered.swap(false, Ordering::SeqCst) {
             web(window).show()?;
@@ -1008,6 +1022,10 @@ impl Shell {
         if was_page {
             *lock(&self.stay) = Away::Ended { often };
             lock(&self.guard).aim(None);
+        } else if let (Away::Stuck, Some(View::Page { url, .. })) = (self.stays(), self.view()) {
+            // The engine's page did not open, maybe for want of the app's own: once more.
+            *lock(&self.stay) = Away::Opening;
+            lock(&self.guard).aim(Some(&url));
         }
         // The app's own page too, again and again: nothing is left to say it in but the title, the
         // menus and the tray.

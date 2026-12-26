@@ -342,11 +342,12 @@ const scenes = {
     await sleep(1000);
     const daw = await inFront();
     tell(lost());
-    await until("a new window", () => {
-      const changed = windows().length === 1 && windows()[0] !== first;
-      if (!changed) for (const p of drawing()) process.kill(p, "SIGSTOP");
-      return changed;
-    }, 12000).catch(() => {});
+    // Only the first window's: it is given up after 5 s, and a process that comes from then on is
+    // the new one's.
+    for (const from = Date.now(); Date.now() - from < 3500; await sleep(100)) {
+      for (const p of drawing()) process.kill(p, "SIGSTOP");
+    }
+    await until("a new window", () => windows().length === 1 && windows()[0] !== first, 12000).catch(() => {});
     await sleep(2500);
     const front = run("xdotool", "getactivewindow", "getwindowname");
     daw.kill();
@@ -361,6 +362,40 @@ const scenes = {
     await until("gone", () => !alive());
     ok(remade && child.over === "0", `a window made again (${remade}) has its menus: Ctrl+R loads, Ctrl+Q ends the app`);
     ok(front === "DAW", `and leaves the keyboard to the program in front (${front})`);
+  },
+  async own() {
+    // The process that draws the app's own page stands still.
+    const hangs = () => drawing().forEach((p) => process.kill(p, "SIGSTOP"));
+    const another = (first) => until("a new window", () => windows().length === 1 && windows()[0] !== first, 40000);
+    tell(lost());
+    await launch();
+    await sleep(2500);
+    let first = windows()[0];
+    let from = Date.now();
+    hangs();
+    await another(first);
+    ok(true, `the app's own page hangs: its window is made again after ${Math.round((Date.now() - from) / 1000)} s`);
+    await sleep(2500);
+    shoot("own-again");
+    first = windows()[0];
+    from = Date.now();
+    hangs();
+    show("/press");
+    await until("the engine's page", () => asked("/press") === 1, 40000);
+    await sleep(1200);
+    press();
+    await until("a press reaches it", () => reports("pressed"));
+    ok(windows()[0] !== first, `and an engine's page that is due meanwhile opens, after ${Math.round((Date.now() - from) / 1000)} s`);
+    tell(lost());
+    await until("the title", () => /not reachable/.test(title()));
+    await sleep(2500);
+    first = windows()[0];
+    await sleep(25000);
+    ok(windows()[0] === first, "one that is well is left alone");
+    await key("ctrl+w");
+    await until("out of sight", () => windows().length === 0);
+    await sleep(65000);
+    ok(windows().length === 0 && drawing().length > 0 && !/web engine ended.*web engine ended.*web engine ended/s.test(err), "in the tray too");
   },
   async refused() {
     const gone = http.createServer();
