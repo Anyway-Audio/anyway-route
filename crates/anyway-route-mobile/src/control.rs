@@ -14,7 +14,8 @@
 //!
 //! A write waits for the device's writes before it (one plan at a time per device, as the page
 //! queues them), plans from the mirror, makes the calls, and reads the engine's endpoints again
-//! before it ends, so the next plan starts from what the engine now holds. All of it within
+//! before it ends, so the next plan starts from what the engine now holds (a write whose read back
+//! did not come leaves that to the next one). All of it within
 //! [`WRITE_WAIT`]; past it the device is unreachable. Every read of a device's endpoints (the
 //! task's, a write's read back, a dropped write's) takes a ticket when it is asked for, and its
 //! endpoints are kept only if no read asked for later has been kept already and no write began
@@ -740,6 +741,12 @@ impl Control {
             .ticket()
     }
 
+    /// Whether nothing asked for since the last write to device `id` began has been read.
+    fn unread(&self, id: &str) -> bool {
+        let inner = lock(&self.inner);
+        inner.reads.get(id).is_some_and(Reads::unread)
+    }
+
     /// A write to device `id` begins: reads asked for before now are older than it.
     fn write_begins(&self, id: &str, f: impl FnOnce(&mut Device)) {
         self.update_with_reads(id, |d, reads| {
@@ -752,9 +759,8 @@ impl Control {
     /// (see the module); the rest of it, and `then`, always.
     fn apply_read(&self, id: &str, ticket: u64, mut read: Read, then: impl FnOnce(&mut Device)) {
         self.update_with_reads(id, |d, reads| {
-            if !reads.keep(ticket) {
-                read.transport = None;
-            }
+            // Only one that has endpoints: else an older one that has them were refused for it.
+            read.transport = read.transport.take().filter(|_| reads.keep(ticket));
             read.apply(d);
             then(d);
         });
@@ -840,6 +846,16 @@ impl Control {
         let id = id.to_string();
         self.block(async move {
             let _turn = writing.lock().await;
+            // The write before was given up, or could not read back what it did: what it left is
+            // read first, or this one would be planned from what was there before it.
+            if this.unread(&id) {
+                let ticket = this.ticket(&id);
+                let read = Read {
+                    transport: Some(read_transport(&client).await.map_err(refusal)?),
+                    ..Read::default()
+                };
+                this.apply_read(&id, ticket, read, |_| {});
+            }
             let devices = this.snapshot();
             let d = devices
                 .iter()
@@ -1196,6 +1212,11 @@ impl Reads {
 
     fn write_begins(&mut self) {
         self.before_write = self.given;
+    }
+
+    /// Whether no endpoints asked for since the latest write began have been kept.
+    fn unread(&self) -> bool {
+        self.kept <= self.before_write
     }
 
     /// Whether the endpoints a read with `ticket` found are kept (and so the newest kept).
@@ -2086,7 +2107,12 @@ mod tests {
         let back = r.ticket();
         // The old read answers after the write's read back, or before it: never kept.
         assert!(!r.keep(before));
+        assert!(
+            r.unread(),
+            "a write now would be planned from what was there before"
+        );
         assert!(r.keep(back));
+        assert!(!r.unread());
         let mut r = Reads::default();
         let before = r.ticket();
         r.write_begins();

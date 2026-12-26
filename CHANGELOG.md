@@ -178,6 +178,12 @@ listed at its end.
 - The page draws its matrix once its own device is read: the first column no longer comes in
   before the others under a finger.
 
+### Fixed: the phone app, a pick after one that got no answer
+
+- When an engine did not answer a pick in time, the next pick could be taken by the engine and still
+  not be heard: it was made from what the app had read before. Now the app reads first what the
+  engine holds.
+
 ### New: a computer's sound outputs in the matrix
 
 - **Hear a stream where you want it: every sound output of a computer is in the matrix.** Beside App
