@@ -2086,3 +2086,70 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
     set_buffer_limit(usize::MAX);
 }
+
+/// In a whole engine: a stream whose description names a shorter packet than its sender sends (a
+/// device set to another packet time that lists nothing anew, or a description pasted by hand) is
+/// played, by an engine that has just started and by one that was started again.
+#[test]
+fn a_stream_with_longer_packets_than_described_is_played() {
+    let _turn = turn();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut config = SendConfig::new("anyway-route bound longer", 2);
+    config.destination = Some(Ipv4Addr::new(239, 69, 247, 104));
+    let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
+    let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
+        eprintln!("cannot send on loopback here: skipped");
+        return;
+    };
+    let mut stream = send.stream().clone();
+    assert_eq!(stream.frames_per_packet, 48);
+    stream.frames_per_packet = 6;
+    let stopping = stop.clone();
+    let sender = std::thread::spawn(move || {
+        let mut source = Tone::new(1_000.0, -20.0, 48_000, 2);
+        while !stopping.load(Ordering::Relaxed) {
+            send.send_next(&mut source);
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("anyway-route-longer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for start in ["the first start", "started again"] {
+        let mut whole = Whole::start(&dir);
+        whole.edit(|core, now, unix| {
+            let sighting = Sighting {
+                stream: stream.clone(),
+                key: "sap 127.0.0.1 9".into(),
+                heard_from: Some(Ipv4Addr::LOCALHOST),
+                second: None,
+                addresses: Vec::new(),
+            };
+            core.found(now, unix, sighting);
+            if start == "the first start" {
+                let sub = Subscription {
+                    id: 1,
+                    label: String::new(),
+                    name: stream.name.clone(),
+                    identity: None,
+                    enabled: true,
+                    last_ptp: false,
+                    redundant_set: 0,
+                    follow: Default::default(),
+                    map: entries(&[5, 6]),
+                    paths: vec![PathEntry {
+                        endpoint: 1,
+                        sdp: None,
+                    }],
+                };
+                core.add(now, unix, sub).unwrap();
+            }
+        });
+        // On a busy machine up to 5 s later.
+        let heard = (0..10).any(|_| whole.sounds(500) == [5, 6]);
+        let state = lock(&whole.core).state(1).cloned();
+        assert!(heard, "{start}: {state:?}");
+    }
+    stop.store(true, Ordering::Relaxed);
+    sender.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

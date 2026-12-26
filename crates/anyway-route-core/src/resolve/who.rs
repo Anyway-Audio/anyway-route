@@ -560,10 +560,22 @@ mod tests {
             packets,
             ..sends(1, 1, 0)
         };
-        assert!(of(20).is_steady(1_000) && !of(19).is_steady(1_000));
-        assert!(of(5).is_steady(4_000) && !of(4).is_steady(4_000));
-        assert!(of(160).is_steady(125) && !of(159).is_steady(125));
-        assert!(!of(2).is_steady(20_000) && of(3).is_steady(20_000));
+        for described in [125, 1_000, 4_000, 20_000] {
+            assert!(!of(2).is_steady(described) && of(3).is_steady(described));
+        }
+    }
+
+    #[test]
+    fn a_sender_with_longer_packets_than_described_is_one() {
+        // In a window: 1 ms described as 125 us; and 7.6 ms, as programs that fill a packet to an
+        // Ethernet frame send, with no packet time in the description, which is read as 1 ms.
+        for (packets, described) in [(100, 125), (13, 1_000)] {
+            let heard = Heard {
+                packets,
+                ..sends(1, 1, 0)
+            };
+            assert!(heard.is_steady(described), "{packets}, {described}");
+        }
     }
 
     #[test]
