@@ -6105,6 +6105,29 @@ mod tests {
         control.shutdown();
     }
 
+    /// A read of something else on the device, asked for later and answered first, does not keep
+    /// the endpoints out that a write has asked for: it would be planned from an old picture.
+    #[test]
+    fn a_later_read_without_endpoints_keeps_none_out() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let control = Control::new(rt.handle().clone(), Arc::new(|| {}));
+        let id = "192.0.2.9:65000";
+        control.add(id);
+        let (asked, later) = (control.ticket(id), control.ticket(id));
+        let name = Read {
+            name: Some("Desk".into()),
+            ..Read::default()
+        };
+        control.apply_read(id, later, name, |_| {});
+        let endpoints = Read {
+            transport: Some((Vec::new(), Vec::new(), Vec::new())),
+            ..Read::default()
+        };
+        control.apply_read(id, asked, endpoints, |_| {});
+        let d = control.mirrors().remove(0);
+        assert_eq!((d.name.as_str(), d.endpoints), ("Desk", Some(Vec::new())));
+    }
+
     /// What was found of one connection says nothing of the next: the engine's silence is not
     /// noted once that connection has gone, however late the one who watched it comes.
     #[test]

@@ -554,6 +554,41 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         .is_some_and(|c| c.label == "Slow 1"));
 }
 
+/// A pick made while the engine still owes the answers to one that ran out of time: it is planned
+/// from what the engine holds then, not from what was read before the first. Else both would add a
+/// subscription in one redundant set, and the second would be the other's second path: made, by the
+/// engine's word, and never heard.
+#[test]
+fn a_pick_right_after_one_that_timed_out_knows_what_that_one_did() {
+    let dir = Folder::new("timeout-next");
+    let face = Face::serve(&dir, "n.toml", "Slow", Mode::Normal);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+    });
+    let held = face.core.clone();
+    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _core = lock(&held);
+        taken_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+    });
+    taken_rx.recv().unwrap();
+    // Nothing was sent of the first: it is made with the next press of it.
+    assert_eq!(want(&core, &id, 2, true), Err(CoreError::Unreachable));
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    holder.join().unwrap();
+    assert_eq!(want(&core, &id, 2, true), Ok(()));
+    let shown = [1, 2].map(|output| shown_on(&core, &id, output));
+    assert_eq!(shown, [Some("Slow 1".to_string()), Some("Slow 1".into())]);
+    let patch = lock(&face.core).patch().clone();
+    let plays = [1, 2].map(|o| patch.plays(o).map(|(name, _)| name.to_string()));
+    assert_eq!(plays, [Some("Slow".to_string()), Some("Slow".to_string())]);
+}
+
 /// How the phone ended a connection: `Ok` when politely (what it had not got out yet is still
 /// sent by its system), an error when at once, with nothing more sent.
 type Ended = Result<(), std::io::ErrorKind>;
