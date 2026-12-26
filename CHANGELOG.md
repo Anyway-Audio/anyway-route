@@ -7,6 +7,31 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### New: Dante lines
+
+- **A Dante device in AES67 mode can be a destination.** Under the matrix, **Dante lines**: choose the
+  device, press Add, and subscribe it once in Dante Controller as the page says. From then on it is a
+  Receive column like any other, and what it plays is chosen in the matrix, with Take or Direct. The
+  address of its line never changes, also after a restart. Up to 16 lines of 1 to 8 channels.
+- **What a Dante device plays is not reported,** so its crosspoints are grey, never white: "sent on". Red
+  is a source that is missing, late or on another clock, with the reason.
+- **5 or 10 ms** from the source to the Dante device's output, for all lines. A source with packets of
+  4 ms needs 10; the page says so.
+- **After a power cut a line goes back to the device that was picked,** not to another of its name that
+  was up first.
+- An engine with no lines does nothing new. Over AES70: AnywayEngine class version 5, methods 3.19 to
+  3.27 ([docs/aes70.md](docs/aes70.md)); the file is `dante.toml` ([docs/dante-lines-file.md](docs/dante-lines-file.md)).
+- **Known limits:** one computer carries the lines; a second one as a spare cannot be chosen yet. Only
+  48 kHz sources timed by the same PTP leader. Not tried yet with a Dante device through the page. A
+  change of route has a gap of 2 to 7 ms until Anyway Stream 0.1.0-beta.17.
+
+### Changed
+
+- **The page is some 30,000 bytes lighter to open:** it is served without its comments, and the Signal
+  tree's code comes a moment later, or when it is opened.
+
 ## 0.1.0-beta.7 (2026-12-26)
 
 What a user notices first:

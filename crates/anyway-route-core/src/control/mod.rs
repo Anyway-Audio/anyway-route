@@ -11,6 +11,7 @@
 //! change the face checks and the core applies and saves before it is answered. See
 //! docs/aes70.md.
 
+mod dante;
 pub mod host;
 mod levels;
 

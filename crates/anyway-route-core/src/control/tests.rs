@@ -41,6 +41,8 @@ use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
 use crate::store::{Loaded, Store};
 
+mod dante;
+
 struct Dir(PathBuf);
 impl Dir {
     fn new(tag: &str) -> Dir {
@@ -1308,7 +1310,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
         ]
     );
     // Past their last members.
-    for (ono, index) in [(x, 17), (e, 19)] {
+    for (ono, index) in [(x, 17), (e, 28)] {
         let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
         assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
     }

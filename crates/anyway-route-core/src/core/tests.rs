@@ -3621,6 +3621,7 @@ fn click(c: &mut Core, name: &str, channel: u16, output: u16, on: bool) {
             }
             Call::Start { id } => c.set_enabled(1, 1_000, id, true).unwrap(),
             Call::Delete { id } => c.remove(1, 1_000, id).unwrap(),
+            Call::DanteRoute { .. } => panic!("the patch has no line"),
         }
     }
 }

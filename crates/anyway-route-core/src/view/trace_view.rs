@@ -480,7 +480,10 @@ impl View<'_> {
         };
         StepView {
             kind: kind_word(s.channel_kind).into(),
-            what: vec![plain(format!("{} {}", s.device_name, channel_of(s, "out")))],
+            what: vec![plain(match super::lines::is_line(s.index) {
+                true => format!("{} {}", s.device_name, s.label),
+                false => format!("{} {}", s.device_name, channel_of(s, "out")),
+            })],
             lines: vec![line],
             dest: true,
         }

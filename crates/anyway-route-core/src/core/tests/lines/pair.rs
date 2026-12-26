@@ -586,6 +586,40 @@ fn of_two_halves_of_a_network_that_join_one_sends() {
     }
 }
 
+/// Joined again, the one without the audio covers the other's with silence until it gives way: its
+/// packets have the same numbers. How long that is follows from the rule's own times (docs/dante-lines-file.md).
+#[test]
+fn one_without_the_audio_gives_way_soon_after_two_halves_join() {
+    let mut worst = 0;
+    for lacks in 0..2 {
+        for after in (0..1_000).step_by(70) {
+            let mut net = Net::new("heal", 2, 1 + after, USUAL);
+            net.boot(0);
+            net.run(3_000);
+            net.boot(1);
+            net.run(5_000);
+            let now = net.now;
+            for m in &mut net.all {
+                let c = m.c.as_mut().unwrap();
+                let uid = c.lines().unwrap().lines[0].line.uid;
+                let to = Some(source("Mic", 1));
+                c.route_line(now, now, uid, 1, to).unwrap();
+            }
+            net.all[1].half = 1;
+            net.all[lacks].has = 0;
+            net.run(20_000 + after);
+            assert_eq!(net.count(), 2);
+            net.all[1].half = 0;
+            net.zero();
+            net.run(5_000);
+            assert!(net.count() == 1 && !net.all[lacks].sends(net.now, &USUAL));
+            worst = worst.max(net.both);
+        }
+    }
+    println!("both sent for {worst} ms at worst");
+    assert!(worst <= 700, "both sent for {worst} ms");
+}
+
 /// It kept a healthy one from taking over, and nobody sent for 38 to 88 % of the time.
 #[test]
 fn one_that_restarts_again_and_again_loses_its_place() {

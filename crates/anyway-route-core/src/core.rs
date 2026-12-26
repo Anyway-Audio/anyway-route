@@ -36,7 +36,7 @@ use crate::store::{Loaded, Mode, Store, OLDER_KEPT};
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
-mod lines;
+pub(crate) mod lines;
 pub use lines::{LineNow, LinesNow};
 
 /// Why an edit was not made.

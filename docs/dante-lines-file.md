@@ -86,11 +86,32 @@ know the number keeps the file and sends no line.
 
 **On the air.** The audio of a line's channel is its source's own, to the bit; its RTP timestamps are the
 source's and `delay_ms` less 2 ms (what a Dante receiver adds by itself). A source that is not timed by
-the PTP leader the engine follows is silence. Of two computers that send one line, one gives way within
-6 s: one that lacks the audio of a channel, else the one of the higher address. A line stays announced
+the PTP leader the engine follows is silence. A line stays announced
 when the engine stops; its announcement is withdrawn when the line is removed.
 `scripts/test-dante-lines.py` tries all this with real packets between network namespaces, and can run
 one engine on a real network (`pi`).
+
+**Two computers with one line.** (A second one cannot be chosen yet: a document may only name it.) One
+sends, the other listens to it all the time and receives the sources too. Both make the same packets,
+number for number, so a receiver that hears both plays the first of each number.
+
+| What happens | Then | For how long |
+|---|---|---|
+| The one that sends falls silent | the other sends | 0.4 to 0.6 s of silence: 0.4 s and three windows of listening without it, and up to two passes of the engine |
+| The one that sends has only silence, and the other has audio | the other sends too, the first gives way | 3 s, and 0.7 s as below |
+| It lacks some channels only, or its packets come late or are lost | nothing changes; the other one raises alert 48 | |
+| Both send (a network that was cut has joined), one lacks a channel that the other has | the one that lacks it gives way | 0.7 s at most: 0.2 s until a window has heard the other, 0.3 to 0.4 s of comparing, 0.1 s to stop |
+| Both send and have the same audio | the one of the higher address gives way | 6 to 8 s |
+
+While both send, what a receiver hears depends on what they have. The same audio by one clock: two equal
+copies, and nothing is heard of it. One without the audio: **packets of silence and of sound by turns,
+which is broken sound,** until that one has given way. The two halves of a network that was cut had two
+PTP leaders: until the clocks agree again the two are not at the same place in the audio either. What a
+Dante device makes of two packets of one number has not been tried.
+
+If the two carry different sources, by two versions of this file, both are heard cut together until one
+gives way, and by rule that may be the one with the newer version. So a second computer waits for a check
+that both have the same version.
 
 ## Reading and writing
 

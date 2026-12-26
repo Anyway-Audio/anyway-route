@@ -773,6 +773,25 @@ export class RouteView {
         }
     }
     /**
+     * The panel of the Dante lines (`lines::Panel`), for a page of engine `home`.
+     * @param {string} home
+     * @returns {string}
+     */
+    linesPanel(home) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(home, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_linesPanel(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * @returns {string}
      */
     matrix() {
@@ -2122,4 +2141,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "fdaf7f425c1d0105";
+export const PAGE_ID = "e1c3b93ef66c759d";

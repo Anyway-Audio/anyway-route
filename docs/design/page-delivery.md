@@ -107,10 +107,12 @@ await WebAssembly.instantiateStreaming(fetch("anyway_control_web_rest.wasm"), { 
 ```
 
 **What is in the second part** (`REST_EXPORTS`): the device page (`RouteView::devicePage`), the
-trace (`RouteView::traceView`), the list of what waits for TAKE (`Lock::list`), and the Location field's editing
+trace (`RouteView::traceView`), the signal tree (`RouteView::tree`) and the panel of the Dante lines
+(`RouteView::linesPanel`, both since 2026-12-26), the list of what waits for TAKE (`Lock::list`), and the Location field's editing
 (`locationParse`, `locationQuestion`, `locationSuggest`). 374 functions.
 
-**What stays in the first load, and why.** The matrix and the tree are the first view. The
+**What stays in the first load, and why.** The matrix is the first view (the tree, a tab of its
+own, was with it until 2026-12-26). The
 clocks and the alerts are computed on every draw (`buildView`): the alert count is on the first
 view, and the leader alarms settle over time from the first draw. Moving them would change what
 the page shows, so they stay.

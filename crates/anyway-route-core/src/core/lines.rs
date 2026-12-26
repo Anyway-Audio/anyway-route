@@ -205,6 +205,21 @@ pub struct LineNow<'a> {
     /// Each channel's state, and why it is silent, or what is in doubt of what it carries.
     pub channels: Vec<(SourceState, Option<String>)>,
     pub receiver: ReceiverState,
+    /// Another system announces a line of this name, or this one has two of it.
+    pub name_taken: bool,
+    /// Another version of it waits, chosen on a computer that was apart.
+    pub two_versions: bool,
+}
+
+/// What is known of a computer that carries the lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carrier {
+    /// It is found on the network, and that is all.
+    Unknown,
+    Sends,
+    /// It would send them, and there is none or another one does.
+    Ready,
+    NotHere,
 }
 
 impl From<LineError> for Refused {
@@ -1034,6 +1049,89 @@ impl Core {
                 .receivers
                 .get(&line.uid)
                 .map_or(ReceiverState::Unknown, |r| r.state.clone()),
+            name_taken: l.doc.as_ref().is_some_and(|d| {
+                let twin = |t: &&Line| t.number == line.number && t.uid != line.uid;
+                self.name_elsewhere(d, line).is_some() || d.lines.iter().any(|t| twin(&t))
+            }),
+            two_versions: l.doc.as_ref().is_some_and(|d| {
+                let mut kept = d.kept_lines.iter().filter(|k| k.uid == line.uid);
+                kept.any(|k| !k.says_the_same(line))
+            }),
+        }
+    }
+
+    /// Where another system announces a line of this line's name.
+    fn name_elsewhere(&self, doc: &Document, line: &Line) -> Option<Ipv4Addr> {
+        let name = line.name();
+        let mut others = self.resolver.announced_as(&name).map(|s| s.destination);
+        others.find(|at| !doc.lines.iter().any(|l| l.group == *at))
+    }
+
+    /// For how many seconds more no line can be added: other systems' are looked for first.
+    pub fn lines_wait_s(&self, now_ms: u64) -> u64 {
+        let l = self.lines.as_ref();
+        let wait = l.map_or(0, |l| (l.since_ms + LOOK_FIRST_MS).saturating_sub(now_ms));
+        wait.div_ceil(1_000)
+    }
+
+    /// The computers that carry the lines, and what is known of each.
+    pub fn line_carriers(&self) -> Vec<(Computer, Carrier)> {
+        let Some((l, doc)) = self.lines.as_ref().and_then(|l| Some((l, l.doc.as_ref()?))) else {
+            return Vec::new();
+        };
+        let at = |id: Id| self.engines.iter().find(|e| Id(e.aid) == id);
+        let sends_here = |id: &u32| {
+            let send = self.sends.state(*id);
+            send.is_some_and(|s| s.fine == crate::send_state::SendFine::Sending)
+        };
+        let own = l.ids.values().any(sends_here);
+        // Whom this one stands by for, by address.
+        let sender = l
+            .ids
+            .values()
+            .find_map(|id| match self.sends.line_who(*id) {
+                OnLine::Standby(a) => Some(a),
+                _ => None,
+            });
+        let heard = l
+            .watched
+            .values()
+            .any(|w| w.heard && w.empty < WATCHED_EMPTY);
+        let state = |c: &Computer| {
+            if c.id == l.own {
+                return if own { Carrier::Sends } else { Carrier::Ready };
+            }
+            let alone = doc.chain.computers.len() == 1;
+            match at(c.id) {
+                _ if alone && heard => Carrier::Sends,
+                Some(e) if sender.is_some_and(|a| e.addresses.contains(&a)) => Carrier::Sends,
+                Some(_) => Carrier::Unknown,
+                None => Carrier::NotHere,
+            }
+        };
+        let all = doc.chain.computers.iter();
+        all.map(|c| (c.clone(), state(c))).collect()
+    }
+
+    /// A computer's name by its device ID: this one's own, one found, or as the lines have it.
+    pub fn computer_name(&self, id: Id) -> String {
+        if self.lines.as_ref().is_some_and(|l| l.own == id) {
+            return self.patch.name.clone();
+        }
+        let found = self.engines.iter().find(|e| Id(e.aid) == id);
+        let doc = self.lines.as_ref().and_then(|l| l.doc.as_ref());
+        let known = doc.and_then(|d| d.chain.computers.iter().find(|c| c.id == id));
+        let name = found.map(|e| &e.name).or(known.map(|c| &c.name));
+        name.cloned().unwrap_or_default()
+    }
+
+    /// A change that was refused before the lines saw it, in the history as those they refuse.
+    #[cfg(feature = "engine")]
+    pub(crate) fn line_refused(&mut self, unix_ms: u64, e: Refused) -> Refused {
+        let what = "the Dante lines were not changed";
+        match self.said::<()>(unix_ms, what, Err(e)) {
+            Err(e) => e,
+            Ok(()) => LineError::NotHere.into(),
         }
     }
 
@@ -1750,8 +1848,9 @@ impl Core {
             true => BTreeSet::new(),
             false => self.sessions_of(l.doc.as_ref()),
         };
+        let several = l.doc.as_ref().is_some_and(|d| d.chain.computers.len() > 1);
         let (mut told, mut changed) = (Vec::new(), Vec::new());
-        let mut now = BTreeMap::new();
+        let (mut now, mut lacking) = (BTreeMap::new(), Vec::new());
         for line in sent {
             let mut states = Vec::new();
             let mut carries = Vec::new();
@@ -1804,6 +1903,10 @@ impl Core {
                 carries.push(carried);
             }
             let id = l.ids[&line.uid];
+            let has = |s: &SourceState| matches!(s, SourceState::None | SourceState::Sent);
+            // (Unknown: the line itself is not sent.)
+            let lacks = states.iter().any(|s| !has(s) && *s != SourceState::Unknown);
+            lacking.push((id, lacks && several));
             // Silent at first: that needs no telling.
             let was = self.line_routes.get(&id);
             let silent = was.is_none() && carries.iter().all(Option::is_none);
@@ -1817,6 +1920,9 @@ impl Core {
             now.insert(line.uid, states);
         }
         self.send_actions.append(&mut told);
+        for (id, lacks) in lacking {
+            self.sends.line_lacks(id, lacks);
+        }
         self.line_routes.extend(changed);
         if now != l.channels {
             l.channels = now;
@@ -2048,7 +2154,6 @@ impl Core {
         let Some(doc) = l.doc.as_ref() else {
             return out;
         };
-        let groups: BTreeSet<Ipv4Addr> = doc.lines.iter().map(|l| l.group).collect();
         for line in &doc.lines {
             let name = line.name();
             let receiver = l.receivers.get(&line.uid).map(|r| &r.state);
@@ -2057,9 +2162,8 @@ impl Core {
                 let text = format!("{name}: {words}. If it is the replacement, accept it for {name}, then subscribe it in Dante Controller");
                 out.push((AlertKind::LineReceiver, text));
             }
-            let mut others = self.resolver.announced_as(&name);
-            if let Some(s) = others.find(|s| !groups.contains(&s.destination)) {
-                let text = format!("Another system has an {name} too, at {}", s.destination);
+            if let Some(at) = self.name_elsewhere(doc, line) {
+                let text = format!("Another system has an {name} too, at {at}");
                 out.push((AlertKind::LineNameTaken, text));
             }
             let twin = doc.lines.iter().find(|t| t.number == line.number);

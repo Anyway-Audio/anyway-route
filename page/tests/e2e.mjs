@@ -31,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 import { hands } from "./e2e-hands.mjs";
+import { danteLines, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
@@ -87,10 +88,10 @@ const ok = (cond, what) => {
   return cond;
 };
 
-function freePort() {
+function freePort(at = "127.0.0.1") {
   return new Promise((res, rej) => {
     const s = net.createServer();
-    s.listen(0, "127.0.0.1", () => {
+    s.listen(0, at, () => {
       const { port } = s.address();
       s.close(() => res(port));
     });
@@ -139,7 +140,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}` } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1" } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -149,7 +150,7 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
   const args = [
     "run",
     "--interface",
-    "127.0.0.1",
+    at,
     "--port",
     String(port),
     "--web",
@@ -163,10 +164,9 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
     device,
     "--input-device",
     device,
-    "--send-on-wifi",
-    "--send-own-clock",
-    // Nothing announced to, or found on, the real network: the page sees these three only.
-    "--no-announce",
+    // Nothing announced to, or found on, the real network: the page sees these three only. (An
+    // engine at another address is on a cable of the test's own, and does all that it does.)
+    ...(at === "127.0.0.1" ? ["--send-on-wifi", "--send-own-clock", "--no-announce"] : []),
     ...extra,
   ];
   const child = spawn(BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -174,13 +174,13 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
   let log = "";
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
-  const e = { label, port, web, child, ws: `ws://127.0.0.1:${web}/`, log: () => log };
+  const e = { label, port, web, child, ws: `ws://${at}:${web}/`, log: () => log };
   // An engine that goes by itself (not stopped by the test) is said when a step fails.
   child.on("exit", (code, signal) => {
     if (!child.stoppedByTest) gone.push(`engine ${label} went by itself (${signal ?? `exit ${code}`}): ${log.trim().split("\n").slice(-4).join(" | ").slice(-600)}`);
   });
   // With the page, or (--no-page) with its WebSocket alone.
-  await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`) || log.includes(`ws://127.0.0.1:${web}/ (no routing page here)`), 20000);
+  await until(`engine ${label} serving`, () => log.includes(`web: http://${at}:${web}/`) || log.includes(`ws://${at}:${web}/ (no routing page here)`), 20000);
   return e;
 }
 
@@ -204,7 +204,10 @@ async function checker(engine) {
     onChange: () => {},
   });
   peer.start();
-  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null && !peer.snapshot().endpointsStale);
+  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null && !peer.snapshot().endpointsStale).catch((e) => {
+    const { reachable, link, endpoints, states } = peer.snapshot();
+    throw new Error(`${e.message}: ${JSON.stringify({ reachable, link, endpoints: Boolean(endpoints), states: Boolean(states), unread: [...peer.unread] })}; ${engine.log().trim().split("\n").slice(-6).join(" | ")}`);
+  });
   return peer;
 }
 
@@ -3677,6 +3680,9 @@ async function movedUnderThePointer(browser) {
   for (const p of [ca, cb]) p.close();
 }
 
+/** The part of the page loaded on demand, and the Dante lines (e2e-lines.mjs). */
+const lines = (browser, scene) => scene(browser, { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS });
+
 /** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
 const take = (browser, scene = takes) =>
   scene(browser, {
@@ -3689,7 +3695,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
+    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3701,6 +3707,8 @@ try {
   const browser = await main();
   await bareEngines(browser);
   await signalTree(browser);
+  await lines(browser, onDemand);
+  if (ISOLATED) await lines(browser, danteLines);
   await virtualCard(browser);
   await mockupScene(browser);
   await movedUnderThePointer(browser);

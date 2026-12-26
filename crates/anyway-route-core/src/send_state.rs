@@ -91,7 +91,7 @@
 //!   else the one of the higher address. One that stands by compares what the other sends with its own
 //!   sources: where the other sends nothing but silence for 3 s and it has audio, it sends the line too,
 //!   and the other gives way; where the other lacks some of the channels, or its packets come late or not
-//!   at all, that is said ([`Backs`]). Its
+//!   at all, that is said (`Backs`). Its
 //!   announcement is withdrawn only when the line is removed: whether a receiver keeps its
 //!   subscription to a stream withdrawn is not known.
 //! - **S9, saying.** Each call ends with one Changed and one Say for each send whose state shown
@@ -406,8 +406,9 @@ pub struct Announced {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Listening {
     /// One window after the other: before a line is opened, until it has been alone for a while,
-    /// while another computer sends it (its place is taken a second after it falls silent), and
-    /// while both do. All that the other sends arrives here too.
+    /// while another computer sends it (its place is taken 0.4 s after it falls silent), while both do,
+    /// and while a channel of it is silent here that another computer may have. All that the other
+    /// sends arrives here too.
     Closely,
     /// A window a second at least, the group joined all the while: a line that is sent, or whose
     /// address another device has.
@@ -504,6 +505,8 @@ struct LineSend {
     deaf: bool,
     /// How many windows since have not had them.
     empty: u32,
+    /// Another computer may send it too, and a channel that has a source is silent here.
+    lacks: bool,
     /// What each other computer that sends the line has of it, beside this one's.
     sound: BTreeMap<Ipv4Addr, Beside>,
     /// What one that stands by finds of the packets of the one that sends.
@@ -738,6 +741,7 @@ impl LineSend {
             window_ms: 0,
             deaf: false,
             empty: 0,
+            lacks: false,
             sound: BTreeMap::new(),
             backs: Backs::default(),
             count: Count::default(),
@@ -885,7 +889,9 @@ impl LineSend {
     /// How closely it is to be listened to from here on.
     fn listening(&self) -> Listening {
         match (self.stands, self.who) {
-            (Standing::Settled { beside_ms: None }, _) => Listening::Steadily,
+            // The other one, once it is heard, is to have the line soon: its packets have the same
+            // numbers, and this one's silence covers them.
+            (Standing::Settled { beside_ms: None }, _) if !self.lacks => Listening::Steadily,
             (Standing::Waits, OnLine::Taken(_)) => Listening::Steadily,
             _ => Listening::Closely,
         }
@@ -1512,6 +1518,14 @@ impl SendMachine {
             flow.told(now_ms, c, delay);
         }
         line.flows_ms = now_ms;
+    }
+
+    /// S10: whether a channel of a line that has a source is silent here, and another computer of the
+    /// chain may have it.
+    pub(crate) fn line_lacks(&mut self, id: u32, lacks: bool) {
+        if let Some(l) = self.sends.get_mut(&id).and_then(|s| s.line.as_mut()) {
+            l.lacks = lacks;
+        }
     }
 
     /// S10: what is wrong with a line as the other computer sends it, while this one stands by.

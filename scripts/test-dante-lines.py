@@ -369,7 +369,8 @@ def cut_apart(net):
     right_or_silent(heard)
     line = heard[0]
     # While both send, the silence of the one that heard no source is among what comes.
-    assert line["twice"] < 1_000 and line["longest_ms"] <= (20 if TIMED else 200), line
+    # The one without the audio gives way 0.7 s after they hear each other (docs/dante-lines-file.md).
+    assert line["twice"] <= (700 if TIMED else 800) and line["longest_ms"] <= (20 if TIMED else 200), line
     assert amiss(line) < 0.05, line
     heard = net.hear(3)
     assert len(heard[0]["senders"]) == 1, heard
@@ -529,6 +530,13 @@ class Took:
         return round(sum(t for _, t in busy.values()), 2), busy, memory
 
 
+def queued(pid):
+    """What the system holds for the process's sockets, in KB: in all, and in the largest."""
+    rows = pathlib.Path(f"/proc/{pid}/net/udp").read_text().splitlines()[1:]
+    all_ = [int(row.split()[4].split(":")[1], 16) / 1024 for row in rows]
+    return round(sum(all_)), round(max(all_, default=0))
+
+
 def bench(net, args):
     net.clock()
     if args.lines == 0:
@@ -548,9 +556,18 @@ def bench(net, args):
     net.settle(60)
     # (nsenter became the engine.)
     took = Took(engine.pid)
-    heard = net.hear(args.seconds)
+    held = []
+
+    def look():
+        end = time.time() + args.seconds - 1
+        while time.time() < end:
+            time.sleep(0.25)
+            held.append(queued(engine.pid))
+
+    heard = net.hear(args.seconds, look)
     whole_, by, memory = took.since()
     told(f"{args.lines} lines of {args.channels}, {args.seconds} s", heard)
+    print(f"   held by the system for its sockets, KB: worst {max(a for a, _ in held)}, one socket {max(b for _, b in held)}")
     print(f"   processor {whole_} % of one core; by thread (how many, %): {by}")
     print(f"   memory MB {({k: round(v, 1) for k, v in memory.items()})}")
 

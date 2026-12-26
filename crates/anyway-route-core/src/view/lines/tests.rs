@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use anyway_control_face::wire::{
+    DanteCarrierEntry, DanteChannelEntry, DanteLinesEntry, DanteReceiverEntry, DeviceInfoEntry,
+    FoundDeviceEntry,
+};
+
+use super::*;
+use crate::view::fixtures::*;
+use crate::view::lock::{tap, Mode, Tap, Target};
+use crate::view::matrix::{matrix, row_key, Matrix, MatrixOptions};
+use crate::view::take::Take;
+use crate::view::trace::{trace, Mark, TraceFrom};
+
+const BOOTH: [u8; 16] = [5; 16];
+const AT: &str = "239.69.21.1:5004";
+
+fn dante_id(n: u8) -> [u8; 16] {
+    let mut id = [0; 16];
+    id[..8].copy_from_slice(&[2, 0, 0, 0xff, 0xfe, 0, 0, n]);
+    id
+}
+
+fn line(number: u16, receiver: &str) -> DanteLineEntry {
+    let silent = DanteChannelEntry {
+        state: dante_source::NONE,
+        ..DanteChannelEntry::default()
+    };
+    DanteLineEntry {
+        uid: [number as u8; 16],
+        number,
+        name: format!("Anyway Out {number}"),
+        group: format!("239.69.12.{number}"),
+        port: 5004,
+        channels: vec![silent.clone(), silent],
+        receiver: DanteReceiverEntry {
+            device_id: dante_id(number as u8),
+            name: receiver.into(),
+            model: String::new(),
+        },
+        receiver_state: dante_receiver::HERE,
+        state: dante_line::SENDING,
+        ..DanteLineEntry::default()
+    }
+}
+
+fn source(channel: u16) -> DanteSourceEntry {
+    DanteSourceEntry {
+        stream: "Stage box : 1".into(),
+        origin: "192.0.2.21".into(),
+        session: 21,
+        channel,
+    }
+}
+
+/// "Booth", which hears "Stage box : 1" and carries lines to "Stage left amp" and "Lobby".
+fn booth() -> Device {
+    let mut d = seeing(engine("booth:1", "Booth"), "Stage box : 1", "192.0.2.21");
+    d.info = Some(DeviceInfoEntry {
+        aid: BOOTH,
+        ..DeviceInfoEntry::default()
+    });
+    d.streams_seen[0].destination = AT.into();
+    d.streams_seen[0].session_id = 21;
+    // The lines themselves are announced too.
+    let own = seen("Anyway Out 1", "239.69.12.1:5004", 2, "192.0.2.10");
+    d.streams_seen.push(own);
+    d.dante = Some(DanteLinesEntry {
+        delay_ms: 5,
+        chain: vec![DanteCarrierEntry {
+            device_id: BOOTH,
+            name: "Booth".into(),
+            state: 1,
+        }],
+        max_lines: 16,
+        lines: vec![line(1, "Stage left amp"), line(2, "Lobby")],
+        ..DanteLinesEntry::default()
+    });
+    d
+}
+
+fn drawn(d: &Device) -> Matrix {
+    let o = MatrixOptions {
+        by_location: true,
+        split_kind: true,
+        home: Some(d.id.clone()),
+    };
+    matrix(std::slice::from_ref(d), &o)
+}
+
+/// What an engine makes of the calls.
+fn apply(d: &mut Device, calls: &[Call]) {
+    for c in calls {
+        let Call::DanteRoute {
+            uid,
+            channel,
+            source,
+        } = c
+        else {
+            panic!("{c:?}");
+        };
+        let lines = &mut d.dante.as_mut().unwrap().lines;
+        let line = lines.iter_mut().find(|l| l.uid == *uid).unwrap();
+        let c = &mut line.channels[usize::from(*channel) - 1];
+        c.source = source.clone();
+        c.state = match source.channel {
+            0 => dante_source::NONE,
+            _ => dante_source::SENT,
+        };
+    }
+}
+
+fn row(ch: u16) -> String {
+    row_key("Stage box : 1", AT, ch)
+}
+
+fn col(number: u16, ch: u16) -> String {
+    col_key("booth:1", output_of(number, ch).unwrap())
+}
+
+#[test]
+fn the_lines_are_receive_devices_in_a_section_of_their_own_after_all_others() {
+    let d = booth();
+    let m = drawn(&d);
+    let last = m.receives.last().unwrap();
+    assert_eq!(
+        (last.key.as_str(), last.name.as_str()),
+        ("lines", "Dante lines")
+    );
+    let names: Vec<&str> = last.devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Stage left amp", "Lobby"]);
+    let block = &last.devices[0].blocks[0];
+    assert_eq!(
+        (block.name.as_str(), block.kind),
+        ("Out 1", BlockKind::Line)
+    );
+    let shorts: Vec<&str> = block.channels.iter().map(|c| c.short.as_str()).collect();
+    assert_eq!(shorts, ["1", "2"]);
+    // The engine's own outputs are as they were, and a line is no source.
+    assert_eq!(m.receives[0].devices[0].blocks.len(), 1);
+    let sends = m
+        .sends
+        .iter()
+        .flat_map(|l| &l.devices)
+        .flat_map(|d| &d.groups);
+    let sends: Vec<&str> = sends.map(|g| g.name.as_str()).collect();
+    assert_eq!(sends, ["Stage box : 1"]);
+    // On the computer that carries them, and on no other that knows them.
+    let mut other = d.clone();
+    other.info.as_mut().unwrap().aid = [6; 16];
+    assert_eq!(drawn(&other).receives.len(), 1);
+    let mut old = d;
+    old.dante = None;
+    assert_eq!(drawn(&old).receives.len(), 1);
+}
+
+/// Whatever the engine says, a Dante receiver never "plays".
+#[test]
+fn no_state_of_a_line_is_ever_drawn_as_playing() {
+    let mut d = booth();
+    d.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+    for line_state in 0..=6 {
+        for state in 0..=7 {
+            for text in ["", "Stage box : 1: no packets"] {
+                let line = &mut d.dante.as_mut().unwrap().lines[0];
+                line.state = line_state;
+                line.channels[0].state = state;
+                line.channels[0].text = text.into();
+                let m = drawn(&d);
+                let s = m.route(&row(1), &col(1, 1)).unwrap();
+                assert_ne!(s.kind, StatusKind::Playing);
+                assert!(!s.words.to_lowercase().contains("playing"));
+                let fault = state > 2 || state == 2 && !text.is_empty();
+                assert_eq!(s.kind.is_problem(), fault, "{line_state} {state} {text}");
+                if fault {
+                    assert_eq!(s.reason, text);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_press_in_direct_routes_a_channel_and_again_takes_it_off() {
+    let mut d = booth();
+    let press = |d: &Device, r: &str, c: &str| {
+        let t = Target::Cell {
+            row: r.into(),
+            col: c.into(),
+        };
+        match tap(&drawn(d), std::slice::from_ref(d), Mode::Direct, &t) {
+            Tap::Plan { plan, .. } => plan,
+            other => panic!("{other:?}"),
+        }
+    };
+    let calls = press(&d, &row(2), &col(1, 1)).unwrap();
+    let want = Call::DanteRoute {
+        uid: [1; 16],
+        channel: 1,
+        source: source(2),
+    };
+    assert_eq!(calls, [want]);
+    apply(&mut d, &calls);
+    let m = drawn(&d);
+    let s = m.route(&row(2), &col(1, 1)).unwrap();
+    assert_eq!((s.kind, s.words.as_str()), (StatusKind::Unknown, "Sent"));
+    assert!(s
+        .reason
+        .contains("what Stage left amp plays is not reported"));
+    // Another source in its place is one call; off is one, too.
+    let calls = press(&d, &row(1), &col(1, 1)).unwrap();
+    assert_eq!(calls.len(), 1);
+    let calls = press(&d, &row(2), &col(1, 1)).unwrap();
+    apply(&mut d, &calls);
+    assert!(drawn(&d).route(&row(2), &col(1, 1)).is_none());
+}
+
+/// Edits of lines and of a sound device wait for one TAKE.
+#[test]
+fn a_take_carries_out_what_is_planned_for_lines_beside_the_rest() {
+    let mut d = booth();
+    let mut t = Take::default();
+    assert!(!t.press("Locked", 1_000, 1_000, true));
+    let m = drawn(&d);
+    let ds = std::slice::from_ref(&d);
+    let said = t.edit(&m, ds, &row(1), &col(1, 2));
+    assert!(said.ends_with("→ Booth Stage left amp 2"), "{said}");
+    t.edit(&m, ds, &row(2), &col(2, 1));
+    t.edit(&m, ds, &row(2), &col_key("booth:1", 1));
+    assert_eq!(t.word(), "Take 3");
+    t.check(&m, ds, 3_000, true);
+    assert!(t.press("Take 3", 5_000, 5_000, true));
+    assert_eq!(t.devices(""), ["booth:1"]);
+    let calls = t.plan(ds, "booth:1").unwrap();
+    let (lines, rest): (Vec<Call>, Vec<Call>) = calls
+        .into_iter()
+        .partition(|c| matches!(c, Call::DanteRoute { .. }));
+    assert_eq!((lines.len(), rest.len()), (2, 1));
+    assert!(matches!(rest[0], Call::Add { .. }));
+    apply(&mut d, &lines);
+    assert!(drawn(&d).route(&row(1), &col(1, 2)).is_some());
+    assert!(drawn(&d).route(&row(2), &col(2, 1)).is_some());
+}
+
+/// Planned, and somebody else routed the channel since: the edit is not carried out.
+#[test]
+fn an_edit_of_a_line_that_was_changed_since_is_left_out() {
+    let mut d = booth();
+    let mut t = Take::default();
+    t.press("Locked", 1_000, 1_000, true);
+    t.edit(&drawn(&d), std::slice::from_ref(&d), &row(1), &col(1, 1));
+    let line = &mut d.dante.as_mut().unwrap().lines[0];
+    line.channels[0].source = source(2);
+    line.channels[0].state = dante_source::SENT;
+    t.check(&drawn(&d), std::slice::from_ref(&d), 3_000, true);
+    assert_eq!(t.count(), 0);
+}
+
+#[test]
+fn a_source_that_the_engine_does_not_hear_is_refused_and_one_that_is_gone_is_drawn() {
+    let mut d = booth();
+    d.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+    d.dante.as_mut().unwrap().lines[0].channels[0].state = dante_source::SILENT;
+    d.streams_seen.remove(0);
+    let m = drawn(&d);
+    let gone = row_key("Stage box : 1", "", 1);
+    assert_eq!(
+        m.route(&gone, &col(1, 1)).unwrap().kind,
+        StatusKind::NoSound
+    );
+    let of = Of {
+        name: "Stage box : 1".into(),
+        channel: 1,
+        ..Of::default()
+    };
+    let why = call(&d, output_of(2, 1).unwrap(), Some(&of)).unwrap_err();
+    assert_eq!(why, "Booth does not hear Stage box : 1 on the network");
+    // What it has already is given again, as it is known.
+    assert_eq!(call(&d, output_of(1, 1).unwrap(), Some(&of)), Ok(None));
+}
+
+#[test]
+fn a_trace_ends_at_the_receiver_and_says_that_it_is_not_reported() {
+    let mut d = booth();
+    d.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+    d.dante.as_mut().unwrap().lines[0].channels[0].state = dante_source::SENT;
+    let from = TraceFrom::Receive {
+        device: d.id.clone(),
+        output: output_of(1, 1).unwrap(),
+    };
+    let t = trace(&drawn(&d), std::slice::from_ref(&d), &from);
+    let steps = &t.lines[0];
+    let last = steps.last().unwrap();
+    assert_eq!(last.device_name, "Stage left amp");
+    assert_eq!(last.words, "what it plays is not reported");
+    assert_eq!(last.mark, Mark::Unknown);
+    let on = &steps[steps.len() - 2];
+    assert_eq!(
+        (on.label.as_str(), on.words.as_str()),
+        ("sent on Anyway Out 1", "Sent")
+    );
+}
+
+#[test]
+fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
+    let mut d = booth();
+    d.devices_found = [("Stage left amp", 1), ("Stage right amp", 3), ("Lobby", 2)]
+        .map(|(name, n)| FoundDeviceEntry {
+            name: name.into(),
+            address: format!("192.0.2.{n}"),
+            aid: dante_id(n),
+            caps: 1 << caps::DANTE_FOUND,
+            ..FoundDeviceEntry::default()
+        })
+        .to_vec();
+    let of = |d: &Device| panel(std::slice::from_ref(d), "booth:1");
+    let p = of(&d);
+    assert_eq!(
+        (p.engine.as_str(), p.carrier.as_str()),
+        ("booth:1", "Booth")
+    );
+    assert_eq!((p.delay_ms, p.why_not.as_str()), (5, ""));
+    let free: Vec<&str> = p.receivers.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(free, ["Stage right amp"]);
+    let r = &p.rows[0];
+    assert_eq!(
+        (r.receiver.as_str(), r.name.as_str()),
+        ("Stage left amp", "Anyway Out 1")
+    );
+    assert_eq!(
+        (r.address.as_str(), r.channels.as_str()),
+        ("239.69.12.1", "1, 2")
+    );
+    assert_eq!((r.state.as_str(), r.bad), ("sent", false));
+    assert!(r.steps[0].contains("RTP Multicast Address Prefix 239.69"));
+    assert!(r.steps[1].contains("Anyway Out 1 (239.69.12.1)"));
+    assert_eq!(
+        r.steps[2],
+        "Connect its channels 1, 2 to channels 1, 2 of Stage left amp."
+    );
+    // Faults, in the engine's words.
+    let line = &mut d.dante.as_mut().unwrap().lines[0];
+    line.channels[1].state = dante_source::SILENT;
+    line.channels[1].text = "Stage box : 1: no packets".into();
+    let r = &of(&d).rows[0];
+    let said = (r.state.as_str(), r.bad);
+    assert_eq!(said, ("channel 2: Stage box : 1: no packets", true));
+    let line = &mut d.dante.as_mut().unwrap().lines[1];
+    line.receiver_state = dante_receiver::OTHER_UNIT;
+    line.heard = dante_id(9);
+    let r = &of(&d).rows[1];
+    assert_eq!(r.state, "another device answers to Lobby");
+    assert_eq!(r.accept, "020000fffe0000090000000000000000");
+    // Why none can be added.
+    for (does, want) in [
+        (
+            (|d| d.reachable = false) as fn(&mut Device),
+            "Booth is not reachable",
+        ),
+        (
+            |d| d.dante.as_mut().unwrap().max_lines = 2,
+            "2 of 2 Dante lines in use",
+        ),
+        (
+            |d| d.dante.as_mut().unwrap().wait = 12,
+            "Looking for other lines first (30 s)",
+        ),
+        (
+            |d| d.devices_found.clear(),
+            "No other Dante device is found",
+        ),
+    ] {
+        let mut d = d.clone();
+        does(&mut d);
+        assert_eq!(of(&d).why_not, want);
+    }
+}
+
+/// Before the first line the panel is the one of the engine the page is of; with none that does lines
+/// there is no panel.
+#[test]
+fn the_panel_is_of_the_engine_that_carries_the_lines_or_would() {
+    let none = Panel::default();
+    let mut old = booth();
+    old.dante = None;
+    assert_eq!(panel(&[old.clone()], "booth:1"), none);
+    let mut b = booth();
+    b.dante = Some(DanteLinesEntry::default());
+    let mut a = b.clone();
+    a.id = "rack:1".into();
+    assert_eq!(panel(&[b.clone(), a.clone()], "rack:1").engine, "rack:1");
+    a.info.as_mut().unwrap().aid = [6; 16];
+    let carries = booth();
+    assert_eq!(panel(&[a, carries], "rack:1").engine, "booth:1");
+}

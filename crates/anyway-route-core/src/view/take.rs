@@ -96,6 +96,15 @@ impl Known {
 /// is under way, or was cut short.
 pub(super) fn plays(k: &Known, d: &Device, output: u16) -> Vec<Plays> {
     let mut out = Vec::new();
+    if let Some((name, channel, destination)) = super::lines::plays(d, output) {
+        out.push(Plays {
+            name,
+            channel,
+            on: true,
+            destination,
+        });
+        return out;
+    }
     for s in k.subs(d) {
         for (channel, p) in &s.map {
             if is_output(p) && p.index == output {
@@ -253,6 +262,30 @@ pub(super) fn planned(
         grown: bool,
     }
     readable(d)?;
+    // Those of Dante lines are each a call of its own, and bring nothing else.
+    let mut on_lines = Vec::new();
+    let mut others: Vec<Line> = Vec::new();
+    for (output, to) in lines {
+        if super::lines::is_line(*output) {
+            on_lines.extend(super::lines::call(d, *output, to.as_ref())?);
+        } else {
+            others.push((*output, to.clone()));
+        }
+    }
+    if others.len() < lines.len() {
+        let (mut calls, also) = match others.is_empty() {
+            true => (Vec::new(), Vec::new()),
+            false => planned(k, d, &others)?,
+        };
+        let mut also = also.into_iter();
+        let mut of = |output: u16| match super::lines::is_line(output) {
+            true => Also::default(),
+            false => also.next().unwrap_or_default(),
+        };
+        let also = lines.iter().map(|x| of(x.0)).collect();
+        calls.append(&mut on_lines);
+        return Ok((calls, also));
+    }
     let (outputs, _) = ports_of(d);
     let there = |i: u16| outputs.iter().any(|o| o.index == i);
     for (output, to) in lines {
@@ -505,7 +538,7 @@ impl Edit {
         if !first && e.who != self.who {
             return not(Fit::Changed, &self.device_name, ANOTHER);
         }
-        if !ports_of(d).0.iter().any(|p| p.index == self.output) {
+        if super::lines::port(d, self.output).is_none() {
             return not(Fit::Gone, &self.receive(), NOT_SEEN);
         }
         // Said here, of this line alone: `planned` refuses all of a device's.

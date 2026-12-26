@@ -444,7 +444,8 @@ fn a_line_that_is_not_sent_says_why() {
         assert!(said.contains("Anyway Out "), "{what}: {said}");
         let now = r.c.lines().unwrap();
         let why = now.lines.iter().filter_map(|l| l.why.clone());
-        let of_a_copy = now.lines[0].standby.is_some();
+        // By turns it stands by and sends beside itself.
+        let of_a_copy = now.lines[0].standby.is_some() || now.lines[0].shared.is_some();
         assert!(
             why.into_iter().any(|w| w.contains(want)) || of_a_copy,
             "{what}"
