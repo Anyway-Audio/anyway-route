@@ -484,6 +484,8 @@ if ($FakeExe) {
     Set-Content $fakeFile '{"title":"fake core","summary":"x","engines":[{"id":"a","name":"Fake","state":"ok","ok":true,"answers":true,"chosen":true,"own":true,"here":true}],"page":["http://127.0.0.1:8080/",1]}'
     $env:ANYWAY_FAKE_CORE = $fakeFile; $env:ANYWAY_FAKE_HEAVY = '800'
     $script:UseExe = $FakeExe; $script:LimitNow = 9000
+    # the fake-core app is a debug build, a console program: Windows starts a conhost for it, which is not a shell
+    $suspectKept = $suspect; $suspect = $suspect -replace 'conhost\|', ''
     Scene 'heavy' 110 { param($app) Write-Host '  FAKE_HEAVY=800: a page that allocates 64 MB every 0.4 s, up to 5 GB' } {
         param($app, $heard, $m0, $m1)
         $asks = @(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count
@@ -493,6 +495,7 @@ if ($FakeExe) {
         Expect ($top -le 1536) "heavy 800: it was ended well before 3 GB (most reported $top MB)"
     }
     Remove-Item Env:ANYWAY_FAKE_CORE, Env:ANYWAY_FAKE_HEAVY
+    $suspect = $suspectKept
     $script:UseExe = $AppExe; $script:LimitNow = $LimitMB
 }
 
