@@ -14,7 +14,8 @@ param(
     [Parameter(Mandatory = $true)][string]$AppExe,
     [Parameter(Mandatory = $true)][string]$EngineExe,
     [Parameter(Mandatory = $true)][string]$Shots,
-    [int]$LimitMB = 3000
+    [int]$LimitMB = 3000,
+    [string]$FakeExe = ''
 )
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force -Path $Shots | Out-Null
@@ -159,8 +160,10 @@ function Watch-Mem($p, [int]$seconds) {
     }
     Write-Host "  memory (MB): app start $($first[0]) max $($max[0]) end $($last[0]); web view processes start $($first[1]) max $($max[1]) end $($last[1])"
 }
+$script:UseExe = $AppExe
 function Start-App([string[]]$more = @('--engine', '127.0.0.1'), [switch]$NoJob) {
-    $p = Start-Process -FilePath $AppExe -ArgumentList $more -PassThru
+    if ($script:UseExe -ne $AppExe) { $p = Start-Process -FilePath $script:UseExe -PassThru }
+    else { $p = Start-Process -FilePath $script:UseExe -ArgumentList $more -PassThru }
     if ($Part -eq 'hostile' -and -not $NoJob) { Write-Host "  app pid $($p.Id): $([J]::Limit($p.Handle, [uint64]$script:LimitNow * 1MB))" }
     return $p
 }
@@ -474,6 +477,27 @@ Scene 'heavy' 110 { param($app) Write-Host '  a page that allocates 64 MB every 
     Expect ($asks -ge 2) 'heavy: the page that filled memory was ended and loaded again'
 }
 $script:LimitNow = $LimitMB
+
+# the same page, the app built with fake-core and ANYWAY_FAKE_HEAVY=800: its limit is 800 MB, not 3 GB
+if ($FakeExe) {
+    $fakeFile = Join-Path $site 'fake-core.json'
+    Set-Content $fakeFile '{"title":"fake core","summary":"x","engines":[{"id":"a","name":"Fake","state":"ok","ok":true,"answers":true,"chosen":true,"own":true,"here":true}],"page":["http://127.0.0.1:8080/",1]}'
+    $env:ANYWAY_FAKE_CORE = $fakeFile; $env:ANYWAY_FAKE_HEAVY = '800'
+    $script:UseExe = $FakeExe; $script:LimitNow = 9000
+    # the fake-core app is a debug build, a console program: Windows starts a conhost for it, which is not a shell
+    $suspectKept = $suspect; $suspect = $suspect -replace 'conhost\|', ''
+    Scene 'heavy' 110 { param($app) Write-Host '  FAKE_HEAVY=800: a page that allocates 64 MB every 0.4 s, up to 5 GB' } {
+        param($app, $heard, $m0, $m1)
+        $asks = @(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count
+        $top = ($heard | ForEach-Object { if ($_ -match 'allocated (\d+) MB') { [int]$Matches[1] } else { 0 } } | Measure-Object -Maximum).Maximum
+        Write-Host "  fake heavy: page asked for $asks time(s); most allocated reported $top MB; window text: $(Window-Text $app)"
+        Expect ($asks -ge 2) 'heavy 800: the page that filled memory was ended and loaded again'
+        Expect ($top -le 1536) "heavy 800: it was ended well before 3 GB (most reported $top MB)"
+    }
+    Remove-Item Env:ANYWAY_FAKE_CORE, Env:ANYWAY_FAKE_HEAVY
+    $suspect = $suspectKept
+    $script:UseExe = $AppExe; $script:LimitNow = $LimitMB
+}
 
 # a page that hangs: the web view's processes and their load, counted at the start, at the end and after Quit
 Scene 'hang' 120 {

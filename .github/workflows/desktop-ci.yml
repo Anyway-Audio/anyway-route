@@ -149,6 +149,9 @@ jobs:
           cargo build --locked --release -p anyway-route-cli
           if ($LASTEXITCODE -ne 0) { throw 'the engine did not build' }
           Copy-Item target/release/anyway-route.exe "$env:RUNNER_TEMP/anyway-route.exe"
+          cargo build --locked --manifest-path apps/desktop/Cargo.toml --features fake-core
+          if ($LASTEXITCODE -ne 0) { throw 'the fake-core app did not build' }
+          Copy-Item apps/desktop/target/debug/anyway-desktop.exe "$env:RUNNER_TEMP/anyway-desktop-fake.exe"
       - name: The page, stop, back, toasts, tray
         if: always()
         shell: pwsh
@@ -160,7 +163,7 @@ jobs:
       - name: A hostile page (a page that goes to anyway.audio is asked about), the page's port stopped
         if: always()
         shell: pwsh
-        run: ./packaging/windows/test/hostile-try.ps1 -Part hostile -AppExe "$env:RUNNER_TEMP/anyway-desktop.exe" -EngineExe "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/hostile"
+        run: ./packaging/windows/test/hostile-try.ps1 -Part hostile -FakeExe "$env:RUNNER_TEMP/anyway-desktop-fake.exe" -AppExe "$env:RUNNER_TEMP/anyway-desktop.exe" -EngineExe "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/hostile"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
