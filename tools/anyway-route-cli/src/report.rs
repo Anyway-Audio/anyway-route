@@ -1,0 +1,957 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! `anyway-route report`: one text file about a fault, for whoever is asked to find it. It is
+//! made from what lies on the disk, so it works when the engine does not start. Names and
+//! addresses are replaced by codes; what each stands for goes into a second file, for the person
+//! alone. Nothing is sent anywhere.
+
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyway_route::core::entry;
+use anyway_route::core::history::rfc3339;
+use anyway_route::core::line::{self, Kind, Line};
+use anyway_route::core::patch::{Patch, ReadError, Subscription};
+use anyway_route::core::read;
+use anyway_route::core::store::{default_path, running_on, Running, MAX_FILE_BYTES};
+use anyway_route::log::blank::Blank;
+use anyway_route::log::mark::Mark;
+use anyway_route::log::{crash_file, mark_file, names, report};
+use clap::Args;
+
+/// The form of the file.
+const FORMAT: u32 = 1;
+/// Where the packages' system unit keeps its state and its log (dist/systemd).
+const SYSTEM_STATE: &str = "/var/lib/anyway-route";
+const SYSTEM_LOG: &str = "/run/anyway-route";
+
+#[derive(Args, Clone)]
+pub struct Report {
+    /// The patch file, as `run --patch`
+    #[arg(long, conflicts_with = "state_dir")]
+    patch: Option<PathBuf>,
+    /// The engine's state folder, as `run --state-dir`
+    #[arg(long, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// The folder of the log, as `run --log-dir` [default: beside the patch file]
+    #[arg(long, value_name = "DIR")]
+    log_dir: Option<PathBuf>,
+    /// Leave names and addresses as they are, and add the history log of earlier versions
+    #[arg(long)]
+    names: bool,
+    /// The file to write (default: `anyway-route-report-<time>.txt` in this folder)
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+}
+
+/// Where an engine's files are.
+#[derive(Debug, PartialEq)]
+struct Place {
+    patch: PathBuf,
+    log: PathBuf,
+}
+
+/// The folder a file is in.
+fn folder(file: &Path) -> &Path {
+    let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
+    folder.unwrap_or(Path::new("."))
+}
+
+impl Place {
+    fn state(&self) -> &Path {
+        folder(&self.patch)
+    }
+
+    fn stem(&self) -> String {
+        stem(&self.patch)
+    }
+
+    /// The previous copy of the patch, which stands in for one that is damaged.
+    fn previous(&self) -> PathBuf {
+        let mut name = self.patch.as_os_str().to_owned();
+        name.push(".previous");
+        name.into()
+    }
+
+    /// Every file that a report reads.
+    fn files(&self) -> Vec<PathBuf> {
+        let stem = self.stem();
+        let log = names(&self.log, &stem);
+        let mut lock = self.patch.as_os_str().to_owned();
+        lock.push(".lock");
+        let mut all = vec![
+            self.patch.clone(),
+            self.previous(),
+            lock.into(),
+            mark_file(self.state(), &stem),
+            crash_file(self.state(), &stem),
+            log.log,
+            log.old,
+        ];
+        if self.log != self.state() {
+            all.push(mark_file(&self.log, &stem));
+        }
+        all.extend(self.old_logs());
+        all
+    }
+
+    /// The history logs of versions before this one: named after the patch file, or in a folder
+    /// of its own always so.
+    fn old_logs(&self) -> Vec<PathBuf> {
+        let mut files = vec![format!("{}.log", self.stem()), "patch.log".to_string()];
+        files.dedup();
+        let files = files.iter().flat_map(|f| [f.clone(), format!("{f}.1")]);
+        files.map(|f| self.log.join(f)).collect()
+    }
+
+    /// The command that makes a report of this place.
+    fn command(&self, r: &Report) -> String {
+        let mut line = "anyway-route report".to_string();
+        if r.names {
+            line.push_str(" --names");
+        }
+        let out = r.out.as_deref().map(|o| (" --out ", o));
+        let given = [(" --patch ", &*self.patch), (" --log-dir ", &*self.log)];
+        for (option, path) in given.into_iter().chain(out) {
+            line.push_str(option);
+            line.push_str(&quoted(&path.to_string_lossy()));
+        }
+        line
+    }
+}
+
+/// An argument as a shell takes it.
+fn quoted(arg: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:=@".contains(c);
+    match !arg.is_empty() && arg.chars().all(plain) {
+        true => arg.to_string(),
+        false => format!("'{}'", arg.replace('\'', r"'\''")),
+    }
+}
+
+/// What the log's files are named after.
+pub fn stem(patch: &Path) -> String {
+    let stem = patch.file_stem().unwrap_or(patch.as_os_str());
+    stem.to_string_lossy().into_owned()
+}
+
+/// The place given, or the first of the usual ones that has something in it; and the other one,
+/// if it has too: `system` is the unit's.
+fn place(r: &Report, usual: PathBuf, system: Place) -> (Place, Option<Place>) {
+    let beside = |patch: PathBuf| {
+        let log = folder(&patch).to_path_buf();
+        Place { patch, log }
+    };
+    let given = match (&r.patch, &r.state_dir) {
+        (Some(p), _) => Some(p.clone()),
+        (None, Some(d)) => Some(d.join("patch.toml")),
+        (None, None) => None,
+    };
+    let is_given = given.is_some() || r.log_dir.is_some();
+    let mut place = beside(given.unwrap_or(usual));
+    let is_there = |p: &Place| p.patch.exists() || names(&p.log, &p.stem()).log.exists();
+    // One that may not be looked into is there too.
+    let folders = [system.state(), &system.log].map(|d| std::fs::symlink_metadata(d).is_ok());
+    let mut other = (!is_given && folders.contains(&true)).then_some(system);
+    if !is_there(&place) {
+        place = other.take().unwrap_or(place);
+    }
+    if let Some(d) = &r.log_dir {
+        place.log = d.clone();
+    }
+    (place, other)
+}
+
+/// The place of the packages' system unit.
+fn system() -> Place {
+    Place {
+        patch: Path::new(SYSTEM_STATE).join("patch.toml"),
+        log: SYSTEM_LOG.into(),
+    }
+}
+
+/// A folder or file of the place that this user may not read.
+fn refused(p: &Place) -> bool {
+    let n = names(&p.log, &p.stem());
+    let denied = |e: std::io::Error| e.kind() == ErrorKind::PermissionDenied;
+    let folder = |d: &Path| std::fs::read_dir(d).err().is_some_and(denied);
+    let file = |f: &Path| read::open(f).err().is_some_and(denied);
+    folder(p.state()) || folder(&p.log) || file(&p.patch) || file(&n.log)
+}
+
+pub fn command(r: &Report, computer: Option<String>) -> ExitCode {
+    let mut out = std::io::stdout();
+    match make(r, computer.as_deref()) {
+        Ok(said) => {
+            let _ = out.write_all(said.as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            let _ = std::io::stderr().write_all(format!("anyway-route report: {why}\n").as_bytes());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Makes the files; what is to be said, or why it cannot be.
+fn make(r: &Report, computer: Option<&str>) -> Result<String, String> {
+    let (place, other) = place(r, default_path(), system());
+    if refused(&place) {
+        return Err(format!(
+            "this user may not read the engine's files. Run:\n  sudo {}",
+            place.command(r)
+        ));
+    }
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = rfc3339(unix.map_or(0, |d| d.as_millis() as u64));
+    let mut blank = Blank::new(r.names, computer);
+    let mut text = text(&place, &now, &mut blank);
+    let other = other.map(|o| {
+        text.push_str("\n== Another engine\nthe system unit's has files on this computer too: they are not in this report\n");
+        format!(
+            "This computer has files of a system unit's engine too, which are not in this report. For a report of that one:\n  sudo {}\n",
+            o.command(&Report { out: None, ..r.clone() })
+        )
+    });
+    let compact: String = now[..19].chars().filter(char::is_ascii_digit).collect();
+    let file = r
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(format!("anyway-route-report-{compact}.txt")));
+    let cannot = |f: &Path, e| format!("{} cannot be written: {e}", f.display());
+    // The list first: without it nobody could say what the codes of the report stand for.
+    let mut list_file = None;
+    if !r.names {
+        let mut list = String::from(
+            "Never send this file: it says what the codes in the report stand for. It is for you alone.\n\n",
+        );
+        for (code, value) in blank.given() {
+            let _ = writeln!(
+                list,
+                "{code}  {}",
+                value.replace(char::is_control, "\u{FFFD}")
+            );
+        }
+        let mut name = file.file_stem().unwrap_or_default().to_owned();
+        name.push("-names-KEEP-PRIVATE.txt");
+        let at = file.with_file_name(name);
+        private(&at, &list).map_err(|e| cannot(&at, e))?;
+        list_file = Some(at);
+    }
+    if let Err(e) = private(&file, &text) {
+        if let Some(list) = list_file {
+            let _ = std::fs::remove_file(list);
+        }
+        return Err(cannot(&file, e));
+    }
+    let shown = std::path::absolute(&file).unwrap_or(file.clone());
+    let mut said = format!(
+        "read: {} and the log in {}\nwritten: {}\n",
+        place.patch.display(),
+        place.log.display(),
+        shown.display()
+    );
+    said.push_str(&other.unwrap_or_default());
+    let Some(list_file) = list_file else {
+        said.push_str("Names and addresses are in it as they are (--names).\n");
+        return Ok(said);
+    };
+    let shown = std::path::absolute(&list_file).unwrap_or(list_file);
+    let _ = writeln!(
+        said,
+        "what the codes stand for, for you alone: {}",
+        shown.display()
+    );
+    said.push_str("Names are replaced where we could mark them. Please read it before you give it to anybody.\n");
+    Ok(said)
+}
+
+/// Writes a new file that only this person can read: whoever called sudo, not root. One that is
+/// there is not written over. No control character is in it that a terminal would obey.
+fn private(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        how.mode(0o600);
+    }
+    let clean = |c: char| c.is_control() && c != '\n';
+    let mut file = how.open(file)?;
+    own(&file)?;
+    file.write_all(text.replace(clean, "\u{FFFD}").as_bytes())
+}
+
+/// Under sudo, gives a file to the person who called it.
+#[cfg(unix)]
+fn own(file: &File) -> std::io::Result<()> {
+    // SAFETY: geteuid(2) reads nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let id = |name| std::env::var(name).ok()?.parse::<u32>().ok();
+    let (Some(user), Some(group)) = (id("SUDO_UID"), id("SUDO_GID")) else {
+        return Ok(());
+    };
+    std::os::unix::fs::fchown(file, Some(user), Some(group))
+}
+
+#[cfg(not(unix))]
+fn own(_file: &File) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The report. Every part that is not made of words of ours goes through `blank`.
+fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
+    let stem = place.stem();
+    // The log first: what it says goes into the head.
+    let log = report::entries(&place.log, &stem, blank);
+    let mut t = format!("Anyway Route report, format {FORMAT}\nmade: {now}\n");
+    t.push_str(match blank.shows() {
+        true => "names and addresses: as they are (--names)\n",
+        false => "names, addresses and identities are replaced by codes; text whose private parts are not known is withheld\n",
+    });
+    let state = log.summed_up.as_deref().unwrap_or("none in the log");
+    let _ = writeln!(
+        t,
+        "how things stand is known from the log's last summary: {state}"
+    );
+    let _ = writeln!(
+        t,
+        "lines of the log that could not be read: {}",
+        log.skipped
+    );
+
+    for file in place.files() {
+        let why = read::open(&file).err();
+        if let Some(why) = why.filter(|e| e.kind() != ErrorKind::NotFound) {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let _ = writeln!(t, "not read: {}: {why}", blank.net(&name));
+        }
+    }
+
+    head(&mut t, "Program");
+    let _ = writeln!(t, "this program: version {}", env!("CARGO_PKG_VERSION"));
+    let _ = match running_on(&place.patch) {
+        Running::No => writeln!(t, "no engine runs on this patch file"),
+        Running::Version(v) => writeln!(t, "an engine runs: version {}", blank.net(&v)),
+        Running::Unknown => writeln!(t, "an engine runs, of a version not known"),
+    };
+    if let Some(mark) = Mark::newest(place.state(), Some(&place.log), &stem) {
+        let _ = writeln!(
+            t,
+            "last run: {}, version {}",
+            mark.run,
+            blank.net(&mark.version)
+        );
+        if !matches!(running_on(&place.patch), Running::No) && mark.ended.is_none() {
+            t.push_str("it has not ended\n");
+        } else {
+            let boot = anyway_route::boot::id().filter(|_| !cfg!(windows));
+            let _ = writeln!(
+                t,
+                "seen from now: {}",
+                blank.line(&mark.told_by(boot.as_deref()))
+            );
+        }
+    }
+
+    head(&mut t, "Computer");
+    for (what, is) in computer(&place.log) {
+        let _ = writeln!(t, "{what}: {}", blank.facts(is.trim()));
+    }
+
+    head(&mut t, "Network");
+    let mut seen = 0;
+    for (name, address) in anyway_stream::net::interfaces() {
+        seen += 1;
+        let link = format!("{:?}", anyway_stream::net::link_kind(address)).to_lowercase();
+        let more = crate::control_net::read(address, None).into_iter().next();
+        let more = more.map_or(String::new(), |i| {
+            let up = if i.link_up { "up" } else { "down" };
+            let speed = match i.speed_bps {
+                0 => String::new(),
+                bps => format!(", {} Mbit/s", bps / 1_000_000),
+            };
+            format!(", {up}{speed}, /{}", i.prefix_len)
+        });
+        let line = entry!(Info, Network, "{}: {}", line::interface(&name), address);
+        let _ = writeln!(t, "{}, {link}{more}", blank.line(&line));
+    }
+    if seen == 0 {
+        t.push_str("no interface with an IPv4 address\n");
+    }
+
+    head(&mut t, "Patch");
+    match read_patch(&place.patch) {
+        Ok(p) => patch(&mut t, &p, blank),
+        Err(why) => {
+            let previous = read_patch(&place.previous());
+            if why.is_none() && previous.is_err() {
+                t.push_str("no patch file\n");
+            } else {
+                let why = why.unwrap_or("it is missing".into());
+                let _ = writeln!(t, "cannot be read: {}", blank.line(&why));
+            }
+            if let Ok(p) = previous {
+                t.push_str("this is its previous copy:\n");
+                patch(&mut t, &p, blank);
+            }
+        }
+    }
+
+    head(&mut t, "What broke");
+    match report::crashes(place.state(), &stem, blank) {
+        Some(notes) => t.push_str(&notes),
+        None => t.push_str("nothing noted\n"),
+    }
+
+    old_log(&mut t, place, blank);
+
+    head(&mut t, "Log, the newest entries");
+    t.push_str(&log.text);
+    t
+}
+
+fn head(t: &mut String, of: &str) {
+    let _ = write!(t, "\n== {of}\n");
+}
+
+/// The history log of versions before this one: its size and dates; the text, which has no marks,
+/// only with names.
+fn old_log(t: &mut String, place: &Place, blank: &Blank) {
+    for file in place.old_logs() {
+        let Ok(m) = read::open(&file).and_then(|f| f.metadata()) else {
+            continue;
+        };
+        let changed = m.modified().ok();
+        let changed = changed.and_then(|c| c.duration_since(std::time::UNIX_EPOCH).ok());
+        let changed = rfc3339(changed.map_or(0, |d| d.as_millis() as u64));
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        head(t, "History log of an earlier version");
+        let _ = writeln!(t, "{name}: {} bytes, last written {changed}", m.len());
+        if blank.shows() {
+            t.push_str(&read::tail(&file, 1 << 20).unwrap_or_default());
+        }
+    }
+}
+
+/// The patch in a file, or why there is none; no reason: there is no file.
+fn read_patch(file: &Path) -> Result<Patch, Option<Line>> {
+    let other = |why: &dyn std::fmt::Display| Some(entry!(Warn, File, "{}", line::other(why)));
+    let bytes = read::whole(file, MAX_FILE_BYTES).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => None,
+        _ => other(&e),
+    })?;
+    let text = String::from_utf8(bytes).map_err(|e| other(&e))?;
+    match Patch::parse_file(&text) {
+        Ok((patch, _)) => Ok(patch),
+        Err(ReadError::Newer(v)) => {
+            let line = entry!(
+                Warn,
+                File,
+                "it is version {}, newer than this program knows",
+                v
+            );
+            Err(Some(line))
+        }
+        Err(ReadError::Contradicts(why) | ReadError::Syntax(why)) => Err(other(&why)),
+    }
+}
+
+/// The patch, field by field: never the file, nor a description as it is.
+fn patch(t: &mut String, p: &Patch, blank: &mut Blank) {
+    let _ = writeln!(
+        t,
+        "version {}, engine {}",
+        p.version,
+        blank.part(Kind::Name, &p.name)
+    );
+    if !p.location.is_empty() {
+        let _ = writeln!(t, "location: {}", blank.part(Kind::Name, &p.location));
+    }
+    let _ = match p.card {
+        Some(c) => writeln!(
+            t,
+            "sound card: {}, {} outputs, {} inputs",
+            c.kind.words(),
+            c.outputs,
+            c.inputs
+        ),
+        None => writeln!(
+            t,
+            "sound card: the device, {} outputs, {} inputs",
+            p.outputs.len(),
+            p.inputs.len()
+        ),
+    };
+    for (what, device) in [
+        ("output device", &p.device),
+        ("input device", &p.input_device),
+    ] {
+        if let Some(d) = device {
+            let _ = writeln!(t, "{what}: {}", blank.part(Kind::SoundCard, d));
+        }
+    }
+    let _ = writeln!(t, "clock role: {}", p.clock_role.words());
+    for k in &p.known_outputs {
+        let name = blank.part(Kind::SoundCard, &k.name);
+        let _ = writeln!(
+            t,
+            "sound output {}: {name}, {} channels",
+            k.block,
+            k.outputs.len()
+        );
+    }
+    for s in &p.subscriptions {
+        let _ = writeln!(t, "{}", blank.line(&subscription(s)));
+    }
+    for s in &p.sends {
+        let line = entry!(
+            Info,
+            Stream,
+            "send [{}] {}{}, inputs {}, to {}:{}, {} at {} Hz, {} frames a packet",
+            s.id,
+            line::name(&s.name),
+            off(s.enabled),
+            line::joined(&s.sources, ", "),
+            s.group,
+            s.port,
+            line::Built(encoding(&s.format.encoding)),
+            s.format.sample_rate,
+            s.format.frames_per_packet
+        );
+        let _ = writeln!(t, "{}", blank.line(&line));
+    }
+}
+
+fn off(enabled: bool) -> &'static str {
+    if enabled {
+        ""
+    } else {
+        ", off"
+    }
+}
+
+/// An encoding this program knows, or that it is another.
+fn encoding(is: &str) -> &'static str {
+    let known = ["L16", "L24", "AM824"].into_iter().find(|k| *k == is);
+    known.unwrap_or("another encoding")
+}
+
+fn subscription(s: &Subscription) -> Line {
+    use anyway_stream::proto::sdp::Sdp;
+    let map: Vec<Line> = s
+        .map
+        .iter()
+        .map(|m| entry!(Info, Stream, "{}:{}", m.channel, m.output))
+        .collect();
+    let paths: Vec<Line> = s
+        .paths
+        .iter()
+        .map(|p| {
+            let sdp = p.sdp.as_deref().and_then(|t| Sdp::parse(t).ok());
+            let Some(i) = sdp.and_then(|d| d.streams().into_iter().next()) else {
+                return "; a path with no description".into();
+            };
+            // The kind of clock alone: the rest names one.
+            let clock = format!("{:?}", i.ref_clock);
+            let clock = clock.split(|c: char| !c.is_alphanumeric()).next();
+            entry!(
+                Info,
+                Stream,
+                "; path to {}:{}, from {}, {} channels at {} Hz, clock {}",
+                i.destination,
+                i.port,
+                i.origin,
+                i.channels,
+                i.sample_rate,
+                line::Built(clock.unwrap_or("").to_string())
+            )
+        })
+        .collect();
+    let follow = s
+        .follow
+        .map(|f| line::Built(format!("{f:?}").to_lowercase()));
+    let label = Some(&s.label).filter(|l| !l.is_empty());
+    let label = label.map(|l| entry!(Info, Stream, ", called {}", line::name(l)));
+    let unit = s
+        .identity
+        .as_ref()
+        .map(|i| entry!(Info, Stream, ", unit {}", line::id(i)));
+    entry!(
+        Info,
+        Stream,
+        "subscription [{}] {}{}{}{}, goes by {}, channel:output {}{}",
+        s.id,
+        line::name(&s.name),
+        label,
+        off(s.enabled),
+        unit,
+        follow,
+        line::joined(&map, " "),
+        line::joined(&paths, "")
+    )
+}
+
+/// The first line of a program's output.
+#[cfg(not(target_os = "linux"))]
+fn ask(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let line = text.lines().find(|l| !l.trim().is_empty())?;
+    Some(line.trim().to_string())
+}
+
+/// What is known of the computer, each with its name.
+fn computer(log: &Path) -> Vec<(&'static str, String)> {
+    let mut all = vec![(
+        "built for",
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    )];
+    let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
+    #[cfg(target_os = "linux")]
+    {
+        let read = |f: &str| std::fs::read_to_string(f).unwrap_or_default();
+        let field = |text: &str, key: &str| {
+            let line = text.lines().find(|l| l.starts_with(key))?;
+            let (_, is) = line.split_once([':', '='])?;
+            Some(is.trim().trim_matches('"').to_string())
+        };
+        let cpu = read("/proc/cpuinfo");
+        let memory = read("/proc/meminfo");
+        let system = field(&read("/etc/os-release"), "PRETTY_NAME");
+        let kernel = Some(read("/proc/sys/kernel/osrelease"));
+        let model = field(&cpu, "model name").or(field(&cpu, "Model"));
+        let (total, free) = (field(&memory, "MemTotal"), field(&memory, "MemAvailable"));
+        let load = Some(read("/proc/loadavg"));
+        for (what, is) in [
+            ("system", system),
+            ("kernel", kernel),
+            ("processor", model),
+            ("memory", total),
+            ("memory free", free),
+            ("load", load),
+        ] {
+            all.extend(is.map(|is| (what, is)));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for (what, program, args) in [
+        ("system", "/usr/bin/sw_vers", &["-productVersion"][..]),
+        (
+            "processor",
+            "/usr/sbin/sysctl",
+            &["-n", "machdep.cpu.brand_string"],
+        ),
+        ("memory, bytes", "/usr/sbin/sysctl", &["-n", "hw.memsize"]),
+        ("load", "/usr/sbin/sysctl", &["-n", "vm.loadavg"]),
+    ] {
+        all.extend(ask(program, args).map(|is| (what, is)));
+    }
+    #[cfg(windows)]
+    all.extend(ask("cmd", &["/c", "ver"]).map(|is| ("system", is)));
+    all.push(("processors", threads.to_string()));
+    let free = free_mb(log).map_or("not known".to_string(), |mb| format!("{mb} MB"));
+    all.push(("disk of the log, free", free));
+    all
+}
+
+#[cfg(unix)]
+fn free_mb(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs reads the path, which ends with a null, and writes the one structure.
+    unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        // The fields' sizes differ from system to system.
+        #[allow(clippy::unnecessary_cast)]
+        (libc::statvfs(path.as_ptr(), &mut s) == 0)
+            .then(|| (s.f_bavail as u64).saturating_mul(s.f_frsize as u64) >> 20)
+    }
+}
+
+#[cfg(not(unix))]
+fn free_mb(_folder: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyway_route::core::core::Core;
+    use anyway_route::core::line::Sink;
+    use anyway_route::core::patch::{Follow, MapEntry, PathEntry};
+    use anyway_route::core::store::Store;
+    use anyway_route::log::mark::How;
+    use anyway_route::log::{Log, Options, Time};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct Clocks;
+
+    impl Time for Clocks {
+        fn now(&self) -> (u64, u64) {
+            (1_000, 1_800_000_000_000)
+        }
+    }
+
+    /// Whether `word` stands in `text` by itself.
+    fn stands_in(text: &str, word: &str) -> bool {
+        text.match_indices(word).any(|(at, w)| {
+            let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
+            !part(text[..at].chars().next_back()) && !part(text[at + w.len()..].chars().next())
+        })
+    }
+
+    #[test]
+    fn no_planted_word_is_in_a_report() {
+        let d = std::env::temp_dir().join(format!("anyway-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // Names with quotation marks, of other letters, of one letter, and a word of ours.
+        let names = [
+            "Desk \"B\"",
+            "舞台左",
+            "Ж",
+            "clock",
+            "Böll & Söhne",
+            "Zebra; Xylophone",
+        ];
+        let cards = ["Anna's AirPods", "Card of Quentin"];
+        let addresses = ["192.0.2.77", "2001:db8::7e57", "198.51.100.201"];
+        let ids = ["0123456789abcdef0123456789abcdef", "12-34-56"];
+        let people = ["Mallory Quick", "wanda"];
+
+        let state = d.join("Vault of Mallory Quick");
+        let place = Place {
+            patch: state.join("patch.toml"),
+            log: state.clone(),
+        };
+        let (log, _) = Log::open(Options {
+            folder: Some(state.clone()),
+            state: Some(state.clone()),
+            stem: "patch".into(),
+            small: false,
+            version: "9.9",
+            boot: None,
+            time: Arc::new(Clocks),
+            panics: |_| (),
+        });
+        let sink: Arc<dyn Sink> = Arc::new(log.clone());
+        let outputs = vec!["Out 1".to_string(), names[1].to_string()];
+        let store = Store::at(place.patch.clone());
+        let mut core = Core::open(store, Some(sink), names[0], None, outputs, true, 0, 1_000);
+        let mut who = anyway_route::core::event_log::Source::Aes70.who();
+        (who.kind, who.name) = (2, people[1].into());
+        (who.principal, who.peer) = (ids[0].into(), format!("[{}]:50000", addresses[1]));
+        core.made_by(who, |core| {
+            core.set_name(1_000, names[3].into()).unwrap();
+            core.set_location(1_000, names[5].into()).unwrap();
+            core.set_device(1_000, Some(cards[0].into())).unwrap();
+            core.set_input_device(1_000, Some(cards[1].into())).unwrap();
+            core.set_port_name(1_000, true, 1, names[4].into()).unwrap();
+            for (n, name) in names.iter().enumerate() {
+                let sdp = format!(
+                    "v=0\r\no={} 77 1 IN IP4 {}\r\ns={name}\r\nc=IN IP4 239.70.0.{}/32\r\nt=0 0\r\n\
+                     m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n\
+                     a=ts-refclk:ptp=IEEE1588-2008:AC-DE-48-FF-FE-99-88-77:0\r\na=mediaclk:direct=0\r\n",
+                    people[1], addresses[0], n + 1
+                );
+                let sub = Subscription {
+                    id: n as u32 + 1,
+                    label: names[2].into(),
+                    name: name.to_string(),
+                    identity: Some(ids[0].into()),
+                    enabled: true,
+                    follow: Some(Follow::Name),
+                    last_ptp: false,
+                    redundant_set: 0,
+                    map: vec![MapEntry { output: 1, channel: 1 }],
+                    paths: vec![PathEntry { endpoint: n as u32 + 1, sdp: Some(sdp) }],
+                };
+                core.add(1_000, 1_000, sub).unwrap();
+            }
+            for id in 1..=6u32 {
+                core.set_label(1_000, 1_000, id, people[0].into()).unwrap();
+                core.set_enabled(1_000, 1_000, id, false).unwrap();
+                core.set_enabled(1_000, 1_000, id, true).unwrap();
+            }
+        });
+        core.tick(40_000, 40_000);
+        core.left_out(
+            1_000,
+            names[0],
+            &format!("{} is too long, says {}", names[0], addresses[0]),
+        );
+        // As a library says it: nothing marked.
+        core.say(
+            1_000,
+            0,
+            format!("lost {} of {} at {}", names[4], people[0], addresses[2]),
+        );
+        let marked = entry!(
+            Info,
+            Network,
+            "in {} by {} from {} at {}: {}",
+            line::path(&state),
+            line::person(people[1]),
+            line::id(ids[1]),
+            addresses[2].parse::<std::net::Ipv4Addr>().unwrap(),
+            line::url("http://wanda.example.org/x")
+        );
+        log.line(0, marked);
+        for (id, l) in crate::summary::lines(&core) {
+            log.line(id, l);
+        }
+        log.end(
+            How::Error,
+            format!("{} refused {}", addresses[0], names[0]).into(),
+            Duration::from_secs(10),
+        );
+        std::fs::write(
+            state.join("patch.log"),
+            format!("{} [0] {}\n", names[0], people[0]),
+        )
+        .unwrap();
+        std::fs::write(
+            state.join("patch.crash"),
+            format!("run 1, 2027-01-15T08:00:00.000Z, thread main, src/x.rs:1, 1 times\n{} broke\n  at /home/wanda/src/x.rs\nZebra is no line of a trace\n", names[0]),
+        )
+        .unwrap();
+        // Lines the net has to find: an entry whose marks were lost says nothing at all.
+        let file = names_of(&place);
+        let mut whole = std::fs::read_to_string(&file).unwrap();
+        whole.push_str(&format!(
+            "1.009999 2027-01-15T08:00:00.000Z +000001.000 I engine [0] {} is here\tname:3-999\n",
+            names[0]
+        ));
+        whole.push_str("1.0100");
+        std::fs::write(&file, &whole).unwrap();
+        let planted: Vec<&str> = [&names[..], &cards, &addresses, &ids, &people].concat();
+        for word in &planted {
+            assert!(whole.contains(word) || *word == cards[1], "planted: {word}");
+        }
+
+        let mut blank = Blank::new(false, Some("wanda.example.org"));
+        let text = text(&place, "2027-01-15T08:00:00.000Z", &mut blank);
+        for word in planted.iter().filter(|w| **w != "clock") {
+            assert!(!stands_in(&text, word), "{word}:\n{text}");
+        }
+        for word in ["wanda", "Mallory", "99-88-77", "example.org"] {
+            assert!(!text.contains(word), "{word}:\n{text}");
+        }
+        // A stream called "clock" has a code, and our own word stays.
+        let code = blank
+            .given()
+            .iter()
+            .find(|(_, v)| v == "clock")
+            .unwrap()
+            .0
+            .clone();
+        assert!(
+            text.contains(&format!("version 4, engine {code}\n"))
+                || text.contains(&format!("engine {code}\n")),
+            "{text}"
+        );
+        assert!(
+            text.contains("clock role: ") && text.contains("clock ptp")
+                || text.contains("clock Ptp"),
+            "{text}"
+        );
+        // What helps the search is there.
+        for kept in [
+            "239.70.0.3:5004",
+            "Out 1",
+            "2 channels at 48000 Hz",
+            "src/x.rs:1",
+            "[text withheld, ",
+        ] {
+            assert!(text.contains(kept), "{kept}:\n{text}");
+        }
+        assert!(
+            text.contains("lines of the log that could not be read: 1\n"),
+            "{text}"
+        );
+        // With names all of it is there, the old log too.
+        let mut blank = Blank::new(true, None);
+        let all = super::text(&place, "now", &mut blank);
+        assert!(names.iter().all(|n| all.contains(n)) && all.contains("Mallory Quick"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn names_of(p: &Place) -> PathBuf {
+        names(&p.log, &p.stem()).log
+    }
+
+    #[test]
+    fn the_place_is_the_one_given_or_the_usual_one() {
+        let r = |patch: Option<&str>, state: Option<&str>, log: Option<&str>| Report {
+            patch: patch.map(PathBuf::from),
+            state_dir: state.map(PathBuf::from),
+            log_dir: log.map(PathBuf::from),
+            names: false,
+            out: None,
+        };
+        let at = |r: Report| {
+            let none = Place {
+                patch: "/no/patch.toml".into(),
+                log: "/no".into(),
+            };
+            let (p, other) = place(&r, "/usual/patch.toml".into(), none);
+            assert_eq!(other, None);
+            (p.patch, p.log)
+        };
+        let is = |a: &str, b: &str| (PathBuf::from(a), PathBuf::from(b));
+        assert_eq!(at(r(Some("/a/x.toml"), None, None)), is("/a/x.toml", "/a"));
+        assert_eq!(
+            at(r(None, Some("/s"), Some("/ram"))),
+            is("/s/patch.toml", "/ram")
+        );
+        // Beside a file with no folder: this one, whose disk can be asked for its room.
+        assert_eq!(at(r(Some("x.toml"), None, None)), is("x.toml", "."));
+        #[cfg(unix)]
+        assert!(free_mb(Path::new(".")).is_some());
+    }
+
+    #[test]
+    fn the_other_engine_is_named_and_its_command_can_be_pasted() {
+        let d = std::env::temp_dir().join(format!("anyway-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let own = d.join("own/patch.toml");
+        let unit = || Place {
+            patch: d.join("Anna's unit/patch.toml"),
+            log: d.join("run"),
+        };
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(unit().state()).unwrap();
+        let none = Report {
+            patch: None,
+            state_dir: None,
+            log_dir: None,
+            names: true,
+            out: Some("a b.txt".into()),
+        };
+        // With nothing of the person's own it is the unit's; with both, the other is named.
+        assert_eq!(place(&none, own.clone(), unit()), (unit(), None));
+        std::fs::write(&own, "").unwrap();
+        let (first, other) = place(&none, own.clone(), unit());
+        assert_eq!((&first.patch, other), (&own, Some(unit())));
+        #[cfg(unix)]
+        assert_eq!(
+            unit().command(&none),
+            format!(
+                r"anyway-route report --names --patch '{d}/Anna'\''s unit/patch.toml' --log-dir {d}/run --out 'a b.txt'",
+                d = d.display()
+            )
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

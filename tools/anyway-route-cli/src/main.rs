@@ -22,6 +22,10 @@ use anyway_control_net::web::OriginPolicy;
 use anyway_control_net::web::{OriginList, SdpSource, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::entry;
+use anyway_route::core::history::Event;
+use anyway_route::core::line::Sink as _;
+use anyway_route::core::line::{self, Area, Level, Line};
 use anyway_route::core::patch::{CardKind, Patch};
 use anyway_route::core::profile::Profile;
 use anyway_route::core::resolve::RETRY_MS;
@@ -31,6 +35,7 @@ use anyway_route::core::store::{
 };
 use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::levels::{LevelHub, LevelReader};
+use anyway_route::log::{granted, mark::How};
 use anyway_route::outputs::Outputs;
 use anyway_route::runner::{PtpPolicy, Runner, SinkOpener};
 use anyway_route::send_runner::SessionSends;
@@ -48,6 +53,7 @@ mod dnssd;
 mod firewall;
 mod heads;
 mod interface;
+mod journal;
 mod memory_lock;
 mod metrics;
 mod newer;
@@ -55,8 +61,10 @@ mod nmos;
 mod output;
 mod page;
 mod pair;
+mod report;
 mod sound_ends;
 mod sound_watch;
+mod summary;
 mod supervise;
 
 use interface::InterfaceArg;
@@ -103,6 +111,9 @@ enum Command {
     /// engine's name and the addresses its AES70 listener is reached at (the routing page shows
     /// the same code)
     Pair(Pair),
+    /// Makes one text file about a fault: the program's log, the patch, the computer, with codes in
+    /// place of names and addresses. Works when no engine runs. Nothing is sent
+    Report(report::Report),
     /// Says which version runs, and, when a newer one is installed and ready, the command that
     /// changes over to it
     Status,
@@ -286,8 +297,8 @@ struct Run {
     /// its lock. In place of --patch
     #[arg(long, value_name = "DIR")]
     state_dir: Option<PathBuf>,
-    /// The folder for the history log (`patch.log`), a RAM disk on a small device, say [default:
-    /// beside the patch file; none with --read-only or --pinned]
+    /// The folder for the program's log (`patch.engine.log`, named after the patch file), a RAM disk
+    /// on a small device, say [default: beside the patch file; none with --read-only or --pinned]
     #[arg(long, value_name = "DIR")]
     log_dir: Option<PathBuf>,
     /// Write nothing beside the patch file: changes are made and used, but kept in memory only,
@@ -444,17 +455,26 @@ fn origin_host(origin: &str) -> Option<String> {
 
 /// The lines said at start for the --allow-page origins: one each, with a warning when its
 /// host is not of the local network by the web listener's `Host` rule.
-fn allow_page_lines(allowed: &[String]) -> Vec<String> {
+fn allow_page_lines(allowed: &[String]) -> Vec<Line> {
     allowed
         .iter()
         .map(|o| {
-            let line = format!("web: also letting in pages from {o} (--allow-page)");
+            let o_marked = line::url(o);
+            let line = entry!(
+                Info,
+                Control,
+                "web: also letting in pages from {} (--allow-page)",
+                o_marked
+            );
             if dnssd::origin_host_is_local(o) {
                 line
             } else {
-                format!(
-                    "{line}; warning: its host is not on the local network, so a page served \
-                     there (from the internet, say) can control this engine"
+                entry!(
+                    Warn,
+                    Control,
+                    "{}; warning: its host is not on the local network, so a page served \
+                     there (from the internet, say) can control this engine",
+                    line
                 )
             }
         })
@@ -487,7 +507,7 @@ fn known_origins(web: SocketAddr, host: Option<&str>, held: bool) -> Vec<String>
 /// Sets the web listener's list of the pages let in: the known origins first, then those of the
 /// engines found, in one `set_lossy`. Returns what is to be said: each origin left out, in
 /// words (the list full, or not an origin), and each name skipped as not ASCII.
-fn set_origins(list: &OriginList, known: &[String], found: &dnssd::Origins) -> Vec<String> {
+fn set_origins(list: &OriginList, known: &[String], found: &dnssd::Origins) -> Vec<Line> {
     let refused = list.set_lossy(known.iter().chain(&found.list));
     let mut said = Vec::new();
     let full: Vec<&str> = refused
@@ -496,25 +516,38 @@ fn set_origins(list: &OriginList, known: &[String], found: &dnssd::Origins) -> V
         .map(|r| r.text())
         .collect();
     if !full.is_empty() {
-        said.push(format!(
+        said.push(entry!(
+            Warn,
+            Control,
             "web: the list of engine pages let in is full ({}); left out: {}",
             list.limit().unwrap_or(0),
-            full.join(", ")
+            line::joined(full.iter().map(|o| line::url(*o)), ", ")
         ));
     }
     for r in refused.iter().filter(|r| !r.list_full()) {
-        said.push(format!(
-            "web: not an origin of a page, left out: {:?}",
-            r.text()
+        said.push(entry!(
+            Warn,
+            Control,
+            "web: not an origin of a page, left out: \"{}\"",
+            line::url(r.text())
         ));
     }
     for name in &found.skipped {
-        said.push(format!(
-            "web: a name that is not ASCII is left out (no IDNA conversion): {name}"
+        said.push(entry!(
+            Warn,
+            Control,
+            "web: a name that is not ASCII is left out (no IDNA conversion): {}",
+            line::name(name)
         ));
     }
     for origin in &found.refused {
-        said.push(format!("{OFF_NETWORK}{origin}"));
+        said.push(entry!(
+            Warn,
+            Control,
+            "{}{}",
+            OFF_NETWORK,
+            line::url(origin)
+        ));
     }
     said
 }
@@ -534,7 +567,7 @@ struct Admit {
     /// The origins given to --allow-page, after the known ones.
     allowed: Vec<String>,
     found: dnssd::Origins,
-    last: Vec<String>,
+    last: Vec<Line>,
     said_off_network: BTreeSet<String>,
 }
 
@@ -552,33 +585,33 @@ impl Admit {
         }
     }
 
-    fn set_web(&mut self, web: Option<SocketAddr>) -> Vec<String> {
+    fn set_web(&mut self, web: Option<SocketAddr>) -> Vec<Line> {
         self.web = web;
         self.update()
     }
 
-    fn set_anyway_local(&mut self, held: bool) -> Vec<String> {
+    fn set_anyway_local(&mut self, held: bool) -> Vec<Line> {
         self.held = held;
         self.update()
     }
 
-    fn set_found(&mut self, found: dnssd::Origins) -> Vec<String> {
+    fn set_found(&mut self, found: dnssd::Origins) -> Vec<Line> {
         self.found = found;
         self.update()
     }
 
-    fn update(&mut self) -> Vec<String> {
+    fn update(&mut self) -> Vec<Line> {
         let mut known = self
             .web
             .map(|web| known_origins(web, self.host.as_deref(), self.held))
             .unwrap_or_default();
         known.extend(self.allowed.iter().cloned());
-        let (off, rest): (Vec<String>, Vec<String>) = set_origins(&self.list, &known, &self.found)
+        let (off, rest): (Vec<Line>, Vec<Line>) = set_origins(&self.list, &known, &self.found)
             .into_iter()
             .partition(|l| l.starts_with(OFF_NETWORK));
-        let mut said: Vec<String> = off
+        let mut said: Vec<Line> = off
             .into_iter()
-            .filter(|l| self.said_off_network.insert(l.clone()))
+            .filter(|l| self.said_off_network.insert(l.to_string()))
             .collect();
         if rest != self.last {
             said.splice(0..0, rest.iter().cloned());
@@ -601,7 +634,8 @@ const DEFAULT_PORT: u16 = 65000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Storage {
     patch: PathBuf,
-    /// The history log; None for none.
+    /// Where the program's log goes, and beside it the count of ends for a silent sound
+    /// (`patch.watchdog-sound`, with --log-dir whatever the patch file is called); None for none.
     log: Option<PathBuf>,
     mode: Mode,
 }
@@ -764,7 +798,7 @@ impl Run {
         &self,
         list: &OriginList,
         pairing: Option<(&str, SocketAddr)>,
-    ) -> Result<(Option<WebOptions>, Vec<String>), String> {
+    ) -> Result<(Option<WebOptions>, Vec<Line>), String> {
         let (options, mut lines) = self.page_files()?;
         let Some(files) = options else {
             return Ok((None, lines));
@@ -775,8 +809,11 @@ impl Run {
             .and_then(|(name, bound)| with_pairing(files, name, bound));
         let files = match paired {
             Some((with, link)) => {
-                lines.push(format!(
-                    "pair: {link} (its QR code on the routing page, and from `anyway-route pair`)"
+                lines.push(entry!(
+                    Info,
+                    Control,
+                    "pair: {} (its QR code on the routing page, and from `anyway-route pair`)",
+                    line::url(&link)
                 ));
                 with
             }
@@ -788,29 +825,27 @@ impl Run {
     /// The page's files, as [`Run::page`] says them, without the pairing code.
     fn page_files(
         &self,
-    ) -> Result<
-        (
-            Option<&'static [anyway_control_net::web::File]>,
-            Vec<String>,
-        ),
-        String,
-    > {
+    ) -> Result<(Option<&'static [anyway_control_net::web::File]>, Vec<Line>), String> {
         if self.web_port().is_none() {
             let said = "web: off (--no-web): no routing page";
-            return Ok((None, vec![said.to_string()]));
+            return Ok((None, vec![said.into()]));
         }
         match self.page_where() {
             Page::Here => {}
             Page::At(url) => {
-                let mut said = format!(
-                    "page: served by another machine, at {url} (--page-at): this engine serves \
-                     only AES70 over WebSocket on its web port, and lets that page in"
+                let mut said = entry!(
+                    Info,
+                    Control,
+                    "page: served by another machine, at {} (--page-at): this engine serves \
+                     only AES70 over WebSocket on its web port, and lets that page in",
+                    line::url(&url)
                 );
                 let origin = page::page_at(&url).map(|(_, o)| o).unwrap_or_default();
                 if !dnssd::origin_host_is_local(&origin) {
-                    said.push_str(
+                    said = said.at(Level::Warn).followed_by(
                         "; warning: its host is not on the local network, so a page served \
-                         there (from the internet, say) can control this engine",
+                         there (from the internet, say) can control this engine"
+                            .into(),
                     );
                 }
                 return Ok((Some(page::pointer(&url)), vec![said]));
@@ -821,7 +856,7 @@ impl Run {
                 } else {
                     "page: none is built into this program (--page <dir> serves one): only AES70 over WebSocket on its web port, for the pages other engines serve"
                 };
-                return Ok((Some(&[]), vec![said.to_string()]));
+                return Ok((Some(&[]), vec![said.into()]));
             }
         }
         let Some(dir) = &self.page else {
@@ -829,7 +864,7 @@ impl Run {
             let files = *self
                 .page_served
                 .get_or_init(|| page::with_version(page::EMBEDDED));
-            return Ok((Some(files), vec![said.to_string()]));
+            return Ok((Some(files), vec![said.into()]));
         };
         // Read once for the program: an engine started again on a new address serves the
         // same files, and the folder's bytes (kept for the program's life) are not read again.
@@ -838,16 +873,18 @@ impl Run {
             .get_or_init(|| page::load(dir))
             .as_ref()
             .map_err(|e| format!("--page: {e}"))?;
-        let mut lines = vec![format!(
+        let mut lines = vec![entry!(
+            Info,
+            Control,
             "page: {} files from {}",
             loaded.files.len(),
-            dir.display()
+            line::path(dir)
         )];
         lines.extend(
             loaded
                 .left_out
                 .iter()
-                .map(|l| format!("page: left out {l}")),
+                .map(|l| entry!(Warn, Control, "page: left out {}", line::other(l))),
         );
         let files = *self
             .page_served
@@ -885,32 +922,23 @@ fn format_line(unix_ms: u64, id: u32, line: &str) -> String {
 /// The line the program prints when the patch file could not be read, which goes to stderr.
 const UNREADABLE: &str = "the patch file could not be read";
 
-/// An alert or a fault, of the lines the core says.
-fn is_fault(line: &str) -> bool {
-    [
-        "alert",
-        "failed",
-        "watchdog",
-        "the engine recovered from a fault",
-    ]
-    .iter()
-    .any(|w| line.starts_with(w))
-}
-
 /// Prints what the core has said since `seen`, and returns the new last sequence number.
 /// Polled, because the history is a list the core adds to and nothing calls back.
 fn print_new(core: &Shared, seen: u64) -> u64 {
-    let (events, logged) = {
+    let events: Vec<_> = {
         let core = lock(core);
-        (core.history().since(seen), core.history().is_logged())
+        let history = core.history();
+        let with = |e: Event| (history.is_urgent(e.seq), e);
+        history.since(seen).into_iter().map(with).collect()
     };
+    let logged = journal::is_written();
     let mut last = seen;
-    for e in events {
+    for (urgent, e) in events {
         let line = format_line(e.unix_ms, e.subscription, &e.line);
         if e.subscription == 0 && e.line.starts_with(UNREADABLE) {
             output::line(To::Err, line);
         } else {
-            output::history(line, !logged || is_fault(&e.line));
+            output::history(line, !logged || urgent);
         }
         last = e.seq;
     }
@@ -919,10 +947,15 @@ fn print_new(core: &Shared, seen: u64) -> u64 {
 
 /// Opens the sound device, to learn its outputs. The sink is handed on to the runner's first
 /// open, so the device is not opened twice.
-fn probe(device: Option<&str>) -> (Result<DeviceSink, String>, Option<String>) {
+fn probe(device: Option<&str>) -> (Result<DeviceSink, String>, Option<Line>) {
     match DeviceSink::open(device) {
         Ok(sink) => {
-            let said = format!("device: {}", sink.description());
+            let said = entry!(
+                Info,
+                Sound,
+                "device: {}",
+                line::sound_card(sink.description())
+            );
             (Ok(sink), Some(said))
         }
         Err(e) => (Err(e), None),
@@ -1193,7 +1226,7 @@ fn devices() -> ExitCode {
 fn open_core(
     run: &Run,
     (device, input_device): (Option<&str>, Option<&str>),
-    (store, log): (Store, Option<&Path>),
+    store: Store,
     (sound, input): (&Result<DeviceSink, String>, &Result<InputProbe, String>),
     clock: Clock,
 ) -> Result<Shared, String> {
@@ -1219,7 +1252,7 @@ fn open_core(
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
         store.with_profile(run.profile.profile()),
-        log,
+        journal::sink(),
         new,
         run.send_rules(),
         sound.is_ok(),
@@ -1235,77 +1268,101 @@ fn describe_lines(
     path: &std::path::Path,
     bound: Bound,
     host: Option<&str>,
-) -> Vec<String> {
+) -> Vec<Line> {
     let mut lines = vec![
-        format!("patch file: {}", path.display()),
+        entry!(Info, File, "patch file: {}", line::path(path)),
         // Said plainly at every start: nobody is asked who they are (secure control, which
         // Anyway Control 0.1.0-beta.8 brings, is not turned on here yet).
-        format!(
+        entry!(
+            Info, Control,
             "AES70: {} (control is open to everyone on this network: any controller that reaches the engine can change it)",
             bound.tcp
         ),
-        format!("source (AGPL-3.0-or-later): {SOURCE}"),
+        entry!(Info, Engine, "source (AGPL-3.0-or-later): {}", SOURCE),
     ];
     if let Some(ws) = bound.core_web {
-        lines.push(format!(
-            "AES70 over WebSocket: ws://{ws}/ (the device core's, for every controller)"
+        lines.push(entry!(
+            Info,
+            Control,
+            "AES70 over WebSocket: ws://{}/ (the device core's, for every controller)",
+            ws
         ));
     }
     if let Some(web) = bound.web.filter(|_| !bound.page_here) {
         if web.ip().is_unspecified() {
-            lines.push(format!(
+            lines.push(entry!(
+                Info,
+                Control,
                 "web: AES70 over WebSocket on port {} of every interface (no routing page here)",
                 web.port()
             ));
         } else {
-            lines.push(format!(
-                "web: AES70 over WebSocket at ws://{web}/ (no routing page here)"
+            lines.push(entry!(
+                Info,
+                Control,
+                "web: AES70 over WebSocket at ws://{}/ (no routing page here)",
+                web
             ));
         }
     }
     if let Some(web) = bound.web.filter(|_| bound.page_here) {
         let port = web.port();
         if let Some(host) = host {
-            lines.push(format!(
-                "web: http://{host}.local:{port}/ (the routing page, by this computer's name)"
+            lines.push(entry!(
+                Info,
+                Control,
+                "web: http://{}.local:{}/ (the routing page, by this computer's name)",
+                line::name(host),
+                port
             ));
         }
         if web.ip().is_unspecified() {
-            lines.push(format!(
-                "web: on port {port} of every interface (AES70 over WebSocket there too)"
+            lines.push(entry!(
+                Info,
+                Control,
+                "web: on port {} of every interface (AES70 over WebSocket there too)",
+                port
             ));
         } else {
-            lines.push(format!(
-                "web: http://{web}/ (the routing page by address; AES70 over WebSocket at ws://{web}/)"
+            lines.push(entry!(
+                Info,
+                Control,
+                "web: http://{}/ (the routing page by address; AES70 over WebSocket at ws://{}/)",
+                web,
+                web
             ));
         }
     }
     let core = lock(core);
     for s in &core.patch().subscriptions {
-        let map: Vec<String> = s
+        let map: Vec<Line> = s
             .map
             .iter()
-            .map(|m| format!("{}:{}", m.channel, m.output))
+            .map(|m| entry!(Info, Stream, "{}:{}", m.channel, m.output))
             .collect();
-        lines.push(format!(
-            "subscription [{}] {:?} \"{}\" {}{}",
+        let map = match map.is_empty() {
+            true => "no outputs".into(),
+            false => entry!(Info, Stream, "channel:output {}", line::joined(&map, " ")),
+        };
+        lines.push(entry!(
+            Info,
+            Stream,
+            "subscription [{}] \"{}\" \"{}\" {}{}",
             s.id,
-            s.label,
-            s.name,
-            if map.is_empty() {
-                "no outputs".to_string()
-            } else {
-                format!("channel:output {}", map.join(" "))
-            },
+            line::name(&s.label),
+            line::name(&s.name),
+            map,
             if s.enabled { "" } else { " (disabled)" }
         ));
     }
     for s in &core.patch().sends {
-        lines.push(format!(
-            "send [{}] \"{}\" inputs {:?} to {}:{}{}",
+        lines.push(entry!(
+            Info,
+            Stream,
+            "send [{}] \"{}\" inputs [{}] to {}:{}{}",
             s.id,
-            s.name,
-            s.sources,
+            line::name(&s.name),
+            line::joined(&s.sources, ", "),
             s.group,
             s.port,
             if s.enabled { "" } else { " (disabled)" }
@@ -1324,11 +1381,15 @@ struct StartReport {
     seen: u64,
 }
 
-fn start_report(core: &Shared, described: Vec<String>) -> StartReport {
+fn start_report(core: &Shared, described: Vec<Line>) -> StartReport {
+    // The history's own are in the log already.
+    if let Some(log) = journal::log() {
+        described.iter().for_each(|l| log.start(l.clone()));
+    }
     let events = lock(core).history().since(0);
     let mut report = StartReport {
         stderr: Vec::new(),
-        stdout: described,
+        stdout: described.into_iter().map(String::from).collect(),
         seen: 0,
     };
     for e in events {
@@ -1350,6 +1411,7 @@ fn on_ctrl_c() -> Result<Arc<AtomicBool>, ctrlc::Error> {
     let flag = stop.clone();
     ctrlc::set_handler(move || {
         if flag.swap(true, Ordering::SeqCst) {
+            journal::end(How::AtOnce, "".into(), Duration::from_millis(200));
             std::process::exit(130);
         }
     })?;
@@ -1394,7 +1456,12 @@ fn adopt_card(core: &Shared, given: Option<CardArg>, (now_ms, unix_ms): (u64, u6
         core.say(
             unix_ms,
             0,
-            format!("the sound card asked for could not be saved, so the patch's is used: {e}"),
+            entry!(
+                Error,
+                Sound,
+                "the sound card asked for could not be saved, so the patch's is used: {}",
+                line::other(e)
+            ),
         );
     }
 }
@@ -1425,7 +1492,7 @@ fn card_openers(core: &Shared, kind: CardKind) -> (SinkOpener, SourceOpener) {
         let unix_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        core.say(unix_ms, 0, SYSTEM_CARD_MISSING.to_string());
+        core.say(unix_ms, 0, SYSTEM_CARD_MISSING);
     }
     (
         anyway_route::card::null_sink_opener(outputs),
@@ -1520,32 +1587,47 @@ const NOT_PROBED: &str = "not opened at start";
 /// card asked for was refused (a pinned patch keeps the device) is opened as the engine starts.
 fn sound_lines<S, I: DescribedSource>(
     card: Option<CardKind>,
-    (sound, device_line): (&Result<S, String>, Option<&str>),
+    (sound, device_line): (&Result<S, String>, Option<&Line>),
     input: &Result<I, String>,
     speakers: bool,
-) -> Vec<String> {
+) -> Vec<Line> {
     if let Some(kind) = card {
-        let mut line = format!("sound card: {}", kind.words());
+        let mut more = "";
         if kind == CardKind::Virtual && OWN_OUTPUTS {
-            line.push_str(if speakers {
+            more = if speakers {
                 "; the speakers and this computer's other sound outputs are beside it in the matrix (--no-speakers: not)"
             } else {
                 "; this computer's own sound outputs are not offered (--no-speakers)"
-            });
+            };
         }
-        return vec![line];
+        return vec![entry!(Info, Sound, "sound card: {}{}", kind.words(), more)];
     }
     let mut lines = Vec::new();
     match (sound, device_line) {
-        (Ok(_), Some(line)) => lines.push(line.to_string()),
+        (Ok(_), Some(line)) => lines.push(line.clone()),
         (Err(e), _) if e == NOT_PROBED => lines.push("device: opened as the engine starts".into()),
-        (Err(e), _) => lines.push(format!("device: not available ({e}); trying again")),
+        (Err(e), _) => lines.push(entry!(
+            Error,
+            Sound,
+            "device: not available ({}); trying again",
+            line::other(e)
+        )),
         _ => {}
     }
     match input {
-        Ok(source) => lines.push(format!("input device: {}", source.described())),
+        Ok(source) => lines.push(entry!(
+            Info,
+            Sound,
+            "input device: {}",
+            line::sound_card(source.described())
+        )),
         Err(e) if e == NOT_PROBED => lines.push("input device: opened as the engine starts".into()),
-        Err(e) => lines.push(format!("input device: not available ({e}); trying again")),
+        Err(e) => lines.push(entry!(
+            Warn,
+            Sound,
+            "input device: not available ({}); trying again",
+            line::other(e)
+        )),
     }
     lines
 }
@@ -1575,7 +1657,13 @@ fn adopt_device(core: &Shared, given: Option<&str>, unix_ms: u64) {
             core.say(
                 unix_ms,
                 0,
-                format!("the sound device \"{given}\" is used but could not be saved: {e:?}"),
+                entry!(
+                    Error,
+                    Sound,
+                    "the sound device \"{}\" is used but could not be saved: {}",
+                    line::sound_card(given),
+                    line::other(format!("{e:?}"))
+                ),
             );
         }
     }
@@ -1590,7 +1678,13 @@ fn adopt_input_device(core: &Shared, given: Option<&str>, unix_ms: u64) {
             core.say(
                 unix_ms,
                 0,
-                format!("the sound input device \"{given}\" is used but could not be saved: {e:?}"),
+                entry!(
+                    Error,
+                    Sound,
+                    "the sound input device \"{}\" is used but could not be saved: {}",
+                    line::sound_card(given),
+                    line::other(format!("{e:?}"))
+                ),
             );
         }
     }
@@ -1605,7 +1699,7 @@ type Running = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
 async fn keep_serving<F, Fut>(
     mut running: Running,
     mut start: F,
-    say: impl Fn(String),
+    say: impl Fn(Line),
     stop: Arc<AtomicBool>,
     addr: String,
     retry: Duration,
@@ -1619,11 +1713,14 @@ async fn keep_serving<F, Fut>(
             return;
         }
         let why = match ended {
-            Ok(()) => String::new(),
-            Err(e) => format!(": {e}"),
+            Ok(()) => "".into(),
+            Err(e) => entry!(Error, Control, ": {}", line::other(e)),
         };
-        say(format!(
-            "the AES70 server stopped{why}; the audio goes on; serving again every {} s",
+        say(entry!(
+            Error,
+            Control,
+            "the AES70 server stopped{}; the audio goes on; serving again every {} s",
+            why,
             retry.as_secs()
         ));
         let mut failure_said = false;
@@ -1634,12 +1731,23 @@ async fn keep_serving<F, Fut>(
             }
             match start().await {
                 Ok(r) => {
-                    say(format!("the AES70 server is back on {addr}"));
+                    say(entry!(
+                        Info,
+                        Control,
+                        "the AES70 server is back on {}",
+                        line::name(&addr)
+                    ));
                     break r;
                 }
                 Err(e) if !failure_said => {
                     failure_said = true;
-                    say(format!("the AES70 server cannot listen on {addr} yet: {e}"));
+                    say(entry!(
+                        Error,
+                        Control,
+                        "the AES70 server cannot listen on {} yet: {}",
+                        line::name(&addr),
+                        line::other(e)
+                    ));
                 }
                 Err(_) => {}
             }
@@ -1756,19 +1864,22 @@ fn listing_for(
     discovery: DiscoveryArg,
     address: Ipv4Addr,
     shared: Option<nmos::Mdns>,
-) -> Result<anyway_route::listing::Listing, String> {
+) -> Result<anyway_route::listing::Listing, Line> {
     use anyway_route::listing::Listing;
     const SAP_ONLY: &str = "sends are announced over SAP only, not listed the RAVENNA way";
     if no_announce {
-        return Err(format!("{SAP_ONLY} (--no-announce)"));
+        return Err(entry!(Info, Discovery, "{} (--no-announce)", SAP_ONLY));
     }
     if discovery == DiscoveryArg::Sap {
-        return Err(format!("{SAP_ONLY} (--discovery sap)"));
+        return Err(entry!(Info, Discovery, "{} (--discovery sap)", SAP_ONLY));
     }
     if address.is_unspecified() {
-        return Err(format!(
-            "{SAP_ONLY}: the engine is on every interface (--interface 0.0.0.0), and a description \
-             is served from one address; give the interface to list them"
+        return Err(entry!(
+            Info,
+            Discovery,
+            "{}: the engine is on every interface (--interface 0.0.0.0), and a description \
+             is served from one address; give the interface to list them",
+            SAP_ONLY
         ));
     }
     let listing = if address.is_loopback() {
@@ -1776,10 +1887,17 @@ fn listing_for(
     } else {
         match shared {
             Some(mdns) => Listing::start_with(address, mdns),
-            None => return Err(format!("{SAP_ONLY}: multicast DNS did not start")),
+            None => {
+                return Err(entry!(
+                    Warn,
+                    Discovery,
+                    "{}: multicast DNS did not start",
+                    SAP_ONLY
+                ))
+            }
         }
     };
-    listing.map_err(|e| format!("{SAP_ONLY}: {e}"))
+    listing.map_err(|e| entry!(Warn, Discovery, "{}: {}", SAP_ONLY, line::other(e)))
 }
 
 /// The device core's TXT keys of this engine: its device ID and capability bits as
@@ -1840,7 +1958,15 @@ async fn start_server(
 ) -> std::io::Result<(Running, Bound)> {
     let face = control::build(core.clone(), Arc::new(move || clock.now()))
         .with_levels(Box::new(LevelReader::new(listening.levels.clone())))
-        .with_refused(|line| output::line(To::Err, format!("AES70: {line}")));
+        .with_refused(|said| {
+            let line = Line::from(format!("AES70: {said}"))
+                .of(Area::Control)
+                .at(Level::Warn);
+            output::line(To::Err, line.to_string());
+            if let Some(log) = journal::log() {
+                log.say(line);
+            }
+        });
     let sdp_core = core.clone();
     let sdp = SdpSource::new(move |endpoint| control::send_sdp(&sdp_core, endpoint));
     let listen = control::Listen {
@@ -1982,11 +2108,11 @@ async fn bind_and_report(
     clock: Clock,
     listening: &mut Listening,
     path: &std::path::Path,
-    mut described: Vec<String>,
+    mut described: Vec<Line>,
     (slot, dnssd): (&NotifySlot, Option<&dnssd::Dnssd>),
     host: Option<&str>,
     (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
-) -> Result<(Running, u64, Bound), String> {
+) -> Result<(Running, u64, Bound), Line> {
     let mut bound = start_server(core, clock, listening, slot, dnssd).await;
     if bound.is_err() && listening.core_web_optional {
         if let Some(core_web) = listening.core_web {
@@ -1997,7 +2123,8 @@ async fn bind_and_report(
             let again = start_server(core, clock, &without, slot, dnssd).await;
             if again.is_ok() {
                 // Without it, the rest binds: its port was the one in the way.
-                described.push(format!(
+                described.push(entry!(
+                    Warn, Control,
                     "AES70 over WebSocket: port {} of {} is taken, so the device core's WebSocket is not served (--ws-port <port> to choose another)",
                     core_web.port(),
                     core_web.ip()
@@ -2016,7 +2143,8 @@ async fn bind_and_report(
             let again = start_server(core, clock, &without, slot, dnssd).await;
             if again.is_ok() {
                 // TCP alone binds: the web port was the one in the way.
-                described.push(format!(
+                described.push(entry!(
+                    Warn, Control,
                     "web: port {} of {} is taken, so the routing page is not served (--web <port> to choose another, --no-web to say none)",
                     web.port(),
                     web.ip()
@@ -2038,7 +2166,10 @@ async fn bind_and_report(
     }
     match bound {
         Ok((server, local)) => Ok((server, report.seen, local)),
-        Err(e) => Err(format!("cannot listen on {}: {e}", listening.shown())),
+        Err(e) => {
+            let (shown, e) = (line::name(listening.shown()), line::other(e));
+            Err(entry!(Error, Control, "cannot listen on {}: {}", shown, e))
+        }
     }
 }
 
@@ -2047,17 +2178,19 @@ async fn bind_and_report(
 fn bring_legacy_patch_forward(
     new: &std::path::Path,
     old: Option<&std::path::Path>,
-) -> Option<String> {
+) -> Option<Line> {
     let old = old?;
     match adopt_legacy_patch(new, old) {
-        Ok(true) => Some(format!(
+        Ok(true) => Some(entry!(
+            Info, File,
             "patch file: copied from {} (where it was kept when this program was called Cielo); the old file is left in place",
-            old.display()
+            line::path(old)
         )),
         Ok(false) => None,
-        Err(e) => Some(format!(
-            "patch file: could not copy {} (where it was kept when this program was called Cielo): {e}; starting without it",
-            old.display()
+        Err(e) => Some(entry!(
+            Error, File,
+            "patch file: could not copy {} (where it was kept when this program was called Cielo): {}; starting without it",
+            line::path(old), line::other(e)
         )),
     }
 }
@@ -2066,16 +2199,17 @@ fn bring_legacy_patch_forward(
 /// the store's lock (`held`). Without it nothing is written to the store: the lock that could
 /// not be taken for another reason than "held" proves nothing about another engine. Then, when
 /// only `old` has a patch file, the line says it was left where it is.
-fn legacy_patch_note(held: bool, new: &Path, old: Option<&Path>) -> Option<String> {
+fn legacy_patch_note(held: bool, new: &Path, old: Option<&Path>) -> Option<Line> {
     if held {
         return bring_legacy_patch_forward(new, old);
     }
     let old = old?;
     (old.is_file() && new.symlink_metadata().is_err()).then(|| {
-        format!(
+        entry!(
+            Warn, File,
             "patch file: not copied from {} (where it was kept when this program was called Cielo): the store at {} could not be locked, so nothing is written to it yet; starting without it",
-            old.display(),
-            new.display()
+            line::path(old),
+            line::path(new)
         )
     })
 }
@@ -2085,17 +2219,18 @@ fn legacy_patch_note(held: bool, new: &Path, old: Option<&Path>) -> Option<Strin
 /// its own, so neither replaces the other; the second engine stops at once (one engine to a
 /// patch file) and launchd starts it again every few seconds, for good.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn two_services_line(home: &Path) -> Option<String> {
+fn two_services_line(home: &Path) -> Option<Line> {
     let agents = home.join("Library/LaunchAgents");
     let (ours, brews) = (
         agents.join("audio.anyway.route.plist"),
         agents.join("homebrew.mxcl.anyway-route.plist"),
     );
     (ours.exists() && brews.exists()).then(|| {
-        format!(
+        entry!(
+            Warn, Engine,
             "service: both the Anyway Route agent ({}) and Homebrew's service ({}) are set to run at login; two engines cannot share one patch file, so the second stops and is started again every few seconds. Keep one: brew services stop anyway-route, or launchctl bootout gui/$(id -u)/audio.anyway.route and remove its file",
-            ours.display(),
-            brews.display()
+            line::path(&ours),
+            line::path(&brews)
         )
     })
 }
@@ -2114,7 +2249,7 @@ fn paths_moved_line(
     listed: &[(String, Ipv4Addr)],
     interfaces: [Ipv4Addr; 2],
     paired: &[String],
-) -> Option<String> {
+) -> Option<Line> {
     let file = dir.join(PATH_INTERFACES_FILE);
     let now = interfaces.map(|a| {
         let name = listed.iter().find(|(_, i)| *i == a);
@@ -2136,14 +2271,20 @@ fn paths_moved_line(
             a.0 == b.0
         }
     };
-    let moved: Vec<String> = ["first", "second"]
+    let moved: Vec<Line> = ["first", "second"]
         .iter()
         .zip(was.iter().zip(&now))
         .filter(|(_, (w, n))| !same(w, n))
         .map(|(which, (w, n))| {
-            format!(
-                "the {which} path on {} ({}), last time on {} ({})",
-                n.0, n.1, w.0, w.1
+            entry!(
+                Info,
+                Network,
+                "the {} path on {} ({}), last time on {} ({})",
+                which,
+                line::interface(&n.0),
+                n.1,
+                line::interface(&w.0),
+                w.1
             )
         })
         .collect();
@@ -2153,10 +2294,12 @@ fn paths_moved_line(
         let _ = anyway_route::core::ident::write_whole(&file, next.as_bytes());
     }
     (!moved.is_empty() && !paired.is_empty()).then(|| {
-        format!(
+        entry!(
+            Warn,
+            Network,
             "the interfaces changed since the last start: {}. Each subscription with two paths ({}) is now received so; if its networks did not change with them, swap --interface and --second-interface",
-            moved.join("; "),
-            paired.join(", ")
+            line::joined(&moved, "; "),
+            line::joined(paired.iter().map(line::name), ", ")
         )
     })
 }
@@ -2169,26 +2312,30 @@ fn second_interface_line(
     second: Option<Ipv4Addr>,
     first: Ipv4Addr,
     local: &[Ipv4Addr],
-) -> Result<String, String> {
+) -> Result<Line, Line> {
     let Some(second) = second else {
-        return Ok(format!("second paths: on {first} (no --second-interface)"));
+        return Ok(entry!(
+            Info,
+            Network,
+            "second paths: on {} (no --second-interface)",
+            first
+        ));
     };
     if second.is_unspecified() || second.is_broadcast() || second.is_multicast() {
-        return Err(format!(
-            "--second-interface {second}: give the address of the second network's interface"
+        return Err(entry!(
+            Error,
+            Network,
+            "--second-interface {}: give the address of the second network's interface",
+            second
         ));
     }
     if second == first {
-        return Err(format!(
-            "--second-interface {second} is the --interface address: leave it out to receive both paths there"
-        ));
+        return Err(entry!(Error, Network, "--second-interface {} is the --interface address: leave it out to receive both paths there", second));
     }
     if local.contains(&second) {
-        Ok(format!("second paths: on {second}"))
+        Ok(entry!(Info, Network, "second paths: on {}", second))
     } else {
-        Ok(format!(
-            "second paths: on {second}, which is not an address of this machine now; each second path is tried again until it is"
-        ))
+        Ok(entry!(Warn, Network, "second paths: on {}, which is not an address of this machine now; each second path is tried again until it is", second))
     }
 }
 
@@ -2201,7 +2348,7 @@ fn second_interface_line(
 fn same_network_line(
     address: Ipv4Addr,
     listing: &[(String, Vec<(Ipv4Addr, Ipv4Addr)>)],
-) -> Option<String> {
+) -> Option<Line> {
     let on = |a: Ipv4Addr, mask: Ipv4Addr| u32::from(a) & u32::from(mask);
     // The engine's own interface and its network.
     let (own, mask) = listing.iter().find_map(|(name, addresses)| {
@@ -2213,22 +2360,20 @@ fn same_network_line(
     if address.is_loopback() || mask == Ipv4Addr::BROADCAST {
         return None;
     }
-    let others: Vec<String> = listing
+    let others: Vec<Line> = listing
         .iter()
         .filter(|(name, _)| name != own)
         .flat_map(|(name, addresses)| {
             addresses
                 .iter()
                 .filter(|(a, _)| on(*a, mask) == on(address, mask))
-                .map(move |(a, _)| format!("{name} ({a})"))
+                .map(move |(a, _)| entry!(Info, Network, "{} ({})", line::interface(name), *a))
         })
         .collect();
     if others.is_empty() {
         return None;
     }
-    Some(format!(
-        "interface: {} on the same network as {own} ({address}): the engine serves {address} only, and is announced there only; this computer's own name may give the other address",
-        others.join(", ")
+    Some(entry!(Warn, Network, "interface: {} on the same network as {} ({}): the engine serves {} only, and is announced there only; this computer's own name may give the other address", line::joined(&others, ", "), line::interface(own), address, address
     ))
 }
 
@@ -2251,7 +2396,7 @@ struct Program {
     /// A newer program put in this one's place.
     newer: newer::Newer,
     /// The start lines said once, for the first engine only (bringing the old file forward).
-    first_lines: Vec<String>,
+    first_lines: Vec<Line>,
     /// The store's lock, held by the program from before anything of the store is read,
     /// copied or written until it ends: every engine it starts shares it, so no other copy
     /// can take the store between one engine and the next. None when it could not be taken
@@ -2288,9 +2433,8 @@ fn interfaces_listed(from: Option<&Path>) -> Vec<(String, Ipv4Addr)> {
         .collect()
 }
 
-fn run(mut run: Run) -> Result<(), String> {
+fn run(mut run: Run) -> Result<(), Line> {
     let storage = run.storage(default_path);
-    output::set_log(storage.log.as_deref());
     // The store's lock first, before the patch is read, an old patch file brought forward, a
     // sound device probed or anything saved: a second copy on a store another engine holds
     // stops here, having changed nothing of it. Held until the program ends.
@@ -2298,6 +2442,18 @@ fn run(mut run: Run) -> Result<(), String> {
     if let Some(held) = store_held.as_ref().filter(|_| storage.mode == Mode::Normal) {
         held.note(newer::VERSION);
     }
+    // The log from here on. The mark, only where nobody else can write it.
+    let folder = storage.log.as_deref().and_then(Path::parent);
+    let stem = report::stem(&storage.patch);
+    let state = store_held.as_ref().filter(|_| storage.mode == Mode::Normal);
+    let state = state.and(storage.patch.parent());
+    let small = run.profile == ProfileArg::Small;
+    let no_log = journal::open(folder, state, &stem, small);
+    output::set_log(
+        folder
+            .map(|f| anyway_route::log::names(f, &stem).log)
+            .as_deref(),
+    );
     // Without --patch or --state-dir, a patch file kept where Cielo kept it (this program's old
     // name) is copied to the new place once, and the old file is left alone. Said in the start
     // lines. Not in a mode that writes nothing.
@@ -2315,37 +2471,39 @@ fn run(mut run: Run) -> Result<(), String> {
         let mut previous = storage.patch.as_os_str().to_owned();
         previous.push(".previous");
         if !Path::new(&previous).exists() {
-            return Err(format!(
+            return Err(entry!(
+                Error,
+                File,
                 "--pinned: there is no patch file at {} to pin",
-                storage.patch.display()
+                line::path(&storage.patch)
             ));
         }
     }
-    let mut first_lines: Vec<String> = legacy_note.into_iter().collect();
+    let mut first_lines: Vec<Line> = legacy_note.into_iter().collect();
+    if let Some(why) = no_log {
+        output::line(To::Err, why.to_string());
+    }
     #[cfg(target_os = "macos")]
     first_lines
         .extend(std::env::var_os("HOME").and_then(|home| two_services_line(Path::new(&home))));
-    if let Some(dir) = &run.log_dir {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            first_lines.push(format!(
-                "history log: the folder {} cannot be made ({e}); no log is written",
-                dir.display()
-            ));
-        }
-    }
     match storage.mode {
         Mode::Normal => {}
         Mode::ReadOnly => first_lines.push(
-            "read-only (--read-only): nothing is written beside the patch file; changes are kept in memory only".to_string(),
+            "read-only (--read-only): nothing is written beside the patch file; changes are kept in memory only".into(),
         ),
         Mode::Pinned => first_lines.push(
-            "pinned (--pinned): the patch file decides; changes from controllers are refused, and nothing is written beside it".to_string(),
+            "pinned (--pinned): the patch file decides; changes from controllers are refused, and nothing is written beside it".into(),
         ),
     }
     // Before any thread starts, the watchdog's among them.
-    first_lines.extend(memory_lock::in_place());
+    match memory_lock::in_place() {
+        Some(not) => first_lines.push(Line::from(not).of(Area::Sound).at(Level::Warn)),
+        None if cfg!(target_os = "linux") => journal::note(entry!(Info, Sound, "memory: locked")),
+        None => {}
+    }
     let clock = Clock::new();
-    let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
+    let stop = on_ctrl_c()
+        .map_err(|e| entry!(Error, Engine, "cannot catch Ctrl-C: {}", line::other(e)))?;
     let notify = supervise::Notify::from_env();
     // Counted beside the history log: where that may be written, this may.
     let for_sound = run
@@ -2353,7 +2511,14 @@ fn run(mut run: Run) -> Result<(), String> {
         .map(|limit| (limit, sound_ends::Ends::read(storage.log.as_deref())));
     let watchdog =
         supervise::Watchdog::start(run.watchdog_limit(), for_sound, notify.clone(), clock)
-            .map_err(|e| format!("cannot start the watchdog: {e}"))?;
+            .map_err(|e| {
+                entry!(
+                    Error,
+                    Engine,
+                    "cannot start the watchdog: {}",
+                    line::other(e)
+                )
+            })?;
     let mut program = Program {
         storage,
         clock,
@@ -2389,6 +2554,7 @@ fn run(mut run: Run) -> Result<(), String> {
                 if let Some(name) = program.rechosen.take() {
                     run.interface = InterfaceArg::Name(name);
                 }
+                // The history has it, and so the log.
                 output::line(To::Out, format!(
                     "interface {}: its address changed from {at} to {to}; starting the engine again on it",
                     run.interface
@@ -2416,7 +2582,7 @@ fn default_route_address() -> Option<Ipv4Addr> {
 /// `--interface auto`: the name of the interface to use ([`interface::choose`]), said once;
 /// waited for as an address is (up to `wait_s` seconds, said once) when the machine has none
 /// yet. None if a stop is asked while waiting; an error once the wait is over.
-fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<String>, String> {
+fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<String>, Line> {
     let look = || {
         interface::choose(
             &program.interfaces(),
@@ -2425,8 +2591,12 @@ fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<Str
         )
     };
     let chosen = |(name, address): (String, Ipv4Addr)| {
-        output::line(To::Out, format!(
-            "interface: {name} ({address}), chosen by the program; --interface <name or address> chooses another"
+        journal::tell(entry!(
+            Info,
+            Network,
+            "interface: {} ({}), chosen by the program; --interface <name or address> chooses another",
+            line::interface(&name),
+            address
         ));
         Some(name)
     };
@@ -2435,17 +2605,27 @@ fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<Str
     }
     let what = "no network interface the program would choose has an IPv4 address";
     if wait_s == Some(0) {
-        return Err(format!("--interface auto: {what}; give --interface"));
+        return Err(entry!(
+            Error,
+            Network,
+            "--interface auto: {}; give --interface",
+            what
+        ));
     }
     match wait_s {
-        Some(s) => output::line(
-            To::Out,
-            format!("interface: {what} yet; waiting up to {s} s for one"),
-        ),
-        None => output::line(
-            To::Out,
-            format!("interface: {what} yet; waiting for one, however long it takes"),
-        ),
+        Some(s) => journal::tell(entry!(
+            Warn,
+            Network,
+            "interface: {} yet; waiting up to {} s for one",
+            what,
+            s
+        )),
+        None => journal::tell(entry!(
+            Warn,
+            Network,
+            "interface: {} yet; waiting for one, however long it takes",
+            what
+        )),
     }
     program
         .notify
@@ -2466,9 +2646,7 @@ fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<Str
             return Ok(chosen(c));
         }
         if let Some(s) = wait_s.filter(|s| program.clock.now_ms() - began >= s * 1000) {
-            return Err(format!(
-                "--interface auto: {what} after {s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
-            ));
+            return Err(entry!(Error, Network, "--interface auto: {} after {} s of waiting (--wait-interface); ending, for a supervisor to start the program again", what, s));
         }
     }
 }
@@ -2480,33 +2658,47 @@ fn wait_for_address(
     arg: &InterfaceArg,
     wait_s: Option<u64>,
     program: &Program,
-) -> Result<Option<Ipv4Addr>, String> {
+) -> Result<Option<Ipv4Addr>, Line> {
     let listing = || program.interfaces();
     if let Some(a) = interface::resolve(arg, &listing()) {
         return Ok(Some(a));
     }
     let what = match arg {
-        InterfaceArg::Auto => "no interface was chosen".to_string(),
-        InterfaceArg::Address(a) => format!("the address {a} is not on this machine"),
-        InterfaceArg::Name(n) => format!("the interface {n} has no IPv4 address"),
+        InterfaceArg::Auto => "no interface was chosen".into(),
+        InterfaceArg::Address(a) => {
+            entry!(Warn, Network, "the address {} is not on this machine", *a)
+        }
+        InterfaceArg::Name(n) => entry!(
+            Warn,
+            Network,
+            "the interface {} has no IPv4 address",
+            line::interface(n)
+        ),
     };
     if wait_s == Some(0) {
         // As before the wait: an address is tried as given (binding it then fails, and says
         // so); a name with no address has nothing to try.
         return match arg {
             InterfaceArg::Address(a) => Ok(Some(*a)),
-            InterfaceArg::Name(_) | InterfaceArg::Auto => Err(format!("--interface: {what}")),
+            InterfaceArg::Name(_) | InterfaceArg::Auto => {
+                Err(entry!(Error, Network, "--interface: {}", what))
+            }
         };
     }
     match wait_s {
-        Some(s) => output::line(
-            To::Out,
-            format!("interface: {what} yet; waiting up to {s} s for it"),
-        ),
-        None => output::line(
-            To::Out,
-            format!("interface: {what} yet; waiting for it, however long it takes"),
-        ),
+        Some(s) => journal::tell(entry!(
+            Warn,
+            Network,
+            "interface: {} yet; waiting up to {} s for it",
+            what,
+            s
+        )),
+        None => journal::tell(entry!(
+            Warn,
+            Network,
+            "interface: {} yet; waiting for it, however long it takes",
+            what
+        )),
     }
     program
         .notify
@@ -2525,18 +2717,21 @@ fn wait_for_address(
             return Ok(None);
         }
         if let Some(a) = interface::resolve(arg, &listing()) {
-            output::line(
-                To::Out,
-                format!(
-                    "interface {arg}: {a} is there after {} s",
-                    (program.clock.now_ms() - began) / 1000
-                ),
-            );
+            journal::tell(entry!(
+                Info,
+                Network,
+                "interface {}: {} is there after {} s",
+                line::interface(&arg.to_string()),
+                a,
+                (program.clock.now_ms() - began) / 1000
+            ));
             return Ok(Some(a));
         }
         if let Some(s) = wait_s.filter(|s| program.clock.now_ms() - began >= s * 1000) {
-            return Err(format!(
-                "--interface: {what} after {s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
+            return Err(entry!(
+                Error, Network,
+                "--interface: {} after {} s of waiting (--wait-interface); ending, for a supervisor to start the program again",
+                what, s
             ));
         }
     }
@@ -2559,7 +2754,7 @@ async fn start_nmos(
     };
     let aid = lock(core).identity().aid;
     let listed = interfaces_listed(None);
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
     let mut index = 0u8;
     let mut interface = |addr: Ipv4Addr| {
         let name = listed
@@ -2567,8 +2762,11 @@ async fn start_nmos(
             .find(|(_, a)| *a == addr)
             .map_or_else(|| addr.to_string(), |(n, _)| n.clone());
         let mac = nmos::mac_of(&name).unwrap_or_else(|| {
-            lines.push(format!(
-                "NMOS: the hardware address of {name} cannot be read here: a stand-in, locally administered address is listed"
+            lines.push(entry!(
+                Warn,
+                Control,
+                "NMOS: the hardware address of {} cannot be read here: a stand-in, locally administered address is listed",
+                line::interface(&name)
             ));
             // The interface's index in the last byte: two stand-ins never share a port_id.
             let mut mac = stand_in_mac(&aid);
@@ -2604,7 +2802,12 @@ async fn start_nmos(
         nmos::Cors::Listed(run.nmos_allow_origin.clone())
     };
     for p in &run.nmos_allow {
-        lines.push(format!("NMOS: peers on {p} let in (--nmos-allow)"));
+        lines.push(entry!(
+            Info,
+            Control,
+            "NMOS: peers on {} let in (--nmos-allow)",
+            line::name(p)
+        ));
     }
     let options = nmos::Options {
         allow: run.nmos_allow.clone(),
@@ -2688,27 +2891,35 @@ async fn start_nmos(
         } else {
             "--discovery sap"
         };
-        lines.push(format!(
-            "NMOS: registries not looked for by DNS-SD, no peer-to-peer advertisement ({why})"
+        lines.push(entry!(
+            Info,
+            Control,
+            "NMOS: registries not looked for by DNS-SD, no peer-to-peer advertisement ({})",
+            why
         ));
         None
     } else if let Some(m) = shared_mdns.filter(|_| !address.is_loopback()) {
         Some(m)
     } else {
         nmos::start_mdns(address)
-            .map_err(|e| lines.push(format!("NMOS: cannot start multicast DNS on {address}: {e}; only the registries given are used")))
+            .map_err(|e| lines.push(entry!(Error, Control, "NMOS: cannot start multicast DNS on {}: {}; only the registries given are used", address, line::other(e))))
             .ok()
     };
     let running = nmos::start(core, start, mdns, face, say.clone())
         .await
         .map_err(|e| format!("cannot serve NMOS on {address}:{port}: {e}"))?;
-    say(format!(
-        "NMOS: node {} at http://{}/x-nmos/node/v1.3/ (IS-04 v1.3; no TLS, no authorization; to the local network only)",
-        lock_node_id(&running),
-        running.at
-    ));
+    lines.insert(
+        0,
+        entry!(
+            Info,
+            Control,
+            "NMOS: node {} at http://{}/x-nmos/node/v1.3/ (IS-04 v1.3; no TLS, no authorization; to the local network only)",
+            line::id(lock_node_id(&running)),
+            running.at
+        ),
+    );
     for l in lines {
-        say(l);
+        lock(core).say(clock.now().1, 0, l);
     }
     Ok(running)
 }
@@ -2730,7 +2941,7 @@ fn session(
     program: &mut Program,
     address: Ipv4Addr,
     carried: Option<Patch>,
-) -> Result<Ended, String> {
+) -> Result<Ended, Line> {
     let listed = program.interfaces();
     let local: Vec<Ipv4Addr> = listed.iter().map(|(_, a)| *a).collect();
     // The engine's interface's name, for the firewall's zone.
@@ -2788,7 +2999,7 @@ fn session(
     let core = open_core(
         run,
         (device.as_deref(), input_device.as_deref()),
-        (store, program.storage.log.as_deref()),
+        store,
         (&sound, &input),
         clock,
     )?;
@@ -2832,14 +3043,14 @@ fn session(
             .subscriptions
             .iter()
             .filter(|s| s.paths.len() == 2);
-        let paired: Vec<String> = two.map(|s| format!("{:?}", s.name)).collect();
+        let paired: Vec<String> = two.map(|s| s.name.clone()).collect();
         let interfaces = [address, run.second_interface.unwrap_or(address)];
         paths_moved_line(dir, mode == Mode::Normal, &listed, interfaces, &paired)
     });
     described.extend(same_network);
     described.extend(sound_lines(
         card,
-        (&sound, device_line.as_deref()),
+        (&sound, device_line.as_ref()),
         &input,
         !run.no_speakers,
     ));
@@ -2852,14 +3063,14 @@ fn session(
             &web_addresses(address),
             &host_name().iter().map(String::as_str).collect::<Vec<_>>(),
         ) {
-            return Err(page_at_here(&url));
+            return Err(page_at_here(&url).into());
         }
     }
     let (web, page_lines) = run.page(
         &origin_list,
         Some((&engine_name, SocketAddr::from((address, run.port)))),
     )?;
-    described.extend(page_lines);
+    described.extend(page_lines.into_iter().map(|l| l.of(Area::Control)));
     // Said in the history, so printed at start (with the history made so far) and kept.
     if web.is_some() {
         let mut c = lock(&core);
@@ -2874,7 +3085,12 @@ fn session(
         } else {
             "--discovery sap"
         };
-        described.push(format!("DNS-SD: not announced, not browsing ({why})"));
+        described.push(entry!(
+            Info,
+            Discovery,
+            "DNS-SD: not announced, not browsing ({})",
+            why
+        ));
         None
     } else {
         let say: dnssd::Say = {
@@ -2884,8 +3100,11 @@ fn session(
         match dnssd::Dnssd::start(address, run.profile.profile(), say) {
             Ok(d) => Some(Arc::new(d)),
             Err(e) => {
-                described.push(format!(
-                    "DNS-SD: not announced, not browsing: cannot start multicast DNS: {e}"
+                described.push(entry!(
+                    Error,
+                    Discovery,
+                    "DNS-SD: not announced, not browsing: cannot start multicast DNS: {}",
+                    line::other(e)
                 ));
                 None
             }
@@ -2898,7 +3117,7 @@ fn session(
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Line::from(e.to_string()))?;
     let watchdog = program.watchdog.clone();
     let sd = program.notify.clone();
     let newer = program.newer.clone();
@@ -2968,9 +3187,9 @@ fn session(
             host.clone(),
             run.allowed_pages(),
         )));
-        let say_all: Arc<dyn Fn(Vec<String>) + Send + Sync> = {
+        let say_all: Arc<dyn Fn(Vec<Line>) + Send + Sync> = {
             let core = core.clone();
-            Arc::new(move |said: Vec<String>| {
+            Arc::new(move |said: Vec<Line>| {
                 let mut c = lock(&core);
                 for line in said {
                     c.say(clock.now().1, 0, line);
@@ -2984,7 +3203,7 @@ fn session(
                 let at = SocketAddr::from((address, port));
                 let listener = metrics::bind(at)
                     .await
-                    .map_err(|e| format!("cannot serve the metrics on {at}: {e}"))?;
+                    .map_err(|e| entry!(Error, Control, "cannot serve the metrics on {}: {}", at, line::other(e)))?;
                 let at = listener.local_addr().unwrap_or(at);
                 // AnywayEngine's MetricsURL, for a page's link: only an address a browser can
                 // reach.
@@ -2994,7 +3213,7 @@ fn session(
                 lock(&core).say(
                     clock.now().1,
                     0,
-                    format!("metrics: http://{at}{} (Prometheus text format; read-only, to the local network only)", metrics::PATH),
+                    entry!(Info, Control, "metrics: http://{}{} (Prometheus text format; read-only, to the local network only)", at, metrics::PATH),
                 );
                 let options = anyway_route::core::metrics::Options {
                     names: run.metrics_names,
@@ -3042,7 +3261,7 @@ fn session(
             let (core, slot) = (core.clone(), slot.clone());
             let say = {
                 let core = core.clone();
-                move |line: String| lock(&core).say(clock.now().1, 0, line)
+                move |line: Line| lock(&core).say(clock.now().1, 0, line)
             };
             let shown = listening.shown();
             let dnssd = dnssd.clone();
@@ -3088,7 +3307,9 @@ fn session(
         let shared = dnssd.as_ref().map(|d| d.engine.mdns().clone());
         match listing_for(run.no_announce, run.discovery, address, shared) {
             Ok(listing) => sends.set_listing(listing),
-            Err(why) => lock(&core).say(clock.now().1, 0, why),
+            Err(why) => {
+                lock(&core).say(clock.now().1, 0, why);
+            }
         }
         let mut runner = Runner::new(address, sink_open);
         runner.set_domain(run.domain);
@@ -3134,7 +3355,7 @@ fn session(
             notify,
             store_held,
         )
-        .map_err(|e| format!("cannot start the engine: {e}"))?;
+        .map_err(|e| entry!(Error, Engine, "cannot start the engine: {}", line::other(e)))?;
         watchdog.arm(engine.heartbeat(), core.clone(), level_hub);
         sd.status(&format!("running on {address}"));
         sd.send("READY=1");
@@ -3151,10 +3372,24 @@ fn session(
             anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired
         };
         let mut control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
+        let mut sum_up = summary::Due::new(clock.now_ms());
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
+            if let Some(log) = journal::log() {
+                let lines = {
+                    let core = lock(&core);
+                    let due = sum_up.is_now(clock.now_ms(), core.health());
+                    if due { summary::lines(&core) } else { Vec::new() }
+                };
+                lines.into_iter().for_each(|(id, line)| log.line(id, line));
+                granted::lines().for_each(|line| log.say(line));
+                if let Some(line) = log.news() {
+                    lock(&core).say(clock.now().1, 0, line);
+                }
+            }
             if let Some((line, ready)) = newer.take() {
+                let line = entry!(Info, Engine, "{}", line::Built(line));
                 lock(&core).say(clock.now().1, 0, line);
                 sd.ready(ready);
             }
@@ -3181,7 +3416,7 @@ fn session(
                         lock(&core).say(
                             clock.now().1,
                             0,
-                            format!("interface: {to_name} ({to}) is a better choice than {name}; the engine starts again on it"),
+                            entry!(Info, Network, "interface: {} ({}) is a better choice than {}; the engine starts again on it", line::interface(&to_name), to, line::interface(name)),
                         );
                         rechosen = Some(to_name);
                         moved = Some(to);
@@ -3192,7 +3427,7 @@ fn session(
                     lock(&core).say(
                         clock.now().1,
                         0,
-                        format!("interface {name}: the address changed from {address} to {to}; the engine starts again on it"),
+                        entry!(Warn, Network, "interface {}: the address changed from {} to {}; the engine starts again on it", line::interface(name), address, to),
                     );
                     moved = Some(to);
                     break;
@@ -3202,7 +3437,7 @@ fn session(
         }
         watchdog.disarm();
         if moved.is_none() {
-            output::line(To::Out, "stopping");
+            journal::tell("stopping".into());
             sd.send("STOPPING=1");
         }
         // The engine first: it withdraws the sends and fades the sound out.
@@ -3224,7 +3459,7 @@ fn session(
             browsing.abort();
             let _ = browsing.await;
         }
-        Ok::<Option<Ipv4Addr>, String>(moved)
+        Ok::<Option<Ipv4Addr>, Line>(moved)
     })?;
     program.rechosen = rechosen;
     if let Some(c) = claimer.take() {
@@ -3263,12 +3498,18 @@ fn main() -> ExitCode {
             newer::status(&default_path());
             ExitCode::SUCCESS
         }
+        Command::Report(r) => report::command(&r, host_name()),
         Command::Pair(p) => pair_command(&p),
         Command::Run(r) => {
             output::catch_panics();
             let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(*r)));
-            if let Ok(Err(e)) = &ended {
-                output::last(format!("anyway-route: {e}"));
+            match &ended {
+                Ok(Ok(())) => journal::end_in_order(How::Stopped, "".into()),
+                Ok(Err(e)) => {
+                    output::last(format!("anyway-route: {e}"));
+                    journal::end_in_order(How::Error, e.clone());
+                }
+                Err(_) => journal::end_in_order(How::Panic, journal::last_panic()),
             }
             output::finish(output::LAST);
             match ended {
@@ -3411,7 +3652,7 @@ mod tests {
         let core = open_core(
             &run,
             (None, None),
-            (Store::at(path.clone()), None),
+            Store::at(path.clone()),
             (&gone, &no_input),
             Clock::new(),
         )
@@ -3429,7 +3670,7 @@ mod tests {
         let again = open_core(
             &run,
             (None, None),
-            (Store::at(path.clone()), None),
+            Store::at(path.clone()),
             (&gone, &no_input),
             Clock::new(),
         )
@@ -3454,7 +3695,7 @@ mod tests {
         let core = open_core(
             &run,
             (None, Some("Example Mic")),
-            (Store::at(d.0.join("patch.toml")), None),
+            Store::at(d.0.join("patch.toml")),
             (&gone, &probed),
             Clock::new(),
         )
@@ -4027,7 +4268,7 @@ mod tests {
     fn a_device_says_what_it_opened_or_why_not() {
         let opened = sound_lines(
             None,
-            (&Ok::<(), String>(()), Some("device: \"Example\"")),
+            (&Ok::<(), String>(()), Some(&"device: \"Example\"".into())),
             &Ok::<Mic, String>(Mic),
             true,
         );
@@ -4083,7 +4324,7 @@ mod tests {
         let history_len = lock(&core).history().since(0).len();
         assert!(history_len > 0, "the test needs history made before start");
         let addr: SocketAddr = "127.0.0.1:65000".parse().unwrap();
-        let mut described = vec!["device: \"Example\" at 48000 Hz".to_string()];
+        let mut described: Vec<Line> = vec!["device: \"Example\" at 48000 Hz".into()];
         described.extend(describe_lines(
             &core,
             &path,
@@ -4134,7 +4375,7 @@ mod tests {
             0,
             1_000,
         )));
-        let report = start_report(&core, vec!["AES70: x".to_string()]);
+        let report = start_report(&core, vec!["AES70: x".into()]);
         assert!(
             report.stderr.iter().any(|l| l.contains(UNREADABLE)),
             "{:?}",
@@ -4184,7 +4425,7 @@ mod tests {
                     levels: Arc::default(),
                 },
                 &path,
-                vec!["device: \"Example\"".to_string()],
+                vec!["device: \"Example\"".into()],
                 (&slot, None),
                 None,
                 (&mut out, &mut err),
@@ -5445,7 +5686,7 @@ mod tests {
         };
         let say = {
             let said = said.clone();
-            move |line: String| said.lock().unwrap().push(line)
+            move |line: Line| said.lock().unwrap().push(line.to_string())
         };
         let addr = SocketAddr::from(([192, 0, 2, 10], 65000)).to_string();
         let serving = tokio::spawn(keep_serving(
@@ -5474,7 +5715,7 @@ mod tests {
         let ended: Running = Box::pin(async { Ok(()) });
         let say = {
             let said = said.clone();
-            move |line: String| said.lock().unwrap().push(line)
+            move |line: Line| said.lock().unwrap().push(line.to_string())
         };
         keep_serving(
             ended,

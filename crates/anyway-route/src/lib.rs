@@ -23,6 +23,7 @@ pub mod engine;
 mod input_gaps;
 pub mod levels;
 pub mod listing;
+pub mod log;
 #[cfg(target_os = "macos")]
 pub mod mac_card;
 pub mod mixer_front;

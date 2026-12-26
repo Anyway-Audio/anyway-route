@@ -9,6 +9,17 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a log that survives a crash, and a report to hand over
+
+- The program keeps one log, `patch.engine.log`, in two files of 4 MiB at most. Each line is in it at once,
+  also when the program is killed the next moment. The next start says how the run before ended: stopped,
+  ended with an error, by the watchdog or by a fault, or without a word.
+- `anyway-route report` makes one text file about a fault, also when the engine does not start. Names and
+  addresses are replaced by codes; what they stand for is in a second file that stays with you.
+- New in the log: an address that changed, a slow disk, memory and real-time priority asked for and refused,
+  the computer's clock set, and once an hour how things stand.
+- **Changed:** `patch.log` is not written any more. An old one is left alone.
+
 ### Fixed: an output that cannot be written ended the engine, or kept a hung one alive
 
 - With the output on a full disk the engine ended at its next line; with one that nobody read it stood
@@ -16,7 +27,7 @@ listed at its end.
   both could come from one full disk.
 - **Changed:** when the output goes to a file, as on a Mac and with the Windows installer, the file gets
   the start lines, alerts and faults, no longer every event. From 4 MB on it gets only the routing page's
-  address and why the program ends. The events are in the history log beside the patch file, as before;
+  address and why the program ends. The events are in the log beside the patch file;
   while none is written (`--read-only`, `--pinned`, a full disk) they go into the file.
 - One connection from another network ended control and the page the same way.
 

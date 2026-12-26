@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
-use crate::event_log::{EventLog, Kind, RouteChange, Source};
+use crate::entry;
+use crate::event_log::{EventLog, Kind, Named, RouteChange, Source};
 use crate::guards::{self, Guards};
 use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput, ROUTE_AGAIN};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
 use crate::labels::{self, LabelOf, Labels};
+use crate::line::{self, Area, Level, Line, Sink};
 use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen};
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Follow, Format,
@@ -194,7 +196,7 @@ struct HeldBack {
     /// What it touched though nothing of it changed.
     own: BTreeSet<u32>,
     /// The other lines: its own, or not, by what changed.
-    lines: Vec<(u64, u32, String)>,
+    lines: Vec<(u64, u32, Line)>,
 }
 
 pub struct Core {
@@ -411,7 +413,7 @@ impl Core {
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         store: Store,
-        log: Option<&Path>,
+        log: Option<Arc<dyn Sink>>,
         name: &str,
         device: Option<&str>,
         outputs: Vec<String>,
@@ -448,7 +450,7 @@ impl Core {
     /// line, and no saving. `rules` are the send machine's start options: never stored.
     pub fn open_with(
         mut store: Store,
-        log: Option<&Path>,
+        log: Option<Arc<dyn Sink>>,
         new: NewPatch,
         rules: SendRules,
         device_present: bool,
@@ -457,7 +459,7 @@ impl Core {
     ) -> Core {
         let mut history = History::new(log);
         let mut notices = Vec::new();
-        let mut say = |history: &mut History, line: String| {
+        let mut say = |history: &mut History, line: Line| {
             if let Some(e) = history.add(unix_ms, 0, line) {
                 notices.push(Notice::History(e.seq));
             }
@@ -493,32 +495,58 @@ impl Core {
             // whole. Said first, on the line the program prints to stderr.
             Loaded::Recovered(p, mut why) => {
                 let previous = "patch.toml.previous";
-                let head = format!(
-                    "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost"
+                let head = entry!(
+                    Error,
+                    File,
+                    "the patch file could not be read ({}); running on {} in its place, so the last change may be lost",
+                    line::other(&why),
+                    previous
                 );
                 let line = if mode != Mode::Normal {
-                    format!(
-                        "{head}; nothing is written in this mode, so the damaged file is left where it is"
+                    entry!(
+                        Error,
+                        File,
+                        "{}; nothing is written in this mode, so the damaged file is left where it is",
+                        head
                     )
                 } else {
                     match store.set_aside_damaged() {
                         Ok(aside) => {
                             let kept = match aside {
-                                Some(a) => format!("the damaged file is kept as {}", a.display()),
-                                None => "there was no file to set aside".to_string(),
+                                Some(a) => {
+                                    let a = line::path(&a);
+                                    entry!(Error, File, "the damaged file is kept as {}", a)
+                                }
+                                None => "there was no file to set aside".into(),
                             };
                             match store.save(&p) {
-                                Ok(()) => format!("{head}; {kept}, and the patch is saved again"),
-                                Err(e) => format!(
-                                    "{head}; {kept}, but the patch could not be saved again ({e}), so the next start reads {previous} again"
+                                Ok(()) => entry!(
+                                    Error,
+                                    File,
+                                    "{}; {}, and the patch is saved again",
+                                    head,
+                                    kept
+                                ),
+                                Err(e) => entry!(
+                                    Error,
+                                    File,
+                                    "{}; {}, but the patch could not be saved again ({}), so the next start reads {} again",
+                                    head,
+                                    kept,
+                                    line::other(e),
+                                    previous
                                 ),
                             }
                         }
                         Err(e) => {
                             store.mark_unreadable();
                             why.push_str("; it could not be set aside, so changes are refused");
-                            format!(
-                                "{head}; the damaged file could not be set aside ({e}), so it is left alone and changes are refused"
+                            entry!(
+                                Error,
+                                File,
+                                "{}; the damaged file could not be set aside ({}), so it is left alone and changes are refused",
+                                head,
+                                line::other(e)
                             )
                         }
                     }
@@ -535,8 +563,11 @@ impl Core {
                 if let Some(why) = store.edited() {
                     say(
                         &mut history,
-                        format!(
-                            "the patch file was changed since Anyway Route wrote it ({why}); it is read as it is, and the next save writes a fresh checksum line"
+                        entry!(
+                            Warn,
+                            File,
+                            "the patch file was changed since Anyway Route wrote it ({}); it is read as it is, and the next save writes a fresh checksum line",
+                            line::other(why)
                         ),
                     );
                     standing.push((AlertKind::PatchEdited, why.to_string()));
@@ -545,11 +576,11 @@ impl Core {
                     // Only what the next save does: a patch read from the previous copy keeps
                     // no older bytes.
                     let copy = if store.old_copy_taken() {
-                        format!("; something already exists at patch.toml.v{v}, so the version {v} bytes are not copied there")
+                        entry!(Info, File, "; something already exists at patch.toml.v{}, so the version {} bytes are not copied there", v, v)
                     } else if store.old_copy_pending() {
-                        format!("; and with the first save the version {v} bytes are copied, once, to patch.toml.v{v}")
+                        entry!(Info, File, "; and with the first save the version {} bytes are copied, once, to patch.toml.v{}", v, v)
                     } else {
-                        String::new()
+                        "".into()
                     };
                     // What a version 1 file lacks is sends; a version 2 file, clock roles.
                     let lacks = if v < 2 {
@@ -559,9 +590,14 @@ impl Core {
                     };
                     say(
                         &mut history,
-                        format!(
-                            "the patch file is version {v}; read as version {}, {lacks}, and written so with the next save (the old file is kept as patch.toml.previous{copy})",
-                            p.version
+                        entry!(
+                            Info,
+                            File,
+                            "the patch file is version {}; read as version {}, {}, and written so with the next save (the old file is kept as patch.toml.previous{})",
+                            v,
+                            p.version,
+                            lacks,
+                            copy
                         ),
                     );
                 }
@@ -575,7 +611,7 @@ impl Core {
                     let mut checked = p.clone();
                     let mut lines = check_sends_against_card(&mut checked);
                     if !lines.is_empty() && mode != Mode::Normal {
-                        lines.push("the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file".to_string());
+                        lines.push("the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file".into());
                     }
                     // Only a send switched off is saved at once; the check alone is written with
                     // the next save, so an older file stays as it is until something changes.
@@ -584,7 +620,7 @@ impl Core {
                         if let Err(e) = store.save(&p) {
                             say(
                                 &mut history,
-                                format!("the patch could not be saved ({e}); the sends switched off below are still on in the file, and are switched off at the next start too"),
+                                entry!(Error, File, "the patch could not be saved ({}); the sends switched off below are still on in the file, and are switched off at the next start too", line::other(e)),
                             );
                         }
                         for line in lines {
@@ -620,7 +656,7 @@ impl Core {
                             }
                             Err(e) => say(
                                 &mut history,
-                                format!("the default send could not be saved ({e}); it is made at the next start that can save"),
+                                entry!(Error, File, "the default send could not be saved ({}); it is made at the next start that can save", line::other(e)),
                             ),
                         }
                     }
@@ -648,7 +684,12 @@ impl Core {
                     // the next start that can save, never two different ones.
                     Err(e) => say(
                         &mut history,
-                        format!("the new patch could not be saved: {e}"),
+                        entry!(
+                            Error,
+                            File,
+                            "the new patch could not be saved: {}",
+                            line::other(e)
+                        ),
                     ),
                 }
                 p
@@ -659,11 +700,13 @@ impl Core {
                 // rename, leaves the file alone and changes are refused.
                 let line = match store.start_empty() {
                     Ok(moved) => {
-                        let kept: Vec<String> =
-                            moved.iter().map(|m| m.display().to_string()).collect();
-                        Ok(format!(
-                            "the patch file could not be read ({why}); starting with an empty patch that takes changes; the bad file is kept as {}",
-                            kept.join(" and ")
+                        let kept: Vec<_> = moved.iter().map(|m| line::path(m)).collect();
+                        Ok(entry!(
+                            Error,
+                            File,
+                            "the patch file could not be read ({}); starting with an empty patch that takes changes; the bad file is kept as {}",
+                            line::other(&why),
+                            line::joined(&kept, " and ")
                         ))
                     }
                     Err(e) => Err(e),
@@ -689,7 +732,12 @@ impl Core {
                             }
                             Err(e) => say(
                                 &mut history,
-                                format!("the new patch could not be saved: {e}"),
+                                entry!(
+                                    Error,
+                                    File,
+                                    "the new patch could not be saved: {}",
+                                    line::other(e)
+                                ),
                             ),
                         }
                     }
@@ -701,8 +749,13 @@ impl Core {
                         };
                         say(
                             &mut history,
-                            format!(
-                                "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone ({e}); {outcome}"
+                            entry!(
+                                Error,
+                                File,
+                                "the patch file could not be read ({}); starting with an empty patch and leaving the file alone ({}); {}",
+                                line::other(&why),
+                                line::other(e),
+                                outcome
                             ),
                         );
                         // Nothing is saved, so nothing is decided.
@@ -719,9 +772,11 @@ impl Core {
             if s.is_unicast() {
                 say(
                     &mut history,
-                    format!(
+                    entry!(
+                        Warn,
+                        File,
                         "{} in the patch file goes to the unicast address {}:{}; such a send is only an AES70 session's, so it is dropped (the next save leaves it out)",
-                        send_words(&s.name),
+                        send_line(&s.name),
                         s.group,
                         s.port
                     ),
@@ -744,22 +799,37 @@ impl Core {
         let labels_path = labels::path_beside(store.path());
         let (labels, labels_unread) = labels::load(&labels_path);
         if let Some(line) = labels_unread {
-            say(&mut history, line);
+            say(
+                &mut history,
+                Line::from(line).of(Area::File).at(Level::Warn),
+            );
         }
         let speakers_path = speakers::path_beside(store.path());
         let (speakers, speakers_unread) = speakers::load(&speakers_path);
         if let Some(line) = speakers_unread {
-            say(&mut history, line);
+            say(
+                &mut history,
+                Line::from(line).of(Area::File).at(Level::Warn),
+            );
         }
         let guards_path = guards::path_beside(store.path());
         let (guards, guards_unread) = guards::load(&guards_path);
         if let Some(line) = guards_unread {
-            say(&mut history, line);
+            say(
+                &mut history,
+                Line::from(line).of(Area::File).at(Level::Warn),
+            );
         }
         if let Some(list) = &guards.trusted_leaders {
             say(
                 &mut history,
-                format!("{} (from {})", trusted_words(list), guards::GUARDS_FILE),
+                entry!(
+                    Info,
+                    Clock,
+                    "{} (from {})",
+                    trusted_words(list),
+                    guards::GUARDS_FILE
+                ),
             );
         }
         let mut core = Core {
@@ -836,7 +906,7 @@ impl Core {
             let change = core.health.stand(kind, unix_ms, detail);
             core.take_change(unix_ms, change);
         }
-        let loaded: Vec<(u32, String)> = core
+        let loaded: Vec<(u32, Named)> = core
             .patch
             .subscriptions
             .iter()
@@ -998,7 +1068,8 @@ impl Core {
         let last = self.held_said.get(&id);
         if last.is_none_or(|said| unix_ms.abs_diff(*said) >= SET_AGAIN_MS) {
             self.held_said.insert(id, unix_ms);
-            self.say(unix_ms, id, format!("not switched on: {refused}"));
+            let line = entry!(Warn, Stream, "not switched on: {}", line::other(refused));
+            self.say(unix_ms, id, line);
         }
     }
 
@@ -1157,6 +1228,11 @@ impl Core {
 
     /// The alert that the patch file is not being written, and why; None: it is.
     fn not_saved(&mut self, unix_ms: u64, why: Option<String>) {
+        let ms = self.store.took.take().as_millis() as u64;
+        if ms > SLOW_SAVE_MS {
+            let line = entry!(Warn, File, "writing the patch file took {} ms", ms);
+            self.history.log_only(0, line);
+        }
         let (kind, on) = (AlertKind::PatchNotSaved, why.is_some());
         let (changes, moved) = self.health.hold(kind, on, unix_ms, why.unwrap_or_default());
         self.take_held(unix_ms, changes, moved);
@@ -1172,16 +1248,26 @@ impl Core {
         if let Some((version, kept)) = self.store.take_raised() {
             // Said for the one an update writes by itself: nobody asked for it.
             if version == OUTPUTS_VERSION {
-                let head = format!("the patch file is version {version} now, which an Anyway Route before 0.1.0-beta.7 does not read");
+                let head = entry!(Info, File, "the patch file is version {} now, which an Anyway Route before 0.1.0-beta.7 does not read", version);
                 let line = match kept {
                     Some(kept) => {
                         let copy = kept.file_name().unwrap_or_default().to_string_lossy();
-                        format!(
-                            "{head}. The file as it was is kept as {}. To go back to an older Anyway Route: stop this one, copy {copy} over patch.toml, and start the older one; changes made since are lost",
-                            kept.display()
+                        entry!(
+                            Info,
+                            File,
+                            "{}. The file as it was is kept as {}. To go back to an older Anyway Route: stop this one, copy {} over patch.toml, and start the older one; changes made since are lost",
+                            head,
+                            line::path(&kept),
+                            line::other(copy)
                         )
                     }
-                    None => format!("{head}. The file as it was is not kept: there are {OLDER_KEPT} older ones beside it"),
+                    None => entry!(
+                        Info,
+                        File,
+                        "{}. The file as it was is not kept: there are {} older ones beside it",
+                        head,
+                        OLDER_KEPT
+                    ),
                 };
                 self.say(unix_ms, 0, line);
             }
@@ -1315,7 +1401,7 @@ impl Core {
         }
         for (id, fine) in shown {
             for line in self.dropouts.state(now_ms, unix_ms, id, fine) {
-                self.say(unix_ms, id, line);
+                self.say(unix_ms, id, numbers(&line));
             }
         }
         self.refresh();
@@ -1386,7 +1472,13 @@ impl Core {
             Err(e) => {
                 self.not_saved(unix_ms, Some(e.to_string()));
                 if !std::mem::replace(&mut self.save_failing, true) {
-                    self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+                    let line = entry!(
+                        Error,
+                        File,
+                        "the patch could not be saved: {}",
+                        line::other(e)
+                    );
+                    self.say(unix_ms, 0, line);
                 }
             }
         }
@@ -1458,9 +1550,10 @@ impl Core {
         lines: &[RouteLine],
         set: Option<&str>,
     ) -> Result<RoutesEdit, Refused> {
-        let of = set.map_or(String::new(), |s| format!(" ({s})"));
+        let of = set.map(|s| entry!(Info, Control, " ({})", line::name(s)));
         let edit = self.patch.with_routes(lines)?;
-        self.take_edit(now_ms, unix_ms, edit, &[], &of, Core::upsert, true)
+        let of = of.unwrap_or("".into());
+        self.take_edit(now_ms, unix_ms, edit, &[], of, Core::upsert, true)
     }
 
     /// A channel map from NMOS IS-08 as one edit, like [`Core::take`]: `lines` by
@@ -1477,7 +1570,7 @@ impl Core {
         told: bool,
     ) -> Result<RoutesEdit, Refused> {
         let edit = self.patch.with_map(lines)?;
-        let of = " (NMOS channel map)";
+        let of = " (NMOS channel map)".into();
         self.take_edit(now_ms, unix_ms, edit, sends, of, Core::upsert_set, told)
     }
 
@@ -1488,7 +1581,7 @@ impl Core {
         unix_ms: u64,
         mut edit: RoutesEdit,
         sends: &[(u32, Vec<u16>)],
-        of: &str,
+        of: Line,
         add: fn(&mut Core, u64, u64, u32),
         told: bool,
     ) -> Result<RoutesEdit, Refused> {
@@ -1508,12 +1601,10 @@ impl Core {
         for &(id, ref was) in &resourced {
             if told {
                 self.route_send(unix_ms, id, RouteChange::MapSet);
-                let list = |s: &[u16]| s.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
-                let now = self
-                    .patch
-                    .send(id)
-                    .map_or(String::new(), |s| list(&s.sources));
-                self.say(unix_ms, id, format!("inputs {now}, was {}", list(was)));
+                let now = self.patch.send(id).map(|s| line::joined(&s.sources, ", "));
+                let was = line::joined(was, ", ");
+                let line = entry!(Info, Control, "inputs {}, was {}", now, was);
+                self.say(unix_ms, id, line);
             }
             self.upsert_send(now_ms, unix_ms, id);
         }
@@ -1526,7 +1617,11 @@ impl Core {
         let n = edit.outputs.len();
         let routes = if n == 1 { "route" } else { "routes" };
         if told {
-            self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
+            self.say(
+                unix_ms,
+                0,
+                entry!(Info, Control, "took {} {}{}", n, routes, of),
+            );
         }
         for (output, was, now) in edit.outputs.iter().filter(|_| told) {
             self.say_output(unix_ms, *output, was, now);
@@ -1538,7 +1633,7 @@ impl Core {
             }
             let acts = self.resolver.remove(now_ms, gone.id);
             for line in self.dropouts.remove(now_ms, unix_ms, gone.id) {
-                self.say(unix_ms, gone.id, line);
+                self.say(unix_ms, gone.id, numbers(&line));
             }
             self.heard.remove(&gone.id);
             self.remember_saved.remove(&gone.id);
@@ -1568,7 +1663,7 @@ impl Core {
         self.route(unix_ms, id, Source::Aes70, RouteChange::Removed, what);
         let acts = self.resolver.remove(now_ms, id);
         for line in self.dropouts.remove(now_ms, unix_ms, id) {
-            self.say(unix_ms, id, line);
+            self.say(unix_ms, id, numbers(&line));
         }
         self.heard.remove(&id);
         self.remember_saved.remove(&id);
@@ -1687,8 +1782,15 @@ impl Core {
         self.patch = copy;
         self.unicast_for.insert(id, session);
         self.route_send(unix_ms, id, RouteChange::Added);
-        let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
-        let line = format!("{what} goes to {to}, for the session from {session}, while it is open");
+        let what = send_line(self.patch.send(id).map_or("", |s| s.name.as_str()));
+        let line = entry!(
+            Info,
+            Control,
+            "{} goes to {}, for the session from {}, while it is open",
+            what,
+            to,
+            session
+        );
         self.say(unix_ms, id, line);
         self.upsert_send(now_ms, unix_ms, id);
         self.sends_changed();
@@ -1707,23 +1809,30 @@ impl Core {
         unix_ms: u64,
         open: &[(SocketAddr, Option<u64>)],
     ) -> usize {
-        let ended: Vec<(u32, String)> = self
+        let ended: Vec<(u32, Line)> = self
             .patch
             .sends
             .iter()
             .filter(|s| s.is_unicast())
             .filter_map(|s| {
                 let why = match self.unicast_for.get(&s.id) {
-                    None => "no session asked for it".to_string(),
+                    None => "no session asked for it".into(),
                     Some(p) => match open.iter().find(|(o, _)| o == p) {
-                        None => format!("the session from {p} is no longer open"),
+                        None => entry!(Info, Control, "the session from {} is no longer open", p),
                         Some((_, Some(ms))) if *ms <= UNICAST_SEND_KEEP_ALIVE_MS => return None,
-                        Some((_, Some(ms))) => format!(
-                            "the session from {p} set its keep-alive to {ms} ms, past the {} s a send to a phone needs",
+                        Some((_, Some(ms))) => entry!(
+                            Info,
+                            Control,
+                            "the session from {} set its keep-alive to {} ms, past the {} s a send to a phone needs",
+                            p,
+                            ms,
                             UNICAST_SEND_KEEP_ALIVE_MS / 1000
                         ),
-                        Some((_, None)) => format!(
-                            "the session from {p} turned its keep-alive off, which a send to a phone needs"
+                        Some((_, None)) => entry!(
+                            Info,
+                            Control,
+                            "the session from {} turned its keep-alive off, which a send to a phone needs",
+                            p
                         ),
                     },
                 };
@@ -1735,8 +1844,15 @@ impl Core {
             let Some(s) = self.patch.send(id) else {
                 continue;
             };
-            let (what, to) = (send_words(&s.name), format!("{}:{}", s.group, s.port));
-            let line = format!("{what} to {to} ended: {why}");
+            let (what, to) = (send_words(&s.name), SocketAddrV4::new(s.group, s.port));
+            let line = entry!(
+                Info,
+                Control,
+                "{} to {} ended: {}",
+                send_line(&s.name),
+                to,
+                why
+            );
             if self
                 .drop_send(now_ms, unix_ms, id, Source::Engine, what)
                 .is_ok()
@@ -1760,7 +1876,7 @@ impl Core {
         unix_ms: u64,
         id: u32,
         source: Source,
-        what: String,
+        what: Named,
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         let gone = copy.remove_send(id)?;
@@ -1994,7 +2110,14 @@ impl Core {
 
     /// Whether a stream set again is started again now, and the history's line for it (the
     /// first time one is not, only).
-    fn act_again(&mut self, now_ms: u64, unix_ms: u64, id: u32, plays: bool, done: &str) -> bool {
+    fn act_again(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        plays: bool,
+        done: &'static str,
+    ) -> bool {
         if let Some(held) = &mut self.held_back {
             held.own.insert(id);
         }
@@ -2004,12 +2127,18 @@ impl Core {
             now_ms.saturating_sub(since) >= SET_AGAIN_MS
         });
         let line = match last {
-            _ if acts => Some(format!(
-                "set again with nothing changed: {done} again (a short break)"
+            _ if acts => Some(entry!(
+                Info,
+                Control,
+                "set again with nothing changed: {} again (a short break)",
+                done
             )),
-            Some(l) if !l.held => Some(format!(
-                "set again with nothing changed, {} s after the last time: not {done} again",
-                now_ms.saturating_sub(l.asked_ms) / 1000
+            Some(l) if !l.held => Some(entry!(
+                Info,
+                Control,
+                "set again with nothing changed, {} s after the last time: not {} again",
+                now_ms.saturating_sub(l.asked_ms) / 1000,
+                done
             )),
             _ => None,
         };
@@ -2249,7 +2378,13 @@ impl Core {
         self.say(
             unix_ms,
             0,
-            format!("the engine is now named \"{name}\" (was \"{old}\"); saved"),
+            entry!(
+                Info,
+                Control,
+                "the engine is now named \"{}\" (was \"{}\"); saved",
+                line::name(&name),
+                line::name(&old)
+            ),
         );
         Ok(())
     }
@@ -2266,14 +2401,31 @@ impl Core {
         let mut copy = self.patch.clone();
         let old = std::mem::replace(&mut copy.location, location.clone());
         self.commit(unix_ms, copy)?;
+        let (was, now) = (line::name(&old), line::name(&location));
         let line = match (old.is_empty(), location.is_empty()) {
-            (_, true) => format!("the engine's location was cleared (was \"{old}\"); saved"),
+            (_, true) => {
+                entry!(
+                    Info,
+                    Control,
+                    "the engine's location was cleared (was \"{}\"); saved",
+                    was
+                )
+            }
             (true, false) => {
-                format!("the engine's location is now \"{location}\" (was none); saved")
+                entry!(
+                    Info,
+                    Control,
+                    "the engine's location is now \"{}\" (was none); saved",
+                    now
+                )
             }
-            (false, false) => {
-                format!("the engine's location is now \"{location}\" (was \"{old}\"); saved")
-            }
+            (false, false) => entry!(
+                Info,
+                Control,
+                "the engine's location is now \"{}\" (was \"{}\"); saved",
+                now,
+                was
+            ),
         };
         self.say(unix_ms, 0, line);
         Ok(())
@@ -2296,7 +2448,7 @@ impl Core {
         copy.clock_role = pin;
         self.commit(unix_ms, copy)?;
         let kind = Kind::ClockRoleSet { from, to: pin };
-        self.say(unix_ms, 0, format!("{}; saved", kind.text()));
+        self.say(unix_ms, 0, entry!(Info, Clock, "{}; saved", kind.line()));
         self.log(unix_ms, 0, Source::Aes70, kind);
         self.notices.push(Notice::Clock);
         // ER 1009 5.14 over AES70: until secure control (F4) makes it an authenticated
@@ -2326,7 +2478,7 @@ impl Core {
             return;
         }
         let kind = Kind::Clock { event };
-        self.say(unix_ms, 0, kind.text());
+        self.say(unix_ms, 0, kind.line());
         self.log(unix_ms, 0, Source::Engine, kind);
         self.take_held(unix_ms, changes, true);
     }
@@ -2362,8 +2514,13 @@ impl Core {
         copy.device = device.clone();
         self.commit(unix_ms, copy)?;
         let line = match device {
-            Some(d) => format!("the sound device is now \"{d}\", as the program was told; saved"),
-            None => "the sound device is now the default output; saved".to_string(),
+            Some(d) => entry!(
+                Info,
+                Sound,
+                "the sound device is now \"{}\", as the program was told; saved",
+                line::sound_card(d)
+            ),
+            None => "the sound device is now the default output; saved".into(),
         };
         self.say(unix_ms, 0, line);
         Ok(())
@@ -2403,7 +2560,14 @@ impl Core {
         self.say(
             unix_ms,
             0,
-            format!("the {} object's label is now \"{label}\"; {kept}", of.key()),
+            entry!(
+                Info,
+                Control,
+                "the {} object's label is now \"{}\"; {}",
+                line::other(of.key()),
+                line::name(&label),
+                kept
+            ),
         );
         Ok(())
     }
@@ -2450,7 +2614,15 @@ impl Core {
         self.say(
             unix_ms,
             0,
-            format!("{kind} {index} is now named \"{name}\" (was \"{old}\"); saved"),
+            entry!(
+                Info,
+                Control,
+                "{} {} is now named \"{}\" (was \"{}\"); saved",
+                kind,
+                index,
+                line::name(&name),
+                line::name(&old)
+            ),
         );
         Ok(())
     }
@@ -2509,9 +2681,11 @@ impl Core {
             for s in copy.sends.iter_mut().filter(|s| s.enabled) {
                 s.enabled = false;
                 switched_off.push(s.id);
-                lines.push(format!(
+                lines.push(entry!(
+                    Warn,
+                    Sound,
                     "send \"{}\" switched off: it would now send the sound device's input; switch it on to send that",
-                    s.name
+                    line::name(&s.name)
                 ));
             }
         }
@@ -2520,14 +2694,16 @@ impl Core {
         self.notices.push(Notice::Ports);
         self.notices.push(Notice::Endpoints);
         let line = match self.patch.card {
-            Some(c) => format!(
+            Some(c) => entry!(
+                Info,
+                Sound,
                 "the sound card is now {}: {} outputs and {} inputs, set from the routing page or over AES70; saved",
                 c.kind.words(),
                 c.outputs,
                 c.inputs
             ),
             None => "the sound card is now the hardware device: its outputs and inputs are fixed; saved"
-                .to_string(),
+                .into(),
         };
         self.say(unix_ms, 0, line);
         for line in lines {
@@ -2652,7 +2828,15 @@ impl Core {
         self.commit(unix_ms, copy)?;
         self.notices.push(Notice::Ports);
         self.notices.push(Notice::Endpoints);
-        self.say(unix_ms, 0, format!("{kind} {n} added (\"{named}\"); saved"));
+        let line = entry!(
+            Info,
+            Control,
+            "{} {} added (\"{}\"); saved",
+            kind,
+            n,
+            line::name(&named)
+        );
+        self.say(unix_ms, 0, line);
         for (id, line) in self.routes_on(output, n, "is back") {
             self.say(unix_ms, id, line);
         }
@@ -2691,7 +2875,11 @@ impl Core {
         self.commit(unix_ms, copy)?;
         self.notices.push(Notice::Ports);
         self.notices.push(Notice::Endpoints);
-        self.say(unix_ms, 0, format!("{kind} {count} removed; saved"));
+        self.say(
+            unix_ms,
+            0,
+            entry!(Info, Control, "{} {} removed; saved", kind, count),
+        );
         for (id, line) in self.routes_on(output, count, "is kept in the patch, missing") {
             self.say(unix_ms, id, line);
         }
@@ -2701,14 +2889,22 @@ impl Core {
 
     /// A line for each route on output (or input) `n`: a subscription's channel played there,
     /// or a send that takes it.
-    fn routes_on(&self, output: bool, n: u16, what: &str) -> Vec<(u32, String)> {
+    fn routes_on(&self, output: bool, n: u16, what: &'static str) -> Vec<(u32, Line)> {
         let mut lines = Vec::new();
         if output {
             for s in &self.patch.subscriptions {
                 for m in s.map.iter().filter(|m| m.output == n) {
                     lines.push((
                         s.id,
-                        format!("\"{}\" channel {} on output {n} {what}", s.name, m.channel),
+                        entry!(
+                            Info,
+                            Control,
+                            "\"{}\" channel {} on output {} {}",
+                            line::name(&s.name),
+                            m.channel,
+                            n,
+                            what
+                        ),
                     ));
                 }
             }
@@ -2716,7 +2912,14 @@ impl Core {
             for s in self.patch.sends.iter().filter(|s| s.sources.contains(&n)) {
                 lines.push((
                     s.id,
-                    format!("send \"{}\" takes input {n}, which {what}", s.name),
+                    entry!(
+                        Info,
+                        Control,
+                        "send \"{}\" takes input {}, which {}",
+                        line::name(&s.name),
+                        n,
+                        what
+                    ),
                 ));
             }
         }
@@ -2750,7 +2953,7 @@ impl Core {
         self.say(
             unix_ms,
             0,
-            format!("the sound device has {count} outputs; saved"),
+            entry!(Info, Sound, "the sound device has {} outputs; saved", count),
         );
         Ok(())
     }
@@ -2790,7 +2993,12 @@ impl Core {
             self.say(
                 unix_ms,
                 0,
-                format!("the sound input device has {count} inputs; saved"),
+                entry!(
+                    Info,
+                    Sound,
+                    "the sound input device has {} inputs; saved",
+                    count
+                ),
             );
         }
         for line in lines {
@@ -2819,10 +3027,13 @@ impl Core {
         copy.input_device = d.clone();
         self.commit(unix_ms, copy)?;
         let line = match d {
-            Some(d) => {
-                format!("the sound input device is now \"{d}\", as the program was told; saved")
-            }
-            None => "the sound input device is now the default input; saved".to_string(),
+            Some(d) => entry!(
+                Info,
+                Sound,
+                "the sound input device is now \"{}\", as the program was told; saved",
+                line::sound_card(d)
+            ),
+            None => "the sound input device is now the default input; saved".into(),
         };
         self.say(unix_ms, 0, line);
         Ok(())
@@ -2873,7 +3084,7 @@ impl Core {
             return;
         }
         for line in self.dropouts.sample(now_ms, unix_ms, id, sample) {
-            self.say(unix_ms, id, line);
+            self.say(unix_ms, id, numbers(&line).at(Level::Warn));
         }
         self.health
             .margin(id, sample.margin_ms, sample.reach_frames, sample.rate);
@@ -2897,7 +3108,7 @@ impl Core {
             self.save_remembered(now_ms, unix_ms);
         }
         for (id, line) in self.dropouts.stop(now_ms, unix_ms) {
-            self.say(unix_ms, id, line);
+            self.say(unix_ms, id, numbers(&line));
         }
         self.log(unix_ms, 0, Source::Engine, Kind::EngineStopping);
     }
@@ -2913,7 +3124,12 @@ impl Core {
                 .map_or_else(|| format!("stream {id}"), |s| s.name.clone())
         };
         for (id, line) in self.dropouts.tick(now_ms, unix_ms, &name) {
-            self.say(unix_ms, id, line);
+            // The engine's own line names the streams.
+            let line = match id {
+                0 => Line::from(line).of(Area::Stream),
+                _ => numbers(&line),
+            };
+            self.say(unix_ms, id, line.at(Level::Warn));
         }
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
@@ -2965,13 +3181,14 @@ impl Core {
     fn take_change(&mut self, unix_ms: u64, change: Change) {
         match change {
             Change::Raised(a) => {
-                self.say(unix_ms, a.endpoint, format!("alert: {}", a.text));
+                self.say(unix_ms, a.endpoint, a.line("alert: "));
                 let kind = Kind::AlertRaised { text: a.text };
                 self.log(unix_ms, a.endpoint, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
             }
             Change::Cleared(a) => {
-                self.say(unix_ms, a.endpoint, format!("alert cleared: {}", a.text));
+                let line = a.line("alert cleared: ").at(Level::Info);
+                self.say(unix_ms, a.endpoint, line);
                 let kind = Kind::AlertCleared { text: a.text };
                 self.log(unix_ms, a.endpoint, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
@@ -2981,7 +3198,7 @@ impl Core {
                     from: from.map(|f| identity_text(&f)),
                     to: to.map(|t| identity_text(&t)).unwrap_or_default(),
                 };
-                self.say(unix_ms, 0, kind.text());
+                self.say(unix_ms, 0, kind.line());
                 self.log(unix_ms, 0, Source::Engine, kind);
                 // A change while the alert is still raised changes its text.
                 self.notices.push(Notice::Alerts);
@@ -2999,12 +3216,14 @@ impl Core {
         self.notices.push(Notice::Event(seq));
     }
 
-    fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: String) {
+    fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: Named) {
         if let Some(held) = &mut self.held_back {
             held.any = true;
             return;
         }
-        self.log(unix_ms, id, source, Kind::RouteChanged { change, what });
+        let kind = Kind::RouteChanged { change, what };
+        self.history.log_only(id, kind.line());
+        self.log(unix_ms, id, source, kind);
     }
 
     /// A subscription changed over AES70 (the only way the core is edited).
@@ -3112,7 +3331,8 @@ impl Core {
     /// missing says why. It is not a sighting: nothing is joined, no state or count changes, and
     /// a later description of the stream within the limits is found as any other.
     pub fn left_out(&mut self, unix_ms: u64, name: &str, why: &str) {
-        self.say(unix_ms, 0, why);
+        let line = |form| entry!(Warn, Discovery, "{}{}", form, line::other(why));
+        self.say(unix_ms, 0, line(""));
         let ids: Vec<u32> = self
             .patch
             .subscriptions
@@ -3121,22 +3341,31 @@ impl Core {
             .map(|s| s.id)
             .collect();
         for id in ids {
-            self.say(unix_ms, id, format!("not received: {why}"));
+            self.say(unix_ms, id, line("not received: "));
         }
     }
 
     /// Says what `output` plays now, and what it played.
     pub(crate) fn say_output(&mut self, unix_ms: u64, output: u16, was: &Played, now: &Played) {
         let said = |p: &Played| match p {
-            Some((name, channel)) => format!("{name:?} channel {channel}"),
-            None => "nothing".to_string(),
+            Some((name, channel)) => entry!(
+                Info,
+                Control,
+                "\"{}\" channel {}",
+                line::name(name),
+                channel
+            ),
+            None => "nothing".into(),
         };
-        let name = self
-            .patch
-            .output_name(output)
-            .unwrap_or_default()
-            .to_string();
-        let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
+        let line = entry!(
+            Info,
+            Control,
+            "output {} ({}): {}, was {}",
+            output,
+            line::name(self.patch.output_name(output).unwrap_or_default()),
+            said(now),
+            said(was)
+        );
         if let Some(held) = &mut self.held_back {
             held.any = true;
             return;
@@ -3145,7 +3374,7 @@ impl Core {
     }
 
     /// A history line; 0 is the engine.
-    pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
+    pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<Line>) {
         if let Some(held) = &mut self.held_back {
             held.lines.push((unix_ms, id, line.into()));
             return;
@@ -3520,9 +3749,12 @@ impl Core {
         self.say(
             unix_ms,
             0,
-            format!(
-                "PTP step held accepted: by {:.1} ms, domain {domain}; the clock follows the leader's time from now on",
-                by_ns as f64 / 1e6
+            entry!(
+                Warn,
+                Clock,
+                "PTP step held accepted: by {:.1} ms, domain {}; the clock follows the leader's time from now on",
+                by_ns as f64 / 1e6,
+                domain
             ),
         );
         self.notices.push(Notice::ClockGuards);
@@ -3579,8 +3811,13 @@ impl Core {
             }
         };
         let line = match &copy.trusted_leaders {
-            Some(list) => format!("{}; {kept}", trusted_words(list)),
-            None => format!("trusted PTP leaders: off, the best clock heard leads; {kept}"),
+            Some(list) => entry!(Info, Clock, "{}; {}", trusted_words(list), kept),
+            None => entry!(
+                Info,
+                Clock,
+                "trusted PTP leaders: off, the best clock heard leads; {}",
+                kept
+            ),
         };
         self.guards = copy;
         self.guards_generation += 1;
@@ -3834,13 +4071,29 @@ fn face_states(states: &[DeviceState]) -> Vec<FaceDeviceState> {
 }
 
 /// A subscription as an event names it.
-fn subscription_words(name: &str) -> String {
-    format!("subscription {name:?}")
+fn subscription_words(name: &str) -> Named {
+    Named {
+        is: "subscription",
+        name: name.to_string(),
+    }
+}
+
+/// What is counted of one stream's dropouts: numbers and words of ours.
+fn numbers(line: &str) -> Line {
+    Line::ours(line).of(Area::Stream)
+}
+
+/// A send as a line names it.
+fn send_line(name: &str) -> Line {
+    entry!(Info, Stream, "send \"{}\"", line::name(name))
 }
 
 /// A send as an event names it.
-fn send_words(name: &str) -> String {
-    format!("send {name:?}")
+fn send_words(name: &str) -> Named {
+    Named {
+        is: "send",
+        name: name.to_string(),
+    }
 }
 
 /// The computer's name as a send's name: no control characters, at most MAX_TEXT bytes.
@@ -3865,15 +4118,17 @@ fn name_up_to(names: &mut Vec<String>, n: u16, prefix: &str) {
 /// A patch read with no card whose sends were not last checked without one (`sends_on_card`
 /// not `Some(false)`: a file from an earlier release, or one whose card went outside the engine)
 /// has every enabled send switched off; the check is recorded. Returns the history lines.
-fn check_sends_against_card(p: &mut Patch) -> Vec<String> {
+fn check_sends_against_card(p: &mut Patch) -> Vec<Line> {
     let mut lines = Vec::new();
     let card = p.card.is_some();
     if !card && p.sends_on_card != Some(false) {
         for s in p.sends.iter_mut().filter(|s| s.enabled) {
             s.enabled = false;
-            lines.push(format!(
+            lines.push(entry!(
+                Warn,
+                Sound,
                 "send \"{}\" switched off: with no virtual card it would send the sound device's input (a microphone, say), which nobody switched on; switch it on to send that",
-                s.name
+                line::name(&s.name)
             ));
         }
     }
@@ -3887,7 +4142,7 @@ fn settle_default_send(
     inputs_known: bool,
     announced: &BTreeSet<Ipv4Addr>,
     random: fn() -> u32,
-) -> Vec<String> {
+) -> Vec<Line> {
     if p.default_send_decided || !inputs_known {
         return Vec::new();
     }
@@ -3904,7 +4159,7 @@ fn settle_default_send(
     }
     if p.inputs.is_empty() {
         p.default_send_decided = true;
-        return vec!["the virtual card has no input, so there is no send".to_string()];
+        return vec!["the virtual card has no input, so there is no send".into()];
     }
     if name.is_empty() {
         return Vec::new();
@@ -3920,9 +4175,14 @@ fn settle_default_send(
         announced,
         &mut || random(),
     );
-    let line = format!(
-        "made the default send \"{}\" of inputs {:?} to {}:{}",
-        send.name, send.sources, send.group, send.port
+    let line = entry!(
+        Info,
+        Sound,
+        "made the default send \"{}\" of inputs [{}] to {}:{}",
+        line::name(&send.name),
+        line::joined(&send.sources, ", "),
+        send.group,
+        send.port
     );
     // With no send, the send limit and a name clash cannot arise, and the name is clean and
     // not empty; only an id counter at its top could refuse, which no file or edit reaches in
@@ -3932,9 +4192,18 @@ fn settle_default_send(
             p.default_send_decided = true;
             vec![line]
         }
-        Err(e) => vec![format!("the default send could not be made: {e}")],
+        Err(e) => vec![entry!(
+            Error,
+            Sound,
+            "the default send could not be made: {}",
+            line::other(e)
+        )],
     }
 }
+
+/// A save that takes longer is told in the log: the disk is slow, and whoever changed something
+/// waited.
+const SLOW_SAVE_MS: u64 = 250;
 
 /// Where a group pick starts: random.
 fn pick_start() -> u32 {
@@ -4024,14 +4293,16 @@ pub fn same_step(shown_ns: i64, now_ns: i64) -> bool {
 }
 
 /// The trusted-leader list in words, for the history.
-fn trusted_words(list: &[String]) -> String {
+fn trusted_words(list: &[String]) -> Line {
     if list.is_empty() {
-        "trusted PTP leaders: on with no clock listed, only this engine's own clock may lead"
-            .to_string()
+        "trusted PTP leaders: on with no clock listed, only this engine's own clock may lead".into()
     } else {
-        format!(
+        let list = list.iter().map(line::id);
+        entry!(
+            Info,
+            Clock,
             "trusted PTP leaders: only {} may lead (and this engine's own clock)",
-            list.join(", ")
+            line::joined(list, ", ")
         )
     }
 }

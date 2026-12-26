@@ -38,7 +38,7 @@
   <string>Interactive</string>
   <!-- Standard output and error, which launchd does not rotate: into a file the program prints
        its start lines, alerts and faults, and from 4 MB on only the page's address and why it ends. The
-       history log itself is beside the patch, and rotated at 1 MiB. -->
+       log itself, patch.engine.log, is beside the patch, in two files of 4 MiB at most. -->
   <key>StandardOutPath</key>
   <string>HOME_FOLDER/Library/Logs/anyway-route/output.log</string>
   <key>StandardErrorPath</key>

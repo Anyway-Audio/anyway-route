@@ -8,7 +8,7 @@
 #
 # The program's output (the routing page's address among it) goes to
 # %LOCALAPPDATA%\Anyway Route\output.log, replaced at each start, so it stays small; its history
-# log, patch.log, is beside the patch file in %APPDATA%\Anyway Route, as without this script.
+# log, patch.engine.log, is beside the patch file in %APPDATA%\Anyway Route, as without this script.
 
 $ErrorActionPreference = 'Stop'
 $created = $false

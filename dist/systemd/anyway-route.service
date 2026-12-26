@@ -32,7 +32,7 @@ TimeoutStopSec=20
 # default is quoted whole: a value with a space needs it (systemd.exec(5)).
 Environment="ANYWAY_ROUTE_ARGS=--interface eth0"
 EnvironmentFile=-/etc/default/anyway-route
-# The patch in /var/lib/anyway-route; the history log in /run/anyway-route, in RAM, so the flash
+# The patch in /var/lib/anyway-route; the log in /run/anyway-route, in RAM, so the flash
 # is not written for it (the journal keeps the same lines). RuntimeDirectoryPreserve=restart
 # keeps it across restarts (the watchdog's among them); a reboot clears it. To keep it on disk,
 # a drop-in can set ExecStart= again with --log-dir /var/log/anyway-route and LogsDirectory=.

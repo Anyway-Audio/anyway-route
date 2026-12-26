@@ -38,7 +38,7 @@ program does for that, and how to put it under each system's supervisor. The uni
   sound card's thread has stood still for that long while the engine's pass goes round. After 3
   such ends it goes on without, and alert 32 says so, also after a restart. Only 10 minutes in which
   the sound goes round forget them; time alone does not. The ends are counted in a file beside the
-  history log, named as it (`patch.watchdog-sound`); where that cannot be written (`--read-only` or
+  log (`patch.watchdog-sound`); where that cannot be written (`--read-only` or
   `--pinned` with no `--log-dir`) the program is never ended for this, and the history says so. A
   sound device opened directly is not watched.
   With no supervisor (a program started by hand) a watchdog that trips just ends the program;
@@ -63,7 +63,8 @@ program does for that, and how to put it under each system's supervisor. The uni
   with a warning.
 - **Keeps its state where it is told.** `--state-dir DIR` holds the patch file, its previous
   copy and its lock, and the small files beside it (`device-id`, `path-interfaces`, `labels.toml`,
-  `speakers.toml`, `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the history log.
+  `speakers.toml`, `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the log
+  (`patch.engine.log`).
   The lock is taken before anything there is read: a second copy started on the same folder
   stops at once ("another Anyway Route engine is already running on the patch file ..."),
   having read, probed and written nothing.
@@ -99,7 +100,7 @@ Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--n
 | `Wants=`/`After=network-online.target` | Starts after the network is configured, where the system says so; the engine waits for its address anyway. |
 | `DynamicUser=yes`, `SupplementaryGroups=audio` | Its own user, which can open the sound devices (ALSA) and nothing of anyone else's. |
 | `StateDirectory=anyway-route` | `/var/lib/anyway-route`, the `--state-dir`: the patch file and its copies. |
-| `RuntimeDirectory=anyway-route`, `RuntimeDirectoryPreserve=restart`, `--log-dir /run/anyway-route` | The history log in RAM, so the flash is not written for it (the journal keeps the same lines); kept across restarts (the watchdog's among them), cleared at a reboot; at most 2 MiB, as it is rotated at 1 MiB. To keep it on disk, a drop-in can set `ExecStart=` again with `--log-dir /var/log/anyway-route`, and `LogsDirectory=anyway-route`. |
+| `RuntimeDirectory=anyway-route`, `RuntimeDirectoryPreserve=restart`, `--log-dir /run/anyway-route` | The log in RAM, so the flash is not written for it (the journal has most of its lines, not all); kept across restarts (the watchdog's among them), gone at a reboot **and at `systemctl stop`: make a report (`anyway-route report`) before you stop the engine**; at most 8 MiB, or 2 with `--profile small`. How the last run ended (`patch.mark`) and what broke (`patch.crash`) are in `/var/lib/anyway-route` and stay. To keep it on disk, a drop-in can set `ExecStart=` again with `--log-dir /var/log/anyway-route`, and `LogsDirectory=anyway-route`. |
 | `Environment="ANYWAY_ROUTE_ARGS=--interface eth0"` | A default for a machine with no `/etc/default/anyway-route`. Quoted whole: unquoted, systemd would end the value at the space and the program would be started with no interface. |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE`, `LimitRTPRIO=95` | PTP's ports 319 and 320, and real-time priority for the send and receive threads. This replaces `setcap` on the binary, which had to be done again after every build; a sender without real-time priority under load runs late. |
 | `LimitMEMLOCK=infinity` | The engine locks the memory it uses, so that no audio thread waits for the disk when the machine runs short of memory. It takes no more memory for that. |
@@ -249,8 +250,8 @@ The program chooses its interface; to name one, add `--interface` and its name (
 own default is 10 s). Its output goes to `~/Library/Logs/anyway-route/output.log` (launchd
 needs the whole path, so the install writes the home folder in; a file in a folder of the
 user's own, not in the shared `/tmp`). launchd does not rotate it, so the program prints only its start lines, alerts and faults into a file, and
-from 4 MB on only the routing page's address and why it ends; the history log is beside the
-patch file, as without launchd, and is rotated at 1 MiB. macOS lets any user bind ports under 1024, so PTP needs no
+from 4 MB on only the routing page's address and why it ends; the log, `patch.engine.log`, is beside the
+patch file, as without launchd, in two files of 4 MiB at most. macOS lets any user bind ports under 1024, so PTP needs no
 capability here.
 
 **To start at boot, before a login** (a headless Mac), make it a LaunchDaemon: copy it to
@@ -292,7 +293,7 @@ For a device whose storage should not, or cannot, be written:
 - **`--read-only`**: nothing is written beside the patch file. Changes from controllers are
   made and used, but kept in memory only, and lost at a restart; the page shows an alert that
   says so ("changes are kept in memory only"). An engine started again on a new address keeps
-  them, in the same process. No history log is written unless `--log-dir` names a folder (an output that
+  them, in the same process. No log is written unless `--log-dir` names a folder (an output that
   is a file then gets every event, up to 4 MB), and no
   lock file is made (one already there is used). For a rental or demo box, or a read-only root
   whose patch is set up for the day.
