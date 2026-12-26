@@ -599,7 +599,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         }
         if shared {
             title.push(
-                "another stream has this name: an engine finds a stream by its name, and picks either"
+                "another stream has this name: picked, this one plays; when it goes, the other takes over"
                     .to_string(),
             );
         }

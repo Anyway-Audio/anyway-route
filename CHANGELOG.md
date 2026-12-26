@@ -30,6 +30,11 @@ listed at its end.
   first whether it answers; if it does not within 1.5 s, nothing is sent, and that is said.
   When a link goes just as a change is on its way, nobody can know, and the page says that too:
   "No answer: maybe made. Look before you press again."
+- **Two devices with a send of the same name: the picked one plays.** An engine finds a stream by its
+  name, so a route could play the other device's send and be called taken. It is given the picked
+  one's address now, the list and the line name its device, and when an engine cannot tell the two
+  apart, the route is refused and that is said. A backup keeps its place: when the picked device goes,
+  its namesake takes over, flagged.
 - **A key held down is one press**: Enter held on a crosspoint switched the route on and off again
   and again.
 - What takes an edit out is said: somebody else's change ("changed since"), or that it is done

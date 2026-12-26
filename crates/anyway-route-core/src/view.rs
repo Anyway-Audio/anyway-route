@@ -742,15 +742,25 @@ fn readable(d: &Device) -> Result<&[OcaMediaStreamEndpoint], String> {
 /// held the output before (another stream's) loses it, after; left with no output, it is
 /// removed. Off: the entry is taken out; a subscription left with no output is removed. A route
 /// on an output the engine no longer has is left out of the map given and kept by the engine.
-pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -> Plan {
-    route_planned(d, name, channel, output, on).map(|p| p.0)
+///
+/// `to`: where the stream goes, which tells it from another of its name ("" when it is not known:
+/// refused, when the engine hears two).
+pub fn route_plan(
+    d: &Device,
+    (name, to): (&str, &str),
+    channel: u16,
+    output: u16,
+    on: bool,
+) -> Plan {
+    route_planned(d, (name, to, false), channel, output, on).map(|p| p.0)
 }
 
 /// [`route_plan`], and the names of the other outputs that begin to play with it ("" for none):
-/// those of a stopped subscription, which is started whole.
+/// those of a stopped subscription, which is started whole. `shared`: some device knows another
+/// stream of the name.
 fn route_planned(
     d: &Device,
-    name: &str,
+    (name, to, shared): (&str, &str, bool),
     channel: u16,
     output: u16,
     on: bool,
@@ -758,14 +768,22 @@ fn route_planned(
     if let Some(p) = name_problem(name) {
         return Err(p.to_string());
     }
-    let line = (output, on.then(|| (name.to_string(), channel)));
-    let (calls, mut also) = take::planned(d, &[line])?;
+    let of = match on {
+        true => Some(take::stream_of(d, name, to, channel, shared)?),
+        false => None,
+    };
+    let k = take::Known::new(std::slice::from_ref(d));
+    let (calls, mut also) = take::planned(&k, d, &[(output, of)])?;
     // Its own channel alone is taken off: nothing is, when another plays there.
-    let there = |p: &take::Plays| p.name == name && p.channel == channel;
-    if !on && !take::plays(d, output).iter().any(there) {
+    let there = |p: &take::Plays| {
+        let one = to.is_empty() || p.destination.is_empty() || !(shared || k.shared(name));
+        let its = one || p.destination == to;
+        p.name == name && p.channel == channel && its
+    };
+    if !on && !take::plays(&k, d, output).iter().any(there) {
         return Err("that route is not there".into());
     }
-    Ok((calls, also.pop().unwrap_or_default()))
+    Ok((calls, also.pop().unwrap_or_default().1))
 }
 
 /// Why a send's map cannot be given again as it stands: the channels of it, other than `k`,
@@ -1167,20 +1185,19 @@ pub fn feed_plan(
     let list = engines(devices);
     let i = list.iter().position(|e| e.id == d.id)?;
     let r = routing(&list);
-    let name_of = |key: &str| {
-        r.streams
-            .iter()
-            .find(|s| s.key == key)
-            .map(|s| s.name.clone())
-            .or_else(|| stream_name(key))
+    let plan = |key: &str, channel, on| {
+        let (to, name) = key.split_once('|')?;
+        let same = |s: &&KnownStream| s.name == name && !s.missing;
+        let shared = r.streams.iter().filter(same).count() > 1;
+        Some(route_planned(d, (name, to, shared), channel, output, on).map(|p| p.0))
     };
-    Some(match option {
-        Some(o) => route_plan(d, &name_of(&o.stream)?, o.channel, output, true),
+    match option {
+        Some(o) => plan(&o.stream, o.channel, true),
         None => match r.routes.get(&(i, output)) {
-            None => Ok(Vec::new()),
-            Some((key, ch)) => route_plan(d, &name_of(key)?, *ch, output, false),
+            None => Some(Ok(Vec::new())),
+            Some((key, ch)) => plan(key, *ch, false),
         },
-    })
+    }
 }
 
 /// The label of a stream's channel, as the page's phone list gives it.

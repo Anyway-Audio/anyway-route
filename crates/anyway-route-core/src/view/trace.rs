@@ -143,6 +143,8 @@ pub(super) struct RowAt {
     pub device_name: String,
     pub kind: RowKind,
     pub missing: bool,
+    /// Another stream has its name ([`super::matrix::SendGroup::shared`]).
+    pub shared: bool,
 }
 
 /// Every row, in the matrix's order.
@@ -161,6 +163,7 @@ pub(super) fn rows_of(m: &Matrix) -> Vec<RowAt> {
                         device_name: d.name.clone(),
                         kind: d.kind,
                         missing: g.missing,
+                        shared: g.shared,
                     });
                 }
             }
@@ -447,6 +450,7 @@ pub fn trace(m: &Matrix, devices: &[Device], from: &TraceFrom) -> Trace {
                     device_name: String::new(),
                     kind: RowKind::None,
                     missing: true,
+                    shared: false,
                 });
             if !down(m, devices, &row, &cols, &mut t) {
                 t.note = "not received anywhere".to_string();

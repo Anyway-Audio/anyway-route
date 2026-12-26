@@ -157,6 +157,9 @@ What it does is the core's (`view::take`): the page draws it and tells it of pre
   (`Take::plan`, `Take::devices`). An edit that is not as the list said it at the press is left out. The calls are those a
   single route is made with, which every engine has: an engine that refuses one after another was done has taken part of it,
   and the list says which outputs play what.
+- Which stream a subscription plays is what the matrix draws (`Routing.matched`), not the description it
+  was asked with: another of its name may have taken over (`view::take::Known`). A route names the
+  stream by its description too when another has the name (`stream_of`).
 - Before any plan is made the device is asked a question that changes nothing (`Network.heard`), and
   given up when nothing at all is heard of it for 1.5 s (on a slow way the answer waits behind
   others): with no answer nothing is sent, so nothing is carried out when a lost link is

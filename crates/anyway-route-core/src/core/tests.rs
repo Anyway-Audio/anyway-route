@@ -3455,7 +3455,7 @@ fn click(c: &mut Core, name: &str, channel: u16, output: u16, on: bool) {
         .iter()
         .map(|s| state(s.id, u8::from(s.enabled), &s.name))
         .collect();
-    for call in route_plan(&dev, name, channel, output, on).unwrap() {
+    for call in route_plan(&dev, (name, ""), channel, output, on).unwrap() {
         match call {
             Call::Add { endpoint } => {
                 let id = c.patch().next_id();

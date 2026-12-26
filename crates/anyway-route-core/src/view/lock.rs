@@ -128,6 +128,10 @@ pub(super) struct Cross {
     pub device: String,
     pub output: u16,
     pub on: bool,
+    /// Another stream has its name.
+    pub shared: bool,
+    /// The engine that sends it ("" when none does).
+    pub from: String,
 }
 
 pub(super) fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> {
@@ -140,6 +144,11 @@ pub(super) fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Opt
         channel: r.channel,
         device,
         output,
+        shared: r.shared,
+        from: match r.kind {
+            RowKind::Engine => r.device,
+            _ => String::new(),
+        },
     })
 }
 
@@ -321,9 +330,24 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             if mode == Mode::Edit {
                 return Tap::Edit;
             }
+            // Picked and gone: another of its name would play in its place.
+            let gone = |x: &&Device| x.id == c.from && !x.reachable;
+            if let Some(x) = devices.iter().find(gone).filter(|_| c.shared && !c.on) {
+                return Tap::Plan {
+                    plan: Err(format!("{} is not reachable", x.name)),
+                    also: String::new(),
+                    device: c.device,
+                };
+            }
             // The phone's Listen L/R columns, when they join the matrix, answer here with the
             // phone's own listen in place of an engine's plan.
-            let (plan, also) = match route_planned(d, &c.name, c.channel, c.output, !c.on) {
+            let (plan, also) = match route_planned(
+                d,
+                (&c.name, &c.destination, c.shared),
+                c.channel,
+                c.output,
+                !c.on,
+            ) {
                 Ok((calls, also)) => (Ok(calls), also),
                 Err(why) => (Err(why), String::new()),
             };

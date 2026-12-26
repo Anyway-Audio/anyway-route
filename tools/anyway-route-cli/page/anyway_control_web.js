@@ -1595,35 +1595,39 @@ export function refusalText(text) {
 /**
  * @param {string} peer
  * @param {string} name
+ * @param {string} to
  * @param {number} channel
  * @param {number} output
  * @param {boolean} on
  * @returns {string}
  */
-export function routePlan(peer, name, channel, output, on) {
-    let deferred6_0;
-    let deferred6_1;
+export function routePlan(peer, name, to, channel, output, on) {
+    let deferred7_0;
+    let deferred7_1;
     try {
-        const val3 = +channel;
-        const val4 = +output;
-        const val5 = +on;
-        let ptr0, len0, ptr1, len1;
+        const val4 = +channel;
+        const val5 = +output;
+        const val6 = +on;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
             ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
             ptr1 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(to, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.routePlan(ptr0, len0, ptr1, len1, val3, val4, val5);
-        deferred6_0 = ret[0];
-        deferred6_1 = ret[1];
+        const ret = wasm.routePlan(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
+        deferred7_0 = ret[0];
+        deferred7_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
-        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
     }
 }
 
@@ -2116,4 +2120,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "7d4da1ca1202c9b0";
+export const PAGE_ID = "4506f31fb953fdb5";

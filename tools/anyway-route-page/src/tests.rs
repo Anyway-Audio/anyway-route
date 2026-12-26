@@ -87,7 +87,13 @@ fn every_member_the_core_reads_comes_through() {
 #[test]
 fn a_route_plan_is_the_pages_ops() {
     let peer = r#"{"id":"a","reachable":true,"engine":true,"ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":""}],"endpoints":[]}"#;
-    let v = parse(&route::route_plan_json(peer, "Stagebox A", 1, 1, true));
+    let v = parse(&route::route_plan_json(
+        peer,
+        ("Stagebox A", ""),
+        1,
+        1,
+        true,
+    ));
     assert_eq!(v["ops"][0]["method"], "AddEndpoint");
     assert_eq!(v["ops"][0]["args"][1], "Running");
     assert_eq!(
@@ -95,7 +101,13 @@ fn a_route_plan_is_the_pages_ops() {
         json!([[1, {"Direction": 2, "Index": 1}]])
     );
     assert_eq!(v["ops"][0]["args"][0]["RedundantSetID"], 1);
-    let off = parse(&route::route_plan_json(peer, "Stagebox A", 1, 1, false));
+    let off = parse(&route::route_plan_json(
+        peer,
+        ("Stagebox A", ""),
+        1,
+        1,
+        false,
+    ));
     assert_eq!(off["error"], "that route is not there");
 }
 
@@ -106,7 +118,7 @@ fn a_kept_route_and_a_start_are_said_as_the_page_says_them() {
       "endpoints":[{"IDInternal":2,"Direction":1,"ChannelMap":[[1,{"Direction":2,"Index":1}],[2,{"Direction":2,"Index":3}]],
         "AdaptationData":[97,110,121,119,97,121,45,114,111,117,116,101,45,115,116,114,101,97,109,32,49,10,110,97,109,101,58,32,83,10],"RedundantSetID":0}],
       "states":[{"id":2,"fine":0,"name":"S"}]}"#;
-    let v = parse(&route::route_plan_json(peer, "S", 2, 2, true));
+    let v = parse(&route::route_plan_json(peer, ("S", ""), 2, 2, true));
     assert_eq!(
         v["ops"],
         json!([
@@ -119,7 +131,7 @@ fn a_kept_route_and_a_start_are_said_as_the_page_says_them() {
 
 #[test]
 fn a_bad_input_is_an_error_not_a_panic() {
-    assert!(parse(&route::route_plan_json("{", "S", 1, 1, true))["error"].is_string());
+    assert!(parse(&route::route_plan_json("{", ("S", ""), 1, 1, true))["error"].is_string());
     assert!(parse(&route::ports_of_json("null"))["error"].is_string());
 }
 
@@ -1196,7 +1208,7 @@ fn an_edit_waits_in_the_lock_until_its_take() {
     );
     assert_eq!(
         parse(&l.plan(peers, "ws://c/")),
-        parse(&route::route_plan_json(&one, "Mix", 2, 1, true))
+        parse(&route::route_plan_json(&one, ("Mix", ""), 2, 1, true))
     );
     l.act("answered", "ws://c/\n14:32", "it failed", 0.0, 0.0, true);
     assert_eq!(state(&mut l, &v, 4.0)[0][2], "0 of 1 taken 14:32");

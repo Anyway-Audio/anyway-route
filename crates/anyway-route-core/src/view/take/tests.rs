@@ -4,7 +4,7 @@
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::matrix::{matrix, MatrixOptions};
-use crate::view::{route_plan, sends_of};
+use crate::view::{route_plan, route_planned, sends_of};
 use anyway_control_device::model::{OcaIODirection, OcaMediaStreamEndpointState};
 
 /// What an engine makes of a plan's calls.
@@ -43,6 +43,19 @@ fn apply(d: &mut Device, calls: &[Call]) {
     }
 }
 
+fn plays(d: &Device, output: u16) -> Vec<Plays> {
+    super::plays(&Known::new(std::slice::from_ref(d)), d, output)
+}
+
+/// A stream's channel by its name alone.
+fn by(name: &str, channel: u16) -> Option<Of> {
+    Some(Of {
+        name: name.into(),
+        channel,
+        ..Of::default()
+    })
+}
+
 fn redraw(ds: &[Device]) -> Matrix {
     let o = MatrixOptions {
         by_location: true,
@@ -57,7 +70,7 @@ fn at<'a>(ds: &'a mut [Device], id: &str) -> &'a mut Device {
 }
 
 fn route(ds: &mut [Device], id: &str, name: &str, ch: u16, out: u16, on: bool) {
-    let calls = route_plan(at(ds, id), name, ch, out, on).unwrap();
+    let calls = route_plan(at(ds, id), (name, ""), ch, out, on).unwrap();
     apply(at(ds, id), &calls);
 }
 
@@ -999,20 +1012,13 @@ fn one_call_for_each_subscription() {
     let (_, ds) = mockup_system();
     let l = ds.iter().find(|d| d.id == "l").unwrap();
     // Two outputs from one subscription to another: one map each, the growing one first.
-    let calls = take_plan(
-        l,
-        &[
-            (1, Some(("Stage 1-8".into(), 1))),
-            (2, Some(("Stage 1-8".into(), 2))),
-        ],
-    )
-    .unwrap();
+    let calls = take_plan(l, &[(1, by("Stage 1-8", 1)), (2, by("Stage 1-8", 2))]).unwrap();
     assert!(
         matches!(&calls[..], [Call::SetMap { id: 2, map, .. }, Call::Delete { id: 3 }] if map.len() == 4),
         "{calls:?}"
     );
     // Two new streams: two redundant sets of their own.
-    let calls = take_plan(l, &[(1, Some(("A".into(), 1))), (2, Some(("B".into(), 1)))]).unwrap();
+    let calls = take_plan(l, &[(1, by("A", 1)), (2, by("B", 1))]).unwrap();
     let sets: Vec<u16> = calls
         .iter()
         .filter_map(|c| match c {
@@ -1022,10 +1028,7 @@ fn one_call_for_each_subscription() {
         .collect();
     assert!(sets.len() == 2 && sets[0] != sets[1], "{calls:?}");
     assert!(take_plan(l, &[(9, None)]).is_err());
-    assert_eq!(
-        take_plan(l, &[(1, Some(("Console mix".into(), 1)))]),
-        Ok(vec![])
-    );
+    assert_eq!(take_plan(l, &[(1, by("Console mix", 1))]), Ok(vec![]));
 }
 
 /// One edit alone is what a press in Direct does.
@@ -1043,10 +1046,10 @@ fn a_take_of_one_is_the_single_presss_plan() {
                 let on = !plays(d, out)
                     .iter()
                     .any(|p| p.name == name && p.channel == ch);
-                let line = (out, on.then(|| (name.to_string(), ch)));
+                let line = (out, by(name, ch).filter(|_| on));
                 let (mut a, mut b) = (d.clone(), d.clone());
                 apply(&mut a, &take_plan(d, &[line]).unwrap());
-                apply(&mut b, &route_plan(d, name, ch, out, on).unwrap());
+                apply(&mut b, &route_plan(d, (name, ""), ch, out, on).unwrap());
                 let all = |d: &Device| (1..=8).map(|o| plays(d, o)).collect::<Vec<_>>();
                 assert_eq!(all(&a), all(&b), "{} {out} {name} {ch}", d.id);
             }
@@ -1131,7 +1134,12 @@ fn whatever_two_people_do_what_is_said_is_what_plays() {
                                 assert!(
                                     p.taken || !p.error.is_empty() || p.edit.fit == Fit::Changed
                                 );
-                                assert_eq!(p.now.as_ref().map_or(&is, |n| &n.0), &is);
+                                let bare = |l: &[Plays]| -> Vec<_> {
+                                    let one = |p: &Plays| (p.name.clone(), p.channel, p.on);
+                                    l.iter().map(one).collect()
+                                };
+                                let said = p.now.as_ref().map_or(&is, |n| &n.0);
+                                assert_eq!(bare(said), bare(&is));
                             }
                         }
                     }
@@ -1233,7 +1241,7 @@ fn a_take_does_what_its_list_said_or_nothing() {
                     let out = 1 + dice.roll(outs) as u16;
                     let (_, name, n) = senders[dice.roll(3)];
                     let ch = 1 + dice.roll(n.min(2)) as u16;
-                    let calls = route_plan(&ds[k], name, ch, out, true).unwrap();
+                    let calls = route_plan(&ds[k], (name, ""), ch, out, true).unwrap();
                     apply(&mut ds[k], &calls);
                 }
                 2 => {
@@ -1543,4 +1551,273 @@ fn a_touched_column_says_its_device_output_kind_and_place() {
     let w = column_words(&m, &col_key("l", 2)).unwrap();
     assert_eq!(w, ("Laptop · Rec 2".into(), " · App · FOH Booth".into()));
     assert_eq!(column_words(&m, "x"), None);
+}
+
+const BETA: &str = "239.1.1.1:5004";
+const GAMMA: &str = "239.1.1.2:5004";
+
+/// Beta and Gamma, set up alike, both send "Stage"; Console hears both and plays on two outputs.
+fn twins() -> Vec<Device> {
+    let sender = |id: &str, name: &str, to: &str| {
+        let mut d = with(engine(id, name), vec![send(1, "Stage", &[1, 2])]);
+        d.send_states = vec![send_state(1, 1, "Stage", to)];
+        d
+    };
+    let mut c = engine("r", "Console");
+    for (to, host) in [(BETA, "192.0.2.1"), (GAMMA, "192.0.2.2")] {
+        c.streams_seen.push(seen("Stage", to, 2, host));
+    }
+    let mut ds = vec![c, sender("a", "Beta", BETA), sender("b", "Gamma", GAMMA)];
+    for d in &mut ds {
+        d.info = Some(Default::default());
+    }
+    ds
+}
+
+fn stage(to: &str) -> String {
+    super::super::matrix::row_key("Stage", to, 1)
+}
+
+/// Where the streams go that the outputs of Console play, as the matrix draws them.
+fn drawn(ds: &[Device]) -> Vec<(u16, &'static str)> {
+    let m = redraw(ds);
+    let mut out = Vec::new();
+    for o in [1, 2] {
+        for to in [BETA, GAMMA] {
+            if m.route(&stage(to), &col_key("r", o)).is_some() {
+                out.push((o, to));
+            }
+        }
+    }
+    out
+}
+
+/// Two devices with a send of the same name: the picked one plays, in a take and in Direct, also
+/// beside an output that plays the other.
+#[test]
+fn of_two_sends_of_one_name_the_picked_one_plays() {
+    let mut ds = twins();
+    let c1 = col_key("r", 1);
+    let mut at = 0;
+    for (to, name) in [(BETA, "Beta"), (GAMMA, "Gamma"), (BETA, "Beta")] {
+        let m = redraw(&ds);
+        let mut t = edit();
+        let said = t.edit(&m, &ds, &stage(to), &c1);
+        assert_eq!(said, format!("{name} Stage 1 → Console Speakers L"));
+        at += 10_000;
+        t.check(&m, &ds, at, true);
+        assert_eq!(t.list().steps[0].what, format!("{name} · Stage · 1 In 1"));
+        assert!(t.press("Take 1", at + 1000, at + 1000, true));
+        carry(&mut t, &mut ds, &[]);
+        let m = redraw(&ds);
+        t.check(&m, &ds, at + 1001, true);
+        assert_eq!(t.list().title, "1 taken");
+        assert_eq!(drawn(&ds), [(1, to)]);
+    }
+    // One of each: two subscriptions of one name.
+    let direct = |ds: &mut Vec<Device>, to: &str, o: u16| {
+        let m = redraw(ds);
+        let target = crate::view::lock::Target::Cell {
+            row: stage(to),
+            col: col_key("r", o),
+        };
+        let tap = crate::view::lock::tap(&m, ds, Mode::Direct, &target);
+        let crate::view::lock::Tap::Plan { plan, .. } = tap else {
+            panic!("{tap:?}");
+        };
+        let calls = plan?;
+        apply(at_r(ds), &calls);
+        Ok::<_, String>(calls.len())
+    };
+    assert!(direct(&mut ds, GAMMA, 2).is_ok());
+    assert_eq!(drawn(&ds), [(1, BETA), (2, GAMMA)]);
+    assert!(direct(&mut ds, GAMMA, 1).is_ok());
+    assert_eq!(drawn(&ds), [(1, GAMMA), (2, GAMMA)]);
+    assert!(direct(&mut ds, BETA, 1).is_ok());
+    assert_eq!(drawn(&ds), [(1, BETA), (2, GAMMA)]);
+    assert!(direct(&mut ds, BETA, 1).is_ok(), "off again");
+    assert_eq!(drawn(&ds), [(2, GAMMA)]);
+    // Off, and another has put the namesake there meanwhile: that one stays.
+    assert!(route_plan(&ds[0], ("Stage", GAMMA), 1, 2, false).is_ok());
+    let not = route_plan(&ds[0], ("Stage", BETA), 1, 2, false).unwrap_err();
+    assert!(not.contains("not there"), "{not}");
+    // The picked one is away, though still heard of: its namesake would play.
+    ds[1].reachable = false;
+    assert_eq!(
+        direct(&mut ds, BETA, 1),
+        Err("Beta is not reachable".into())
+    );
+}
+
+fn at_r(ds: &mut [Device]) -> &mut Device {
+    at(ds, "r")
+}
+
+/// An engine that does not hear the picked one would play the other: refused, with the reason.
+#[test]
+fn a_send_that_cannot_be_told_from_another_is_refused() {
+    const WHY: &str = "another send is called Stage, and Console cannot tell them apart";
+    let c1 = col_key("r", 1);
+    let mut ds = twins();
+    let both = std::mem::take(&mut ds[0].streams_seen);
+    for heard in [&both[1..], &[]] {
+        ds[0].streams_seen = heard.to_vec();
+        let m = redraw(&ds);
+        assert_eq!(edit().edit(&m, &ds, &stage(BETA), &c1), WHY);
+        let plan = route_planned(&ds[0], ("Stage", BETA, true), 1, 1, true);
+        assert_eq!(plan.unwrap_err(), WHY);
+    }
+    // Not known where it goes, and two are heard.
+    ds[0].streams_seen = both.clone();
+    assert_eq!(
+        route_plan(&ds[0], ("Stage", ""), 1, 1, true).unwrap_err(),
+        WHY
+    );
+    // Planned while it was alone; then a second one appears, which Console hears and not the first.
+    let gamma = ds.pop().unwrap();
+    ds[0].streams_seen = both[..1].to_vec();
+    let m = redraw(&ds);
+    let mut t = edit();
+    let said = t.edit(&m, &ds, &stage(BETA), &c1);
+    assert_eq!(said, "Stage 1 → Console Speakers L", "alone, by its name");
+    t.check(&m, &ds, 100, true);
+    let alone = t.clone();
+    ds.push(gamma);
+    ds[0].streams_seen = both[1..].to_vec();
+    let m = redraw(&ds);
+    t.check(&m, &ds, 5000, true);
+    let s = t.state(&m, 9000, true);
+    assert_eq!((s.off, s.bad.as_str()), (true, WHY));
+    t.check(&m, &ds, 5000 + LOST_MS, true);
+    assert_eq!(t.word(), "Take 0");
+    // In the last instant: not carried out.
+    let mut late = alone.clone();
+    assert!(late.press("Take 1", 6000, 6000, true));
+    assert_eq!(late.plan(&ds, "r"), Ok(vec![]));
+    late.answered("r", "", "14:32");
+    late.check(&m, &ds, 6001, true);
+    assert_eq!(late.list().steps[0].red, WHY);
+    // Heard as well: it is told apart from now on, and the list names it.
+    ds[0].streams_seen = both;
+    let m = redraw(&ds);
+    let mut t = alone;
+    t.check(&m, &ds, 5000, true);
+    assert_eq!(t.list().steps[0].what, "Beta · Stage · 1 In 1");
+    assert!(t.state(&m, 5001, true).off, "the list has just changed");
+    assert!(t.press("Take 1", 6000, 6000, true));
+    carry(&mut t, &mut ds, &[]);
+    assert_eq!(drawn(&ds), [(1, BETA)]);
+}
+
+/// Names that differ in case or spaces only are different names: an engine finds each by its own.
+#[test]
+fn names_that_only_look_alike_are_not_shared() {
+    let mut ds = twins();
+    for (i, name) in ["stage", "Stage "].into_iter().enumerate() {
+        let mut d = twins().remove(0);
+        d.id = format!("n{i}");
+        d.name = format!("Other {i}");
+        d.streams_seen.clear();
+        d.endpoints = Some(vec![send(1, name, &[1, 2])]);
+        let to = format!("239.1.2.{i}:5004");
+        d.send_states = vec![send_state(1, 1, name, &to)];
+        ds[0].streams_seen.push(seen(name, &to, 2, "192.0.2.9"));
+        ds.push(d);
+    }
+    for (i, name) in ["stage", "Stage "].into_iter().enumerate() {
+        let to = format!("239.1.2.{i}:5004");
+        let of = stream_of(&ds[0], name, &to, 1, false).unwrap();
+        assert_eq!((of.name.as_str(), of.sdp.as_str()), (name, ""));
+    }
+}
+
+/// The picked one goes: its namesake takes over (a spare), and what is said is what plays.
+#[test]
+fn a_namesake_that_took_over_is_what_plays() {
+    let mut ds = twins();
+    let (m, c1) = (redraw(&ds), col_key("r", 1));
+    let mut t = edit();
+    t.edit(&m, &ds, &stage(BETA), &c1);
+    assert!(t.press("Take 1", 10, 10, true));
+    carry(&mut t, &mut ds, &[]);
+    // Not announced any more; the subscription keeps Beta's description.
+    ds[1].reachable = false;
+    ds[1].send_states.clear();
+    ds[0].streams_seen.remove(0);
+    assert_eq!(drawn(&ds), [(1, GAMMA)]);
+    // Gamma's, picked now, is there already.
+    let of = Take::default();
+    assert_eq!(of.count(), 0);
+    let plan = route_plan(&ds[0], ("Stage", GAMMA), 1, 1, true);
+    assert_eq!(plan, Ok(vec![]));
+}
+
+/// A plan that waits outlives a reload with the send it is of, and one an older page kept loads.
+#[test]
+fn a_kept_plan_knows_which_send_it_is_of() {
+    let mut ds = twins();
+    let m = redraw(&ds);
+    let calls = route_plan(&ds[0], ("Stage", GAMMA), 1, 1, true).unwrap();
+    apply(at_r(&mut ds), &calls);
+    let mut t = edit();
+    t.edit(&redraw(&ds), &ds, &stage(BETA), &col_key("r", 1));
+    let new = t.saved();
+    assert!(new.contains(&format!("\u{6}1 {GAMMA}\u{6}")), "{new:?}");
+    let old = new.replace(&format!("\u{6}1 {GAMMA}\u{6}"), "\u{6}1\u{6}");
+    let _ = m;
+    for kept in [new, old] {
+        let mut ds = ds.clone();
+        let mut t = Take::restored(&kept, "");
+        t.check(&redraw(&ds), &ds, 1000, true);
+        assert_eq!(t.list().steps[0].what, "Beta · Stage · 1 In 1");
+        assert_eq!(t.list().steps[0].after, "was Gamma · Stage · 1 In 1");
+        assert!(t.press("Take 1", 2000, 2000, true));
+        carry(&mut t, &mut ds, &[]);
+        assert_eq!(drawn(&ds), [(1, BETA)]);
+    }
+}
+
+/// What a take begins besides changes a third time: TAKE rests each time. A name does not hold it
+/// so (`a_name_that_flickers_does_not_hold_take`).
+#[test]
+fn each_change_of_what_it_brings_is_waited_for() {
+    let (_, mut ds) = mockup_system();
+    turned(at(&mut ds, "c"), 2, false);
+    let m = redraw(&ds);
+    let mut t = edit();
+    t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 8), &col_key("c", 1));
+    t.check(&m, &ds, 1000, true);
+    for (i, n) in [5, 4, 5, 4, 5].into_iter().enumerate() {
+        let e = &mut at(&mut ds, "c").endpoints.as_mut().unwrap()[1];
+        e.channel_map.0 = (1..=n).map(|o| to_output(o, o)).collect();
+        let now = 2500 + i as u64 * 1500;
+        t.check(&redraw(&ds), &ds, now, true);
+        assert!(t.state(&m, now + 10, true).off, "change {i}");
+        assert!(!t.state(&m, now + REST_MS, true).off, "change {i}");
+    }
+}
+
+/// As many edits count as before, but others: TAKE rests.
+#[test]
+fn other_edits_that_count_are_waited_for() {
+    let (m, mut ds) = mockup_system();
+    let snare = row_of(&m, "Stage 1-8", 2);
+    let mut t = edit();
+    t.edit(&m, &ds, &snare, &col_key("c", 1));
+    t.edit(&m, &ds, &snare, &col_key("l", 1));
+    at(&mut ds, "l").reachable = false;
+    t.check(&redraw(&ds), &ds, 1000, true);
+    t.check(&redraw(&ds), &ds, 1000 + LOST_MS, true);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 20_000, true);
+    assert_eq!(t.word(), "Take 1");
+    assert!(!t.state(&m, 20_000, true).off);
+    // In one draw the laptop is back, and somebody changed the console's output.
+    at(&mut ds, "l").reachable = true;
+    route(&mut ds, "c", "Laptop play", 1, 1, true);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 30_000, true);
+    assert_eq!(t.word(), "Take 1");
+    assert!(!t.press("Take 1", 30_010, 30_010, true));
+    assert!(t.press("Take 1", 30_000 + REST_MS, 31_000, true));
 }

@@ -17,8 +17,9 @@ use super::lock::{cross, receive_words, Mode};
 use super::matrix::{col_key, Matrix, RowKind};
 use super::trace::{input_step, rows_of, send_of, RowAt};
 use super::{
-    display_name, is_output, name_problem, new_subscription, ports_of, readable, subscriptions_of,
-    to_output, Call, Device, OcaPortID, Plan, Sub, MAX_STREAM_CHANNEL,
+    adaptation, display_name, engines, is_output, name_problem, new_subscription, ports_of,
+    readable, routing, sort_with, subscriptions_of, to_output, Adaptation, Call, Device, OcaPortID,
+    Plan, Routing, Sub, MAX_STREAM_CHANNEL,
 };
 
 /// After a TAKE the button takes no press for this long, so that a double press cannot unlock;
@@ -41,19 +42,68 @@ pub struct Plays {
     pub name: String,
     pub channel: u16,
     pub on: bool,
+    /// Where the stream goes: which one of a name it is. "" when that cannot be told.
+    pub destination: String,
+}
+
+/// The streams the devices know, and which one each subscription plays, as the matrix draws it.
+pub(super) struct Known {
+    ids: Vec<String>,
+    of: Routing,
+}
+
+impl Known {
+    pub(super) fn new(devices: &[Device]) -> Known {
+        let list = engines(devices);
+        Known {
+            ids: list.iter().map(|d| d.id.clone()).collect(),
+            of: routing(&list),
+        }
+    }
+
+    /// Whether more than one stream has this name.
+    pub(super) fn shared(&self, name: &str) -> bool {
+        let named = |s: &&super::KnownStream| s.name == name && !s.missing;
+        self.of.streams.iter().filter(named).count() > 1
+    }
+
+    /// `d`'s subscriptions, each with the destination of the stream it plays: not the one it
+    /// was asked for, which another of its name may have taken over from.
+    fn subs(&self, d: &Device) -> Vec<Sub> {
+        let mut subs = subscriptions_of(d);
+        if let Some(i) = self.ids.iter().position(|id| *id == d.id) {
+            for s in &mut subs {
+                let its = self.of.matched.get(&(i, s.id)).filter(|m| m.1 == 1);
+                let to = its.and_then(|m| m.0.split_once('|'));
+                s.destination = to.map_or(String::new(), |k| k.0.to_string());
+            }
+        }
+        subs
+    }
+
+    /// The same as before, as far as is known: of two of one name, the same one.
+    fn alike(&self, a: &[Plays], b: &[Plays]) -> bool {
+        let same = |(a, b): (&Plays, &Plays)| {
+            let (x, y) = (&a.destination, &b.destination);
+            let one = x == y || x.is_empty() || y.is_empty() || !self.shared(&a.name);
+            a.name == b.name && a.channel == b.channel && a.on == b.on && one
+        };
+        a.len() == b.len() && a.iter().zip(b).all(same)
+    }
 }
 
 /// What `output` of `d` plays by its engine's subscriptions: more than one only while a change
 /// is under way, or was cut short.
-pub fn plays(d: &Device, output: u16) -> Vec<Plays> {
+pub(super) fn plays(k: &Known, d: &Device, output: u16) -> Vec<Plays> {
     let mut out = Vec::new();
-    for s in subscriptions_of(d) {
+    for s in k.subs(d) {
         for (channel, p) in &s.map {
             if is_output(p) && p.index == output {
                 out.push(Plays {
                     name: s.name.clone(),
                     channel: *channel,
                     on: s.on,
+                    destination: s.destination.clone(),
                 });
             }
         }
@@ -93,23 +143,98 @@ pub struct List {
     pub steps: Vec<ListStep>,
 }
 
+/// A stream's channel as an engine is asked for it: by the stream's name, and by its description
+/// as well when another stream has that name ("" when none has).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Of {
+    pub name: String,
+    pub channel: u16,
+    pub destination: String,
+    pub sdp: String,
+}
+
+/// Channel `channel` of the stream `name` that goes to `destination`, as engine `d` is asked for
+/// it. An engine finds a stream by its name: when another has that name (`shared`: some device
+/// says so; or `d` hears one), it is given a description too, and plays the one at that address. It
+/// must hear that one itself: else it would take another. (Later, when the one it plays goes,
+/// another of its name takes over: a spare.)
+pub(super) fn stream_of(
+    d: &Device,
+    name: &str,
+    destination: &str,
+    channel: u16,
+    shared: bool,
+) -> Result<Of, String> {
+    let mut of = Of {
+        name: name.to_string(),
+        channel,
+        ..Of::default()
+    };
+    let (mut heard, mut others) = (None, 0);
+    for s in d.streams_seen.iter().filter(|s| s.name == name) {
+        if s.destination == destination {
+            heard = Some(s);
+        } else {
+            others += 1;
+        }
+    }
+    // One alone is it, when nobody said where it goes.
+    if !shared && others <= usize::from(destination.is_empty()) {
+        return Ok(of);
+    }
+    let Some((s, (group, port))) = heard.zip(destination.rsplit_once(':')) else {
+        return Err([
+            "another send is called ",
+            &display_name(name),
+            ", and ",
+            &d.name,
+            " cannot tell them apart",
+        ]
+        .concat());
+    };
+    of.destination = destination.to_string();
+    of.sdp = [
+        "v=0\r\no=- 0 0 IN IP4 ",
+        group,
+        "\r\ns=",
+        name,
+        "\r\nc=IN IP4 ",
+        group,
+        "/32\r\nt=0 0\r\nm=audio ",
+        port,
+        " RTP/AVP 97\r\na=rtpmap:97 ",
+        &format!("{}/{}/{}\r\n", s.encoding, s.sample_rate, s.channels),
+    ]
+    .concat();
+    Ok(of)
+}
+
 /// One output of one engine, and what it is to play: a stream's channel, or nothing.
-pub type Line = (u16, Option<(String, u16)>);
+pub type Line = (u16, Option<Of>);
+
+/// The outputs without a line that begin to play with one, and their names.
+pub(super) type Also = (Vec<u16>, String);
 
 /// The calls that make all of `lines` so on one engine: `route_plan`'s rules over all of them at
 /// once, each subscription changed by one call. What an output is to play comes first, what it
 /// played goes after.
 pub fn take_plan(d: &Device, lines: &[Line]) -> Plan {
-    planned(d, lines).map(|p| p.0)
+    planned(&Known::new(std::slice::from_ref(d)), d, lines).map(|p| p.0)
 }
 
-/// [`take_plan`]'s calls, and for each line the names of the outputs without a line that begin to
-/// play with it ("Out 2, Out 3").
-pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<String>), String> {
+/// [`take_plan`]'s calls, and for each line the outputs without a line that begin to play with it
+/// ("Out 2, Out 3").
+pub(super) fn planned(
+    k: &Known,
+    d: &Device,
+    lines: &[Line],
+) -> Result<(Vec<Call>, Vec<Also>), String> {
     /// A subscription as the take leaves it.
     struct Left<'a> {
         sub: Option<&'a Sub>,
         name: &'a str,
+        destination: &'a str,
+        sdp: &'a str,
         map: Vec<(u16, OcaPortID)>,
         /// Its routes on outputs the card no longer has: the engine keeps them.
         kept: Vec<(u16, OcaPortID)>,
@@ -122,7 +247,7 @@ pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<Stri
         if !there(*output) {
             return Err("this engine has no such output".into());
         }
-        if let Some((name, channel)) = to {
+        if let Some(Of { name, channel, .. }) = to {
             if let Some(p) = name_problem(name) {
                 return Err(p.to_string());
             }
@@ -131,7 +256,7 @@ pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<Stri
             }
         }
     }
-    let subs = subscriptions_of(d);
+    let subs = k.subs(d);
     let missing = |e: &(u16, OcaPortID)| is_output(&e.1) && !there(e.1.index);
     let mut left: Vec<Left> = Vec::new();
     for s in &subs {
@@ -142,6 +267,8 @@ pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<Stri
         left.push(Left {
             sub: Some(s),
             name: &s.name,
+            destination: &s.destination,
+            sdp: "",
             map,
             kept,
             grown: false,
@@ -154,7 +281,9 @@ pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<Stri
         for (i, l) in left.iter_mut().enumerate() {
             let had = l.map.len();
             l.map.retain(|e| !(is_output(&e.1) && e.1.index == *output));
-            if to.as_ref().is_some_and(|t| t.0 == l.name) {
+            let its =
+                |t: &Of| t.name == l.name && (t.sdp.is_empty() || t.destination == l.destination);
+            if to.as_ref().is_some_and(its) {
                 let on = l.sub.is_none_or(|s| s.on);
                 let rank = if l.map.len() < had {
                     0
@@ -166,7 +295,7 @@ pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<Stri
                 }
             }
         }
-        let Some((name, channel)) = to else {
+        let Some(of) = to else {
             into.push(None);
             continue;
         };
@@ -175,27 +304,30 @@ pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<Stri
         if i == left.len() {
             left.push(Left {
                 sub: None,
-                name,
+                name: &of.name,
+                destination: &of.destination,
+                sdp: &of.sdp,
                 map: Vec::new(),
                 kept: Vec::new(),
                 grown: true,
             });
         }
-        left[i].map.push(to_output(*channel, *output));
+        left[i].map.push(to_output(of.channel, *output));
         left[i].grown = true;
     }
     let mut also = Vec::new();
     for i in into {
-        let mut said = String::new();
+        let mut said = Also::default();
         let whole = i.map(|i| &left[i]);
         if let Some(l) = whole.filter(|l| l.sub.is_some_and(|s| !s.on)) {
             for o in &outputs {
                 let in_it = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == o.index;
                 if l.map.iter().any(in_it) && !lines.iter().any(|x| x.0 == o.index) {
-                    if !said.is_empty() {
-                        said.push_str(", ");
+                    if !said.0.is_empty() {
+                        said.1.push_str(", ");
                     }
-                    said.push_str(&o.name);
+                    said.0.push(o.index);
+                    said.1.push_str(&o.name);
                 }
             }
         }
@@ -220,9 +352,15 @@ pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<Stri
     for l in left {
         let Some(s) = l.sub else {
             if !l.map.is_empty() {
-                first.push(Call::Add {
-                    endpoint: new_subscription(l.name, l.map, free()),
-                });
+                let mut endpoint = new_subscription(l.name, l.map, free());
+                if !l.sdp.is_empty() {
+                    endpoint.adaptation_data = adaptation::write(&Adaptation {
+                        name: l.name.to_string(),
+                        identity: None,
+                        sdp: Some(l.sdp.to_string()),
+                    });
+                }
+                first.push(Call::Add { endpoint });
             }
             continue;
         };
@@ -303,14 +441,17 @@ struct Edit {
     row: RowAt,
     on: bool,
     was: Vec<Plays>,
+    /// How its engine is asked for the stream that is to come on.
+    of: Of,
     /// Of an engine's send that is to come on: which engine, the send, and the input that its
     /// channel carries.
     from_who: String,
     send: (u32, u16),
     fit: Fit,
     lost_at: Option<u64>,
-    /// The outputs without an edit that begin to play with it.
+    /// The outputs without an edit that begin to play with it: their names, and which they are.
     also: String,
+    also_on: Vec<u16>,
     /// Its words as of the last check that found it so: kept for when the device or the send is
     /// no longer there to be asked.
     device_name: String,
@@ -326,6 +467,7 @@ struct Edit {
     seen: bool,
     /// What the list last said of it, when that changed, and how often in a row.
     told: String,
+    told_on: Vec<u16>,
     told_at: u64,
     told_times: u32,
 }
@@ -333,7 +475,13 @@ struct Edit {
 impl Edit {
     /// It as all is now, or why it does not stand: `first`, whatever it was. With no `rows` (in
     /// an engine's turn, when there is no matrix) a stream of no engine is not looked for.
-    fn now(&self, devices: &[Device], rows: Option<&[RowAt]>, first: bool) -> Result<Edit, Not> {
+    fn now(
+        &self,
+        k: &Known,
+        devices: &[Device],
+        rows: Option<&[RowAt]>,
+        first: bool,
+    ) -> Result<Edit, Not> {
         const ANOTHER: &str = " is another device now";
         const NOT_SEEN: &str = " not seen";
         let mut e = self.clone();
@@ -367,14 +515,25 @@ impl Edit {
                 _ => {}
             }
         }
-        e.was = plays(d, self.output);
-        if !first && e.was != self.was {
-            let done = self.is(&e.was);
-            let f = if done { Fit::Done } else { Fit::Changed };
-            return not(f, &self.receive(), SINCE);
+        match row {
+            Some(r) => e.row.clone_from(r),
+            None => e.row.shared |= k.shared(&self.row.name),
         }
-        if let Some(r) = row {
-            e.row.clone_from(r);
+        if self.on {
+            let r = &e.row;
+            match stream_of(d, &r.name, &r.destination, r.channel, r.shared) {
+                Ok(of) => e.of = of,
+                Err(why) => return Err((Fit::Gone, why)),
+            }
+            e.row.shared |= !e.of.sdp.is_empty();
+        }
+        e.was = plays(k, d, self.output);
+        if !first && !k.alike(&e.was, &self.was) {
+            let f = match e.is(&e.was) {
+                true => Fit::Done,
+                false => Fit::Changed,
+            };
+            return not(f, &self.receive(), SINCE);
         }
         let to = receive_words(devices, &self.device, self.output);
         e.out = to[d.name.len()..].trim_start().to_string();
@@ -423,8 +582,14 @@ impl Edit {
         ];
         let told = words.map(String::as_str).join("\n");
         let was = std::mem::replace(&mut self.told, told);
-        if was.is_empty() || was == self.told {
+        // What begins to play with it is no name: each change of that is waited for.
+        let on = self.told_on != self.also_on;
+        self.told_on.clone_from(&self.also_on);
+        if was.is_empty() || was == self.told && !on {
             return false;
+        }
+        if on {
+            return true;
         }
         if now >= self.told_at + LOST_MS {
             self.told_times = 0;
@@ -442,17 +607,18 @@ impl Edit {
     }
 
     fn line(&self) -> Line {
-        (
-            self.output,
-            self.on.then(|| (self.row.name.clone(), self.row.channel)),
-        )
+        (self.output, self.on.then(|| self.of.clone()))
     }
 
     /// Whether `now` is what this edit asks for.
     fn is(&self, now: &[Plays]) -> bool {
         match now {
             [] => !self.on,
-            [p] => self.on && p.on && p.name == self.row.name && p.channel == self.row.channel,
+            [p] => {
+                let r = &self.row;
+                let its = !r.shared || p.destination == r.destination;
+                self.on && p.on && p.name == r.name && p.channel == r.channel && its
+            }
             _ => false,
         }
     }
@@ -552,7 +718,8 @@ impl Default for Take {
     }
 }
 
-/// A send's channel in words, whole ("Stage 1-8 · 1 Kick") and short ("Kick").
+/// A send's channel in words, whole ("Stage 1-8 · 1 Kick") and short ("Kick"); after its device's
+/// name when another send has the same one.
 pub(super) fn row_words(devices: &[Device], r: &RowAt) -> (String, String) {
     let send = display_name(&r.name);
     let n = r.channel;
@@ -565,6 +732,10 @@ pub(super) fn row_words(devices: &[Device], r: &RowAt) -> (String, String) {
         if s.label != format!("In {}", s.index) {
             short = s.label;
         }
+    }
+    if r.shared {
+        long = [&r.device_name, " · ", &long].concat();
+        short = [&r.device_name, " ", &short].concat();
     }
     (long, short)
 }
@@ -579,9 +750,10 @@ fn plays_words(rows: &[RowAt], devices: &[Device], now: &[Plays]) -> String {
         if !out.is_empty() {
             out.push_str(", ");
         }
-        let row = rows
-            .iter()
-            .find(|r| r.name == p.name && r.channel == p.channel);
+        let row = rows.iter().find(|r| {
+            let its = !r.shared || r.destination == p.destination;
+            r.name == p.name && r.channel == p.channel && its
+        });
         out.push_str(&match row {
             Some(r) => row_words(devices, r).0,
             None => format!("{} · {}", display_name(&p.name), p.channel),
@@ -603,7 +775,7 @@ fn asked<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
 }
 
 /// What each counted edit brings beside itself, by its device's edits together.
-fn bring(edits: &mut [Edit], devices: &[Device]) {
+fn bring(k: &Known, edits: &mut [Edit], devices: &[Device]) {
     for d in devices {
         let of = |e: &Edit| e.fit == Fit::Holds && e.device == d.id;
         let mut lines = Vec::new();
@@ -613,9 +785,11 @@ fn bring(edits: &mut [Edit], devices: &[Device]) {
         if lines.is_empty() {
             continue;
         }
-        let mut also = planned(d, &lines).map_or(Vec::new(), |p| p.1).into_iter();
+        let mut also = planned(k, d, &lines)
+            .map_or(Vec::new(), |p| p.1)
+            .into_iter();
         for e in edits.iter_mut().filter(|e| of(e)) {
-            e.also = also.next().unwrap_or_default();
+            (e.also_on, e.also) = also.next().unwrap_or_default();
         }
     }
 }
@@ -627,10 +801,19 @@ impl Take {
 
     /// The edits TAKE would carry out, those it waits for among them.
     pub fn count(&self) -> usize {
-        self.edits
-            .iter()
-            .filter(|e| matches!(e.fit, Fit::Holds | Fit::Waits))
-            .count()
+        self.counted().len()
+    }
+
+    /// Which outputs those are of.
+    fn counted(&self) -> Vec<(String, u16)> {
+        let mut out = Vec::new();
+        for e in &self.edits {
+            if matches!(e.fit, Fit::Holds | Fit::Waits) {
+                out.push((e.device.clone(), e.output));
+            }
+        }
+        sort_with(&mut out, Ord::cmp);
+        out
     }
 
     /// The button's word.
@@ -698,10 +881,11 @@ impl Take {
             self.pressed_at = now;
         }
         let rows = rows_of(m);
-        let before = self.count();
+        let k = Known::new(devices);
+        let before = self.counted();
         if live {
             self.edits.retain_mut(|e| {
-                fit(e, &rows, devices, now);
+                fit(&k, e, &rows, devices, now);
                 if e.fit != Fit::Done {
                     return true;
                 }
@@ -716,11 +900,11 @@ impl Take {
             for e in std::mem::take(&mut self.edits) {
                 self.put(e);
             }
-            bring(&mut self.edits, devices);
+            bring(&k, &mut self.edits, devices);
         }
         // Another's doing: the count, or anything that the list says. A name that comes and goes
         // does not hold TAKE for good: it takes by the devices, not by their names.
-        let mut held = self.count() != before;
+        let mut held = self.counted() != before;
         for e in &mut self.edits {
             held |= e.told_anew(now);
         }
@@ -736,7 +920,7 @@ impl Take {
                 continue;
             };
             if t.answered && !t.taken {
-                let p = plays(d, t.edit.output);
+                let p = plays(&k, d, t.edit.output);
                 t.taken = t.edit.is(&p);
                 let words = plays_words(&rows, devices, &p);
                 t.now = (!t.silent).then_some((p, words));
@@ -878,14 +1062,15 @@ impl Take {
         e.output = c.output;
         e.on = !c.on;
         e.row.clone_from(r);
-        let mut edit = match e.now(devices, Some(&rows), true) {
+        let k = Known::new(devices);
+        let mut edit = match e.now(&k, devices, Some(&rows), true) {
             Ok(e) => e,
             Err((_, why)) => return why,
         };
         if let Some(i) = at.filter(|_| anew) {
             edit.moved_from(&self.edits[i]);
         }
-        if let Some(why) = d.and_then(|d| planned(d, &[edit.line()]).err()) {
+        if let Some(why) = d.and_then(|d| planned(&k, d, &[edit.line()]).err()) {
             return format!("{}: {why}", edit.said());
         }
         if let Some(i) = at {
@@ -893,7 +1078,7 @@ impl Take {
         }
         let mut said = edit.said() + &edit.note;
         let at = self.put(edit);
-        bring(&mut self.edits, devices);
+        bring(&k, &mut self.edits, devices);
         let also = &self.edits[at].also;
         if !also.is_empty() {
             said = format!("{said} · also starts: {also}");
@@ -918,11 +1103,12 @@ impl Take {
     pub fn again(&mut self, m: &Matrix, devices: &[Device]) -> String {
         let mut said = String::new();
         let rows = rows_of(m);
+        let k = Known::new(devices);
         for t in std::mem::take(&mut self.last) {
             if t.taken {
                 continue;
             }
-            let e = match t.edit.now(devices, Some(&rows), true) {
+            let e = match t.edit.now(&k, devices, Some(&rows), true) {
                 Ok(mut e) => {
                     e.moved_from(&t.edit);
                     if said.is_empty() && !e.note.is_empty() {
@@ -944,7 +1130,7 @@ impl Take {
             }
         }
         self.ended = None;
-        bring(&mut self.edits, devices);
+        bring(&k, &mut self.edits, devices);
         self.mode = Mode::Edit;
         said
     }
@@ -974,11 +1160,16 @@ impl Take {
     pub fn plan(&mut self, devices: &[Device], id: &str) -> Plan {
         let d = find(devices, id).ok_or("not reachable")?;
         readable(d)?;
+        let k = Known::new(devices);
         let of = |t: &Taken| t.edit.device == id && !t.answered;
         for t in self.last.iter_mut().filter(|t| of(t)) {
-            if let Err((_, why)) = t.edit.now(devices, None, false) {
-                t.answered = true;
-                t.error = why;
+            match t.edit.now(&k, devices, None, false) {
+                // Asked for as it is now: another of its name may have come since the press.
+                Ok(is) => (t.edit.of, t.edit.row.shared) = (is.of, is.row.shared),
+                Err((_, why)) => {
+                    t.answered = true;
+                    t.error = why;
+                }
             }
         }
         // Left out, a line may change what another brings: until all bring what they said.
@@ -987,9 +1178,9 @@ impl Take {
             for t in self.last.iter().filter(|t| of(t)) {
                 lines.push(t.edit.line());
             }
-            let (calls, also) = planned(d, &lines)?;
+            let (calls, also) = planned(&k, d, &lines)?;
             let mut on = self.last.iter_mut().filter(|t| of(t)).zip(&also);
-            let Some((t, _)) = on.find(|(t, also)| t.edit.also != **also) else {
+            let Some((t, _)) = on.find(|(t, also)| t.edit.also_on != also.0) else {
                 return Ok(calls);
             };
             t.answered = true;
@@ -1235,7 +1426,8 @@ impl Take {
             for p in &e.was {
                 put(&p.name);
                 put(&p.channel.to_string());
-                put(if p.on { "1" } else { "0" });
+                // "1", or "1 239.1.2.3:5004": a plan kept before that said where it goes loads too.
+                put(&[if p.on { "1 " } else { "0 " }, &p.destination].concat());
             }
             out.push(EDIT);
         };
@@ -1276,7 +1468,8 @@ impl Take {
                 e.was.push(Plays {
                     name: f[i].to_string(),
                     channel: num(i + 1) as u16,
-                    on: num(i + 2) == 1,
+                    on: f[i + 2].starts_with('1'),
+                    destination: f[i + 2].get(2..).unwrap_or_default().to_string(),
                 });
             }
             if !e.from_who.is_empty() {
@@ -1318,8 +1511,8 @@ fn also_line(words: &str, e: &Edit) -> String {
 }
 
 /// How `e` stands against what the devices say now; its words anew while it holds.
-fn fit(e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
-    match e.now(devices, Some(rows), false) {
+fn fit(k: &Known, e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
+    match e.now(k, devices, Some(rows), false) {
         Err((Fit::Done, _)) => e.fit = Fit::Done,
         // Until it is planned anew, whatever is so now.
         _ if e.fit == Fit::Changed => {}
@@ -1335,6 +1528,7 @@ fn fit(e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
             e.fit = f;
             e.why = why;
             e.also.clear();
+            e.also_on.clear();
         }
     }
 }

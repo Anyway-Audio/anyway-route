@@ -914,8 +914,8 @@ const STALE = "this engine's state is being read again; try again in a moment";
  * The calls that turn one route on or off on an engine, `{ops}` or `{error}`: the output is never
  * silent longer than the engine takes (docs/design/page-code.md, "A route on, a route off").
  */
-export function routePlan(peer, { name, channel, output }, on) {
-  return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), u16(channel), u16(output), Boolean(on)));
+export function routePlan(peer, { name, destination, channel, output }, on) {
+  return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", u16(channel), u16(output), Boolean(on)));
 }
 
 /**
@@ -1321,6 +1321,9 @@ export function enablePlan(peer, id, on) {
 export function settlePlan(peer, id, read) {
   const now = buildView([peer]).alerts.find((a) => a.subscription === id && a.settle)?.settle;
   if (JSON.stringify(now) !== JSON.stringify(read)) return { error: "This has changed meanwhile. Nothing changed; look again." };
+  // By its name an engine would take either of two (view::take::stream_of).
+  const named = new Set((peer.streamsSeen ?? []).filter((s) => s.name === read.name).map((s) => s.destination));
+  if (named.size > 1 && subscriptionsOf(peer).find((s) => s.id === id)?.name !== read.name) return { error: `another send is called ${read.name}` };
   return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(read.name)] }] };
 }
 
@@ -1603,7 +1606,7 @@ export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
 
 /** The ID of the build this file is of, written by scripts/page.sh; empty in the source (page-code.md, "The file"). */
-export const PAGE_ID = "7d4da1ca1202c9b0";
+export const PAGE_ID = "4506f31fb953fdb5";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -4755,6 +4758,7 @@ function start() {
     if (t.type !== "plan") return say(`${what}: ${t.why || "nothing to do"}`);
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
+    if (t.plan.error) return say(`${what}: ${t.plan.error}`);
     const on = routeAt(r.key, c.key) !== null;
     // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
     // output played until now (an output plays one channel).
@@ -4775,7 +4779,7 @@ function start() {
     // the engine has said it is done and the page has drawn it.
     for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
     const made = network
-      .route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on)
+      .route(t.device, { name: r.ch.row.name, destination: r.ch.row.destination, channel: r.ch.row.channel, output: c.ch.col.index }, !on)
       .then(() => {
         showMade(r.key, c.key);
         return word;
