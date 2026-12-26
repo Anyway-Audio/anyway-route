@@ -6,7 +6,8 @@
 //! shows of it is then old. So:
 //!
 //! - **Not answering** is a device that has left a question without an answer for [`SILENT_AFTER`],
-//!   until its next answer. A large answer that is coming in is one; an answer that trickles is
+//!   until its next answer: that long for itself, beside the time the way takes, which the last
+//!   answer tells. A large answer that is coming in is one; an answer that trickles is
 //!   not.
 //! - **Nor does one keep up** whose answers come one by one, but so late that a read of what
 //!   changed takes longer than [`PICTURE_MOST`].
@@ -50,6 +51,8 @@ pub(crate) struct Talk {
     since: Option<Instant>,
     /// When something was asked or answered last.
     last: Instant,
+    /// How long the last answer took: the way there and back, as good as.
+    way: Duration,
     /// When a large answer was seen coming in last.
     coming: Option<Instant>,
     /// Since when what changed is being read.
@@ -72,6 +75,7 @@ impl Talk {
             waits: 0,
             since: None,
             last: now,
+            way: Duration::ZERO,
             coming: None,
             reading: None,
             good: wall,
@@ -88,12 +92,13 @@ impl Talk {
         self.since.get_or_insert(now);
     }
 
-    /// One question less: it was answered.
-    pub(crate) fn answered(&mut self, now: Instant, wall: u64) {
+    /// One question less: it was answered, `took` after it was asked.
+    pub(crate) fn answered(&mut self, now: Instant, wall: u64, took: Duration) {
         // How it was until now, before this changes it.
         self.look(now);
         self.waits = self.waits.saturating_sub(1);
         self.last = now;
+        self.way = took.min(SILENT_AFTER);
         self.since = (self.waits > 0).then_some(now);
         if self.reading.is_none() {
             self.good = wall;
@@ -104,10 +109,15 @@ impl Talk {
     pub(crate) fn given_up(&mut self, now: Instant) {
         self.waits = self.waits.saturating_sub(1);
         // Given up early, it says nothing of the device.
-        let early = |since: Instant| now < since + SILENT_AFTER;
+        let early = |since: Instant| now < since + self.patience();
         if self.waits == 0 && self.since.is_some_and(early) {
             self.since = None;
         }
+    }
+
+    /// How long an answer may be without the device being silent.
+    pub(crate) fn patience(&self) -> Duration {
+        SILENT_AFTER + self.way
     }
 
     pub(crate) fn coming_in(&mut self, now: Instant) {
@@ -133,7 +143,7 @@ impl Talk {
     fn due(&self) -> [Option<Instant>; 2] {
         let silent = self
             .since
-            .map(|s| self.coming.map_or(s, |c| s.max(c)) + SILENT_AFTER);
+            .map(|s| self.coming.map_or(s, |c| s.max(c)) + self.patience());
         [silent, self.reading.map(|r| r + PICTURE_MOST)]
     }
 
@@ -283,7 +293,7 @@ mod tests {
 
         fn answered(&mut self, s: f64) {
             let at = self.at(s);
-            self.talk.answered(at, s as u64);
+            self.talk.answered(at, s as u64, Duration::ZERO);
         }
 
         fn old(&mut self, s: f64) -> Option<Old> {
@@ -316,6 +326,21 @@ mod tests {
         r.answered(220.2);
         assert_eq!(r.old(220.2), None);
         assert_eq!(r.old(900.0), None);
+    }
+
+    #[test]
+    fn the_way_there_and_back_comes_on_top() {
+        let mut r = Run::new();
+        r.asked(1.0);
+        let at = r.at(3.0);
+        r.talk.answered(at, 3, 2 * S);
+        r.asked(10.0);
+        assert_eq!(r.old(14.9), None);
+        assert!(r.old(15.0).is_some());
+        // However late the last answer was.
+        let at = r.at(30.0);
+        r.talk.answered(at, 30, 20 * S);
+        assert_eq!(r.talk.patience(), 6 * S);
     }
 
     #[test]

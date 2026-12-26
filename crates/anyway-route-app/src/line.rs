@@ -22,7 +22,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyway_control_client::ocp1::{decode_pdu, Command, Framer, Pdu, PropertyChangedRaw};
 use anyway_control_client::{Call, Caller, Error, Limits, Proxy};
@@ -189,19 +189,26 @@ pub(crate) struct Link {
 /// A question under way.
 struct Asked {
     link: Link,
+    at: Instant,
     open: bool,
 }
 
 impl Asked {
     fn new(link: &Link) -> Asked {
-        link.talk(|t| t.asked(Instant::now()));
+        let at = Instant::now();
+        link.talk(|t| t.asked(at));
         let link = link.clone();
-        Asked { link, open: true }
+        Asked {
+            link,
+            at,
+            open: true,
+        }
     }
 
     fn answered(&mut self) {
         self.open = false;
-        self.link.talk(|t| t.answered(Instant::now(), wall()));
+        let now = Instant::now();
+        self.link.talk(|t| t.answered(now, wall(), now - self.at));
     }
 }
 
@@ -302,6 +309,12 @@ impl Link {
         Hears(self.clone())
     }
 
+    /// How long an answer may take now: the way there and back, as it was last, and the time the
+    /// device has for itself.
+    pub(crate) fn patience(&self) -> Duration {
+        held(&self.line.talk).patience()
+    }
+
     /// How many bytes have come from the device.
     pub(crate) fn heard(&self) -> u64 {
         self.line.heard.load(Ordering::Relaxed)
@@ -336,8 +349,6 @@ impl Deref for Link {
 #[cfg(test)]
 mod tests {
     use std::io::Read;
-    use std::time::Duration;
-
     use tokio::io::AsyncWriteExt;
 
     use super::*;

@@ -107,9 +107,9 @@ impl Default for Settings {
     }
 }
 
-/// How long an engine may take to answer: the question before a change, and each call of the
-/// change.
-pub const WRITE_WAIT: Duration = Duration::from_secs(3);
+/// How long an engine may take to answer, beside the way there and back: the question before a
+/// change, and each call of the change.
+pub const WRITE_WAIT: Duration = crate::talk::SILENT_AFTER;
 
 /// How long an answer may take that is coming in all the while: the endpoints of a large engine
 /// on a slow way.
@@ -2909,8 +2909,8 @@ async fn turn<'a>(
     Ok(turn)
 }
 
-/// The answer to `call` from the engine at `link`: a timeout after [`WRITE_WAIT`], or, while a
-/// large answer is coming in (this one, or one before it), after [`ANSWER_MOST`].
+/// The answer to `call` from the engine at `link`: a timeout after [`WRITE_WAIT`] beside the time
+/// the way took last (an engine answers a change once it is on its disk), or, while a large answer is coming in (this one, or one before it), after [`ANSWER_MOST`].
 async fn answered<T>(
     link: &Link,
     call: impl Future<Output = Result<T, Error>>,
@@ -2919,7 +2919,7 @@ async fn answered<T>(
         tokio::pin!(call);
         loop {
             let heard = link.heard();
-            match tokio::time::timeout(WRITE_WAIT, &mut call).await {
+            match tokio::time::timeout(link.patience(), &mut call).await {
                 Ok(answer) => return answer,
                 Err(_) if link.heard() - heard < COMING_IN => return Err(Error::Timeout),
                 Err(_) => {}

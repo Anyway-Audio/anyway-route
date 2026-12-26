@@ -45,9 +45,19 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(tag: &str) -> Folder {
-        let d = std::env::temp_dir().join(format!(
-            "anyway-route-mobile-control-{}-{tag}",
-            std::process::id()
+        // In memory where the system has a folder for that: an engine answers a change once it
+        // is on its disk, and how long a busy machine's takes is not what is tried here (where
+        // it is, `Way::disk` says how long).
+        let memory = PathBuf::from("/dev/shm");
+        let at = match memory.is_dir() {
+            true => memory,
+            false => std::env::temp_dir(),
+        };
+        let d = at.join(format!(
+            "anyway-route-mobile-control-{}-{}-{tag}",
+            std::process::id(),
+            // In a namespace of its own every run is process 1.
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -500,7 +510,7 @@ fn an_address_where_nothing_answers_is_listed_unreachable() {
     assert_eq!(core.devices().len(), 1);
 }
 
-/// A write that runs out of time (the engine answers nothing for 4 s) is Unreachable, and does
+/// A write that runs out of time (the engine answers nothing for 8 s) is Unreachable, and does
 /// not leave the mirror marked as being read again: the next pick, once the engine answers, is
 /// made. The connection itself stays up through it.
 #[test]
@@ -520,7 +530,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     let holder = std::thread::spawn(move || {
         let _core = lock(&held);
         taken_tx.send(()).unwrap();
-        std::thread::sleep(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(8));
     });
     taken_rx.recv().unwrap();
     let started = Instant::now();
@@ -528,7 +538,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         core.act("unlocked".into(), first_crossing(&core, &id, 2)),
         Err(CoreError::Unreachable)
     );
-    assert!(started.elapsed() < Duration::from_millis(3_500));
+    assert!(started.elapsed() < Duration::from_secs(6));
     holder.join().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
@@ -559,6 +569,8 @@ struct Way {
     hangs: Arc<AtomicBool>,
     /// When each of the phone's commands came, and each of its keep-alives.
     came: Arc<Mutex<(Vec<Instant>, Vec<Instant>)>>,
+    /// How long the engine takes to make a change, in ms: it answers once that is on its disk.
+    disk: Arc<std::sync::atomic::AtomicU64>,
     /// Cut at the phone's next change: what it asks before it passes, and it does not.
     at_change: Arc<AtomicBool>,
     /// This many more endpoints in every answer that lists an engine's: a large one.
@@ -581,6 +593,7 @@ impl Way {
             passes: Arc::default(),
             hangs: Arc::default(),
             came: Arc::default(),
+            disk: Arc::default(),
             at_change: Arc::default(),
             more: Arc::default(),
             narrow: Arc::default(),
@@ -590,6 +603,7 @@ impl Way {
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
         let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
+        let disk = way.disk.clone();
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -650,7 +664,7 @@ impl Way {
                     let _ = phone.shutdown(std::net::Shutdown::Both);
                 });
                 let (of, at_change) = (passes.clone(), at_change.clone());
-                let (hangs, came) = (hangs.clone(), came.clone());
+                let (hangs, came, disk) = (hangs.clone(), came.clone(), disk.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut waiting: Vec<Vec<u8>> = Vec::new();
@@ -681,8 +695,12 @@ impl Way {
                                 waiting.push(pdu);
                                 continue;
                             }
-                            if changes(&pdu, &lists) && at_change.swap(false, Ordering::Relaxed) {
-                                *of.0.lock().unwrap() = Some(0);
+                            if changes(&pdu, &lists) {
+                                if at_change.swap(false, Ordering::Relaxed) {
+                                    *of.0.lock().unwrap() = Some(0);
+                                }
+                                let disk = disk.load(Ordering::Relaxed);
+                                std::thread::sleep(Duration::from_millis(disk));
                             }
                             let left = of.0.lock().unwrap();
                             let mut left = of.1.wait_while(left, |l| *l == Some(0)).unwrap();
@@ -976,6 +994,22 @@ fn a_pick_on_a_very_slow_way_is_made() {
     }
 }
 
+/// An engine answers a change once it is on its disk, which takes its time (an SD card's, or a
+/// busy machine's). The way there and back comes on top of what the engine has for that: a slow
+/// way does not make a slow disk look like an engine that is gone.
+#[test]
+fn a_pick_on_a_slow_way_waits_for_the_engines_disk_too() {
+    let dir = Folder::new("disk");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    let before = connection(&core, &id);
+    way.there_and_back(2_000);
+    way.disk.store(1_500, Ordering::Relaxed);
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    assert_eq!(played_on(&face, 1), ["Slow"]);
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+}
+
 /// The wait for the picks before has an end of its own: past it nothing was sent, which is said,
 /// and the connection is left as it is.
 #[test]
@@ -983,7 +1017,8 @@ fn a_pick_that_waits_too_long_for_the_ones_before_is_not_made() {
     let dir = Folder::new("queue");
     let (_face, way, core, id) = Way::mirrored(&dir);
     let before = connection(&core, &id);
-    way.there_and_back(2_400);
+    // Three times there and back a pick: the second waits 6.3 s of its 10, the third 12.6.
+    way.there_and_back(2_100);
     let said = presses(&core, &id, 3, 0);
     let waited = said.iter().filter(|(r, _)| {
         matches!(r, Err(CoreError::Refused { reason })
@@ -1089,7 +1124,7 @@ fn an_engine_that_answers_keep_alives_only_is_said_not_to_answer() {
     let began = Instant::now();
     until("it is said not to answer", || as_old(&core, &id));
     let after = began.elapsed();
-    assert!((2_900..4_000).contains(&after.as_millis()), "{after:?}");
+    assert!((2_900..6_000).contains(&after.as_millis()), "{after:?}");
     assert_eq!(core.link_word(), "No answer");
     // The route is shown as it was, and not as playing.
     let matrix = core.route_view().matrix();
@@ -1125,7 +1160,7 @@ fn an_engine_is_asked_now_and_then_whether_it_answers() {
         let beside = |alive: &Instant| at.saturating_duration_since(*alive);
         let nearest = came.1.iter().filter(|a| *a <= at).map(beside).min();
         println!("asked {nearest:?} after a keep-alive");
-        assert!(nearest.is_some_and(|d| d < Duration::from_millis(500)));
+        assert!(nearest.is_some_and(|d| d < Duration::from_secs(2)));
     }
     way.hangs(true);
     let began = Instant::now();
@@ -1147,13 +1182,13 @@ fn a_change_of_somebody_else_at_the_same_moment_is_said() {
     want(&core, &id, 1, true).unwrap();
     want(&core, &id, 2, true).unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    way.there_and_back(800);
+    way.there_and_back(2_000);
     let press = {
         let (core, id) = (core.clone(), id.clone());
         std::thread::spawn(move || want(&core, &id, 2, false))
     };
-    // Read at 400 ms, changed at 1,200 ms.
-    std::thread::sleep(Duration::from_millis(800));
+    // Read at 1 s, changed at 3 s.
+    std::thread::sleep(Duration::from_secs(2));
     {
         let mut c = lock(&face.core);
         let id = c.patch().subscriptions[0].id;
@@ -1420,7 +1455,7 @@ fn picks_waiting_behind_one_without_an_answer_fail_with_it() {
     way.cut_after(None);
     for (said, after) in all.join().unwrap() {
         assert_eq!(said, Err(CoreError::Unreachable));
-        assert!(after < Duration::from_millis(3_500), "{after:?}");
+        assert!(after < Duration::from_millis(4_900), "{after:?}");
     }
     std::thread::sleep(Duration::from_secs(1));
     assert!(played_on(&face, 1).is_empty() && played_on(&face, 2).is_empty());
@@ -4025,6 +4060,7 @@ fn in_the_background_nothing_is_asked_for_the_sake_of_asking() {
     std::thread::sleep(Duration::from_secs(22));
     assert_eq!(way.commands(), before);
     core.set_background(false);
+    until("it is asked", || way.commands() > before);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(way.commands(), before + 1);
 }
