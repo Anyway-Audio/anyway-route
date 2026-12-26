@@ -638,12 +638,17 @@ fn a_stream_for_outputs_a_device_lacks_is_only_silent() {
     wide.start_clock_at(began);
     rig.others.clear();
     rig.runner.set_card(1, Some(Box::new(wide.clone())));
-    let mut silent = 0;
-    for n in 0..60 {
+    let (mut silent, mut blocks) = (0, 0);
+    while blocks < 60 {
         rig.run(10);
-        let block = wide.render(480);
-        let heard = block.chunks(3).any(|f| f[2].abs() > 0.05);
-        silent = if heard { silent } else { n };
+        // Those due by now, as a device plays them: on a machine that wakes late, several.
+        while blocks < 60 && began + blocks * 10_000_000 <= local_now_ns() {
+            blocks += 1;
+            let block = wide.render(480);
+            if !block.chunks(3).any(|f| f[2].abs() > 0.05) {
+                silent = blocks;
+            }
+        }
     }
     assert!(silent < 40, "{silent} blocks of 10 ms until it sounds");
     rig.runner.stop_all();
