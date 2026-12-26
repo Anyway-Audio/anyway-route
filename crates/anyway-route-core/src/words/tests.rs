@@ -23,7 +23,13 @@ fn example(m: &Message) -> Said {
 fn as_file() -> String {
     let mut out = String::from(
         "The sentences the engine sends with a number (src/words.rs): number, key, places, the\n\
-         sentence, an example. Once released, a number never changes its meaning or its places.\n",
+         sentence, an example, the translator's note. Once released, a number never changes its\n\
+         meaning or its places.\n\
+         Rounding is part of how a place is written and never changes: a number shown to fewer\n\
+         digits than it holds is rounded to the nearest on its f64 value, and an exact half goes\n\
+         to the even digit (ms1, s0, min0, d1); us0 alone sends an exact half away from zero. A\n\
+         decimal travels in thousandths, at most 1.5 of them off, and is meant to be shown with one\n\
+         decimal.\n",
     );
     for m in MESSAGES {
         writeln!(out, "\n{} {}", m.number, m.key).unwrap();
@@ -38,6 +44,7 @@ fn as_file() -> String {
         }
         writeln!(out, "  {}", m.english).unwrap();
         writeln!(out, "  {}", example(m).english().unwrap()).unwrap();
+        writeln!(out, "  note: {}", m.note).unwrap();
     }
     out
 }
@@ -181,4 +188,23 @@ fn a_decimal_in_thousandths_reads_as_the_number_did() {
     for x in [f64::NAN, f64::INFINITY, f64::MIN, f64::MAX] {
         thousandths(x);
     }
+}
+
+#[test]
+fn an_exact_half_goes_to_the_even_digit_except_in_us0() {
+    let at = |how: How, n: i64| {
+        how.write(&Detail {
+            slot: 0,
+            kind: Kind::Duration as u8,
+            number: n,
+            text: String::new(),
+        })
+    };
+    // 0.25 ms and 0.75 ms are exact in binary floating point; 2,500 ns is 2.5 µs.
+    assert_eq!(at(How::Ms1, 250_000), "0.2 ms");
+    assert_eq!(at(How::Ms1, 750_000), "0.8 ms");
+    assert_eq!(at(How::S0, 2_500_000_000), "2 s");
+    assert_eq!(at(How::S0, 3_500_000_000), "4 s");
+    assert_eq!(at(How::Us0, 2_500), "3 µs");
+    assert_eq!(at(How::Us0, 3_500), "4 µs");
 }

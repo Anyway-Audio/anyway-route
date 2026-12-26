@@ -11,9 +11,15 @@
 //! the English's spelling is allowed. `words/messages.txt` is the whole table as it reads; a test
 //! compares the two (`ANYWAY_ROUTE_WRITE_MESSAGES=1` writes it).
 //!
+//! **Rounding** is part of how a place is written and never changes: a number shown to fewer
+//! digits than it holds is rounded to the nearest on its f64 value, and an exact half goes to the
+//! even digit (`ms1`, `s0`, `min0`, `d1`); `us0` alone sends an exact half away from zero. A
+//! screen in another language does the same, or may differ from the English in the last digit.
+//!
 //! **A sentence** is whole: an alert's headline is part of it. `{name}` is a place; `{name:how}`
 //! says how a number is written, unit included (`How`). The details carry the number as it was
-//! measured, not rounded. Names go in as they are: nothing here cleans them, so what is made here
+//! measured, not rounded, except a decimal, which is in thousandths, at most 1.5 of them off, and is
+//! meant to be shown with one decimal. Names go in as they are: nothing here cleans them, so what is made here
 //! is set as text on a screen, never as HTML.
 
 /// What a detail is. More kinds can follow; one that is not known makes the whole sentence unknown.
@@ -89,15 +95,19 @@ pub struct Message {
 enum How {
     /// Nothing follows: a text, or a whole number.
     Plain,
-    /// `ms1`: nanoseconds as ms with one decimal.
+    /// `ms1`: nanoseconds as ms with one decimal, to the nearest on the f64 value, an exact half to
+    /// the even digit.
     Ms1,
     /// `us0`: nanoseconds as whole µs, rounded half away from zero.
     Us0,
-    /// `s0`: nanoseconds as whole seconds.
+    /// `s0`: nanoseconds as whole seconds, to the nearest on the f64 value, an exact half to the
+    /// even digit.
     S0,
-    /// `min0`: nanoseconds as whole minutes.
+    /// `min0`: nanoseconds as whole minutes, to the nearest on the f64 value, an exact half to the
+    /// even digit.
     Min0,
-    /// `d1`: thousandths with one decimal.
+    /// `d1`: thousandths with one decimal, to the nearest on the f64 value, an exact half to the
+    /// even digit.
     D1,
 }
 
@@ -195,7 +205,7 @@ pub const MESSAGES: &[Message] = &[
         key: "clock.unlocked",
         english: "the PTP clock is not locked",
         places: &[],
-        note: "Locked: the engine's time follows the leader's, within a microsecond or so.",
+        note: "Locked: the engine's time follows the leader's.",
     },
     Message {
         number: LEADER_CHANGED,
