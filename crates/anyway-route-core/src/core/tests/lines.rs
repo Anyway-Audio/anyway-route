@@ -1164,7 +1164,9 @@ fn network(seed: u64) -> (u64, Vec<String>) {
                     let u = &mut r.units[i];
                     let was = std::mem::replace(&mut u.clock, all[below(4) as usize]);
                     let left = was == Clock::Ours && u.clock == Clock::OtherLeader;
-                    u.left_ms = left.then_some(r.now);
+                    if was != u.clock {
+                        u.left_ms = left.then_some(r.now);
+                    }
                     if below(2) == 0 {
                         u.session = session;
                     }
