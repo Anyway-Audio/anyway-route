@@ -118,7 +118,7 @@ export async function hands(browser, t) {
   /** One part of the scene: what ends it early is a fault of it alone (E2E_ONLY=<words>: these parts). */
   const part = async (name, f) => {
     if (process.env.E2E_ONLY && !process.env.E2E_ONLY.split(",").includes(name)) return;
-    await f().catch(async (e) => ok(false, `${name}: ${e.message} (${js(await page.lock().catch(() => null))}; ${all.map((x) => x.child.exitCode ?? x.child.signalCode ?? "runs")})`));
+    await f().catch(async (e) => e?.notHere ? console.log(`   (${name}: the rest is not for this browser: ${e.message})`) : ok(false, `${name}: ${e.message} (${js(await page.lock().catch(() => null))}; ${all.map((x) => x.child.exitCode ?? x.child.signalCode ?? "runs")})`));
   };
   await page.open(3);
   at = await page.box("#lock");

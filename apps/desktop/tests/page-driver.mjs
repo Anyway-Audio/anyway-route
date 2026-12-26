@@ -43,12 +43,13 @@ export async function start({ freePort, until }) {
     const r = await s("POST", "/execute/async", {
       script: `const done = arguments[arguments.length - 1];
         const said = () => (window.__errors ?? []).splice(0);
-        Promise.resolve().then(() => { ${body} }).then((v) => done({ v: v === undefined ? null : v, said: said() }), (e) => done({ e: String(e?.stack ?? e), said: said() }));`,
+        Promise.resolve().then(() => { ${body} }).then((v) => done({ v: JSON.stringify(v) ?? "null", said: said() }), (e) => done({ e: String(e?.stack ?? e), said: said() }));`,
       args: [],
     });
     errors.push(...r.said);
     if ("e" in r) throw new Error(r.e);
-    return r.v;
+    // As text: WebKit's WebDriver sorts an object's keys.
+    return JSON.parse(r.v);
   };
   const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y), origin: "viewport", duration: 0 });
   const act = (steps) => s("POST", "/actions", { actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: steps }] });
