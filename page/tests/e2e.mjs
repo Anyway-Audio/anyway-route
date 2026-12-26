@@ -2729,8 +2729,8 @@ async function soundOutputs(browser) {
   television();
   await until("the television failed", () => cb.snapshot().outputGroups?.find((g) => g.first === tv)?.state === 3, 20000);
   await says("Take 2");
-  const line = await browser.evaluate(`document.getElementById('status').textContent`);
-  ok(line.includes("could not be opened"), `outputs: one that failed leaves the count, and that is said ("${line}")`);
+  const failing = await browser.evaluate(`document.getElementById('status').textContent`);
+  ok(failing.includes("could not be opened"), `outputs: one that failed leaves the count, and that is said ("${failing}")`);
   await press(2, tv);
   await sleep(1000); // the count has just changed: TAKE rests
   await until("dropped", async () => (await word()) === "Take 2");

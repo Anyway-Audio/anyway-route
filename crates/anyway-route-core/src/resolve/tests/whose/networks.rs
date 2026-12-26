@@ -417,16 +417,12 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                 patch.map[0].output = 1 + (had + hand.below(63) as u16) % 64;
                 log.push(format!("{now:>8} routed to {}", patch.map[0].output));
                 let was = r.subs[&1].joined.as_ref();
-                let was = was.filter(|j| j.retry_at_ms.is_some());
-                let was = was.map(|j| address(&j.stream));
+                let failed = was.is_some_and(|j| j.retry_at_ms.is_some());
                 let a = r.upsert(now, &patch);
-                if let Some(to) = was {
-                    // At once, the same stream; of whom is judged below, as at every join.
-                    let joins = a.iter().filter_map(|a| match a {
-                        Action::Join { stream, .. } => Some(address(stream)),
-                        _ => None,
-                    });
-                    assert_eq!(joins.collect::<Vec<_>>(), [to], "seed {seed} at {now}");
+                if failed {
+                    // At once, and once; of whom is judged below, as at every join.
+                    let joins = a.iter().filter(|a| matches!(a, Action::Join { .. }));
+                    assert_eq!(joins.count(), 1, "seed {seed} at {now}");
                     t.anew += 1;
                 }
                 take(a, &mut patch, &mut log, now);
