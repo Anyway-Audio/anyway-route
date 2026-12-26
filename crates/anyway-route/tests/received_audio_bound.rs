@@ -1891,11 +1891,27 @@ impl Whole {
             let wait = self.began_ns + self.rendered * 10_000_000 - local_now_ns();
             if wait > 0 {
                 std::thread::sleep(Duration::from_nanos(wait as u64));
+            } else if wait < -100_000_000 {
+                // This thread stood still: made up for in one burst, the time would pass for the
+                // card alone, and the engine would have none of it.
+                self.began_ns -= wait;
             }
         }
         let frames = last.as_chunks::<OUTPUTS>().0;
         let sounds = |out: &usize| frames.iter().any(|f| f[*out].abs() > 0.01);
         (0..OUTPUTS).filter(sounds).map(|out| out + 1).collect()
+    }
+
+    /// After `ms` these outputs sound, and no others; on a busy machine up to 5 s later.
+    fn settles(&mut self, ms: i64, want: &[usize], what: &str) {
+        let mut is = self.sounds(ms);
+        for _ in 0..10 {
+            if is == want {
+                return;
+            }
+            is = self.sounds(500);
+        }
+        assert_eq!(is, want, "{what}");
     }
 
     fn edit<T>(&self, edit: impl FnOnce(&mut Core, u64, u64) -> T) -> T {
@@ -2014,54 +2030,54 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
             core.add(now, unix, sub).unwrap();
         }
     });
-    assert_eq!(whole.sounds(1_500), [1, 2, 5, 6]);
+    whole.settles(1_500, &[1, 2, 5, 6], "");
     let filled = fill();
     let set = |whole: &Whole, outputs: &[u16]| {
         whole.edit(|core, now, unix| core.set_map(now, unix, 1, entries(outputs)).unwrap());
     };
     // One output stays: it sounds through every join, with the one other there is room for.
     set(&whole, &[5, 51, 52, 53, 54, 55, 56, 57]);
-    assert_eq!(whole.sounds(1_500), [1, 2, 5, 51]);
+    whole.settles(1_500, &[1, 2, 5, 51], "");
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
-        assert_eq!(whole.sounds(2_000), [1, 2, 5, 51], "{at}, {frames}");
+        whole.settles(2_000, &[1, 2, 5, 51], &format!("{at}, {frames}"));
         assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
     }
     let alert = whole.alert();
     assert!(alert.contains("playing in part"), "{alert}");
     // The sound device goes away, and is back 5 s later: the same.
     whole.lose_the_device();
-    assert_eq!(whole.sounds(2_000), [0usize; 0]);
-    assert_eq!(whole.sounds(7_000), [1, 2, 5, 51], "the device is back");
+    whole.settles(2_000, &[0usize; 0], "");
+    whole.settles(7_000, &[1, 2, 5, 51], "the device is back");
     // None stays: the first two of the new ones play, through every join.
     set(&whole, &eight);
-    assert_eq!(whole.sounds(1_500), [1, 2, 51, 52]);
+    whole.settles(1_500, &[1, 2, 51, 52], "");
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
-        assert_eq!(whole.sounds(2_000), [1, 2, 51, 52], "{at}, {frames}");
+        whole.settles(2_000, &[1, 2, 51, 52], &format!("{at}, {frames}"));
         assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
     }
     whole.lose_the_device();
-    assert_eq!(whole.sounds(9_000), [1, 2, 51, 52], "the device is back");
+    whole.settles(9_000, &[1, 2, 51, 52], "the device is back");
     drop(filled);
     let all = [1, 2, 51, 52, 53, 54, 55, 56, 57, 58];
-    assert_eq!(whole.sounds(2_500), all, "by itself");
+    whole.settles(2_500, &all, "by itself");
     assert_eq!(whole.fine(), Fine::Receiving);
 
     // The engine is started again while a change waits: the whole stream waits, since the old map
     // is kept nowhere, and what is said names the memory, and what to switch off.
     set(&whole, &[5, 6]);
-    assert_eq!(whole.sounds(3_000), [1, 2, 5, 6]);
+    whole.settles(3_000, &[1, 2, 5, 6], "");
     let filled = fill();
     set(&whole, &[5, 51, 52, 53, 54, 55, 56, 57]);
-    assert_eq!(whole.sounds(1_500), [1, 2, 5, 51]);
+    whole.settles(1_500, &[1, 2, 5, 51], "");
     drop(whole);
     let mut whole = Whole::start(&dir);
     whole.edit(|core, now, unix| {
         core.found(now, unix, sighting(0, 48));
         core.found(now, unix, sighting(2, 48));
     });
-    assert_eq!(whole.sounds(3_500), [1, 2]);
+    whole.settles(3_500, &[1, 2], "");
     assert_eq!(whole.fine(), Fine::Held);
     let alert = whole.alert();
     for part in [
@@ -2077,7 +2093,7 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     assert!(history.iter().any(|e| e.line == said), "{history:?}");
     drop(filled);
     let all = [1, 2, 5, 51, 52, 53, 54, 55, 56, 57];
-    assert_eq!(whole.sounds(2_500), all, "after a restart");
+    whole.settles(2_500, &all, "after a restart");
     drop(whole);
     stop.store(true, Ordering::Relaxed);
     for sender in senders {

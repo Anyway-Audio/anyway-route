@@ -537,7 +537,14 @@ fn a_pick_right_after_one_that_timed_out_knows_what_that_one_did() {
         core.set_feed(id.clone(), 2, Some(option.clone())),
         Err(CoreError::Unreachable)
     );
-    core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
+    // Where the phone was reading a change as the engine stood still, that read times out too, and it
+    // connects again: until then it refuses, and makes nothing.
+    until("the pick is made", || {
+        match core.set_feed(id.clone(), 1, Some(option.clone())) {
+            Err(CoreError::Unreachable) => false,
+            done => done.map(|()| true).unwrap(),
+        }
+    });
     holder.join().unwrap();
     let shown = core.device(id.clone()).unwrap().outputs;
     let current = |k: usize| shown[k].current.as_ref();
@@ -1315,6 +1322,7 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
                                 failed: 0,
                                 resyncs: 0,
                                 source_gaps: 0,
+                                late: 0,
                                 sdp: Some(sdp),
                                 died: None,
                                 generation: spec.generation,
