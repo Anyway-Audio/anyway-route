@@ -87,15 +87,15 @@ dependencies = [
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b206299af158d0ef0dae3240eda8c84afd69dabaffa7ece6e6ec71cedc82eb3b"
+checksum = "c0bbd18f426c4b1aff37f49ef99d52875fa9f66fc3a6141c5cd11a3161cdd5ec"
 
 [[package]]
 name = "anyway-http"
-version = "0.1.0-beta.14"
+version = "0.1.0-beta.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "076658872c822636e4ef18ec6f640cf8b41d8fa73110b551bd0cf46918edb476"
+checksum = "84cc43c11ec3219bab64fddb880088de8e2d868b60eabeebb1ce0cddcbe59033"
 dependencies = [
  "httparse",
  "if-addrs",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-app"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-client",
  "anyway-control-face",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",
@@ -145,9 +145,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99fd154b195ca2cf4ae70f5c1a4908224211a6a03a1467aabbe65f4d6d3d77be"
+checksum = "3da3ef84fe71b55d63bea0915729aebd7b674569a26c96dfca20b4d6b6c1ea36"
 dependencies = [
  "anyway-dns",
 ]

@@ -233,10 +233,10 @@ pub fn names_run(names: &[String]) -> String {
     run_of(names, str::to_string)
 }
 
-/// As [`names_run`], each name (or a run's prefix) isolated ([`super::isolated`]) for words
-/// drawn beside other names: a right-to-left one cannot reorder them.
-pub fn names_run_isolated(names: &[String]) -> String {
-    run_of(names, super::isolated)
+/// As [`names_run`], each name (or a run's prefix) for words drawn beside other names
+/// ([`super::drawn`]): in the apps a right-to-left one cannot reorder them.
+fn names_run_drawn(names: &[String]) -> String {
+    run_of(names, super::drawn)
 }
 
 fn run_of(names: &[String], name: impl Fn(&str) -> String) -> String {
@@ -568,11 +568,10 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
         let mut step = receive_step(m, devices, x, id, o);
         step.label = super::display_name(&r.name);
         receives.push(HereLine {
-            // Each name isolated: the send reads first, whatever the names' direction.
             words: format!(
                 "{} → {}",
-                super::isolated(&r.name),
-                names_run_isolated(&names)
+                super::drawn(&super::display_name(&r.name)),
+                names_run_drawn(&names)
             ),
             square: square(step.mark),
             step,

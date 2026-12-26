@@ -507,9 +507,10 @@ fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<Stri
         list.iter().map(|e| e.name.clone()).collect()
     };
     let (were, are) = (names(before), names(after));
-    let same: BTreeSet<&FoundEngine> = before.iter().collect();
+    let shown = |e: &FoundEngine| (e.name.clone(), e.ws_url.clone(), e.address.clone());
+    let same: BTreeSet<_> = before.iter().map(shown).collect();
     let mut lines = Vec::new();
-    for e in after.iter().filter(|e| !same.contains(e)) {
+    for e in after.iter().filter(|e| !same.contains(&shown(e))) {
         let at = [e.ws_url.as_str(), e.address.as_str()]
             .into_iter()
             .filter(|a| !a.is_empty())
@@ -706,6 +707,7 @@ pub fn found_engine(record: &DeviceRecord) -> FoundEngine {
         address: first(Transport::Tcp)
             .map(|c| host(c.address, c.port))
             .unwrap_or_default(),
+        addresses: crate::dante::ipv4(record.ways().iter().flat_map(|w| w.addresses())),
     }
 }
 
@@ -981,6 +983,7 @@ mod tests {
                 name: "Kitchen".into(),
                 ws_url: "ws://192.0.2.20:8080/".into(),
                 address: "192.0.2.20:65000".into(),
+                addresses: vec![Ipv4Addr::new(192, 0, 2, 20)],
                 ..FoundEngine::default()
             }
         );

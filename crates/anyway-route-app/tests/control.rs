@@ -40,7 +40,8 @@ const GET_ENDPOINTS: MethodId = MethodId {
     index: 21,
 };
 
-const PATIENCE: Duration = Duration::from_secs(10);
+/// A limit, not a wait: a machine under load has taken more than 10 s.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Folder(PathBuf);
 
@@ -213,9 +214,9 @@ fn phone_elsewhere(dir: &Folder) -> Arc<MobileCore> {
     )
 }
 
-/// A phone whose sound output is opened by `audio`.
+/// A phone in Direct whose sound output is opened by `audio`.
 fn phone_with(dir: &Folder, audio: anyway_route_app::listen::OpenAudio) -> Arc<MobileCore> {
-    MobileCore::with_options(
+    let core = MobileCore::with_options(
         CoreConfig {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
             interface: None,
@@ -229,7 +230,10 @@ fn phone_with(dir: &Folder, audio: anyway_route_app::listen::OpenAudio) -> Arc<M
             sap: false,
             pair_loopback: true,
         },
-    )
+    );
+    // Each press switches at once, as most tests here press.
+    assert_eq!(core.lock().hold(0), "");
+    core
 }
 
 /// Channel `channel` of `stream` in both ears.
@@ -396,7 +400,7 @@ fn a_pinned_engine_refuses_and_the_refusal_is_said_as_the_page_says_it() {
     });
     let cell = first_crossing(&core, &id, 1);
     assert_eq!(
-        core.act("unlocked".into(), cell),
+        core.act("direct".into(), cell),
         Err(CoreError::Refused {
             reason: "the engine's patch is pinned, or another controller has locked it".into()
         })
@@ -412,6 +416,7 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
         1_000,
         vec![
             FoundEngine {
+                addresses: Vec::new(),
                 name: "Bravo".into(),
                 ws_url: String::new(),
                 address: b.id(),
@@ -419,6 +424,7 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
                 caps: 0,
             },
             FoundEngine {
+                addresses: Vec::new(),
                 name: "Stage box".into(),
                 ws_url: String::new(),
                 address: "192.0.2.40".into(),
@@ -461,6 +467,7 @@ fn a_device_an_engine_lists_by_name_is_not_mirrored() {
     let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
     let c = Face::serve(&dir, "c.toml", "Charlie", Mode::Normal);
     let found = |name: &str, address: String| FoundEngine {
+        addresses: Vec::new(),
         name: name.into(),
         ws_url: String::new(),
         address,
@@ -536,7 +543,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     taken_rx.recv().unwrap();
     let started = Instant::now();
     assert_eq!(
-        core.act("unlocked".into(), first_crossing(&core, &id, 2)),
+        core.act("direct".into(), first_crossing(&core, &id, 2)),
         Err(CoreError::Unreachable)
     );
     assert!(started.elapsed() < Duration::from_secs(6));
@@ -546,7 +553,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     // Nothing was sent to an engine that stood still, so it made nothing of it later.
     assert!(played_on(&face, 2).is_empty());
     // Not "being read again": the pick is planned and made.
-    core.act("unlocked".into(), first_crossing(&core, &id, 1))
+    core.act("direct".into(), first_crossing(&core, &id, 1))
         .unwrap();
     let d = core.device(id.clone()).unwrap();
     assert!(d.outputs[0]
@@ -866,9 +873,7 @@ fn swollen(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>, more: usi
 /// What is said of a change that went to the engine and had no answer.
 fn unanswered<T>() -> Result<T, CoreError> {
     Err(CoreError::Refused {
-        reason: "No answer from the engine. The change may have been made: look before you \
-                 press again."
-            .into(),
+        reason: "No answer: maybe made. Look before you press again.".into(),
     })
 }
 
@@ -894,17 +899,14 @@ fn a_pick_said_not_to_be_made_is_not_made_later() {
     let (face, way, core, id) = Way::mirrored(&dir);
     let cell = first_crossing(&core, &id, 1);
     way.cut_after(Some(0));
-    assert_eq!(
-        core.act("unlocked".into(), cell),
-        Err(CoreError::Unreachable)
-    );
+    assert_eq!(core.act("direct".into(), cell), Err(CoreError::Unreachable));
     assert!(played_on(&face, 1).is_empty());
     way.cut_after(None);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(played_on(&face, 1), [""; 0], "made later, by itself");
     // The way is there: a pick is made.
     until("a pick is made", || {
-        core.act("unlocked".into(), first_crossing(&core, &id, 1))
+        core.act("direct".into(), first_crossing(&core, &id, 1))
             .is_ok()
     });
     assert_eq!(played_on(&face, 1), ["Slow"]);
@@ -919,7 +921,7 @@ fn after_a_pick_without_an_answer_the_engine_is_read_anew() {
     // What it asks first passes, and the change does not.
     let cell = first_crossing(&core, &id, 1);
     way.cut_at_change();
-    assert_eq!(core.act("unlocked".into(), cell), unanswered());
+    assert_eq!(core.act("direct".into(), cell), unanswered());
     let up = |core: &MobileCore| core.devices().iter().any(|r| r.id == id && r.reachable);
     until("the connection is ended", || !up(&core));
     way.end_seen();
@@ -988,7 +990,7 @@ fn presses(
             std::thread::spawn(move || {
                 let at = began + Duration::from_millis(gap * n);
                 std::thread::sleep(at.saturating_duration_since(Instant::now()));
-                let said = core.act("unlocked".into(), cell).map(|_| ());
+                let said = core.act("direct".into(), cell).map(|_| ());
                 (said, at.elapsed())
             })
         })
@@ -1395,7 +1397,7 @@ fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
 /// Presses the stream of engine `id` for `output`, to be `on`.
 fn want(core: &MobileCore, id: &str, output: u16, on: bool) -> Result<(), CoreError> {
     let cell = first_crossing(core, id, output);
-    core.act_to("unlocked".into(), cell, on).map(|_| ())
+    core.act_to("direct".into(), cell, on).map(|_| ())
 }
 
 /// Output `output`'s stream as the phone shows it.
@@ -1447,8 +1449,8 @@ fn a_pick_does_not_undo_what_somebody_else_has_set() {
         let said = meanwhile(&way, &core, away, off_one, move |core| {
             let on = (!toggle).then_some(false);
             match on {
-                Some(on) => core.act_to("unlocked".into(), cell, on),
-                None => core.act("unlocked".into(), cell),
+                Some(on) => core.act_to("direct".into(), cell, on),
+                None => core.act("direct".into(), cell),
             }
             .map(|_| ())
         });
@@ -1706,7 +1708,7 @@ fn no_change_is_made_late_over_real_tcp() {
         let before = connection(&core, &id);
         let press = {
             let core = core.clone();
-            std::thread::spawn(move || core.act("unlocked".into(), cell).map(|_| ()))
+            std::thread::spawn(move || core.act("direct".into(), cell).map(|_| ()))
         };
         std::thread::sleep(Duration::from_millis(cut));
         tc("qdisc change dev lo root netem delay 100ms loss 100% limit 100000");
@@ -2055,7 +2057,7 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
     lock(&face.core).remove(0, 2_000, 40).unwrap();
     let writer = {
         let core = core.clone();
-        std::thread::spawn(move || core.act("unlocked".into(), cell))
+        std::thread::spawn(move || core.act("direct".into(), cell))
     };
     // The write has begun: its change is made, and the answer held.
     gate.held(CHANGE);
@@ -2548,6 +2550,7 @@ fn a_core_held_to_loopback_listens_into_no_sound_device() {
 
 fn found_at(name: &str, address: String) -> FoundEngine {
     FoundEngine {
+        addresses: Vec::new(),
         name: name.into(),
         ws_url: String::new(),
         address,
@@ -3844,12 +3847,12 @@ fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
     core.act("locked".into(), cell.clone()).unwrap();
     assert!(lock(&face.core).patch().subscriptions.is_empty());
 
-    let said = core.act("unlocked".into(), cell.clone()).unwrap();
+    let said = core.act("direct".into(), cell.clone()).unwrap();
     let said: serde_json::Value = serde_json::from_str(&said).unwrap();
     let iso = anyway_route_core::view::isolated;
     let done = format!(
-        "{} 1 → {} {} · done",
-        iso("Desk"),
+        "{} → {} {} · done",
+        iso("Mic"),
         iso("Desk"),
         iso("Speakers L")
     );
@@ -3865,8 +3868,232 @@ fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
         (1, 1)
     );
 
-    core.act("unlocked".into(), cell).unwrap();
+    core.act("direct".into(), cell).unwrap();
     assert!(lock(&face.core).patch().subscriptions.is_empty());
+}
+
+/// The lock of `core` as a screen draws it now.
+fn lock_state(core: &MobileCore) -> serde_json::Value {
+    serde_json::from_str(&core.lock().state(&core.route_view())).unwrap()
+}
+
+/// What waits for TAKE, or how the last one went.
+fn lock_list(core: &MobileCore) -> serde_json::Value {
+    lock_state(core);
+    serde_json::from_str(&core.lock().list()).unwrap()
+}
+
+/// Presses the button as it is drawn; whether it is a TAKE.
+fn press_lock(core: &MobileCore) -> bool {
+    let word = lock_state(core)["word"].as_str().unwrap().to_string();
+    core.lock().press(&word, 0)
+}
+
+/// `core` out of Direct into Edit.
+fn into_edit(core: &MobileCore) {
+    core.lock().hold(0);
+    assert_eq!(lock_state(core)["mode"], "locked");
+    assert!(!press_lock(core));
+    assert_eq!(lock_state(core)["mode"], "edit");
+}
+
+/// Presses TAKE once it takes a press, and carries it out.
+fn press_take(core: &MobileCore, word: &str) {
+    until("TAKE takes a press", || {
+        let s = lock_state(core);
+        s["word"] == word && s["off"] == false
+    });
+    assert!(press_lock(core));
+}
+
+/// The crossing of engine `id`'s own first send channel and its output `output`.
+fn crossing_of(core: &MobileCore, id: &str, output: u16) -> String {
+    let m: serde_json::Value = serde_json::from_str(&core.route_view().matrix()).unwrap();
+    let devices = m["sends"].as_array().unwrap().iter();
+    let mut devices = devices.flat_map(|l| l["devices"].as_array().unwrap());
+    let d = devices.find(|d| d["key"] == id).expect("its sends");
+    let row = d["groups"][0]["channels"][0]["key"].clone();
+    serde_json::json!({ "type": "cell", "row": row, "col": col_key(id, output) }).to_string()
+}
+
+/// A press in Edit on [`crossing_of`]: what it did, in words.
+fn planned(core: &MobileCore, id: &str, output: u16) -> String {
+    let said = core.act("edit".into(), crossing_of(core, id, output));
+    let said: serde_json::Value = serde_json::from_str(&said.unwrap()).unwrap();
+    said["said"].as_str().unwrap().to_string()
+}
+
+/// `face`, mirrored by `core` with its outputs and its send.
+fn mirror_whole(core: &MobileCore, face: &Face) {
+    add_live(core, "127.0.0.1", face.port);
+    until("the engine is read", || {
+        core.device(face.id())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.sends.is_empty())
+    });
+}
+
+/// In Edit presses are planned and nothing changes; TAKE carries out all of it, on every engine,
+/// and locks. A press drawn in another mode than the lock is in changes nothing.
+#[test]
+fn edits_wait_for_take_which_carries_them_all_out_and_locks() {
+    let dir = Folder::new("take");
+    let a = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Booth", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &a);
+    mirror_whole(&core, &b);
+    into_edit(&core);
+    // Drawn while it was in Direct.
+    assert_eq!(
+        core.act("direct".into(), crossing_of(&core, &a.id(), 1)),
+        Err(CoreError::Refused {
+            reason: anyway_route_app::take::TURNED.into()
+        })
+    );
+    assert_eq!(planned(&core, &a.id(), 1), "Mic → Desk Speakers L");
+    planned(&core, &a.id(), 2);
+    planned(&core, &b.id(), 1);
+    // Pressed again it is dropped.
+    assert_eq!(
+        planned(&core, &a.id(), 2),
+        "Mic → Desk Speakers R · dropped"
+    );
+    let s = lock_state(&core);
+    assert_eq!(
+        (&s["word"], &s["planned"]),
+        (&"Take 2".into(), &true.into())
+    );
+    assert_eq!(s["marks"].as_array().unwrap().len(), 2);
+    assert_eq!(s["marks"][0]["kind"], "coming");
+    for f in [&a, &b] {
+        assert!(lock(&f.core).patch().subscriptions.is_empty());
+    }
+    press_take(&core, "Take 2");
+    core.take();
+    for (f, name) in [(&a, "Desk"), (&b, "Booth")] {
+        assert_eq!(played_on(f, 1), [name]);
+        assert!(played_on(f, 2).is_empty());
+    }
+    until("the list says so", || {
+        lock_list(&core)["title"] == "2 taken"
+    });
+    assert_eq!(lock_state(&core)["mode"], "locked");
+}
+
+/// What somebody else changed since it was planned is not taken, and the rest is.
+#[test]
+fn what_changed_since_it_was_planned_is_not_taken() {
+    let dir = Folder::new("take-since");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &face);
+    into_edit(&core);
+    planned(&core, &face.id(), 1);
+    planned(&core, &face.id(), 2);
+    lock(&face.core)
+        .add(5_000, 6_000, other_stream(77, 1))
+        .unwrap();
+    until("it is said", || {
+        lock_state(&core)["bad"] == "Desk Speakers L changed since"
+    });
+    let s = lock_state(&core);
+    let mut marks = s["marks"].as_array().unwrap().iter();
+    assert!(marks.any(|m| m["kind"] == "refused"), "{s}");
+    press_take(&core, "Take 1");
+    core.take();
+    assert_eq!(played_on(&face, 1), ["Other"]);
+    assert_eq!(played_on(&face, 2), ["Desk"]);
+    until("the list says so", || {
+        lock_list(&core)["title"] == "1 of 2 taken"
+    });
+    assert_eq!(lock_state(&core)["failed"], true);
+    assert_eq!(lock_list(&core)["again"], "Plan 1 again");
+}
+
+/// An engine that gives no answer to the question before its part: nothing is sent, then or
+/// later, and the list says so; the other engine's part is taken all the same.
+#[test]
+fn an_engine_that_does_not_answer_a_take_holds_no_other_and_makes_nothing_later() {
+    let dir = Folder::new("take-silent");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    let other = Face::serve(&dir, "b.toml", "Booth", Mode::Normal);
+    mirror_whole(&core, &other);
+    into_edit(&core);
+    planned(&core, &id, 1);
+    planned(&core, &other.id(), 1);
+    press_take(&core, "Take 2");
+    way.cut_after(Some(0));
+    core.take();
+    way.cut_after(None);
+    assert_eq!(played_on(&other, 1), ["Booth"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(played_on(&face, 1).is_empty(), "made later");
+    let l = lock_list(&core);
+    let mut steps = l["steps"].as_array().unwrap().iter();
+    let not = steps.find(|s| s["mark"] == "refused").unwrap();
+    assert_eq!(not["red"], "the device did not answer", "{l}");
+}
+
+/// `face` hears a stream "Desk" at 239.69.9.`n` from 198.51.100.`n`.
+fn hears_desk(face: &Face, n: u8) {
+    let host = Ipv4Addr::new(198, 51, 100, n);
+    let stream = SeenStream {
+        name: "Desk".into(),
+        origin: host,
+        session_id: n.into(),
+        host: host.into(),
+        destination: Ipv4Addr::new(239, 69, 9, n),
+        port: 5004,
+        channels: 2,
+        encoding: "L24",
+        sample_rate: 48_000,
+        packet_time_us: 1_000,
+    };
+    lock(&face.core).seen_announced(1_000, &format!("sap desk {n}"), vec![stream]);
+}
+
+/// Two devices each send a stream "Desk". The one picked is asked for by its address, in Direct
+/// and by a take; an engine that hears only the other cannot tell them apart, and that is said.
+#[test]
+fn of_two_sends_of_one_name_the_picked_one_is_asked_for() {
+    for by_take in [false, true] {
+        let dir = Folder::new(&format!("namesake-{by_take}"));
+        let knows = Face::serve(&dir, "a.toml", "Booth", Mode::Normal);
+        let amp = Face::serve(&dir, "b.toml", "Amp", Mode::Normal);
+        let core = phone(&dir);
+        mirror_whole(&core, &knows);
+        mirror_whole(&core, &amp);
+        hears_desk(&knows, 1);
+        hears_desk(&knows, 2);
+        hears_desk(&amp, 1);
+        if by_take {
+            into_edit(&core);
+        }
+        let row = row_key("Desk", "239.69.9.2:5004", 1);
+        let col = col_key(&amp.id(), 1);
+        let cell = serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string();
+        let press = || {
+            let mode = if by_take { "edit" } else { "direct" };
+            format!("{:?}", core.act(mode.into(), cell.clone()))
+        };
+        until("it is refused", || {
+            press().contains("cannot tell them apart")
+        });
+        assert!(played_on(&amp, 1).is_empty());
+        hears_desk(&amp, 2);
+        until("it is planned", || {
+            let said = press();
+            said.starts_with("Ok") && !said.contains("cannot tell")
+        });
+        if by_take {
+            press_take(&core, "Take 1");
+            core.take();
+        }
+        let patch = lock(&amp.core).patch().clone();
+        assert_eq!(patch.subscriptions.len(), 1);
+        let sdp = patch.subscriptions[0].paths[0].sdp.clone();
+        assert!(sdp.is_some_and(|s| s.contains("239.69.9.2")), "{patch:?}");
+    }
 }
 
 /// A tap that wants a state gives that state: asked twice to connect, the route stays on; asked
@@ -3884,11 +4111,11 @@ fn act_to_a_state_twice_leaves_it_in_that_state() {
     });
     let cell = first_crossing(&core, &id, 1);
     for _ in 0..2 {
-        core.act_to("unlocked".into(), cell.clone(), true).unwrap();
+        core.act_to("direct".into(), cell.clone(), true).unwrap();
         assert_eq!(lock(&face.core).patch().subscriptions.len(), 1);
     }
     for _ in 0..2 {
-        core.act_to("unlocked".into(), cell.clone(), false).unwrap();
+        core.act_to("direct".into(), cell.clone(), false).unwrap();
         assert!(lock(&face.core).patch().subscriptions.is_empty());
     }
 }
@@ -4009,7 +4236,8 @@ fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
     let destination = format!("{}:{}", sender.stream.destination, sender.stream.port);
     let row = row_key("Ear only", &destination, 1);
     let cell = serde_json::json!({ "type": "cell", "row": row, "col": col_key(&id, 1) });
-    core.act("unlocked".into(), cell.to_string()).unwrap();
+    core.lock().hold(0);
+    core.act("direct".into(), cell.to_string()).unwrap();
     let patch = lock(&face.core).patch().clone();
     assert_eq!(patch.subscriptions.len(), 1);
     assert_eq!(patch.subscriptions[0].name, "Ear only");
@@ -4031,7 +4259,7 @@ fn two_listen_taps_overlapping_leave_both_ears_set() {
         })
         .to_string();
         let core = core.clone();
-        std::thread::spawn(move || core.act("unlocked".into(), cell))
+        std::thread::spawn(move || core.act("direct".into(), cell))
     };
     // No send runner yet: the first tap stays starting.
     let left = tap(Ear::Left, 1);

@@ -57,7 +57,7 @@ use anyway_control_client::{generic, Call, Caller, Error, Limits};
 use anyway_control_face::numbers::{device as dv, engine as en, objects, roles};
 use anyway_control_face::wire::{
     AlertEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
-    SendStateEntry, StateEntry, StreamSeenEntry,
+    OutputGroupEntry, SendStateEntry, StateEntry, StreamSeenEntry,
 };
 use anyway_control_net::controller::connect_tcp;
 use tokio::runtime::Handle;
@@ -128,8 +128,7 @@ pub const TURN_WAIT: Duration = Duration::from_secs(10);
 
 /// What is said of a change that was sent and had no answer. A refusal's reason: "unreachable"
 /// is said only where nothing was sent.
-pub const UNANSWERED: &str = "No answer from the engine. The change may have been made: look \
-                              before you press again.";
+pub const UNANSWERED: &str = "No answer: maybe made. Look before you press again.";
 
 /// The same of a send to the phone: what the engine may have made of it ends with the
 /// connection, so there is nothing to look for.
@@ -3630,6 +3629,7 @@ struct EngineRead {
     streams_seen: Vec<StreamSeenEntry>,
     devices_found: Vec<FoundDeviceEntry>,
     alerts: Vec<AlertEntry>,
+    output_groups: Vec<OutputGroupEntry>,
     health: Option<HealthEntry>,
     web_url: Option<String>,
 }
@@ -3650,6 +3650,11 @@ impl Read {
         if let Some(r) = self.device {
             // Of this connection only: what the one before said is no proof.
             d.info = r.info;
+            // Asked, and it has none: it is told by its name then (`view::take`).
+            d.unsupported.retain(|m| m != "deviceInfo");
+            if d.info.is_none() {
+                d.unsupported.push("deviceInfo".to_string());
+            }
             d.states = r.states;
             d.send_states = r.send_states;
             d.device_states = r.device_states;
@@ -3659,6 +3664,7 @@ impl Read {
             d.streams_seen = r.streams_seen;
             d.devices_found = r.devices_found;
             d.alerts = r.alerts;
+            d.output_groups = r.output_groups;
             d.health = r.health;
             d.web_url = r.web_url.unwrap_or_default();
         }
@@ -3709,6 +3715,8 @@ async fn read_parts(client: &Link, parts: &[Part], page: bool) -> Result<Read, E
                     streams_seen: paged(client, o, en::GET_STREAMS_SEEN).await?,
                     devices_found: paged(client, o, en::GET_DEVICES_FOUND).await?,
                     alerts: listed(client.call(get(o, en::GET_ALERTS)).await)?,
+                    // An engine before class version 4 has none.
+                    output_groups: listed(client.call(get(o, en::GET_OUTPUT_GROUPS)).await)?,
                     health: client.call(get(o, en::GET_HEALTH)).await.or_else(soft)?,
                     web_url: match page {
                         true => client.call(get(o, en::GET_WEB_URL)).await.or_else(soft)?,

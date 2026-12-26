@@ -5,6 +5,7 @@
 //! passes sample it, with gaps of each kind put in by hand.
 
 use super::*;
+use crate::seeds::seeds;
 
 /// 2026-12-13T14:00:00.000Z: the wall clock at `now` 0.
 const BASE: u64 = 1_797_170_400_000;
@@ -1491,7 +1492,7 @@ fn a_new_map_is_no_silence_while_the_replaced_feed_plays_on() {
 
 #[test]
 fn what_is_counted_is_what_was_silent_whatever_else_happens() {
-    for seed in 1..=300u64 {
+    for seed in seeds(1, 300) {
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut dice = |below: u64| {
             x ^= x << 13;
@@ -1615,7 +1616,7 @@ fn a_gap_the_player_ends_a_pass_before_audio_is_heard_is_one_dropout() {
 #[test]
 fn a_silence_of_several_causes_is_one_dropout_of_its_length() {
     // The network, the card and the player's lateness, one after the other in any order.
-    for seed in 1..=2_000u64 {
+    for seed in seeds(1, 2_000) {
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut dice = |below: u64| {
             x ^= x << 13;

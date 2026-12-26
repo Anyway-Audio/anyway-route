@@ -290,6 +290,7 @@ fn a_root_says_its_send_and_count_and_folds() {
 
 /// A "from here" line with a right-to-left name at both ends: each side isolated, so that the
 /// send reads first.
+#[cfg(feature = "phone")]
 #[test]
 fn from_here_isolates_each_name_of_a_line() {
     let (m, ds) = right_to_left_route();
@@ -304,6 +305,7 @@ fn from_here_isolates_each_name_of_a_line() {
 }
 
 /// A port name with a bidi control cannot break out of a "from here" line's isolates.
+#[cfg(feature = "phone")]
 #[test]
 fn a_port_name_cannot_break_out_of_a_from_here_line() {
     let (m, ds) = hostile_port_route();

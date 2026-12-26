@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use crate::api::*;
 use crate::route_view::RouteView;
+use crate::take::Lock;
 use crate::{
     control, known, listen, pairing, phone_send, route_view, search, stream_cache, streams, words,
 };
@@ -407,6 +408,8 @@ pub struct MobileCore {
     /// The streams listed last.
     stream_cache: stream_cache::StreamCache,
     fading: stream_cache::Fading,
+    /// The screen's lock, with what waits for TAKE.
+    lock: Arc<Lock>,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -490,6 +493,7 @@ impl MobileCore {
             changed,
             stream_cache,
             fading: stream_cache::Fading::default(),
+            lock: Lock::new(),
         })
     }
 
@@ -1129,9 +1133,13 @@ impl MobileCore {
     }
 
     /// The app went to the background (true), or is on show again (false). In the background no
-    /// device is asked anything only to see whether it answers; on the return each is, at once.
+    /// device is asked anything only to see whether it answers, and Direct ends; on the return
+    /// each is asked, at once.
     /// Returns at once.
     pub fn set_background(&self, background: bool) {
+        if background {
+            self.lock.away();
+        }
         self.control.set_background(background);
     }
 
@@ -1187,6 +1195,7 @@ impl MobileCore {
     ) -> Result<String, CoreError> {
         let mode = route_view::mode_of(&mode).map_err(CoreError::refused)?;
         let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
+        self.lock.stands(mode)?;
         let listen = self.listen_options();
         let v = RouteView::of(self.control.snapshot(), listen.clone());
         let done = || match &target {
@@ -1199,6 +1208,8 @@ impl MobileCore {
         };
         let (said, open) = match lock::tap(&v.matrix, &v.devices, mode, &target) {
             lock::Tap::Plan { device, .. } => {
+                self.lock.pressed();
+                let starts = std::cell::RefCell::new(String::new());
                 // Planned from what the engine holds by its turn, for this crossing alone: a
                 // toggle is away from what the phone showed, not from what somebody has set since.
                 self.control.write(&device, |seen, now| {
@@ -1208,14 +1219,26 @@ impl MobileCore {
                     });
                     let m = route_view::drawn(now, Some(listen.clone()));
                     match lock::tap_to(&m, now, mode, &target, on) {
-                        lock::Tap::Plan { plan, .. } => Ok(plan),
+                        lock::Tap::Plan { plan, also, .. } => {
+                            let _ = starts.replace(also);
+                            Ok(plan)
+                        }
                         // The stream is gone, and its routes with it.
                         _ if !on => Ok(Ok(Vec::new())),
                         _ => Err(CoreError::refused("no such crossing")),
                     }
                 })?;
-                (done(), None)
+                let starts = starts.into_inner();
+                let said = match starts.as_str() {
+                    "" => done(),
+                    also => format!("{}, also starts {}", done(), view::display_name(also)),
+                };
+                (said, None)
             }
+            lock::Tap::Edit => match &target {
+                lock::Target::Cell { row, col } => (self.lock.edit(&v, row, col), None),
+                _ => (String::new(), None),
+            },
             lock::Tap::Listen { ear, source } => {
                 // Read, changed and applied in one turn: a tap on the other ear still
                 // starting is waited for, not written over.
@@ -1246,7 +1269,8 @@ impl MobileCore {
     }
 
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
-    /// patches an engine, toggles an ear, or hands back the view to open.
+    /// patches an engine (Direct), plans for TAKE (Edit), toggles an ear, or hands back the view to
+    /// open. Refused where the lock is not in `mode` any more, unless it is a look.
     /// `{"said": "… · done" | "", "open": Open | null}`. Waits for an engine: call it off the
     /// main thread.
     pub fn act(&self, mode: String, target_json: String) -> Result<String, CoreError> {
@@ -1260,6 +1284,29 @@ impl MobileCore {
     /// Any other target is as `act`.
     pub fn act_to(&self, mode: String, target_json: String, on: bool) -> Result<String, CoreError> {
         self.act_with(mode, target_json, Some(on))
+    }
+
+    /// The screen's lock ([`Lock`]): its button, its marks and what waits for TAKE.
+    pub fn lock(&self) -> Arc<Lock> {
+        self.lock.clone()
+    }
+
+    /// Carries out the take under way ([`Lock::press`] said that the press was one): every engine
+    /// at once, each asked first whether it answers and planned in its turn, from what it and
+    /// those that send to it say then. What became of each is in the lock's list. Waits for all of
+    /// them: call it off the main thread.
+    pub fn take(&self) {
+        std::thread::scope(|s| {
+            for id in self.lock.devices() {
+                s.spawn(move || {
+                    let plan =
+                        |_: &[view::Device], now: &[view::Device]| Ok(self.lock.plan(now, &id));
+                    let made = self.control.write(&id, plan);
+                    self.lock.answered(&id, &made);
+                    (self.changed)();
+                });
+            }
+        });
     }
 
     /// The phone's link: "Live" while any device is reachable and answers, "No answer" while

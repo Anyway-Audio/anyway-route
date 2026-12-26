@@ -6,7 +6,7 @@
 //! devices it finds by DNS-SD. See
 //! docs/aes70.md, "What the engine sees on the network".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::patch::SendStream;
@@ -41,12 +41,23 @@ pub struct FoundEngine {
     pub aid: [u8; 16],
     /// Its capability bits, from its TXT `caps=`; 0 when it announces none.
     pub caps: u32,
+    /// Every IPv4 address DNS-SD gives it, those above among them: a device with two cards has
+    /// two. For the engine's own use; no controller is told.
+    pub addresses: Vec<Ipv4Addr>,
 }
 
-/// The device ID (hexadecimal) of the device found at each IPv4 address; None for an address with
-/// two devices of different IDs, which cannot both be there. A device with no ID is left out.
-pub fn devices_by_address(found: &[FoundEngine]) -> BTreeMap<Ipv4Addr, Option<String>> {
-    let mut out: BTreeMap<Ipv4Addr, Option<String>> = BTreeMap::new();
+/// A device ID as the patch file keeps it, in hexadecimal.
+pub fn device_id(aid: &[u8; 16]) -> String {
+    aid.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The device IDs (hexadecimal) found at each IPv4 address: two where two programs of one computer
+/// announce, or while one device has gone and another has its address.
+pub type Devices = BTreeMap<Ipv4Addr, BTreeSet<String>>;
+
+/// The devices found, by address. A device with no ID is left out.
+pub fn devices_by_address(found: &[FoundEngine]) -> Devices {
+    let mut out = Devices::new();
     for f in found.iter().filter(|f| f.aid != [0; 16]) {
         let ws_host = f.ws_url.strip_prefix("ws://").unwrap_or_default();
         let host = |s: &str| {
@@ -54,17 +65,11 @@ pub fn devices_by_address(found: &[FoundEngine]) -> BTreeMap<Ipv4Addr, Option<St
                 .next()
                 .and_then(|h| h.parse::<Ipv4Addr>().ok())
         };
-        let Some(at) = host(&f.address).or_else(|| host(ws_host)) else {
-            continue;
-        };
-        let id: String = f.aid.iter().map(|b| format!("{b:02x}")).collect();
-        out.entry(at)
-            .and_modify(|held| {
-                if held.as_ref() != Some(&id) {
-                    *held = None;
-                }
-            })
-            .or_insert(Some(id));
+        let id = device_id(&f.aid);
+        let one = host(&f.address).or_else(|| host(ws_host));
+        for at in one.into_iter().chain(f.addresses.iter().copied()) {
+            out.entry(at).or_default().insert(id.clone());
+        }
     }
     out
 }
@@ -186,16 +191,33 @@ impl StreamsSeen {
 
     /// How many streams are held (as `list` would list them).
     pub fn len(&self) -> usize {
-        self.by_key.values().map(Vec::len).sum()
+        self.shown().count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_key.values().all(Vec::is_empty)
+        self.shown().next().is_none()
+    }
+
+    /// The streams held, each once: what another host announces for a stream's own (a gateway, or
+    /// the second address of the same device) is not shown beside the same from that one itself.
+    fn shown(&self) -> impl Iterator<Item = &SeenStream> {
+        let by_another = |key: &str| crate::resolve::announced_by_another(key).is_some();
+        let same = |a: &SeenStream, b: &SeenStream| {
+            let host = b.host;
+            *b == SeenStream { host, ..a.clone() }
+        };
+        self.by_key.iter().flat_map(move |(key, streams)| {
+            let shown = move |s: &&SeenStream| {
+                let mut own = self.by_key.iter().filter(|(k, _)| !by_another(k));
+                !by_another(key) || !own.any(|(_, all)| all.iter().any(|o| same(s, o)))
+            };
+            streams.iter().filter(shown)
+        })
     }
 
     /// Every stream held, in the order of name, then host, then destination.
     pub fn list(&self) -> Vec<&SeenStream> {
-        let mut all: Vec<&SeenStream> = self.by_key.values().flatten().collect();
+        let mut all: Vec<&SeenStream> = self.shown().collect();
         all.sort_by(|a, b| {
             (&a.name, a.host, a.destination, a.port, a.session_id).cmp(&(
                 &b.name,
@@ -366,7 +388,12 @@ mod tests {
     }
 
     #[test]
-    fn devices_are_told_by_address_and_two_at_one_address_are_not_told() {
+    fn devices_are_told_by_address_and_two_at_one_address_are_both_told() {
+        let ids = |n: &[u8]| {
+            n.iter()
+                .map(|n| device_id(&[*n; 16]))
+                .collect::<BTreeSet<_>>()
+        };
         let found = |address: &str, ws_url: &str, id: u8| FoundEngine {
             address: address.into(),
             ws_url: ws_url.into(),
@@ -381,12 +408,18 @@ mod tests {
             found("192.0.2.4", "", 0),
             found("192.0.2.5", "", 5),
             found("192.0.2.5:65000", "", 6),
+            FoundEngine {
+                addresses: vec![at(6), at(7)],
+                ..found("192.0.2.6:65000", "", 7)
+            },
         ]);
-        assert_eq!(told[&at(1)], Some("01".repeat(16)));
-        assert_eq!(told[&at(2)], Some("02".repeat(16)));
-        assert_eq!(told[&at(3)], Some("03".repeat(16)));
+        assert_eq!(told[&at(6)], ids(&[7]));
+        assert_eq!(told[&at(7)], ids(&[7]), "its second card");
+        assert_eq!(told[&at(1)], ids(&[1]));
+        assert_eq!(told[&at(2)], ids(&[2]));
+        assert_eq!(told[&at(3)], ids(&[3]));
         assert!(!told.contains_key(&at(4)), "no ID");
-        assert_eq!(told[&at(5)], None, "two devices at one address");
+        assert_eq!(told[&at(5)], ids(&[5, 6]), "two devices at one address");
     }
 
     fn stream(name: &str, host: [u8; 4], group: [u8; 4], session: u64) -> SeenStream {

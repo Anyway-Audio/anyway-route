@@ -26,6 +26,7 @@ fn plan(inputs: usize, outputs: usize) -> LevelPlan {
         inputs,
         outputs,
         receives: vec![None; outputs],
+        more: Vec::new(),
         sends: Vec::new(),
     }
 }

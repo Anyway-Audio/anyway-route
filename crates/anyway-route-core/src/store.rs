@@ -25,7 +25,7 @@
 //! `<file>.previous` is there but cannot be read, the engine starts empty and its saves leave
 //! `.previous` alone until the first change a person makes is saved ([`Store::save_change`]).
 
-use crate::patch::{Patch, ReadError, CARD_VERSION, NEWEST_VERSION, PATCH_VERSION};
+use crate::patch::{Patch, ReadError, NEWEST_VERSION, PATCH_VERSION};
 use crate::profile::Profile;
 use std::ffi::OsString;
 use std::io;
@@ -54,6 +54,9 @@ const CHECKSUM_NOTE: &str =
 /// How many damaged files are kept aside (`.damaged`, then `.damaged.1` to `.damaged.8`); past
 /// that a damaged file is left where it is and nothing is saved over it.
 pub const DAMAGED_KEPT: u32 = 9;
+/// How many files of one older version are kept (`patch.toml.v3`, `.v3.2`, ...): one each time a
+/// person went back to it and forth.
+pub const OLDER_KEPT: u32 = 9;
 
 pub struct Store {
     path: PathBuf,
@@ -72,11 +75,13 @@ pub struct Store {
     /// until a save has kept them as `<file>.v<N>`.
     old_bytes: std::cell::RefCell<Option<(u32, Vec<u8>)>>,
     old_taken: bool,
-    /// The version (3 or 4) and bytes of the file at the path now (read by the last load(), or
-    /// written by the last save), kept as `<file>.v3` or `<file>.v4` by the first save that
-    /// writes a higher version (4 with a virtual card, 5 with a location), once: an existing
-    /// copy is never touched.
+    /// The version (3 to 5) and bytes of the file at the path now (read by the last load(), or
+    /// written by the last save), kept as `<file>.v3` to `<file>.v5` by the first save that
+    /// writes a higher version (4 with a virtual card, 5 with a location, 6 with other sound
+    /// outputs), once: an existing copy is never touched.
     frozen_bytes: std::cell::RefCell<Option<(u32, Vec<u8>)>>,
+    /// The version written and the copy kept when a save last raised it ([`Store::take_raised`]).
+    raised: std::cell::RefCell<Option<(u32, Option<PathBuf>)>>,
     /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
     /// not be read), until a [`Store::save_change`] succeeds.
     keep_previous: std::cell::Cell<bool>,
@@ -383,6 +388,7 @@ impl Store {
             old_bytes: Default::default(),
             old_taken: false,
             frozen_bytes: Default::default(),
+            raised: Default::default(),
             keep_previous: Default::default(),
             #[cfg(test)]
             fail_rename: Default::default(),
@@ -505,6 +511,12 @@ impl Store {
         Ok(moved)
     }
 
+    /// When a save has raised the file's version: that version, and the path of the older file's
+    /// copy, None where too many are kept already. Once for each.
+    pub fn take_raised(&self) -> Option<(u32, Option<PathBuf>)> {
+        self.raised.borrow_mut().take()
+    }
+
     /// The version of the file the last load() read, when it was older than the current one
     /// and the patch was brought up to date in memory; the file itself is rewritten by the
     /// next save, which keeps the old file as `.previous`.
@@ -549,7 +561,7 @@ impl Store {
                         .symlink_metadata()
                         .is_ok();
                     *self.old_bytes.get_mut() = Some((v, text.into_bytes()));
-                } else if p.version == PATCH_VERSION || p.version == CARD_VERSION {
+                } else if (PATCH_VERSION..NEWEST_VERSION).contains(&p.version) {
                     *self.frozen_bytes.get_mut() = Some((p.version, text.into_bytes()));
                 }
                 return Loaded::Patch(p);
@@ -645,6 +657,17 @@ impl Store {
         };
         let mut text = toml::to_string_pretty(patch).map_err(io::Error::other)?;
         text.push_str(&checksum_line(&text));
+        // What the next start would refuse is never written: the last good file stays.
+        if let Err(e) = Patch::parse_file(&text) {
+            let why = match e {
+                ReadError::Contradicts(why) | ReadError::Syntax(why) => why,
+                ReadError::Newer(v) => format!("version {v}"),
+            };
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("it would not be read again ({why}); the last good file is kept"),
+            ));
+        }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -680,18 +703,26 @@ impl Store {
                 }
             }
         }
-        // The first save that writes a higher version over a version 3 or 4 file keeps that
-        // file's bytes as `.v3` or `.v4`, the same way, so an Anyway Route that knows only that
+        // The first save that writes a higher version over a version 3 to 5 file keeps that
+        // file's bytes as `.v3` to `.v5`, the same way, so an Anyway Route that knows only that
         // version can be gone back to.
+        let mut raised = None;
         if let Some((version, bytes)) = self.frozen_bytes.borrow().as_ref() {
             if patch.version > *version {
-                let old = with_suffix(&self.path, &format!(".v{version}"));
-                if old.symlink_metadata().is_err() {
-                    if let Err(e) = write_whole(&old, bytes) {
+                // One kept before (the file was gone back to, and changed there) is never
+                // touched: this one is kept beside it.
+                let first = with_suffix(&self.path, &format!(".v{version}"));
+                let names = (2..=OLDER_KEPT).map(|n| with_suffix(&first, &format!(".{n}")));
+                let same = |p: &PathBuf| std::fs::read(p).is_ok_and(|b| b == *bytes);
+                let mut free = std::iter::once(first.clone()).chain(names);
+                let old = free.find(|p| p.symlink_metadata().is_err() || same(p));
+                if let Some(old) = old.as_ref().filter(|p| !same(p)) {
+                    if let Err(e) = write_whole(old, bytes) {
                         let _ = std::fs::remove_file(&tmp);
                         return Err(e);
                     }
                 }
+                raised = Some((patch.version, old));
             }
         }
         // A second name, not a rename: the patch file must exist at every moment once it has
@@ -735,8 +766,11 @@ impl Store {
         sync_folder(&self.path);
         // Kept now; a later save does not write it again, even if the copy was removed.
         *self.old_bytes.borrow_mut() = None;
-        *self.frozen_bytes.borrow_mut() = (patch.version == PATCH_VERSION
-            || patch.version == CARD_VERSION)
+        if raised.is_some() {
+            *self.raised.borrow_mut() = raised;
+        }
+        *self.frozen_bytes.borrow_mut() = (PATCH_VERSION..NEWEST_VERSION)
+            .contains(&patch.version)
             .then(|| (patch.version, text.into_bytes()));
         Ok(())
     }
@@ -1144,7 +1178,7 @@ mod tests {
         let d = Dir::new("ver");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 6");
+            .replace("version = 3", "version = 7");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -2061,7 +2095,7 @@ endpoint = 3
         // A newer program's previous copy is not read, and nothing is saved over it.
         let newer = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 6");
+            .replace("version = 3", "version = 7");
         fs::write(d.0.join("patch.toml.previous"), &newer).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -2268,7 +2302,7 @@ endpoint = 3
         s.save(&sample()).unwrap();
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 6");
+            .replace("version = 3", "version = 7");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -2449,7 +2483,7 @@ endpoint = 3
         let d = Dir::new("resetnewer");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 6");
+            .replace("version = 3", "version = 7");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));

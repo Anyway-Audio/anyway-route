@@ -53,7 +53,7 @@ anyway-route                                     # the same as `anyway-route run
 anyway-route run --interface <interface address or name>
 ```
 
-With no `--interface` the program chooses one (a wired one first, then the one the default route leaves by) and says which. `anyway-route run` serves the routing page on port 8080 of the interface's address and prints its link at start; open it in a browser on the same network. The device core's AES70 WebSocket listener is on port 65001. Every flag, the patch file and patching from a terminal are in [docs/running.md](docs/running.md). Any AES70 controller can patch the engine.
+With no `--interface` the program chooses one (a wired one first, then the one the default route leaves by; one with only a 169.254 address last) and says which. `anyway-route run` serves the routing page on port 8080 of the interface's address and prints its link at start; open it in a browser on the same network. The device core's AES70 WebSocket listener is on port 65001. Every flag, the patch file and patching from a terminal are in [docs/running.md](docs/running.md). Any AES70 controller can patch the engine.
 
 ## What it will and will not do
 

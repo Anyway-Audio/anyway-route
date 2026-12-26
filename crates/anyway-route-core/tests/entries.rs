@@ -645,6 +645,7 @@ impl W {
             });
         }
         let r = Report {
+            beside: None,
             joined: true,
             packet_age_ms: age,
             playing: self.plays.is_some(),
@@ -656,6 +657,7 @@ impl W {
             failed: None,
             no_room: None,
             change_waits: false,
+            misread_ms: None,
             audio_bytes: 0,
             delay_ms: None,
             counters: [0; 4],

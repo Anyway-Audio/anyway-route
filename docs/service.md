@@ -63,7 +63,7 @@ program does for that, and how to put it under each system's supervisor. The uni
   with a warning.
 - **Keeps its state where it is told.** `--state-dir DIR` holds the patch file, its previous
   copy and its lock, and the small files beside it (`device-id`, `path-interfaces`, `labels.toml`,
-  `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the history log.
+  `speakers.toml`, `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the history log.
   The lock is taken before anything there is read: a second copy started on the same folder
   stops at once ("another Anyway Route engine is already running on the patch file ..."),
   having read, probed and written nothing.
@@ -163,8 +163,8 @@ interface itself (`--interface auto`; see [running.md](running.md)).
 `service.env`: `--card virtual` where PipeWire is the user's sound server (with the `-pipewire`
 program), `--card null` where it is not, or the `--card` it is given; it puts `--card ...` at the
 end of `ANYWAY_ROUTE_ARGS`, keeps every other option there, and keeps the file it changed as
-`service.env.bak` ([virtual-card.md](virtual-card.md)). With `--card virtual` the card's outputs
-also play to the default sound output; add `--no-speakers` to `ANYWAY_ROUTE_ARGS` to leave that
+`service.env.bak` ([virtual-card.md](virtual-card.md)). The computer's own sound
+outputs are in the matrix beside the card; add `--no-speakers` to `ANYWAY_ROUTE_ARGS` to leave them
 out. By hand:
 
 ```sh

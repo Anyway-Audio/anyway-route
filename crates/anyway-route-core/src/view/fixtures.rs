@@ -183,6 +183,7 @@ pub(crate) fn drawn(devices: Vec<Device>) -> (crate::view::matrix::Matrix, Vec<D
 
 /// A send and a receive named right to left (Hebrew), routed: the send's channel 1 to the
 /// receive's output 1, "ראשי".
+#[cfg(feature = "phone")]
 pub(crate) fn right_to_left_route() -> (crate::view::matrix::Matrix, Vec<Device>) {
     use crate::view::sample::{named_ports, playing_on, sending};
     let tx = sending(
@@ -197,6 +198,7 @@ pub(crate) fn right_to_left_route() -> (crate::view::matrix::Matrix, Vec<Device>
 
 /// As [`right_to_left_route`], its ports named with bidi controls that would break out of an
 /// isolate: an input "קלט" with U+202E, outputs with U+2069 and U+202E.
+#[cfg(feature = "phone")]
 pub(crate) fn hostile_port_route() -> (crate::view::matrix::Matrix, Vec<Device>) {
     use crate::view::sample::{named_ports, playing_on, sending};
     let tx = named_ports("tx", "מקור", &["קלט\u{202e}", "ב"], &[]);
@@ -207,6 +209,7 @@ pub(crate) fn hostile_port_route() -> (crate::view::matrix::Matrix, Vec<Device>)
 
 /// Words `s` hold no bidi control but whole isolates (U+2068 … U+2069, each closed, none closed
 /// twice): nothing in them can break out and reorder the words around it.
+#[cfg(feature = "phone")]
 pub(crate) fn isolates_hold(s: &str) -> bool {
     let mut depth = 0i32;
     for c in s.chars() {
@@ -222,14 +225,20 @@ pub(crate) fn isolates_hold(s: &str) -> bool {
 }
 
 /// `s` names the send ("שידור") before the receive's output ("ראשי"), in its isolates whole.
+#[cfg(feature = "phone")]
 pub(crate) fn reads_send_first(s: &str) -> bool {
     let at = |w: &str| s.find(w);
     isolates_hold(s) && matches!((at("שידור"), at("ראשי")), (Some(a), Some(b)) if a < b)
 }
 
-/// `s` isolated (U+2068 … U+2069), as a route's words hold each name.
+/// `s` as a route's words hold each name: isolated (U+2068 … U+2069) in the apps, as it is on the
+/// routing page.
 pub(crate) fn iso(s: &str) -> String {
-    format!("\u{2068}{s}\u{2069}")
+    if cfg!(feature = "phone") {
+        format!("\u{2068}{s}\u{2069}")
+    } else {
+        s.to_string()
+    }
 }
 
 /// ports(), with three outputs.
@@ -460,4 +469,40 @@ pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
         },
     );
     (m, ds)
+}
+
+/// An engine with a virtual card (`App`, two outputs) whose computer has the Speakers, a USB
+/// device in state `usb` and a television; it plays Stagebox A's (two channels) first on
+/// Speakers 1 and its second on USB 2.
+pub(crate) fn with_outputs(id: &str, usb: u8) -> Device {
+    let group = |first, kind, name: &str, now: &str, state| OutputGroupEntry {
+        first,
+        channels: 2,
+        kind,
+        name: name.into(),
+        now: now.into(),
+        state,
+        next: if kind == 1 { "TV" } else { "" }.into(),
+        next_id: if kind == 1 { "id tv" } else { "" }.into(),
+    };
+    let map = vec![to_output(1, 257), to_output(2, 514)];
+    let mut d = with(engine(id, "Booth Mac"), vec![sub(1, "Stagebox A", map)]);
+    d.states = vec![state(1, 3, "Stagebox A")];
+    let named = [
+        (513, "USB 1"),
+        (514, "USB 2"),
+        (769, "Lobby"),
+        (770, "TV 2"),
+    ];
+    let mut ports = vec![out(1), out(2)];
+    ports.push(out_named(257, "Speakers 1"));
+    ports.push(out_named(258, "Speakers 2"));
+    ports.extend(named.map(|(i, name)| out_named(i, name)));
+    d.output_groups = vec![
+        group(1, 0, "App", "", 1),
+        group(257, 1, "Speakers", "Laptop", 1),
+        group(513, 2, "USB", "", usb),
+        group(769, 2, "TV", "", 0),
+    ];
+    card(with_ports(d, ports), true)
 }

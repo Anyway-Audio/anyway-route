@@ -75,6 +75,24 @@ else
   fail "binary: got status $status:"; show
 fi
 
+# A gzip file is scanned as what it holds: an address-like run among its compressed bytes (here the
+# file name its header carries) is no finding, and an address inside is.
+gz() { python3 -I -c 'import gzip, sys; f = gzip.GzipFile(sys.argv[1], "wb", fileobj=open(sys.argv[2], "wb"), mtime=0); f.write(sys.argv[3].encode()); f.close()' "$@"; }
+fresh gz && gz 10.20.30.40 "$work/gz/clean.txt.gz" "nothing private here"
+run "$work/gz"
+if [ "$status" = 0 ]; then
+  pass "chance bytes in a gzip file's header are no finding"
+else
+  fail "gzip header: wanted status 0, got $status:"; show
+fi
+gz page.txt "$work/gz/dirty.txt.gz" "gateway 10.20.30.40"
+run "$work/gz"
+if [ "$status" = 1 ] && grep -q 'dirty.txt.gz:1: private IPv4 address: 10.20.30.40' <<<"$out"; then
+  pass "an address inside a gzip file is found"
+else
+  fail "gzip content: got status $status:"; show
+fi
+
 # File names with non-ASCII letters and a colon, in a folder and in git
 # (where `git ls-files` would quote the first without -z).
 fresh names && cp "$fix/found/ipv4-ten.txt" "$work/names/naïve résumé.txt" && cp "$fix/found/mail.txt" "$work/names/a:b.txt"

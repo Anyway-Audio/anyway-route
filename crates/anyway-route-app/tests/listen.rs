@@ -1899,7 +1899,8 @@ fn act_on_a_heard_stream_starts_a_first_listen() {
         "col": col_key(LISTEN_DEVICE, Ear::Left.output()),
     })
     .to_string();
-    core.act("unlocked".into(), cell).unwrap();
+    core.lock().hold(0);
+    core.act("direct".into(), cell).unwrap();
     assert_eq!(core.listen_patch(), patch(source(&id, 2), None));
     card.until("receiving", || {
         core.listen_report()
@@ -1943,7 +1944,8 @@ fn act_on_a_listen_cell_toggles_the_ear() {
         "col": col_key(LISTEN_DEVICE, Ear::Left.output()),
     })
     .to_string();
-    let said = core.act("unlocked".into(), cell.clone()).unwrap();
+    core.lock().hold(0);
+    let said = core.act("direct".into(), cell.clone()).unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&said).unwrap(),
         serde_json::json!({
@@ -1955,7 +1957,7 @@ fn act_on_a_listen_cell_toggles_the_ear() {
     card.until("both playing", || both_say(&core, "playing"));
     assert_eq!(core.listen_note(), "Both ears play Act test.");
 
-    core.act("unlocked".into(), cell.clone()).unwrap();
+    core.act("direct".into(), cell.clone()).unwrap();
     assert_eq!(core.listen_patch(), patch(None, source(&id, 1)));
 
     // Locked, it only opens; a crossing that is gone is refused.
@@ -1968,7 +1970,7 @@ fn act_on_a_listen_cell_toggles_the_ear() {
     assert_eq!(core.listen_patch(), patch(None, source(&id, 1)));
     let gone = serde_json::json!({ "type": "cell", "row": "x", "col": "y" }).to_string();
     assert_eq!(
-        core.act("unlocked".into(), gone),
+        core.act("direct".into(), gone),
         Err(CoreError::Refused {
             reason: "no such crossing".into()
         })

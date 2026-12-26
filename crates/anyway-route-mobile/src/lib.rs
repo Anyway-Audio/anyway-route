@@ -26,7 +26,7 @@ pub use anyway_route_app::{phone_send, search, streams};
 pub use api::*;
 pub use listen_life::{listen_step, ListenAction, ListenEvent, ListenLife, ListenStep};
 pub use pairing::EngineCode;
-pub use route_view::{lock_default, RouteView};
+pub use route_view::{lock_default, Lock, RouteView};
 
 /// A device as the person reads about it before they act on it: what they say yes to. Each act
 /// (`add_as_mine`, `use_this_one`, `forget`, `pair`) takes the one it was asked with, and is
@@ -476,7 +476,8 @@ impl MobileCore {
     }
 
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
-    /// patches an engine, toggles an ear, or hands back the view to open.
+    /// patches an engine (Direct), plans for TAKE (Edit), toggles an ear, or hands back the view to
+    /// open. Refused where the lock is not in `mode` any more, unless it is a look.
     /// `{"said": "… · done" | "", "open": Open | null}`. Waits for an engine: call it off the
     /// main thread.
     pub fn act(&self, mode: String, target_json: String) -> Result<String, CoreError> {
@@ -490,6 +491,19 @@ impl MobileCore {
     /// Any other target is as `act`.
     pub fn act_to(&self, mode: String, target_json: String, on: bool) -> Result<String, CoreError> {
         self.0.act_to(mode, target_json, on)
+    }
+
+    /// The screen's lock: its button, its marks and what waits for TAKE.
+    pub fn lock(&self) -> Arc<Lock> {
+        Arc::new(Lock(self.0.lock()))
+    }
+
+    /// Carries out the take under way (`Lock::press` said that the press was one): every engine
+    /// at once, each asked first whether it answers and planned in its turn, from what it and
+    /// those that send to it say then. What became of each is in the lock's list. Waits for all of
+    /// them: call it off the main thread.
+    pub fn take(&self) {
+        self.0.take()
     }
 
     /// The phone's link: "Live" while any device is reachable, "Searching" while a search is

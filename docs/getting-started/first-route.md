@@ -55,7 +55,7 @@ Now try:
 
 **The page does not open.**
 
-- **Use the address with numbers**, not a name. "This site can't be reached", `DNS_PROBE_FINISHED_NXDOMAIN` or "server not found" on `anyway.local` or a computer's `.local` name means this browser does not look up local names: ChromeOS, some Android phones, some Windows setups, and Chrome or Edge with **Use secure DNS** turned on (Settings, Privacy and security, Security) cannot. The address works everywhere.
+- **Use the address with numbers**, not a name. "This site can't be reached", `DNS_PROBE_FINISHED_NXDOMAIN` or "server not found" on `anyway.local` or a computer's `.local` name means this browser does not look up local names: ChromeOS, some Android phones, some Windows setups, Chrome or Edge with **Use secure DNS** turned on (Settings, Privacy and security, Security), and a browser installed as a Flatpak (Chrome from Fedora's Flatpak, say, whose sandbox does not reach the computer's multicast DNS) cannot. The address works everywhere.
 - **Finding the address:** the install printed it. Later: on Linux and the Raspberry Pi, `journalctl --user -u anyway-route -o cat | grep 'web:'`; on a Mac, `grep 'web:' ~/Library/Logs/anyway-route/output.log`; or your router's list of connected devices (the computer's name, then its IP address), followed by `:8080`.
 - The page is served only to your local network: a phone on mobile data, or on a guest Wi-Fi, cannot open it.
 - Check that Anyway Route is running: Linux and Raspberry Pi `systemctl --user status anyway-route`; Mac `tail ~/Library/Logs/anyway-route/output.log`.

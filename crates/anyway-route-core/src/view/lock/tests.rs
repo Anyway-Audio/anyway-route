@@ -12,15 +12,15 @@ use crate::view::{
 };
 
 #[test]
-fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
+fn direct_a_crossing_patches_locked_it_opens_its_trace() {
     let (m, ds) = stagebox_unrouted();
     let cell = Target::Cell {
         row: row_of(&m, "Stagebox A", 1),
         col: col_key("c", 1),
     };
     assert!(matches!(
-        tap(&m, &ds, Mode::Unlocked, &cell),
-        Tap::Plan { device, plan: Ok(calls) } if device == "c" && !calls.is_empty()
+        tap(&m, &ds, Mode::Direct, &cell),
+        Tap::Plan { device, plan: Ok(calls), .. } if device == "c" && !calls.is_empty()
     ));
     assert!(matches!(
         tap(&m, &ds, Mode::Locked, &cell),
@@ -33,7 +33,7 @@ fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
 }
 
 #[test]
-fn unlocked_a_crossing_on_turns_it_off() {
+fn direct_a_crossing_on_turns_it_off() {
     let (m, ds) = stagebox_to_console_and_amp();
     let cell = Target::Cell {
         row: row_of(&m, "Stagebox A", 1),
@@ -41,7 +41,7 @@ fn unlocked_a_crossing_on_turns_it_off() {
     };
     let Tap::Plan {
         plan: Ok(calls), ..
-    } = tap(&m, &ds, Mode::Unlocked, &cell)
+    } = tap(&m, &ds, Mode::Direct, &cell)
     else {
         panic!()
     };
@@ -69,7 +69,7 @@ fn a_crossing_on_traces_from_its_receive_when_locked() {
 }
 
 #[test]
-fn a_device_name_opens_its_page_editable_only_unlocked() {
+fn a_device_name_opens_its_page_editable_but_when_locked() {
     let (m, ds) = stagebox_unrouted();
     let t = Target::DeviceName { device: "c".into() };
     assert!(matches!(
@@ -82,7 +82,7 @@ fn a_device_name_opens_its_page_editable_only_unlocked() {
         }
     ));
     assert!(matches!(
-        tap(&m, &ds, Mode::Unlocked, &t),
+        tap(&m, &ds, Mode::Direct, &t),
         Tap::Open {
             open: Open::Device { editable: true, .. }
         }
@@ -92,7 +92,7 @@ fn a_device_name_opens_its_page_editable_only_unlocked() {
     let m = crate::view::matrix::matrix(&ds, &Default::default());
     let t = Target::DeviceName { device: "x".into() };
     assert!(matches!(
-        tap(&m, &ds, Mode::Unlocked, &t),
+        tap(&m, &ds, Mode::Direct, &t),
         Tap::Open {
             open: Open::Device {
                 editable: false,
@@ -105,7 +105,7 @@ fn a_device_name_opens_its_page_editable_only_unlocked() {
 #[test]
 fn a_value_opens_what_it_comes_from_in_either_mode() {
     let (m, ds) = stagebox_to_console_and_amp();
-    for mode in [Mode::Locked, Mode::Unlocked] {
+    for mode in [Mode::Locked, Mode::Edit, Mode::Direct] {
         let clock = Target::Value {
             of: ValueOf::Clock { device: "c".into() },
         };
@@ -214,11 +214,9 @@ fn an_alert_on_a_subscription_on_no_output_opens_the_alert() {
 }
 
 #[test]
-fn the_phone_opens_locked_the_desktop_unlocked() {
-    assert_eq!(Mode::default_for(Screen::Phone), Mode::Locked);
-    assert_eq!(Mode::default_for(Screen::Desktop), Mode::Unlocked);
+fn fields_can_be_changed_but_when_locked() {
     assert!(!Mode::Locked.editable());
-    assert!(Mode::Unlocked.editable());
+    assert!(Mode::Edit.editable() && Mode::Direct.editable());
     assert_eq!(serde_json::to_string(&Mode::Locked).unwrap(), "\"locked\"");
 }
 
@@ -230,7 +228,7 @@ fn a_crossing_no_one_has_does_nothing() {
         col: col_key("c", 1),
     };
     assert!(
-        matches!(tap(&m, &ds, Mode::Unlocked, &t), Tap::Nothing { why } if why == "no such crossing")
+        matches!(tap(&m, &ds, Mode::Direct, &t), Tap::Nothing { why } if why == "no such crossing")
     );
     let t = Target::Cell {
         row: row_of(&m, "Stagebox A", 1),
@@ -258,13 +256,13 @@ fn a_crossing_says_its_names_and_what_letting_go_does() {
     // Locked on a route: its state first, as the mockup's callout.
     assert_eq!(c.then, "playing · let go to trace");
     assert_eq!(
-        crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4))
+        crossing(&m, &ds, Mode::Direct, &row, &col_key("l", 4))
             .unwrap()
             .then,
         "let go to disconnect"
     );
     assert_eq!(
-        crossing(&m, &ds, Mode::Unlocked, &row, &col_key("c", 8))
+        crossing(&m, &ds, Mode::Direct, &row, &col_key("c", 8))
             .unwrap()
             .then,
         "let go to connect"
@@ -275,6 +273,7 @@ fn a_crossing_says_its_names_and_what_letting_go_does() {
 /// With right-to-left names at both ends, "A 1 → B 2" could be drawn with the sender and the
 /// receiver swapped: each name in the words drawn is isolated. What VoiceOver says is in order,
 /// and left as it is.
+#[cfg(feature = "phone")]
 #[test]
 fn each_name_in_a_crossings_words_is_isolated() {
     let (m, ds) = right_to_left_route();
@@ -296,12 +295,15 @@ fn each_name_in_a_crossings_words_is_isolated() {
 
 /// A port name with a bidi control that would close its isolate early, or turn the line
 /// round, cannot: the crossing's words still read send first.
+#[cfg(feature = "phone")]
 #[test]
 fn a_port_name_cannot_break_out_of_a_crossings_isolates() {
     let (m, ds) = hostile_port_route();
     let row = row_key("שידור", &dest_of(&ds, "tx"), 1);
     let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("rx", 1)).expect("crossing");
-    assert!(reads_send_first(&c.short), "{:?}", c.short);
+    // The short words name the channel by its input, "קלט".
+    let at = |w: &str| c.short.find(w).unwrap();
+    assert!(isolates_hold(&c.short) && at("קלט") < at("ראשי"), "{c:?}");
     assert!(isolates_hold(&c.from), "{:?}", c.from);
     assert!(isolates_hold(&c.to), "{:?}", c.to);
 }
@@ -311,12 +313,7 @@ fn a_crossings_words_are_v2s_verbatim() {
     let (m, ds) = mockup_system();
     let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
     let on = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 3)).unwrap();
-    let short = format!(
-        "{} 1 → {} {}",
-        iso("Laptop play"),
-        iso("Amp rack"),
-        iso("Fill L")
-    );
+    let short = format!("{} → {} {}", iso("Play L"), iso("Amp rack"), iso("Fill L"));
     assert_eq!(on.short, short);
     assert_eq!(on.label, "Laptop play 1 → Amp rack Fill L: on, playing");
     assert_eq!(on.state, "Playing");
@@ -335,7 +332,7 @@ fn a_crossing_that_cannot_be_patched_says_why() {
         .as_mut()
         .unwrap()
         .retain(|p| p.id.index != 4 || p.id.direction != OcaIODirection::Output);
-    let c = crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4)).unwrap();
+    let c = crossing(&m, &ds, Mode::Direct, &row, &col_key("l", 4)).unwrap();
     assert_eq!(c.then, "cannot route: this engine has no such output");
 }
 
@@ -367,9 +364,14 @@ fn a_listen_crossing_toggles_the_phones_patch_in_either_mode_only_unlocked() {
         col: col_key(LISTEN_DEVICE, 2),
     };
     assert!(matches!(
-        tap(&m, &ds, Mode::Unlocked, &cell),
+        tap(&m, &ds, Mode::Direct, &cell),
         Tap::Listen { ear: Ear::Right, source } if source.channel == 3
     ));
+    // The phone's own ears change nothing at any device: in Edit too they are picked at once.
+    assert_eq!(
+        tap(&m, &ds, Mode::Edit, &cell),
+        tap(&m, &ds, Mode::Direct, &cell)
+    );
     assert!(matches!(
         tap(&m, &ds, Mode::Locked, &cell),
         Tap::Open {
@@ -390,10 +392,10 @@ fn a_listen_crossing_toggles_the_phones_patch_in_either_mode_only_unlocked() {
             }
         }
     ));
-    // Unlocked, the crossing that is on gives the source the ear plays, so that a toggle
+    // In Direct, the crossing that is on gives the source the ear plays, so that a toggle
     // silences it.
     assert!(matches!(
-        tap(&m, &ds, Mode::Unlocked, &on),
+        tap(&m, &ds, Mode::Direct, &on),
         Tap::Listen { ear: Ear::Left, source }
             if source.stream == stream_key("Stage 1-8", &dest_of(&ds, "s")) && source.channel == 8
     ));
@@ -426,7 +428,7 @@ fn a_first_listen_from_a_heard_row() {
         col: col_key(LISTEN_DEVICE, 1),
     };
     assert!(matches!(
-        tap(&m, &ds, Mode::Unlocked, &cell),
+        tap(&m, &ds, Mode::Direct, &cell),
         Tap::Listen { ear: Ear::Left, source } if source.stream == id && source.channel == 2
     ));
 }
@@ -444,7 +446,7 @@ fn a_crossing_to_a_listen_column_is_said_as_listen() {
     );
     let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
     let col = col_key(LISTEN_DEVICE, 1);
-    let x = crossing(&m, &ds, Mode::Unlocked, &row, &col).expect("a crossing");
+    let x = crossing(&m, &ds, Mode::Direct, &row, &col).expect("a crossing");
     assert_eq!(
         (x.to.clone(), x.state.as_str(), x.then.as_str()),
         (
@@ -455,7 +457,7 @@ fn a_crossing_to_a_listen_column_is_said_as_listen() {
     );
     assert_eq!(x.label, "Stage 1-8 8 → Listen Left: on, playing");
     let col = col_key(LISTEN_DEVICE, 2);
-    let x = crossing(&m, &ds, Mode::Unlocked, &row, &col).expect("a crossing");
+    let x = crossing(&m, &ds, Mode::Direct, &row, &col).expect("a crossing");
     assert_eq!(
         (x.to.clone(), x.then.as_str()),
         (
@@ -471,17 +473,17 @@ fn a_crossing_to_a_listen_column_is_said_as_listen() {
 fn a_devices_own_send_on_its_own_receive_is_own_and_still_patches() {
     let (m, ds) = mockup_system();
     let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
-    let own = crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 1)).unwrap();
+    let own = crossing(&m, &ds, Mode::Direct, &row, &col_key("l", 1)).unwrap();
     assert!(own.own);
     assert_eq!(own.then, "let go to connect");
     assert!(
-        !crossing(&m, &ds, Mode::Unlocked, &row, &col_key("amp", 1))
+        !crossing(&m, &ds, Mode::Direct, &row, &col_key("amp", 1))
             .unwrap()
             .own
     );
     let other = row_key("Stage 1-8", &dest_of(&ds, "s"), 1);
     assert!(
-        !crossing(&m, &ds, Mode::Unlocked, &other, &col_key("l", 1))
+        !crossing(&m, &ds, Mode::Direct, &other, &col_key("l", 1))
             .unwrap()
             .own
     );
@@ -502,7 +504,7 @@ fn the_labels_of_a_draw_are_each_crossings_own() {
         for (row, said) in rows.iter().zip(&all) {
             assert_eq!(said.len(), cols.len());
             for (col, said) in cols.iter().zip(said) {
-                let one = crossing(&m, &ds, Mode::Unlocked, row, col).map(|c| (c.label, c.own));
+                let one = crossing(&m, &ds, Mode::Direct, row, col).map(|c| (c.label, c.own));
                 assert_eq!(*said, one, "{row} {col}");
                 on += usize::from(one.is_some_and(|(l, _)| l.contains(": on")));
             }
@@ -602,11 +604,11 @@ fn a_tap_to_a_state_plans_that_state_and_nothing_when_it_holds() {
         col: col_key("c", 3),
     };
     assert!(matches!(
-        tap_to(&m, &ds, Mode::Unlocked, &on, true),
-        Tap::Plan { device, plan: Ok(calls) } if device == "c" && calls.is_empty()
+        tap_to(&m, &ds, Mode::Direct, &on, true),
+        Tap::Plan { device, plan: Ok(calls), .. } if device == "c" && calls.is_empty()
     ));
     assert!(matches!(
-        tap_to(&m, &ds, Mode::Unlocked, &on, false),
+        tap_to(&m, &ds, Mode::Direct, &on, false),
         Tap::Plan { plan: Ok(calls), .. } if matches!(calls[..], [crate::view::Call::Delete { id: 5 }])
     ));
     let (m, ds) = stagebox_unrouted();
@@ -615,11 +617,11 @@ fn a_tap_to_a_state_plans_that_state_and_nothing_when_it_holds() {
         col: col_key("c", 1),
     };
     assert!(matches!(
-        tap_to(&m, &ds, Mode::Unlocked, &off, false),
+        tap_to(&m, &ds, Mode::Direct, &off, false),
         Tap::Plan { plan: Ok(calls), .. } if calls.is_empty()
     ));
     assert!(matches!(
-        tap_to(&m, &ds, Mode::Unlocked, &off, true),
+        tap_to(&m, &ds, Mode::Direct, &off, true),
         Tap::Plan { plan: Ok(calls), .. } if !calls.is_empty()
     ));
     // Locked, a look, whatever is wanted.
@@ -659,4 +661,17 @@ fn an_ear_wanted_on_or_off_is_set_not_toggled() {
         playing.want(Ear::Right, b.clone(), true),
         playing.set(Ear::Right, Some(b))
     );
+}
+
+#[test]
+fn in_edit_a_crossing_is_planned_not_patched() {
+    let (m, ds) = stagebox_unrouted();
+    let (row, col) = (row_of(&m, "Stagebox A", 1), col_key("c", 1));
+    let cell = Target::Cell {
+        row: row.clone(),
+        col: col.clone(),
+    };
+    assert_eq!(tap(&m, &ds, Mode::Edit, &cell), Tap::Edit);
+    let c = crossing(&m, &ds, Mode::Edit, &row, &col).unwrap();
+    assert_eq!(c.then, "Edits wait for TAKE");
 }

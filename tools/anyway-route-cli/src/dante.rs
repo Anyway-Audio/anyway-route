@@ -246,6 +246,17 @@ fn address_rank(a: IpAddr, near: Option<Ipv4Addr>) -> (u8, std::cmp::Reverse<u32
     (rank, std::cmp::Reverse(shared), a)
 }
 
+/// The IPv4 ones of `addresses`, each once, in order.
+pub fn ipv4<'a>(addresses: impl IntoIterator<Item = &'a IpAddr>) -> Vec<Ipv4Addr> {
+    let v4 = addresses.into_iter().filter_map(|a| match a {
+        IpAddr::V4(a) => Some(*a),
+        IpAddr::V6(_) => None,
+    });
+    v4.collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// One device as a DevicesFound entry: its name, no WebSocket URL (it has no AES70), its bare
 /// address, its cmc `id=` then 8 zero bytes as its device ID (all zero without one), capability
 /// bit 16. None while no address is known.
@@ -261,6 +272,7 @@ pub fn found(d: &Seen) -> Option<FoundEngine> {
         address: address.to_string(),
         aid,
         caps: CAP_DANTE_FOUND,
+        addresses: ipv4(&d.addresses),
     })
 }
 
