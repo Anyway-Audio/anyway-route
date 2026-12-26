@@ -95,6 +95,10 @@ final class RustCore: RouteCore, @unchecked Sendable {
         return Self.acted(json)
     }
 
+    var screenLock: ScreenLock { ScreenLock(core.lock()) }
+
+    func take() { core.take() }
+
     func linkWord() -> String { core.linkWord() }
 
     func listenNote() -> String { core.listenNote() }
@@ -214,6 +218,8 @@ struct RustScreenData: ScreenData {
     private let view: RouteView
 
     init(_ view: RouteView) { self.view = view }
+
+    var routeView: RouteView? { view }
 
     func matrix() -> Matrix? { Self.decode(view.matrix()) }
 

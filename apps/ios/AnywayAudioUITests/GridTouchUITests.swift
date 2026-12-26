@@ -16,7 +16,7 @@ final class GridTouchUITests: XCTestCase {
 
     private func launch(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-fake-core", "YES", "-open-lock", "unlocked"] + extra
+        app.launchArguments = ["-fake-core", "YES", "-open-lock", "direct"] + extra
         app.launch()
         return app
     }

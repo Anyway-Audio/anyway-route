@@ -186,7 +186,13 @@ impl Lock {
         self.0.away()
     }
 
-    /// Once a second, and before a press is heard: after a sleep, or five minutes with no press,
+    /// The take under way is carried out by nobody (a sample view, with no engines): each part of
+    /// it is said not to be done.
+    pub fn give_up(&self) {
+        self.0.give_up()
+    }
+
+    /// Once a second while it is not locked, and before a press is heard: after a sleep, or five minutes with no press,
     /// what is unlocked with nothing planned is locked. Whether it was.
     pub fn beat(&self) -> bool {
         self.0.beat()

@@ -53,8 +53,8 @@ shot phone-matrix-dark -anyway-route-folded "$stage_up" -open-lock locked -open-
 xcrun simctl ui "$sim" appearance light
 shot phone-trace -anyway-route-folded "$open" -open-lock locked -open-trace listen-left
 shot phone-tree -anyway-route-folded "$open" -open-lock locked -open-view tree
-shot phone-device -anyway-route-folded "$open" -open-device l -open-lock unlocked -open-typed Fo
-shot phone-device-duplicate -anyway-route-folded "$open" -open-device l -open-lock unlocked -open-typed FohBooth -open-submit YES
+shot phone-device -anyway-route-folded "$open" -open-device l -open-lock edit -open-typed Fo
+shot phone-device-duplicate -anyway-route-folded "$open" -open-device l -open-lock edit -open-typed FohBooth -open-submit YES
 xcrun simctl terminate "$sim" "$app"
 
 # Each mockup beside its shot, both 390 px wide; the box lays the shot over the mockup.

@@ -93,7 +93,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         guard let left else { return [:] }
         var channels: [String: UInt16] = [:]
         for case .channel(let row, _, _) in data.rows(folds: []) {
-            guard case .listen(_, let source) = data.tap(.unlocked, .cell(row: row, col: left)) else { continue }
+            guard case .listen(_, let source) = data.tap(.direct, .cell(row: row, col: left)) else { continue }
             channels[source.stream] = max(channels[source.stream] ?? 0, source.channel)
         }
         return channels
@@ -167,6 +167,9 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         switch data.tap(mode, target) {
         case .plan:
             return Acted(said: said, open: nil)
+        case .edit:
+            guard case .cell(let row, let col) = target else { return Acted(said: "", open: nil) }
+            return Acted(said: screenLock.edit(data, row: row, col: col), open: nil)
         case .listen(let ear, let source):
             let now = listenPatch()
             try setListen(wanted.map { CoreRules.listenWant(now, ear, source, on: $0) }
@@ -179,6 +182,15 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         case .unknown:
             throw .refused("a tap this app does not know")
         }
+    }
+
+    let screenLock = ScreenLock()
+
+    /// No engine is called: nothing of it is taken, and the list says so.
+    func take() {
+        screenLock.giveUp()
+        lock.withLock { calls.append("take") }
+        notify()
     }
 
     func linkWord() -> String { "Live" }

@@ -20,10 +20,13 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
   its page, and the grid scrolls both ways.
 - **Tree.** Each send, what takes it and where it goes, with its state;
   **Problems only** and **From here** narrow it.
-- **The lock.** The app opens **Locked**, and remembers the choice. Locked, a
-  tap on a crossing opens its trace and nothing changes. Unlocked, a tap
-  patches it or takes the patch off, and on a Listen column plays it in that
-  ear or stops it.
+- **The lock,** the routing page's own rules. The app opens **Locked**: a tap on
+  a crossing opens its trace and nothing changes. A press on the lock goes to
+  **Edit**: taps are planned and change nothing until **Take**, which carries
+  all out at once and locks again; **List** says all it does, **Cancel** drops
+  it. Held for 0.6 s the lock is **Direct**: each tap switches at once, and it
+  ends by itself. On a Listen column a tap plays in that ear or stops it at
+  once, in Edit too: that is the phone's own.
 - **Long press.** A finger held on a crossing names both ends, its state and
   what letting go will do; drag away to do nothing.
 - **The trace.** A sheet over the matrix following one signal from end to
@@ -32,7 +35,7 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
 - **Devices.** The menu has **Search the network**, **Scan engine code**,
   **Add by address** and every device by name. A device's page has its facts,
   inputs, outputs, sends and receives.
-- **Location.** Unlocked, a device's page takes its name, location and
+- **Location.** In Edit and Direct, a device's page takes its name, location and
   channel names. Locations in use are offered as you type; one very nearly
   the same as one in use is asked about before it is saved.
 

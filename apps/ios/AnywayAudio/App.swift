@@ -107,7 +107,7 @@ extension ScreenModel {
            let ear = Ear(rawValue: String(word.trimmingPrefix("listen-"))) {
             if let col = column(of: ear),
                let row = data.matrix()?.routes.first(where: { $0.value[col] != nil })?.key,
-               case .listen(_, let source) = data.tap(.unlocked, .cell(row: row, col: col)) {
+               case .listen(_, let source) = data.tap(.direct, .cell(row: row, col: col)) {
                 listen.setEar(ear, source)
             }
             showTrace(.listen(ear: ear))

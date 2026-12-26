@@ -23,8 +23,21 @@ final class ScreenModel {
     private let listen: ListenModel
     private let defaults: UserDefaults
 
-    private(set) var mode: Mode
-    /// How many times the lock has been turned: what was typed before a turn is dropped.
+    private let lock: ScreenLock
+    /// The lock as the core has it, read at each refresh and press.
+    private(set) var lockState: LockState
+    var mode: Mode { lockState.mode }
+    /// The list of what waits for TAKE, or of how the last one went, while it is shown.
+    private(set) var lockList: LockList?
+    var lockListShown = false {
+        didSet {
+            guard lockListShown != oldValue else { return }
+            // Open, what was wrong is seen; closed, it has been.
+            lock.opened()
+            readLock()
+        }
+    }
+    /// How many times fields went from held to editable or back: what was typed before is dropped.
     private(set) var lockTurns = 0
     var pane = Pane.matrix
     private(set) var folds: Set<String>
@@ -299,14 +312,21 @@ final class ScreenModel {
         self.core = core
         self.listen = listen
         self.defaults = defaults
-        // Each start opens locked (the core's default), whatever the last one left: unlocked is
-        // not remembered (review of 73c34d23), and an earlier build's saved word is let go. With
-        // -fake-core only, `-open-lock` and `-open-view` (screenshots and hand checks): read,
-        // never saved.
+        // Each start opens locked (the core's rule), whatever the last one left: Edit and Direct
+        // are not remembered (review of 73c34d23), and an earlier build's saved word is let go.
+        // With -fake-core only, `-open-lock` ("edit", "direct") and `-open-view` (screenshots and
+        // hand checks): read, never saved.
         let fake = defaults.bool(forKey: "fake-core")
         defaults.removeObject(forKey: Saved.lock)
-        mode = (fake ? defaults.string(forKey: "open-lock") : nil)
-            .flatMap(Mode.init(rawValue:)) ?? CoreRules.lockDefault()
+        let lock = core.screenLock
+        self.lock = lock
+        _ = lock.cancel()
+        switch fake ? defaults.string(forKey: "open-lock").flatMap(Mode.init(rawValue:)) : nil {
+        case .edit: _ = lock.press("Locked", downAgo: .zero)
+        case .direct: _ = lock.hold(downAgo: .zero)
+        case .locked, nil: break
+        }
+        lockState = LockState(mode: .locked)
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
@@ -323,6 +343,7 @@ final class ScreenModel {
         wholeMatrix = whole.matrix()
         generation += 1
         narrow()
+        readLock()
         // A callout held says what letting go does now; gone with its crossing.
         if let held = callout {
             callout = data.crossing(mode, row: held.row, col: held.col).map { (held.row, held.col, $0) }
@@ -411,6 +432,7 @@ final class ScreenModel {
         case .location(let key, _, _): "l\u{1}\(key)"
         case .empty(let key, _): "e\u{1}\(key)"
         case .folded(let key, _, _): "f\u{1}\(key)"
+        case .more(let key, _, _, _, _): "m\u{1}\(key)"
         case .channel(let key, _, _): "c\u{1}\(key)"
         case .unknown: "?"
         }
@@ -682,11 +704,92 @@ final class ScreenModel {
             || m.receives.contains { $0.devices.contains { $0.key == device } }
     }
 
-    func toggleLock() {
-        mode = mode == .locked ? .unlocked : .locked
-        lockTurns += 1
-        callout = nil
+    // MARK: The lock (the core's rules: Locked, Edit and TAKE, Direct)
+
+    /// Reads the lock against what is there now: its button, its marks and its list.
+    private func readLock() {
+        let (was, now) = (lockState, lock.state(whole))
+        if was != now { lockState = now }
+        if (was.mode == .locked) != (now.mode == .locked) { lockTurns += 1 }
+        if was.mode != now.mode { callout = nil }
+        if !now.done.isEmpty { lastSaid = now.done }
+        let list = lockListShown ? lock.list() : nil
+        if list != lockList { lockList = list }
     }
+
+    /// The button's word as a finger came down on it, and when: the press is judged by it.
+    @ObservationIgnored private var lockDown: (word: String, at: ContinuousClock.Instant)?
+
+    /// A finger came down on the button.
+    func lockTouched() { lockDown = (lockState.word, now()) }
+
+    /// The button let go, or activated by VoiceOver: on to the next word, or TAKE.
+    func pressLock() {
+        let down = lockDown ?? (lockState.word, now())
+        lockDown = nil
+        lockBeat()
+        let take = lock.press(down.word, downAgo: now() - down.at)
+        callout = nil
+        lastProblem = nil
+        lastSaid = take ? "\(down.word) …" : ""
+        readLock()
+        if take { carryOut() }
+    }
+
+    /// The button held for 0.6 s: Direct, or locked again out of it.
+    func holdLock() {
+        let down = lockDown ?? (lockState.word, now())
+        lockDown = nil
+        lockBeat()
+        lastProblem = nil
+        lastSaid = lock.hold(downAgo: now() - down.at)
+        readLock()
+    }
+
+    /// Carries the take out off the main actor (it waits for every engine), then shows what came
+    /// of it: what was not taken opens the list.
+    private func carryOut() {
+        let core = self.core
+        acting += 1
+        Task {
+            await Task.detached { core.take() }.value
+            acting -= 1
+            lastSaid = ""
+            refresh()
+            if lockState.failed { lockListShown = true }
+        }
+    }
+
+    /// Every edit dropped, and locked.
+    func cancelEdits() {
+        lastSaid = lock.cancel()
+        lockListShown = false
+        readLock()
+    }
+
+    /// The `n`th line of the list, dropped.
+    func dropEdit(_ n: Int) {
+        lastSaid = lock.drop(n)
+        readLock()
+        if !lockState.planned { lockListShown = false }
+    }
+
+    /// What was not taken, planned again.
+    func planAgain() {
+        lastSaid = lock.again(whole)
+        lockListShown = false
+        readLock()
+    }
+
+    /// Once a second while it is not locked, and as the app comes to the front: after a sleep, or
+    /// five minutes with no press, what is unlocked with nothing planned is locked.
+    func lockBeat() {
+        if lock.beat() { lastSaid = "" }
+        readLock()
+    }
+
+    /// A device's field is typed in.
+    func typedInField() { lock.pressed() }
 
     func toggleFold(_ key: String) {
         folds.formSymmetricDifference([key])
@@ -727,6 +830,7 @@ final class ScreenModel {
         case .plan:
             act(target, on: on)
         default:
+            // A look, or in Edit a plan for TAKE.
             act(target)
         }
     }

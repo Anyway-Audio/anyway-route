@@ -44,7 +44,14 @@ struct ScreenView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { model.touchesLost() }
                 // Engines found are not kept: while none answers, look again on coming back.
-                if phase == .active { devices.cameToFront() }
+                if phase == .active { devices.cameToFront(); model.lockBeat() }
+            }
+            // How long a device is waited for, and when it locks, move with nothing else to draw.
+            .task(id: model.mode == .locked) {
+                while !Task.isCancelled, model.mode != .locked {
+                    try? await Task.sleep(for: .seconds(1))
+                    if !Task.isCancelled { model.lockBeat() }
+                }
             }
             .navigationDestination(for: String.self) { id in
                 DevicePageView(model: model, id: id)
@@ -59,6 +66,7 @@ struct ScreenView: View {
                 .presentationBackground(Style.background)
         }
         .sheet(isPresented: $model.alertsShown) { AlertsSheet(model: model) }
+        .sheet(isPresented: $model.lockListShown) { LockListSheet(model: model) }
         .sheet(isPresented: $scanning) { ScanCodeView(model: devices) }
         .sheet(isPresented: $adding) { AddAddressView(model: devices) }
         .sheet(isPresented: $licence) { LicenceView() }
@@ -90,7 +98,7 @@ struct ScreenView: View {
 
     /// A sheet or another question is on screen.
     private var covered: Bool {
-        model.alertsShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.addAsk != nil
+        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.addAsk != nil
     }
 
     private var traced: Binding<TraceShown?> {
@@ -194,21 +202,39 @@ struct ScreenView: View {
     /// height never changes with what it says (two lines and one, cut short past them), so a line said never
     /// slides the grid under a finger aiming at it; the whole of it is read by VoiceOver.
     private var status: some View {
-        let problems = [model.problem, devices.lastProblem].compactMap { $0 }
-        return VStack(alignment: .leading, spacing: 0) {
-            // Two lines kept for what was said (a refusal wraps), one for a problem: the room is
-            // the same whatever they say.
-            Text(model.lastSaid).foregroundStyle(Style.mute)
-                .lineLimit(2, reservesSpace: true)
-            Text(problems.joined(separator: " · ")).foregroundStyle(Style.attention)
-                .lineLimit(1, reservesSpace: true)
+        let lock = model.lockState
+        let problems = [lock.bad.isEmpty ? nil : lock.bad, model.problem, devices.lastProblem].compactMap { $0 }
+        // What the lock says by itself only when nothing else is said.
+        let said = model.lastSaid.isEmpty ? lock.quiet : model.lastSaid
+        return HStack(spacing: Style.unit) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Two lines kept for what was said (a refusal wraps), one for a problem: the room is
+                // the same whatever they say.
+                Text(verbatim: said).foregroundStyle(Style.mute)
+                    .lineLimit(2, reservesSpace: true)
+                Text(verbatim: problems.joined(separator: " · ")).foregroundStyle(Style.attention)
+                    .lineLimit(1, reservesSpace: true)
+            }
+            .pageText()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(([said] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
+            .accessibilityHidden(said.isEmpty && problems.isEmpty)
+            // Beside the lines, whose height is kept: they come and go and move nothing.
+            if lock.planned { statusButton("Cancel") { model.cancelEdits() } }
+            if lock.planned || lock.failed { statusButton("List") { model.lockListShown = true } }
         }
-        .pageText()
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Style.unit)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(([model.lastSaid] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
-        .accessibilityHidden(model.lastSaid.isEmpty && problems.isEmpty)
+    }
+
+    private func statusButton(_ word: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(word).smallCaps().fixedSize()
+                .frame(minWidth: Style.target, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     /// The grid, or the tree.

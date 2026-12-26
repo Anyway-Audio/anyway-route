@@ -52,7 +52,7 @@ final class AssistiveActivationTests: XCTestCase {
         let suite = "a11y-\(UUID().uuidString)"
         let model = ScreenModel(core: core, listen: listen, changes: changes,
                                 defaults: UserDefaults(suiteName: suite)!)
-        if model.mode == .locked { model.toggleLock() }
+        if model.mode == .locked { model.holdLock() }
         return (model, core, listen)
     }
 

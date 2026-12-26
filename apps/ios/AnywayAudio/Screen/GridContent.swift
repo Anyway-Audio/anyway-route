@@ -84,6 +84,8 @@ final class GridContent {
     private let owners: Owners
     /// The crossings whose act is under way, by "row\u{1}col": drawn grey until it ends.
     private let pending: Set<String>
+    /// The crossings planned for TAKE, or whose plan does not stand, by "row\u{1}col".
+    private let planned: [String: LockState.Mark]
 
     private var sendDevices: [String: SendDevice] = [:]
     private var groupNames: [String: [String: String]] = [:]
@@ -97,12 +99,13 @@ final class GridContent {
 
     init(rows: [DrawnRow], columns: [DrawnColumn], matrix: Matrix?,
          summary: @escaping ([String], [String]) -> Summary,
-         owners: Owners = Owners(), pending: Set<String> = []) {
+         owners: Owners = Owners(), pending: Set<String> = [], marks: [LockState.Mark] = []) {
         self.rows = rows
         self.columns = columns
         self.summary = summary
         self.owners = owners
         self.pending = pending
+        planned = Dictionary(marks.map { (ScreenModel.cellKey($0.row, $0.col), $0) }, uniquingKeysWith: { _, b in b })
         geometry = GridGeometry(rows: rows, columns: columns)
         routes = matrix?.routes ?? [:]
         for device in matrix?.sends.flatMap(\.devices) ?? [] {
@@ -168,6 +171,14 @@ final class GridContent {
             case .folded(let key, let d, _):
                 colIndex[key] = col
                 over(d, folded: true, foldable: true)
+            case .more(let key, let d, let count, let open, _):
+                colIndex[key] = col
+                over(d, folded: false, foldable: true)
+                here.block = key
+                // Its name is its button: it opens the others, or folds them away.
+                blockRun = run(key, "+\(count)")
+                blockRun?.fold = key
+                blockRun?.folded = !open
             case .empty(let key, let d):
                 colIndex[key] = col
                 over(d, folded: false, foldable: false)
@@ -243,7 +254,19 @@ final class GridContent {
 
     /// A column that routes nothing.
     func routesNothing(col: Int) -> Bool {
-        if case .empty = columns[col] { true } else { false }
+        switch columns[col] {
+        case .empty: true
+        // The others follow it while it is open.
+        case .more(_, _, _, let open, _): open
+        default: false
+        }
+    }
+
+    /// The lock's mark on a channel crossing: planned, or a plan that does not stand.
+    func planned(row: Int, col: Int) -> LockState.Mark? {
+        guard !planned.isEmpty, case .channel(let r, _, _) = rows[row], case .channel(let c, _, _) = columns[col]
+        else { return nil }
+        return planned[ScreenModel.cellKey(r, c)]
     }
 
     /// A channel crossing of a device's own send on its own receive: drawn dimmed, still
@@ -270,7 +293,7 @@ final class GridContent {
         let over: [String]
         switch columns[col] {
         case .channel(let key, _, _): over = [key]
-        case .folded(_, _, let fold), .location(_, _, let fold): over = fold
+        case .folded(_, _, let fold), .location(_, _, let fold), .more(_, _, _, _, let fold): over = fold
         case .empty, .unknown: return nil
         }
         let at = row * columns.count + col

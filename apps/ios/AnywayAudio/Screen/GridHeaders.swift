@@ -134,8 +134,11 @@ struct GridHeaders: View {
     }
 
     private func block(_ run: HeaderRun) -> some View {
-        OnEnd(length: GridGeometry.blockHeader - Style.unit / 2) {
-            Text(run.name).smallCaps().foregroundStyle(Style.mute)
+        // Only the fold of a computer's other outputs is a button.
+        foldable(run, spoken: run.fold == nil ? run.name : "Other outputs, \(run.name.dropFirst())") {
+            OnEnd(length: GridGeometry.blockHeader - Style.unit / 2) {
+                Text(verbatim: run.name).smallCaps().foregroundStyle(run.fold == nil ? Style.mute : Color.primary)
+            }
         }
         .padding(.bottom, Style.unit / 2)
         .offset(x: geometry.x(run.cols.lowerBound),

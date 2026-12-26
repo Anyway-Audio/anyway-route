@@ -61,6 +61,15 @@ impl Lock {
         self.take.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// While it is locked nobody need give the [`Lock::beat`]: the time since the last one is no
+    /// sleep then.
+    fn wake(&self) {
+        let mut take = self.take();
+        if take.mode() == Mode::Locked {
+            take.beat(awake::steady_ms(), awake::wall_ms());
+        }
+    }
+
     fn live(&self) -> bool {
         self.live.load(Ordering::Relaxed)
     }
@@ -104,6 +113,7 @@ impl Lock {
     /// is a TAKE, to be carried out ([`crate::MobileCore::take`]).
     pub fn press(&self, word: &str, down_ago_ms: u64) -> bool {
         let live = self.live();
+        self.wake();
         self.take()
             .press(word, at(down_ago_ms), awake::steady_ms(), live)
     }
@@ -111,6 +121,7 @@ impl Lock {
     /// The button held for 0.6 s, pressed `down_ago_ms` ago: Direct, or locked again out of it.
     /// Why not, in words; "" when it did.
     pub fn hold(&self, down_ago_ms: u64) -> String {
+        self.wake();
         shown(&self.take().hold(at(down_ago_ms), awake::steady_ms()))
     }
 
@@ -153,7 +164,7 @@ impl Lock {
         self.take().away();
     }
 
-    /// Once a second, and before a press is heard: after a sleep, or five minutes with no press,
+    /// Once a second while it is not locked, and before a press is heard: after a sleep, or five minutes with no press,
     /// what is unlocked with nothing planned is locked. Whether it was.
     pub fn beat(&self) -> bool {
         self.take().beat(awake::steady_ms(), awake::wall_ms())
@@ -211,6 +222,14 @@ impl Lock {
             .answered(id, &why, &words::time(&clock, now, now));
     }
 
+    /// The take under way is carried out by nobody (a sample view, with no engines): each part of
+    /// it is said not to be done.
+    pub fn give_up(&self) {
+        for id in self.devices() {
+            self.answered(&id, &Ok(()));
+        }
+    }
+
     /// Whether a press drawn in `mode` still means that: a look always does.
     pub(crate) fn stands(&self, mode: Mode) -> Result<(), CoreError> {
         if mode == Mode::Locked || mode == self.take().mode() {
@@ -218,5 +237,94 @@ impl Lock {
         } else {
             Err(CoreError::refused(TURNED))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyway_route_core::view;
+
+    fn value(json: &str) -> Value {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// A crossing of the sample system with no route on it: Laptop play 1 to Console's output 7.
+    fn cell(view: &RouteView) -> (String, String) {
+        let m = value(&view.matrix());
+        let mut sends = m["sends"].as_array().unwrap().iter();
+        let row = sends.find_map(|l| {
+            let mut devices = l["devices"].as_array().unwrap().iter();
+            let d = devices.find(|d| d["key"] == "l")?;
+            Some(d["groups"][0]["channels"][0]["key"].as_str()?.to_string())
+        });
+        (row.unwrap(), view::matrix::col_key("c", 7))
+    }
+    #[test]
+    fn a_press_goes_to_edit_and_a_hold_to_direct_and_both_back() {
+        let (lock, view) = (Lock::new(), RouteView::sample());
+        assert_eq!(value(&lock.state(&view))["word"], "Locked");
+        // Drawn before: it says another word by now.
+        assert!(!lock.press("Edit", 0));
+        assert_eq!(lock.mode(), "locked");
+        assert!(!lock.press("Locked", 0));
+        assert_eq!(lock.mode(), "edit");
+        assert!(!lock.press("Edit", 0));
+        assert_eq!(lock.mode(), "locked");
+        assert_eq!(lock.hold(600), "");
+        assert_eq!(lock.mode(), "direct");
+        lock.away();
+        assert_eq!(lock.mode(), "locked");
+    }
+
+    #[test]
+    fn an_edit_is_marked_listed_and_dropped() {
+        let (lock, view) = (Lock::new(), RouteView::sample());
+        let (row, col) = cell(&view);
+        lock.press("Locked", 0);
+        let said = lock.edit(&view, &row, &col);
+        assert_eq!(said, "Play L → Console In 7");
+        let s = value(&lock.state(&view));
+        assert_eq!(
+            (&s["word"], &s["planned"]),
+            (&"Take 1".into(), &true.into())
+        );
+        let mark =
+            serde_json::json!({ "row": row, "col": col, "kind": "coming", "words": "planned on" });
+        assert_eq!(s["marks"], serde_json::json!([mark]));
+        let l = value(&lock.list());
+        assert_eq!(l["title"], "1 planned");
+        assert_eq!(l["steps"][0]["heading"], "Console");
+        // Direct is not to be had while edits wait.
+        assert_eq!(lock.hold(600), "1 wait: TAKE or CANCEL first");
+        assert_eq!(lock.drop_edit(0), "Play L → Console In 7 · dropped");
+        assert_eq!(value(&lock.state(&view))["word"], "Edit");
+    }
+
+    #[test]
+    fn a_take_nobody_carries_out_is_said_not_to_be_done() {
+        let (lock, view) = (Lock::new(), RouteView::sample());
+        let (row, col) = cell(&view);
+        lock.press("Locked", 0);
+        lock.edit(&view, &row, &col);
+        lock.state(&view);
+        // The list has just changed.
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        assert_eq!(value(&lock.state(&view))["off"], false);
+        assert!(lock.press("Take 1", 0));
+        assert_eq!(lock.devices(), ["c"]);
+        lock.give_up();
+        let s = value(&lock.state(&view));
+        assert_eq!((&s["mode"], &s["failed"]), (&"locked".into(), &true.into()));
+        assert_eq!(value(&lock.list())["again"], "Plan 1 again");
+        lock.again(&view);
+        assert_eq!(value(&lock.state(&view))["word"], "Take 1");
+    }
+
+    /// A name cannot turn the words around it, or fake a line.
+    #[test]
+    fn names_in_the_locks_words_are_cleaned() {
+        assert_eq!(shown("Amp\u{202e}\n → X"), "Amp\u{fffd}\u{fffd} → X");
+        assert_eq!(shown(""), "");
     }
 }

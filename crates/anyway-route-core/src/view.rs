@@ -1049,9 +1049,8 @@ pub fn is_blank(name: &str) -> bool {
 /// length, any script: a screen too narrow for it cuts it as it draws it), or "(no name)" when
 /// it is blank ([`is_blank`]).
 ///
-/// In the apps (feature `phone`) also its marks dropped ([`dropped_from_a_name`]) and each
-/// character that could break or reorder the text around it replaced by U+FFFD
-/// ([`unsafe_in_a_name`]). **For showing only**: a name is matched, saved and sent as it is.
+/// In the apps (feature `phone`) also its direction marks dropped, and each character that could
+/// break or reorder the text around it replaced by U+FFFD. **For showing only**: a name is matched, saved and sent as it is.
 pub fn display_name(name: &str) -> String {
     if !cfg!(feature = "phone") {
         return if is_blank(name) {

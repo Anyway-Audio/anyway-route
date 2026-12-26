@@ -14,7 +14,8 @@ struct MatrixGrid: View {
         // only the view below.
         GridScroller(model: model, content: GridContent(rows: model.rows, columns: model.columns,
                                                         matrix: model.matrix, summary: model.data.summary,
-                                                        owners: model.owners, pending: model.pending))
+                                                        owners: model.owners, pending: model.pending,
+                                                        marks: model.lockState.marks))
     }
 
     /// One channel crossing for the accessibility tree.
@@ -42,6 +43,8 @@ struct MatrixGrid: View {
                 // A device's own send on its own receive says so: it is drawn dimmed (the owners
                 // read once a refresh, as the grid reads them).
                 var label = content.isOwn(row: r, col: c) ? "\(words.label), own device" : words.label
+                // Planned, or its plan does not stand: the core's words.
+                if let mark = content.planned(row: r, col: c) { label += ", \(mark.words)" }
                 // Under way: said as the status line says it.
                 if model.pending.contains(ScreenModel.cellKey(row, col)) { label += " …" }
                 return AccessibilityCell(row: row, col: col, label: label,
@@ -99,7 +102,6 @@ struct MatrixGrid: View {
                 // An act under way: its mark greys until it ends (the page greys a busy name); an
                 // empty one shows a grey ring.
                 let busy = !nothing && content.isPending(row: row, col: col)
-                guard !nothing, let mark = content.mark(row: row, col: col) ?? (busy ? .off : nil) else { continue }
                 // In a taller row the square keeps to the foot.
                 let centre = CGPoint(x: cell.midX, y: cell.maxY - GridGeometry.cell / 2)
                 func square(_ side: CGFloat) -> CGRect {
@@ -112,6 +114,35 @@ struct MatrixGrid: View {
                     path.addRect(CGRect(x: outer.minX, y: outer.minY + width, width: width, height: 12 - 2 * width))
                     path.addRect(CGRect(x: outer.maxX - width, y: outer.minY + width, width: width, height: 12 - 2 * width))
                 }
+                // Planned for TAKE, over the route's own mark, as the page draws it: a half square
+                // will come on, a cut one will go off, a red cross does not stand.
+                if !nothing, let plan = content.planned(row: row, col: col) {
+                    let b = square(12)
+                    func corner(_ path: inout Path, _ points: [CGPoint]) {
+                        path.addLines(points)
+                        path.closeSubpath()
+                    }
+                    switch plan.kind {
+                    case .coming:
+                        ring(&ink, 1)
+                        corner(&ink, [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY),
+                                      CGPoint(x: b.minX, y: b.maxY)])
+                    case .going:
+                        corner(&ink, [CGPoint(x: b.minX, y: b.minY + 2.4), CGPoint(x: b.maxX - 2.4, y: b.maxY),
+                                      CGPoint(x: b.minX, y: b.maxY)])
+                        corner(&ink, [CGPoint(x: b.minX + 2.4, y: b.minY), CGPoint(x: b.maxX, y: b.minY),
+                                      CGPoint(x: b.maxX, y: b.maxY - 2.4)])
+                    case .refused, .unknown:
+                        var cross = Path()
+                        cross.move(to: CGPoint(x: b.minX, y: b.minY))
+                        cross.addLine(to: CGPoint(x: b.maxX, y: b.maxY))
+                        cross.move(to: CGPoint(x: b.maxX, y: b.minY))
+                        cross.addLine(to: CGPoint(x: b.minX, y: b.maxY))
+                        red.addPath(cross.strokedPath(StrokeStyle(lineWidth: 2)))
+                    }
+                    continue
+                }
+                guard !nothing, let mark = content.mark(row: row, col: col) ?? (busy ? .off : nil) else { continue }
                 switch mark {
                 case .playing where busy: grey.addRect(square(12))
                 case .problem where busy: ring(&grey, 2)

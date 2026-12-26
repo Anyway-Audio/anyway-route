@@ -68,7 +68,7 @@ struct ViewModelsTests {
         let laptop = s.data.columns(folds: []).compactMap {
             if case .channel(let key, "l", _) = $0 { key } else { nil }
         }
-        let own = s.rows.flatMap { row in laptop.compactMap { s.data.crossing(.unlocked, row: row, col: $0) } }
+        let own = s.rows.flatMap { row in laptop.compactMap { s.data.crossing(.direct, row: row, col: $0) } }
             .filter(\.own)
         #expect(!own.isEmpty)
         #expect(own.allSatisfy { $0.from.hasPrefix("\u{2068}Laptop\u{2069} · ") })
@@ -198,13 +198,13 @@ struct ViewModelsTests {
         guard case .open(.trace(.listen(ear: .left))) = s.data.tap(.locked, cell) else {
             Issue.record("\(s.data.tap(.locked, cell))"); return
         }
-        guard case .listen(.left, let source) = s.data.tap(.unlocked, cell) else {
-            Issue.record("\(s.data.tap(.unlocked, cell))"); return
+        guard case .listen(.left, let source) = s.data.tap(.direct, cell) else {
+            Issue.record("\(s.data.tap(.direct, cell))"); return
         }
         #expect(source.channel == 8)
-        #expect(s.data.tap(.unlocked, .cell(row: s.vox, col: s.lobby)) == .plan(device: "lobby"))
+        #expect(s.data.tap(.direct, .cell(row: s.vox, col: s.lobby)) == .plan(device: "lobby"))
         #expect(s.data.tap(.locked, .cell(row: "x", col: "y")) == .nothing(why: "no such crossing"))
-        #expect(s.data.tap(.unlocked, .deviceName(device: "amp")) == .open(.device(device: "amp", editable: true)))
+        #expect(s.data.tap(.direct, .deviceName(device: "amp")) == .open(.device(device: "amp", editable: true)))
     }
 
     @Test func thePhoneOpensLocked() {
@@ -218,8 +218,8 @@ struct ViewModelsTests {
         let start = { ScreenModel(core: FakeCore(), listen: ListenModel(core: FakeCore()), defaults: defaults) }
         let first = start()
         #expect(first.mode == .locked)
-        first.toggleLock()
-        #expect(first.mode == .unlocked)
+        first.holdLock()
+        #expect(first.mode == .direct)
         #expect(start().mode == .locked)
         defaults.set("unlocked", forKey: "anyway-route-lock")
         #expect(start().mode == .locked)
@@ -229,9 +229,9 @@ struct ViewModelsTests {
     @Test func theFakeActsThroughTheSample() throws {
         let core = FakeCore()
         let s = Sample()
-        let acted = try core.act(.unlocked, .cell(row: s.vox, col: s.lobby))
+        let acted = try core.act(.direct, .cell(row: s.vox, col: s.lobby))
         #expect(acted.said.hasSuffix(" · done") && acted.open == nil)
-        #expect(core.calls.last?.hasPrefix("act unlocked") == true)
+        #expect(core.calls.last?.hasPrefix("act direct") == true)
         let looked = try core.act(.locked, .cell(row: s.vox, col: s.lobby))
         #expect(looked.said.isEmpty && looked.open != nil)
         #expect(core.calls.last?.hasPrefix("act locked") == true)
@@ -242,10 +242,10 @@ struct ViewModelsTests {
         let s = Sample()
         let cell = Target.cell(row: s.vox, col: s.left)
         #expect(core.listenPatch().isEmpty)
-        #expect(try core.act(.unlocked, cell).said.hasSuffix(" · done"))
+        #expect(try core.act(.direct, cell).said.hasSuffix(" · done"))
         #expect(core.listenPatch().left?.channel == 8)
         #expect(core.calls.contains { $0.hasPrefix("setListen L=239.0.0.1:5004|Stage 1-8:8") })
-        _ = try core.act(.unlocked, cell)
+        _ = try core.act(.direct, cell)
         #expect(core.listenPatch().isEmpty)
     }
 
@@ -268,7 +268,7 @@ struct ViewModelsTests {
         #expect(core.screen().columns(folds: []).filter { if case .channel = $0 { true } else { false } }.count == 2)
         #expect(["No devices", "Searching"].contains(core.linkWord()))
         #expect(core.listenNote() == "")
-        #expect(throws: (any Error).self) { try core.act(.unlocked, .cell(row: "x", col: "y")) }
+        #expect(throws: (any Error).self) { try core.act(.direct, .cell(row: "x", col: "y")) }
         #expect(throws: (any Error).self) { try core.setName(device: "gone", name: "n") }
     }
 
