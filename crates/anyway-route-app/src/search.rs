@@ -83,7 +83,8 @@ fn is_lan(name: &str) -> bool {
 /// The subnets the phone is on, of `interfaces` (name, address, netmask; IPv4 and IPv6): each
 /// address of a Wi-Fi or wired interface with its prefix length. Never the cellular link's,
 /// whose subnet is the carrier's. What `anyway_route_core::reach::Reach::own` takes: a
-/// public address is connected to only on one of these.
+/// public address is connected to only on one of these. Nor fe80::/64, which every interface has
+/// (the system's list names it with Anyway Base 0.1.0-beta.15 and later).
 pub fn own_subnets(interfaces: &[(String, IpAddr, IpAddr)]) -> Vec<(IpAddr, u8)> {
     let ones = |mask: &IpAddr| match mask {
         IpAddr::V4(m) => u32::from(*m).leading_ones() as u8,
@@ -92,6 +93,7 @@ pub fn own_subnets(interfaces: &[(String, IpAddr, IpAddr)]) -> Vec<(IpAddr, u8)>
     interfaces
         .iter()
         .filter(|(n, a, _)| is_lan(n) && !a.is_loopback() && !a.is_unspecified())
+        .filter(|(_, a, _)| !matches!(a, IpAddr::V6(v6) if v6.is_unicast_link_local()))
         .map(|(_, a, m)| (*a, ones(m)))
         .collect()
 }
@@ -214,6 +216,12 @@ mod tests {
             (
                 "en0".to_string(),
                 ip("2001:500:2::77"),
+                ip("ffff:ffff:ffff:ffff::"),
+            ),
+            // Every interface has one: no network of the phone's.
+            (
+                "en0".to_string(),
+                std::net::Ipv6Addr::from(0xfe80_u128 << 112 | 7).into(),
                 ip("ffff:ffff:ffff:ffff::"),
             ),
             ("en2".to_string(), ip("203.0.113.2"), ip("255.255.255.0")),
