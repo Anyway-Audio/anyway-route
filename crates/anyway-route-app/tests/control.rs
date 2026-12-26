@@ -989,6 +989,32 @@ fn a_send_to_the_phone_is_ended_even_when_the_way_was_cut() {
     stop.store(true, Ordering::Relaxed);
 }
 
+/// The phone reads what changes by itself, too. Such a read under way as the way goes does not
+/// end the connection, and with it what plays on the phone and a yes given for it: it is asked
+/// again, for as long as the keep-alives take to say that the way is gone.
+#[test]
+fn a_read_of_its_own_without_an_answer_ends_no_connection() {
+    let dir = Folder::new("ownread");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = connection(&core, &id);
+    way.cut_after(Some(0));
+    // Its notice reaches the phone; what the phone then asks does not reach the engine.
+    {
+        let mut c = lock(&face.core);
+        let id = c.patch().subscriptions[0].id;
+        c.remove(5_000, 6_000, id).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(way.none_ended());
+    assert!(shown_on(&core, &id, 1).is_some(), "the way is cut");
+    way.cut_after(None);
+    until("the change is read", || shown_on(&core, &id, 1).is_none());
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+}
+
 /// The way goes in the moment the phone asks to listen: what is said tells the person to try
 /// again (what the engine may have opened goes with the connection), and nothing is sent again.
 #[test]
