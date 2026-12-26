@@ -9,6 +9,7 @@ use std::io::Read;
 use std::os::fd::IntoRawFd;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use gtk::prelude::*;
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
@@ -22,7 +23,7 @@ use webkit2gtk::{
     ffi, gio,
 };
 
-use super::{Answer, ENDLESS, Question, RULES, Told};
+use super::{Answer, ENDLESS, Question, RULES, Told, heavy};
 use crate::shell;
 
 /// Sets up the web view of a window just made, before any engine's page is in it.
@@ -219,6 +220,41 @@ pub fn gentle(_window: &WebviewWindow) -> tauri::Result<()> {
                     unsafe { libc::setpriority(libc::PRIO_PROCESS, id, GENTLE) };
                 }
             }
+        }
+    });
+    Ok(())
+}
+
+/// The computer's memory in bytes; 0: not known.
+pub fn memory() -> u64 {
+    // SAFETY: questions without arguments of ours.
+    let (pages, size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    u64::try_from(pages).unwrap_or(0) * u64::try_from(size).unwrap_or(0)
+}
+
+/// Tells of a page whose process has taken more than [`heavy`]. Which processes there are is looked
+/// up when `anew` only: it goes through all of the computer's.
+pub fn weigh(window: &WebviewWindow, anew: bool) -> tauri::Result<()> {
+    static KNOWN: Mutex<Vec<libc::pid_t>> = Mutex::new(Vec::new());
+    let app = window.app_handle().clone();
+    std::thread::spawn(move || {
+        let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        if anew {
+            *known = web_processes();
+        }
+        // SAFETY: a question without arguments of ours.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let takes = |pid: &libc::pid_t| {
+            let sizes = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+            Some(sizes.split(' ').nth(1)?.parse::<u64>().ok()? * page)
+        };
+        if known.iter().filter_map(takes).any(|m| m > heavy()) {
+            shell::told(&app, Told::Floods);
         }
     });
     Ok(())

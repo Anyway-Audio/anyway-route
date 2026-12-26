@@ -56,6 +56,12 @@ const ALIVE_UNSEEN: u32 = 3;
 /// The same of a page that has given none since it was loaded, which may have much to do first.
 const ALIVE_FIRST: u32 = 15;
 
+/// How often the memory of an engine's page is looked at; and on Linux, each time of how many its
+/// processes are looked up.
+const WEIGH_EVERY: Duration = Duration::from_secs(1);
+#[cfg(target_os = "linux")]
+const WEIGH_ANEW: u32 = 5;
+
 /// How long after a page is asked for its process gets its lower priority.
 const GENTLE_AFTER: Duration = Duration::from_secs(1);
 
@@ -211,6 +217,9 @@ pub fn run(options: Options, start: Start) -> Result<(), Box<dyn Error>> {
 }
 
 fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn Error>> {
+    // Before there is a window for anybody to close.
+    #[cfg(target_os = "linux")]
+    system::hear_signals(app);
     let folder = app.path().app_config_dir()?;
     #[cfg(target_os = "macos")]
     {
@@ -283,8 +292,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         });
     });
     watch_page(app, 0);
-    #[cfg(target_os = "linux")]
-    system::hear_signals(app);
+    weigh_page(app, 0);
     #[cfg(target_os = "macos")]
     {
         system::notices::hear_presses(app);
@@ -483,6 +491,35 @@ fn told_notices(app: &AppHandle, taken: bool) {
     }
 }
 
+/// Notices an engine's page that grows without end, in sight or not.
+fn weigh_page(app: &AppHandle, turn: u32) {
+    later(app, WEIGH_EVERY, move |app| {
+        weigh_page(app, turn.wrapping_add(1));
+        let on_page = lock(&app.state::<Shell>().guard).on_page();
+        let Some(w) = app.get_webview_window(WINDOW).filter(|_| on_page) else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        said(
+            "its memory",
+            system::weigh(&w, turn.is_multiple_of(WEIGH_ANEW)),
+        );
+        #[cfg(not(target_os = "linux"))]
+        said("its memory", system::weigh(&w));
+    });
+}
+
+/// A menu's shortcut the web engine heard in the menu's place: whether it is one.
+#[cfg(windows)]
+pub fn key(app: &AppHandle, key: &str) -> bool {
+    let act = menus::by_key(Os::HERE, key);
+    let is_one = act.is_some();
+    if let Some(act) = act {
+        later(app, Duration::ZERO, |app| do_act(app, act));
+    }
+    is_one
+}
+
 /// Notices an engine's page that no longer runs, in sight or not. `turn` counts.
 fn watch_page(app: &AppHandle, turn: u32) {
     later(app, ALIVE_EVERY, move |app| {
@@ -570,6 +607,7 @@ pub fn told(app: &AppHandle, told: Told) {
             }
             (Told::Floods, Some(w)) => {
                 // Said of each; what came with the first is over.
+                note!("the page takes too much");
                 if lock(&shell.guard).on_page() {
                     shell.ended(&w, false);
                 }
@@ -599,7 +637,7 @@ pub fn frame_stays(app: &AppHandle, url: &Url) -> bool {
 
 /// A link on an engine's page that leads elsewhere: what becomes of it is the core's to say
 /// ([`Links`]). `pressed`: by the person, for certain; macOS, whose VoiceOver presses without a mouse
-/// or a key, does not always know.
+/// or a key, does not always know, and Windows never.
 pub fn go_out(app: &AppHandle, url: &Url, pressed: bool) {
     let shell = app.state::<Shell>();
     let Go::Out(url) = shell.judge(url) else {

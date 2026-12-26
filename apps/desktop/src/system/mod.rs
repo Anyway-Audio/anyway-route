@@ -42,8 +42,8 @@ pub enum Told {
     /// on its way with it.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     Left,
-    /// The page asks for addresses longer than [`ENDLESS`].
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    /// The page asks for addresses longer than [`ENDLESS`], or its process has taken more memory
+    /// than [`heavy`].
     Floods,
     /// The window's web view is gone altogether: only a new window has one.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -67,6 +67,32 @@ fn an_end() -> Told {
 /// The longest address a page may ask for, in bytes. Each is read here, in the program's memory; no
 /// page has a longer one but to fill it, and is ended.
 const ENDLESS: usize = 1 << 16;
+
+/// The most memory the process that draws a page may take, in bytes: a page that grows without end
+/// would push an engine on the same computer out of memory. This, or half of the computer's.
+///
+/// A real page's took (WebKitGTK, scrolled, a hundred devices coming and going): 0.4 GB of 50 devices
+/// and 2 engines, 0.85 of 1,000 and 10, 1.2 of 200 and 64, and 1.6 of 1,000 and 64.
+const HEAVY: u64 = 3 << 30;
+
+/// [`HEAVY`] on this computer.
+fn heavy() -> u64 {
+    static LIMIT: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        // tests/hostile.mjs, so as not to fill a computer each time.
+        #[cfg(feature = "fake-core")]
+        if let Some(mb) = std::env::var("ANYWAY_FAKE_HEAVY")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            return mb << 20;
+        }
+        match memory() {
+            0 => HEAVY,
+            all => HEAVY.min(all / 2),
+        }
+    });
+    *LIMIT
+}
 
 /// WebKit's content rules: no request to the program's own addresses but by its own page. They are
 /// kept in the web process, so that nothing of a request reaches this one.

@@ -225,7 +225,6 @@ pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
             ]
         }
         Os::Windows | Os::Linux => {
-            let quit = (os == Os::Linux).then_some("Ctrl+Q");
             let mut view = zoom.to_vec();
             view.push(act("fullscreen", words::FULL_SCREEN, Some("F11")));
             vec![
@@ -234,7 +233,7 @@ pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
                     vec![
                         act("close", words::CLOSE_WINDOW, Some("Ctrl+W")),
                         Item::Line,
-                        act("quit", QUIT, quit),
+                        act("quit", QUIT, Some("Ctrl+Q")),
                     ],
                 ),
                 engine,
@@ -243,6 +242,19 @@ pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
             ]
         }
     }
+}
+
+/// What the shortcut `key` ("Ctrl+R") does.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn by_key(os: Os, key: &str) -> Option<Act> {
+    let all = bar(os, &crate::core::nothing());
+    let is = |k: &str| k.replace("CmdOrCtrl", if os == Os::Mac { "Cmd" } else { "Ctrl" }) == key;
+    all.iter()
+        .flat_map(|(_, items)| items)
+        .find_map(|i| match i {
+            Item::Act(id, _, Some(k)) if is(k) => Act::read(id),
+            _ => None,
+        })
 }
 
 #[cfg(test)]
@@ -325,6 +337,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shortcut_is_found_by_its_keys() {
+        for os in [Os::Windows, Os::Linux] {
+            for (key, act) in [
+                ("Ctrl+Q", Act::Quit),
+                ("Ctrl+W", Act::Close),
+                ("Ctrl+L", Act::Other),
+                ("Ctrl+R", Act::Reload),
+                ("Ctrl+=", Act::ZoomIn),
+                ("Ctrl+-", Act::ZoomOut),
+                ("Ctrl+0", Act::ZoomNone),
+                ("F11", Act::Fullscreen),
+            ] {
+                assert_eq!(by_key(os, key), Some(act), "{os:?}: {key}");
+            }
+            for key in ["R", "Ctrl+C", "Ctrl+", ""] {
+                assert_eq!(by_key(os, key), None, "{key}");
+            }
+        }
+        assert_eq!(by_key(Os::Mac, "Cmd+Q"), Some(Act::Quit));
     }
 
     #[test]
