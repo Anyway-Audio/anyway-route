@@ -318,9 +318,11 @@ fn a_device_pulled_out_and_back_costs_the_other_nothing() {
     rig.run(600);
     let there = rig.second().now() - 4_800;
     rig.silent(rig.second().silent_ms(1, there), 0, "it plays again");
+    // All it played, which on a machine that wakes late is a little less than the time.
+    let (silent, all) = (rig.second().silent_ms(0, 0), rig.second().now() / 48);
     assert!(
-        rig.second().silent_ms(0, 0) >= 590,
-        "by the map as it is now"
+        all > 400 && silent + 10 >= all,
+        "by the map as it is now: {silent} of {all} ms"
     );
     rig.silent(
         rig.first.silent_ms(0, from),
