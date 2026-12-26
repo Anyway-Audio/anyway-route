@@ -1731,12 +1731,14 @@ mod is05 {
                 failed: None,
                 no_room: None,
                 change_waits: false,
+                misread_ms: None,
                 audio_bytes: 0,
                 delay_ms: None,
                 counters: [0; 4],
                 second_path,
                 player: 1,
                 look: Default::default(),
+                beside: None,
             }
         }
         fn report(&self, ms: u64, report: crate::resolve::Report) {
@@ -2343,7 +2345,7 @@ mod is05 {
     }
 
     #[test]
-    fn a_leg_that_is_down_is_joined_with_the_new_filter_while_the_other_plays() {
+    fn a_leg_that_is_down_is_not_joined_for_a_new_filter_while_the_other_plays() {
         use crate::resolve::{PathState, SecondPath};
         for leg in [0, 1] {
             let mut n = two_legs(&format!("leg-filter{leg}"));
@@ -2382,21 +2384,11 @@ mod is05 {
                 lock(&n.core).tick(ms, ms + 2_000);
                 let now = told.take(&n);
                 joins += if s > 4 { now } else { 0 };
-                // Down from step 4: not joined before 2 s of it, and no later than the next tick.
-                if (5..=40).contains(&s) {
-                    let (one, two) = told.receiver(&n).unwrap();
-                    let is = [one.2, two.unwrap().2];
-                    let mut want = [old; 2];
-                    want[leg] = if s >= 9 { new } else { old };
-                    if s != 8 {
-                        assert_eq!(is, want, "leg {leg}, step {s}");
-                    }
-                    assert_eq!(joins, usize::from(is[leg] == new), "leg {leg}, step {s}");
-                }
             }
-            // Every 30 s at most while the other leg plays, whatever is announced.
-            assert_eq!(joins, 2, "leg {leg}");
-            assert_eq!(told.1, 2, "each over the session that runs: no break");
+            // Nobody new is heard there: nothing is opened, whatever is announced.
+            assert_eq!(joins, 0, "leg {leg}");
+            let (one, two) = told.receiver(&n).unwrap();
+            assert_eq!([one.2, two.unwrap().2], [old, old], "leg {leg}");
         }
     }
 
@@ -2568,7 +2560,7 @@ mod is05 {
     #[test]
     fn repeats_each_second_are_bounded_whatever_the_filters_do() {
         use crate::resolve::{PathState, SecondPath};
-        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut x = 0x2545_f491_4f6c_dd1du64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = move |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;
@@ -2868,7 +2860,7 @@ mod is05 {
     /// (`ANYWAY_TEST_RUNS` for more than 30 runs.)
     #[test]
     fn what_active_shows_is_what_is_joined_whatever_was_asked() {
-        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = move |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;
@@ -2996,15 +2988,11 @@ mod is05 {
                     // with the name (rules 14 and 19) until this one announces its own.
                     // A request for the file or Sender of the last one is for the same stream.
                     let of = ["sender_id", "transport_file"].map(|k| staged[k].clone());
-                    if asked.is_some() && of != activated {
+                    let another = asked.is_some() && of != activated;
+                    if another {
                         given.clear();
                     }
-                    given.extend(
-                        current
-                            .filter(|_| asked.is_none())
-                            .into_iter()
-                            .flat_map(own),
-                    );
+                    given.extend(current.filter(|_| !another).into_iter().flat_map(own));
                     current = stream;
                 }
                 if matches!(asked, Some((_, 200))) {
@@ -3025,8 +3013,8 @@ mod is05 {
                         given.extend(streams_of(&sdp).get(1).map(|s| s.destination));
                     }
                 }
-                // One refused only when it was activated stays staged, as given for what is
-                // received (its Sender is staged with it).
+                // An accepted request's addresses are given for what is received (its Sender is
+                // staged with it). One refused when it was activated leaves /staged as it was.
                 if let Some((body, s)) = &asked {
                     for (i, leg) in body["transport_params"]
                         .as_array()
@@ -3038,7 +3026,7 @@ mod is05 {
                             continue;
                         };
                         let g: std::net::Ipv4Addr = g.parse().unwrap();
-                        if i == 1 {
+                        if i == 1 && matches!(s, 200 | 202) {
                             given.push(g);
                         }
                         // With a sender_id, the group it has already is not one given (staging
@@ -4235,7 +4223,7 @@ mod is08 {
             names.push(stream_id(&ids(&c), &key));
             names
         };
-        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut x = 0x2545_f491_4f6c_dd1du64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;
@@ -4698,11 +4686,13 @@ mod monitors {
                 grandmaster_changed: false,
                 failed: None,
                 change_waits: false,
+                misread_ms: None,
                 audio_bytes: 0,
                 delay_ms: Some(2.0),
                 counters: [0; 4],
                 second_path: SecondPath::None,
                 look: Default::default(),
+                beside: None,
             };
             let (ms, unix_ms) = (self.ms, 1_000 + self.ms);
             self.core.sample(ms, unix_ms, self.id, &sample);

@@ -36,7 +36,7 @@ names, depending on where one stands.
 1. One standard for every screen: the same words, views, modes and workflows on the web page,
    the iPhone app, and later Android and desktop. Bigger screens show more at once; they do not
    work differently.
-2. The four jobs, each with a home: **patch** (the matrix, unlocked), **check the patch** (the
+2. The four jobs, each with a home: **patch** (the matrix, in Edit), **check the patch** (the
    matrix, locked), **follow a signal** (trace), **find a fault** (the signal tree).
 3. A channel's name always says where its sound really goes or comes from, so a speaker and a
    virtual card are never confused.
@@ -141,22 +141,32 @@ System
   location by us; it is placed by its location if it reports one over AES70, else under
   "No location" **(proposal)**.
 
-## 7. Modes: Locked and Unlocked
+## 7. Modes: Locked, Edit, Direct
 
 Every screen has a lock of its own **(maintainer: start with this; a system lock comes with the
-security work)**.
+security work)**. It is one button, top right of the header on every screen, by the link state, and
+says its mode in a word, not by colour **(maintainer, 2026-12-23)**.
 
-| | Locked: look | Unlocked: patch |
-|---|---|---|
-| A crosspoint | opens its trace | connects or disconnects |
-| A device's name | opens its page, read-only | opens its page, editable |
-| A value (a count, a state, a clock) | opens what it comes from: its trace, the clock, the alert | the same |
-| Fields and pickers | shown, not editable | editable |
+| | Locked: look | Edit: plan | Direct: switch |
+|---|---|---|---|
+| A crosspoint | opens its trace | is planned; Take carries all out at once and locks | connects or disconnects at once |
+| A device's name | opens its page, read-only | opens its page, editable | the same as in Edit |
+| A value (a count, a state, a clock) | opens what it comes from: its trace, the clock, the alert | the same | the same |
+| Fields and pickers | shown, not editable | editable, at once; a send's input asks first, in place | editable, at once |
 
-- The toggle is in the same place on every screen: top right of the header, by the link state.
-  The mode is said in a word, "Locked" or "Unlocked", not by colour.
-- **Defaults (proposal):** the phone (app and page below 700 px) opens Locked; the desktop page
-  opens Unlocked. Each screen remembers the last choice.
+- **The button:** Locked, a press: Edit. Edit with nothing planned, a press: Locked. Take n, a press:
+  carried out, Locked. Held for 0.6 s: Direct, but not while edits wait. Slid off, still down:
+  nothing. Every action takes a press of its own: a key held down repeats none. Take is one steady block;
+  Direct a thick frame with a gap, its middle on and off once a second (still with reduced motion).
+- **Every screen opens Locked,** and Direct ends by itself, as does Edit with nothing planned: after
+  5 minutes, and after a sleep. Nothing but its own press, or holding the button, begins Direct.
+- **Marks:** a full square plays, a half square will come on, a cut square will go off, a red cross
+  was changed since it was planned, or not taken.
+- **The list says all that a take does,** also what nobody planned: "also starts: Out 2".
+- An edit is dropped by pressing it again (its mark in the list: "Drop"), all by Cancel, only before
+  the Take.
+- After a press whose control goes (Cancel, Direct, the last edit dropped) the focus is on the lock;
+  after Close it is back on List.
 - In Locked mode every value can be followed to its context: this is where "click a link to get
   more real-time information" lives **(maintainer)**.
 - Unlocking never changes anything by itself; questions before what goes silent stay as v2 has
@@ -180,7 +190,7 @@ As v2, with these changes:
 - Grid lines are drawn over every cell fill, grey blocks included: 1 px, black at 25 %, in dark
   mode white at 30 % (the owner's choice, 2026-12-22). Other hairlines keep the page's 12 % and
   16 %; the lines between groups are as they were.
-- Locked: a cell opens its trace. Unlocked: a cell toggles, as v2.
+- Locked: a cell opens its trace. Edit: a cell is planned. Direct: a cell toggles, as v2.
 - Checking the patch is the matrix locked: every cell's state mark is live (playing, dropouts,
   no sound arriving, off, unknown), so a glance across it is the check.
 
@@ -240,8 +250,8 @@ opens the clock.
 
 ## 9. The workflows
 
-**Patch (unlocked).** Matrix → fold to the locations in play → (optionally) focus a device →
-click the crosspoint. The status line says the change and its outcome, as v2. New sends, channel
+**Patch (Edit).** Matrix → fold to the locations in play → (optionally) focus a device →
+press the crosspoints → Take. The status line says each edit and the outcome. New sends, channel
 counts and which input a send carries: the device page.
 
 **Check the patch (locked).** Matrix locked: read the marks. A red one: tap it, the trace opens.
@@ -252,7 +262,7 @@ trace. The path lights up in the matrix.
 **Find a fault.** Tree, "problems only": the first red step is the cause. Tap it: trace, then
 the device or the clock it points at.
 
-**Set up a device.** Device page (unlocked): name, location (suggested), channel names, sends.
+**Set up a device.** Device page (in Edit): name, location (suggested), channel names, sends.
 
 ## 10. Each screen
 
@@ -279,8 +289,8 @@ columns; mockups needed for approval).**
   network device.
 - Header: the link state, the lock, and a switch between Matrix and Tree **(proposal: two
   views, Alerts as a count in the header that opens a sheet)**.
-- The grid: sticky row labels (location → device → send) at the left, sticky column headers at
-  the top, pans both ways; cells 24 pt as on the page, 44 pt hit area by row/column
+- The grid: sticky row labels (location → device → send) at the left; the column headers go with
+  the rows, and a short one of 48 px stays; pans both ways; cells 24 pt as on the page, 44 pt hit area by row/column
   **(proposal: a tap selects the nearest cell, and a long press shows the crossing's names
   before acting, since 24 pt is under Apple's 44 pt minimum)**.
 - Opens Locked. Devices found, added by address or by code: from a menu in the header, not a tab.

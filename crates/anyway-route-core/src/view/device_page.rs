@@ -14,6 +14,8 @@ use super::alerts::{alert_list, time_ms, AlertItem};
 use super::clocks::{page_clock, PageClock};
 use super::location::Location;
 use super::lock::{Target, ValueOf};
+use anyway_control_face::wire::OutputGroupEntry;
+
 use super::matrix::{channel_kind, normal_url, ChannelKind, Matrix};
 use super::status::{send_text, sub_status, StatusKind};
 use super::tree::channel_ranges;
@@ -74,6 +76,8 @@ pub struct PageSend {
     pub inputs: Vec<InputPick>,
     pub destination: String,
     pub on: bool,
+    /// It is off and no engine receives it, all of them read: for sure nobody hears a change of it.
+    pub silent: bool,
     pub words: String,
     pub problem: bool,
 }
@@ -328,6 +332,28 @@ fn groups(kind: Option<ChannelKind>, ports: &[Port]) -> Vec<PortGroup> {
     }]
 }
 
+/// The outputs, those of each sound device apart; the Speakers say which one they are now.
+fn output_groups(d: &Device, ports: &[Port]) -> Vec<PortGroup> {
+    let of = |g: &OutputGroupEntry| {
+        let mine = |p: &&Port| d.output_group(p.index).is_some_and(|x| x.first == g.first);
+        let kind = match (g.kind, g.now.as_str()) {
+            _ if super::matrix::first_of(g) != g.first => super::matrix::output_fault(g),
+            (0, _) => channel_kind(d).map(kind_word).unwrap_or("").to_string(),
+            (_, "") => g.name.clone(),
+            (_, now) => format!("{}: now {now}", g.name),
+        };
+        PortGroup {
+            kind,
+            ports: ports.iter().filter(mine).cloned().collect(),
+        }
+    };
+    if d.output_groups.is_empty() {
+        return groups(channel_kind(d), ports);
+    }
+    let all = d.output_groups.iter().map(of);
+    all.filter(|g| !g.ports.is_empty()).collect()
+}
+
 /// Why nothing of `d` can be changed from here now, in one word; "" when it can.
 pub(super) fn why_not(d: &Device) -> &'static str {
     if !d.reachable {
@@ -439,6 +465,15 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
     let out_name = |i: u16| outputs.iter().find(|p| p.index == i).map(|p| &p.name);
     let kind = channel_kind(d);
     let send_list = sends_of(d);
+    // The names every engine receives; none when one of them cannot say.
+    let mut received = Some(Vec::new());
+    for x in devices.iter().filter(|x| x.engine != Some(false)) {
+        let read = x.reachable && x.endpoints.is_some() && !x.endpoints_stale;
+        match &mut received {
+            Some(r) if read => r.extend(subscriptions_of(x).into_iter().map(|s| s.name)),
+            _ => received = None,
+        }
+    }
     let sends: Vec<PageSend> = send_list
         .iter()
         .map(|s| PageSend {
@@ -455,6 +490,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
                 .collect(),
             destination: or_none(&s.destination),
             on: s.fine.is_none_or(|f| f != 0),
+            silent: s.fine == Some(0) && received.as_ref().is_some_and(|r| !r.contains(&s.name)),
             words: s.fine.map_or(NONE.to_string(), |f| capital(&send_text(f))),
             problem: s.fine.is_some_and(|f| f > 2),
         })
@@ -581,12 +617,15 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         .find(|x| x.key == d.id)
         .map(|x| x.located.clone())
         .unwrap_or_else(|| Location::of(d).shown());
+    // The card's own: the computer's other outputs are beside it.
+    let own = |p: &&Port| d.output_group(p.index).is_none_or(|g| g.kind == 0);
+    let outs = outputs.iter().filter(own).count();
     let card = match kind {
         Some(ChannelKind::App) => {
-            format!("Virtual card, {} in, {} out", inputs.len(), outputs.len())
+            format!("Virtual card, {} in, {} out", inputs.len(), outs)
         }
         Some(ChannelKind::Jack) => {
-            format!("Sound device, {} in, {} out", inputs.len(), outputs.len())
+            format!("Sound device, {} in, {} out", inputs.len(), outs)
         }
         None => NONE.to_string(),
     };
@@ -643,7 +682,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         fault,
         facts,
         input_groups: groups(kind, &inputs),
-        output_groups: groups(kind, &outputs),
+        output_groups: output_groups(d, &outputs),
         settable: kind == Some(ChannelKind::App),
         card,
         inputs,

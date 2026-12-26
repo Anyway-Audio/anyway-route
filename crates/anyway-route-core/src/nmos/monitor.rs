@@ -165,6 +165,9 @@ pub fn stream_reading(fine: Fine, flags: Flags, unplayed: bool) -> Reading {
         Fine::Receiving if flags.unit_replaced => Reading::PartiallyHealthy(
             "it plays, from another device than the one it is known by".into(),
         ),
+        Fine::Receiving if flags.channels_missing => Reading::PartiallyHealthy(
+            "its sender does not send all the channels used here: the others play".into(),
+        ),
         Fine::Receiving => Reading::Healthy,
         _ => Reading::NotMeasured("no packets to look at".into()),
     }

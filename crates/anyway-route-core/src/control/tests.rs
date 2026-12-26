@@ -931,12 +931,14 @@ fn report(counters: [u64; 4]) -> Report {
         failed: None,
         no_room: None,
         change_waits: false,
+        misread_ms: None,
         audio_bytes: 0,
         delay_ms: None,
         counters,
         player: 1,
         second_path: SecondPath::None,
         look: Default::default(),
+        beside: None,
     }
 }
 
@@ -1272,7 +1274,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
             x,
             class_index::DEVICE,
             roles::DEVICE,
-            numbers::CLASS_VERSION,
+            numbers::DEVICE_CLASS_VERSION,
         ),
         (
             e,
@@ -1306,7 +1308,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
         ]
     );
     // Past their last members.
-    for (ono, index) in [(x, 16), (e, 17)] {
+    for (ono, index) in [(x, 17), (e, 19)] {
         let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
         assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
     }
@@ -1446,6 +1448,7 @@ fn the_engines_found_are_read_and_raised_and_the_web_url_is_read() {
     assert_eq!(url, "", "no web listener");
 
     let kitchen = FoundEngine {
+        addresses: Vec::new(),
         name: "Kitchen".into(),
         ws_url: "ws://192.0.2.11:8080/".into(),
         address: "192.0.2.11:65000".into(),
@@ -2115,6 +2118,8 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
         taken: None,
         untold: false,
         replaced: None,
+        elsewhere: None,
+        not_sent: Vec::new(),
     }
 }
 
@@ -3608,6 +3613,129 @@ fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<Ale
         .collect()
 }
 
+/// A device's address changed and nothing tells that it is the same one: the alert says who sends,
+/// never that no packets come, and pointing the subscription at its name again (one press) plays it.
+/// With its device ID found at the new address it plays by itself.
+#[test]
+fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
+    use crate::resolve::{Fine, Heard};
+    for known in [false, true] {
+        let d = Dir::new("moved");
+        let core = open(&d);
+        let mut c = lock(&core);
+        let at = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+        let at_host = at;
+        let found = |n: u8| crate::network::FoundEngine {
+            addresses: Vec::new(),
+            name: "Engine".into(),
+            ws_url: String::new(),
+            address: format!("192.0.2.{n}:65000"),
+            aid: [7; 16],
+            caps: 0,
+        };
+        let seen = |n: u8| Sighting {
+            stream: StreamInfo {
+                origin: at(n),
+                source: Some(at(n)),
+                ..stream("Pulpit")
+            },
+            key: format!("sap 192.0.2.{n} 7"),
+            heard_from: Some(at(n)),
+            second: None,
+            addresses: Vec::new(),
+        };
+        // Host `n` sends for `secs`, from `ms` on.
+        let on_air = |c: &mut Core, ms: u64, secs: u64, n: u8| {
+            let mut last = None;
+            for now in (ms..ms + secs * 1_000).step_by(100) {
+                let plays = c.resolver_takes(1).contains(&Some(at(n)));
+                last = if plays { Some(now) } else { last };
+                let mut r = Report {
+                    joined: true,
+                    playing: plays,
+                    packet_age_ms: last.map(|t| now - t),
+                    ..report([0; 4])
+                };
+                r.look.number = now;
+                r.look.paths[0] = vec![Heard {
+                    from: at(n),
+                    packets: 100,
+                    ssrc: 1,
+                    sequence: now as u16,
+                    timestamp: now as u32 * 48,
+                }];
+                c.report(now, now, 1, r);
+                c.tick(now, now);
+                c.take_actions();
+            }
+            c.state(1).unwrap().fine
+        };
+        c.add(1, 1, sub(1, "Pulpit", &[(1, 1), (2, 2)], None))
+            .unwrap();
+        c.set_engines(1, if known { vec![found(1)] } else { Vec::new() });
+        c.found(1, 1, seen(1));
+        assert_eq!(on_air(&mut c, 100, 5, 1), Fine::Receiving);
+        c.found(6_000, 6_000, seen(2));
+        c.set_engines(6_000, if known { vec![found(2)] } else { Vec::new() });
+        let fine = on_air(&mut c, 6_000, 30, 2);
+        let alerts = c.health().alerts();
+        let of = |kind: AlertKind| alerts.iter().find(|a| a.kind == kind);
+        if known {
+            assert_eq!(fine, Fine::Receiving);
+            assert!(of(AlertKind::AddressTaken).is_none() && of(AlertKind::UnitReplaced).is_none());
+            // Another session there, and its device found elsewhere: said, and it plays on. A
+            // description from there changes over, and leaves the patch's stream as it is; the
+            // name alone says that what plays is right.
+            let mut ms = 40_000;
+            let mut session = 7;
+            for (right, group) in [(true, None), (false, None), (false, Some([239, 9, 9, 9]))] {
+                session += 1;
+                c.set_engines(ms, vec![found(2)]);
+                on_air(&mut c, ms, 2, 2);
+                let mut renewed = seen(2);
+                renewed.key = format!("sap 192.0.2.2 {session}");
+                renewed.stream.session_id = session;
+                c.found(ms + 2_000, ms + 2_000, renewed.clone());
+                on_air(&mut c, ms + 2_000, 2, 2);
+                c.set_engines(ms + 4_000, vec![found(3)]);
+                assert_eq!(on_air(&mut c, ms + 4_000, 2, 2), Fine::Receiving);
+                let of = |c: &Core| {
+                    let mut all = c.health().alerts().iter();
+                    all.find(|a| a.kind == AlertKind::MayBeAnother)
+                        .map(|a| a.text.clone())
+                };
+                assert_eq!(of(&c).as_deref(), Some("another device may be playing: Pulpit plays from 192.0.2.2 as a new session: another device may have that address now, or its own has two addresses and started again. Its device is found at 192.0.2.3"));
+                let at = ms + 6_000;
+                let was = c.patch().get(1).unwrap().paths.clone();
+                let sdp = StreamInfo {
+                    origin: at_host(3),
+                    source: Some(at_host(3)),
+                    destination: group.map_or(renewed.stream.destination, Ipv4Addr::from),
+                    ..renewed.stream
+                };
+                let sdp = (!right).then(|| sdp.to_sdp());
+                c.set_source(at, at, 1, "Pulpit".into(), sdp).unwrap();
+                assert_eq!(c.patch().get(1).unwrap().paths, was);
+                let fine = on_air(&mut c, at + 100, 5, 2);
+                // To another group it is an ordinary change: the name is followed, as anybody announces it.
+                assert_eq!(fine == Fine::Receiving, right || group.is_some());
+                assert_eq!(of(&c), None);
+                ms += 20_000;
+            }
+            continue;
+        }
+        assert_eq!(fine, Fine::Missing);
+        assert!(of(AlertKind::Silence).is_none(), "packets come");
+        let text = of(AlertKind::AddressTaken).unwrap().text.clone();
+        assert!(text.contains("192.0.2.2, which sends"), "{text}");
+        assert!(text.ends_with(crate::health::ROUTE_AGAIN), "{text}");
+        c.set_source(40_000, 40_000, 1, "Pulpit".into(), None)
+            .unwrap();
+        assert_eq!(on_air(&mut c, 40_100, 5, 2), Fine::Receiving);
+        assert!(!c.state(1).unwrap().flags.unit_replaced);
+    }
+}
+
 /// A device renamed in place is silent until a person takes its new name into the subscription:
 /// one press, one save, the map kept. When another name has come to the address meanwhile, the
 /// one the person saw is waited for, and nobody is played.
@@ -4188,6 +4316,25 @@ fn a_pinned_engine_reads_as_locked() {
     assert_eq!(info.state, 0);
     let (access,): (AccessEntry,) = p.call(&mut dev, x, dv::GET_MY_ACCESS, &()).unwrap();
     assert!(!access.locked);
+}
+
+/// Which run of the program answers (GetInstance): nothing until the program says, then the same
+/// at each read; and the program draws it once.
+#[test]
+fn the_instance_is_the_programs_and_one_for_its_run() {
+    let d = Dir::new("instance");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let read = |p: &mut Peer, dev: &mut Device| -> Result<([u8; 16],), OcaStatus> {
+        p.call(dev, x, dv::GET_INSTANCE, &())
+    };
+    assert_eq!(read(&mut p, &mut dev), Err(OcaStatus::NotImplemented));
+    let drawn = crate::ident::instance();
+    assert_ne!(drawn, [0; 16]);
+    assert_eq!(crate::ident::instance(), drawn);
+    lock(&core).set_instance(drawn);
+    assert_eq!(read(&mut p, &mut dev), Ok((drawn,)));
+    assert_eq!(read(&mut p, &mut dev), Ok((drawn,)));
 }
 
 #[test]

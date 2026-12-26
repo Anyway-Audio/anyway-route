@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::backoff::Backoff;
 use crate::deaf::{Guard, Reading, TimedBy};
 use crate::input_gaps::OutputErrors;
+use crate::outputs::Outputs;
 use anyway_route_core::core::{lock, Core, Shared};
 use anyway_route_core::metrics::CardCounts;
 use anyway_route_core::network::{
@@ -263,6 +264,7 @@ fn action_id(action: &Action) -> u32 {
         | Action::RememberSecond { id, .. }
         | Action::FollowName { id }
         | Action::Watch { id, .. }
+        | Action::Beside { id, .. }
         | Action::Changed { id, .. }
         | Action::Say { id, .. } => *id,
     }
@@ -295,6 +297,9 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
     };
     for event in events.drain(..) {
         let key = event.key().to_string();
+        // A host that speaks for the one its packet names (the resolver's rule 25): it is shown
+        // under its own address, and takes no send's address from it.
+        let by_another = event.key().announced_by_another();
         if streams.first().is_some_and(|a| a.key != key)
             || matches!(event, StreamEvent::Lost { .. })
         {
@@ -302,6 +307,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         }
         match event {
             StreamEvent::Found { stream, from, .. } => {
+                let from = by_another.unwrap_or(from);
                 seen.push(seen_stream(&stream, from));
                 let at = (stream.destination, stream.port);
                 if let Some(s) = sighting.as_mut().filter(|s| !s.addresses.contains(&at)) {
@@ -349,6 +355,8 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::LeftOut { left_out, .. } => {
                 core.left_out(unix_ms, &left_out.name, &left_out.to_string());
             }
+            // Whoever did not announce a stream does not end it.
+            StreamEvent::WithdrawnByAnother { .. } => {}
             // An event this program does not know (the enum is `#[non_exhaustive]`): not acted on.
             _ => {}
         }
@@ -605,6 +613,8 @@ struct Pass {
     /// The input device was let go of because no enabled send took it (see `check_sends`).
     source_released: bool,
     browser: Option<Box<dyn Discover>>,
+    /// Descriptions asked for again.
+    reread: crate::reread::Reread,
     /// When the RAVENNA sessions held are next counted, and whether the browse was full then.
     ravenna_look: u64,
     ravenna_full: bool,
@@ -624,6 +634,8 @@ struct Pass {
     notice_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
     device_lost: bool,
+    /// The computer's other sound outputs, where the engine plays on them.
+    outputs: Option<Outputs>,
     /// The last error said for each subscription's join.
     join_said: BTreeMap<u32, String>,
     events: Vec<StreamEvent>,
@@ -706,14 +718,18 @@ impl Pass {
                 }
             }
         }
-        self.events.clear();
-        let polled = match self.browser.as_mut() {
-            Some(browser) => browser.poll(&mut self.events),
-            None => {
-                std::thread::sleep(Duration::from_millis(self.options.tick_ms));
-                Ok(())
-            }
-        };
+        let core = &self.core;
+        let listed = |key: &str| lock(core).is_announced_under(key);
+        let (browser, tick_ms) = (self.browser.as_mut(), self.options.tick_ms);
+        let polled = self
+            .reread
+            .gather(&mut self.events, listed, |events| match browser {
+                Some(browser) => browser.poll(events),
+                None => {
+                    std::thread::sleep(Duration::from_millis(tick_ms));
+                    Ok(())
+                }
+            });
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
@@ -738,6 +754,7 @@ impl Pass {
     /// when it is not there and once when it is.
     fn check_device(&mut self) {
         let now = self.now_ms();
+        let others = self.plays_on_others();
         // A virtual card is made again when a person changes how many outputs it has.
         let card_outputs = {
             let core = lock(&self.core);
@@ -784,7 +801,8 @@ impl Pass {
             self.device_said = Some(line.clone());
             let mut core = lock(&self.core);
             core.say(unix_ms(), 0, line);
-            core.device(now, unix_ms(), false);
+            core.card_is(now, unix_ms(), false);
+            core.device(now, unix_ms(), others);
         }
         if now < self.device_at_ms {
             return;
@@ -834,7 +852,30 @@ impl Pass {
                     }
                 }
             }
+            core.card_is(now, unix_ms(), true);
             core.device(now, unix_ms(), true);
+        }
+    }
+
+    /// Whether streams are received though the engine's card is away: there are other sound
+    /// outputs, and what is routed to the card is only silent.
+    fn plays_on_others(&self) -> bool {
+        self.outputs.as_ref().is_some_and(|o| o.offers())
+    }
+
+    /// The computer's other sound outputs: opened and closed as they come, go and are routed to.
+    fn check_outputs(&mut self) {
+        let (now, before) = (self.now_ms(), self.plays_on_others());
+        if let Some(outputs) = self.outputs.as_mut() {
+            outputs.pass(now, unix_ms(), &self.core, &mut self.runner);
+        }
+        if self.plays_on_others() && !before {
+            let there = self.runner.device_present();
+            let mut core = lock(&self.core);
+            core.card_is(now, unix_ms(), there);
+            if !there {
+                core.device(now, unix_ms(), true);
+            }
         }
     }
 
@@ -1373,6 +1414,7 @@ impl Pass {
         self.runner.collect();
         self.at(Part::OutputDevice);
         self.check_device();
+        self.check_outputs();
         self.at(Part::Clock);
         let domain = self.runner.domain();
         let running = self.runner.running_ptp(domain);
@@ -1432,6 +1474,23 @@ impl Pass {
                 core.sample(now, unix, *id, sample);
             }
             for (id, report) in reports {
+                // Its description is not that of what comes: read again, where that can be asked. (Of
+                // each listing: the one it follows may be one the device has given up.)
+                let misread = report.misread_ms.is_some();
+                let keys = if misread {
+                    core.described_by(id)
+                } else {
+                    Vec::new()
+                };
+                for key in keys {
+                    if !self.reread.may_ask(now, key) {
+                        continue;
+                    }
+                    let at = self.browser.as_ref().and_then(|b| b.read_again_at(key));
+                    if let Some(url) = at {
+                        self.reread.ask(now, key, url);
+                    }
+                }
                 core.report(now, unix, id, report);
             }
         }
@@ -1487,6 +1546,9 @@ impl Pass {
             ));
         }
         self.runner.stop_all();
+        if let Some(outputs) = self.outputs.as_mut() {
+            outputs.stop(&mut self.runner);
+        }
     }
 
     fn new(
@@ -1496,6 +1558,8 @@ impl Pass {
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
     ) -> Pass {
+        let mut runner = runner;
+        let outputs = runner.take_outputs();
         Pass {
             core,
             doing: Arc::default(),
@@ -1523,6 +1587,7 @@ impl Pass {
             source_lost: false,
             source_released: false,
             browser: None,
+            reread: Default::default(),
             ravenna_look: 0,
             ravenna_full: false,
             browse_at_ms: 0,
@@ -1534,6 +1599,7 @@ impl Pass {
             device_said: None,
             notice_said: None,
             device_lost: false,
+            outputs,
             join_said: BTreeMap::new(),
             events: Vec::new(),
             timed_by: TimedBy::default(),
@@ -1893,12 +1959,14 @@ mod tests {
             failed: None,
             no_room: None,
             change_waits: false,
+            misread_ms: None,
             audio_bytes: 0,
             delay_ms: Some(2.0),
             counters: [0; 4],
             player: 1,
             second_path: anyway_route_core::resolve::SecondPath::None,
             look: Default::default(),
+            beside: None,
         }
     }
 
@@ -2003,6 +2071,43 @@ mod tests {
             sub_lines.last().unwrap(),
             &format!("not received: {}", engine[0])
         );
+    }
+
+    /// A SAP packet that names a device and comes from another address: it is shown under that
+    /// address, and moves, ends or stops nothing.
+    #[test]
+    fn a_packet_in_another_devices_name_changes_nothing_that_plays() {
+        let d = Dir::new("in-its-name");
+        let mut core = d.core(&[sub("Desk")]);
+        let mut directory = Directory::new();
+        let stranger = Ipv4Addr::new(192, 0, 2, 66);
+        let mut hear = |core: &mut Core, packet: &[u8], from: Ipv4Addr| {
+            let event = directory.handle_packet_from(packet, from.into(), 0);
+            let mut events: Vec<_> = event.map(StreamEvent::from_sap).unwrap_or_default();
+            assert!(!events.is_empty());
+            take_events(core, 100, 1_100, &mut events);
+            joined(core)
+        };
+        let own = announce_sized("Desk", 1, "239.69.7.6", 48_000, 2);
+        let group = Ipv4Addr::new(239, 69, 7, 6);
+        assert_eq!(hear(&mut core, &own, ORIGIN), [group]);
+        let forged = announce_sized("Desk", 2, "239.69.7.66", 48_000, 2);
+        assert!(hear(&mut core, &forged, stranger).is_empty());
+        let seen: Vec<_> = core
+            .streams_seen()
+            .into_iter()
+            .map(|(s, _)| s.host)
+            .collect();
+        assert_eq!(seen, [IpAddr::V4(ORIGIN), IpAddr::V4(stranger)]);
+        // The same said for it by a second address is one stream.
+        assert!(hear(&mut core, &own, Ipv4Addr::new(192, 0, 2, 67)).is_empty());
+        assert_eq!(core.streams_seen().len(), 2);
+        // And a deletion.
+        let mut gone = own.clone();
+        gone[0] |= 0x04;
+        assert!(hear(&mut core, &gone, Ipv4Addr::new(192, 0, 2, 68)).is_empty());
+        assert_eq!(core.streams_seen().len(), 2);
+        assert_eq!(core.state(1).unwrap().fine, Fine::Found);
     }
 
     #[test]

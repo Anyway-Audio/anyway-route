@@ -45,7 +45,8 @@ log there. See [service.md](service.md).
 **Beside it.** A few small files live beside the patch file and are not part of it: `device-id`,
 the engine's device ID; `path-interfaces`, the network interfaces the first and the second paths
 were last received on (at a start on others, the history says so); `labels.toml`, the Labels a controller set over AES70 on the
-engine's three objects ([aes70.md](aes70.md), "Labels"); and `ptp-guards.toml`, the
+engine's three objects ([aes70.md](aes70.md), "Labels"); `speakers.toml`, which output of the computer the
+Speakers were; and `ptp-guards.toml`, the
 trusted-leader list a controller set over AES70, there only once one was set
 ([aes70.md](aes70.md), "The PTP guards"). `firewall-noted` (Linux) keeps the one line about
 the firewall that the engine cannot settle by itself and so says only once (ufw's rules,
@@ -67,7 +68,7 @@ Past 1 MiB the file is renamed
 with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
 cannot be written is said once in the history; the engine carries on without it.
 
-**Versions.** This is version 3, version 4 for an engine with a virtual sound card, or version 5 for an engine with a location. Version 3
+**Versions.** This is version 3, version 4 for an engine with a virtual sound card, version 5 for an engine with a location, or version 6 for an engine that plays on other sound outputs beside its card. Version 3
 adds one field, `clock_role`, which a person chooses and must not lose: an Anyway Route that
 knows only version 2 would read past it and drop it at its next save, so it raised the version
 (see Frozen), and such a program refuses the file instead.
@@ -92,6 +93,24 @@ a version 3 or 4 file is saved as version 5, its exact bytes are kept once as `p
 Clearing the location writes the file back as version 3 (4 with a card), with no `location`
 key.
 
+Version 6 is version 5 with the table `[[known_output]]` added: the computer's sound outputs
+beside the engine's card. Each has output numbers of its own for good, 256 of them from
+`block` times 256 plus 1 on: the Speakers (the output the computer uses) are block 1, so 257 and
+258. Outputs 1 to 256 are the engine's card, as in every version. It is written only by a patch
+that has such an output. An Anyway Route that knows only version 5 refuses it rather than drop
+the table, or take a route on one of them for damage. The first time an older file is saved as
+version 6, its exact bytes are kept once as `patch.toml.v3`, `.v4` or `.v5`, by the version it
+was, and the history says where and how to go back. On Linux, where the card's first two outputs
+were heard on the speakers, each route on those gets a second one on the Speakers, once, when
+they are first known, which is when the computer first shows a sound output (after a login, say);
+not after a start with `--no-speakers`. An output found again by its name
+alone has the ID it had before in `was`. If a `patch.toml.v3` is there already from an earlier time,
+the copy is `patch.toml.v3.2`, and so on to `.9`.
+
+**Never written so that it is refused.** What a save would write is read again first, by the rules
+of a start. If it would be refused, nothing is written, the last good file stays, the engine runs
+on, and alert 37 says it.
+
 An older file is read as it is, with every field it had unchanged, and the next save writes it as
 version 3. A version 1 file (receiving only) has no inputs and no sends; a version 1 or 2 file
 has the clock role `auto` (a `clock_role` key in one is a field that version does not have, read
@@ -100,7 +119,7 @@ and, once, writes its exact bytes to `patch.toml.v1` or `patch.toml.v2` (by the 
 beside it, through a temporary file, so the copy is whole or absent. Anything already at that
 path is never touched, and the history says the bytes were not copied; if the copy cannot be
 written the save fails and `patch.toml` is left as it was. A migrated file is not given a send:
-only a patch file made for the first time gets the default send. A file with a version above 5
+only a patch file made for the first time gets the default send. A file with a version above 6
 is refused.
 
 **Going back to an older Anyway Route.** An Anyway Route that knows only version 2 (0.1.0-beta and
@@ -309,7 +328,7 @@ as taking an input the device does not have). Only the last channel is taken awa
 | `id` | 1 and up. The AES70 endpoint ID of path 1. |
 | `label` | A name for people. |
 | `name` | The stream's session name (the SDP `s=` line), matched exactly. |
-| `identity` | Optional. The unit the stream is known to come from, written by the engine once it plays: `device=<device ID>;from=<address>;session=<origin>/<session id>`, each part when known. Another unit under the name is played and flagged until a person accepts it. `;by=announcement`: an announcement of the name (or the description given, with its source filter) gives the address it sends from; `;by=person`: a person routed the stream while, or just before, that sender played, and it holds until another device is announced by the name or takes its place. Nothing is written because a sender has played for long. A text without `by` is not confirmed: only its `device` counts. `;last=<address>[,<address>]@<group>:<port>` is whom it played last, that unit or not: the sender of each path, taken first when the engine starts again. `;disputed`: the entry fell silent because it could not be told who sends; no sender is known then. Any other text counts as none. |
+| `identity` | Optional. The unit the stream is known to come from, written by the engine once it plays: `device=<device ID>;from=<address>;session=<origin>/<session id>`, each part when known. Another unit under the name is played and flagged until a person accepts it. `;by=announcement`: an announcement of the name (or the description given, with its source filter) gives the address it sends from; `;by=person`: a person routed the stream while, or just before, that sender played, and it holds until another device is announced by the name or takes its place. Nothing is written because a sender has played for long. A text without `by` is not confirmed: only its `device` counts. `;last=<address>[,<address>]@<group>:<port>` is whom it played last, that unit or not: the sender of each path, taken first when the engine starts again. `;disputed`: the entry fell silent because it could not be told who sends; no sender is known then. `;refused`: another device was found at its address and is not played; an engine started again goes on refusing it until DNS-SD finds the known one there, or nobody for 10 s. Any other text counts as none. |
 | `follow` | Optional. What says whose audio is its own. `name`: its stream's name, as the network announces it; a device that announces another name at its address is never played. `address`: an address alone, set by an NMOS controller with neither an SDP nor a `sender_id`: whoever sends there is played, whatever is announced, and it is not moved. `sdp`: a stream given with an SDP that nothing announced then: as `address` until its name is announced at the SDP's group and port, or from its origin with its session, which writes `name`; announced otherwise, the name is another stream's. Left out (older files): as `address` until its name is announced at all, which writes `name`; one with an `identity` was. Any other word counts as left out. |
 | `enabled` | Whether the engine should receive it. |
 | `last_ptp` | Whether it was last timed by PTP. |

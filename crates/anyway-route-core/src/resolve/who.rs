@@ -32,6 +32,8 @@
 
 use std::net::Ipv4Addr;
 
+use anyway_stream_proto::sdp::StreamInfo;
+
 /// How long a window of listening is.
 pub const LISTEN_MS: u64 = 100;
 /// How long a sender new in the place of the one known has to have been heard, with nothing but
@@ -60,6 +62,22 @@ impl Heard {
         u64::from(self.packets) >= (whole / 5).max(3)
     }
 
+    /// Whether these are the packets of the sender that sent `before`, `ms` earlier, which has sent
+    /// on since (heard or not): one SSRC, and sequence numbers and timestamps as far on as that
+    /// time, within 2 s. One that has started again counts from anywhere.
+    pub fn goes_on(&self, before: &Heard, ms: u64, stream: &StreamInfo) -> bool {
+        let packets = ms * 1_000 / stream.packet_time_us().max(1);
+        let near = |apart: i64, a_second: u64| apart.unsigned_abs() <= 2 * a_second;
+        let sequence = self.sequence.wrapping_sub(before.sequence);
+        let sequence = sequence.wrapping_sub(packets as u16) as i16;
+        let frames = ms * u64::from(stream.sample_rate) / 1_000;
+        let timestamp = self.timestamp.wrapping_sub(before.timestamp);
+        let timestamp = timestamp.wrapping_sub(frames as u32) as i32;
+        (self.from, self.ssrc) == (before.from, before.ssrc)
+            && near(sequence.into(), 1_000_000 / stream.packet_time_us().max(1))
+            && near(timestamp.into(), stream.sample_rate.into())
+    }
+
     /// Whether the two send one stream (SMPTE ST 2022-7: the same RTP packets on both paths, one
     /// at most some seconds behind the other): one SSRC, and timestamps as far apart as the
     /// sequence numbers are, at `frames` a packet.
@@ -79,8 +97,13 @@ pub struct Group {
     pub filter: Option<Ipv4Addr>,
     /// Whether its own name is announced there, and the addresses those announcements give.
     pub own: Option<Vec<Ipv4Addr>>,
+    /// The sender each announcement of its name gives there: its source filter, else its origin.
+    pub senders: Vec<Ipv4Addr>,
     /// The other names announced there.
     pub others: Vec<Other>,
+    /// Another name that a host announces there for another (rule 25): it takes the address from
+    /// nobody, but keeps one that nothing tells from being played there.
+    pub hint: Option<String>,
     /// The sender playing there now, confirmed as its own, with no gap since.
     pub confirmed: Option<Ipv4Addr>,
     /// The sender last played there.
@@ -91,6 +114,8 @@ pub struct Group {
     pub vouched: bool,
     /// The addresses where DNS-SD finds the device it is known by.
     pub device: Vec<Ipv4Addr>,
+    /// The addresses the device it is known by had, and has left: nobody there is it.
+    pub left: Vec<Ipv4Addr>,
     /// Its name is announced somewhere else.
     pub elsewhere: bool,
     /// It fell silent because it could not be told who sends, and nothing has settled it since:
@@ -127,6 +152,10 @@ pub enum Who {
     /// This one sends, nothing is announced there, and its name is announced (or its other path
     /// is) elsewhere.
     Elsewhere(Ipv4Addr),
+    /// Its name is announced from this address, which sends, and not from the source filter's.
+    Moved(Ipv4Addr),
+    /// This one sends from an address that the device it is known by has left.
+    Left(Ipv4Addr),
     /// Several send, and nothing tells which is its own.
     Several(Ipv4Addr),
     /// This other name is announced there, and the sender is not told to be its own.
@@ -135,6 +164,20 @@ pub enum Who {
 
 /// Who is played on the only or the first path, of the steady senders `heard`.
 pub fn first(g: &Group, heard: &[Heard]) -> Who {
+    let gone = heard.iter().find(|h| !g.bare && g.left.contains(&h.from));
+    let claimed = |a| g.own.as_ref().is_some_and(|own| own.contains(&a));
+    if let Some(gone) = gone {
+        let others = heard.iter().filter(|h| !g.left.contains(&h.from));
+        return match first(g, &others.copied().collect::<Vec<Heard>>()) {
+            Who::Nobody => Who::Left(gone.from),
+            // The name is announced from there, and not from where its device is found: that one may
+            // have another name by now.
+            Who::Play(a) if claimed(gone.from) && !claimed(a) && g.confirmed != Some(a) => {
+                Who::Left(gone.from)
+            }
+            who => who,
+        };
+    }
     let has = |a: Ipv4Addr| heard.iter().any(|h| h.from == a);
     let of = |list: &[Ipv4Addr]| {
         // The one last played before any other.
@@ -164,7 +207,11 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
         return Who::Anothers(o.name.clone());
     }
     if let Some(a) = g.filter {
-        return play(Some(a).filter(|a| has(*a)));
+        let moved = || g.senders.iter().copied().find(|s| has(*s));
+        return match has(a) {
+            true => Who::Play(a),
+            false => moved().map_or(Who::Nobody, Who::Moved),
+        };
     }
     if let Some(o) = g.others.first() {
         let told: Vec<Ipv4Addr> = own
@@ -181,6 +228,9 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
     let known = || g.known.filter(|k| has(*k)).or_else(|| of(&g.device));
     if let Some(a) = of(own).or_else(known) {
         return Who::Play(a);
+    }
+    if let (None, Some(hint), [_, ..]) = (&g.own, &g.hint, heard) {
+        return Who::Anothers(hint.clone());
     }
     match heard {
         [] => Who::Nobody,
@@ -412,6 +462,96 @@ mod tests {
         assert_eq!(first(&filter(bare), &steady(&[3])), Nobody);
         let taken = filter(group(None, three, None));
         assert_eq!(first(&taken, &steady(&[5])), vox());
+    }
+
+    /// What confirms a sender, each alone: time and having played do not.
+    #[test]
+    fn who_is_certain() {
+        let nothing = || group(None, None, None);
+        let g = |g: Group| is_certain(&g, at(1));
+        assert!(!g(nothing()));
+        assert!(g(group(Some(&[2, 1]), None, None)), "announced");
+        assert!(!g(group(Some(&[2]), None, None)));
+        let device = |n| Group {
+            device: vec![at(n)],
+            ..nothing()
+        };
+        assert!(g(device(1)) && !g(device(2)), "the device");
+        let filter = |n| Group {
+            filter: Some(at(n)),
+            ..nothing()
+        };
+        assert!(g(filter(1)) && !g(filter(2)), "the source filter");
+        let known = |n, certain| Group {
+            certain,
+            ..group(None, None, Some(n))
+        };
+        assert!(g(known(1, true)), "confirmed before");
+        assert!(!g(known(1, false)), "played last, and no more");
+        assert!(!g(known(2, true)));
+    }
+
+    /// The packets of one start go on as time does, whatever was not heard between; another start
+    /// does not, by its SSRC, its sequence numbers or its timestamps.
+    #[test]
+    fn a_sender_that_goes_on_is_told_from_one_that_started_again() {
+        let stream = StreamInfo {
+            name: "Pulpit".into(),
+            origin: at(1),
+            session_id: 1,
+            session_version: 1,
+            destination: Ipv4Addr::new(239, 10, 0, 1),
+            port: 5004,
+            ttl: 32,
+            payload_type: 97,
+            encoding: anyway_stream_proto::pcm::Encoding::L24,
+            sample_rate: 48_000,
+            channels: 2,
+            frames_per_packet: 48,
+            ref_clock: anyway_stream_proto::sdp::RefClock::Local,
+            media_clock_offset: None,
+            source: None,
+        };
+        let before = Heard {
+            sequence: 65_000,
+            timestamp: u32::MAX - 100,
+            ..sends(1, 7, 0)
+        };
+        let after = |ms: u64, late: i64| Heard {
+            sequence: before.sequence.wrapping_add((ms as i64 + late) as u16),
+            timestamp: before
+                .timestamp
+                .wrapping_add(((ms as i64 + late) * 48) as u32),
+            ..before
+        };
+        // 40 minutes: both have gone round.
+        for ms in [0, 2_500, 400_000, 2_400_000] {
+            for late in [-2_000, 0, 2_000] {
+                assert!(after(ms, late).goes_on(&before, ms, &stream), "{ms} {late}");
+            }
+            for other in [
+                after(ms, 2_100),
+                after(ms, -2_100),
+                Heard {
+                    ssrc: 8,
+                    ..after(ms, 0)
+                },
+                Heard {
+                    from: at(2),
+                    ..after(ms, 0)
+                },
+                Heard {
+                    sequence: after(ms, 9_000).sequence,
+                    ..after(ms, 0)
+                },
+                Heard {
+                    timestamp: after(ms, 9_000).timestamp,
+                    ..after(ms, 0)
+                },
+            ] {
+                assert!(!other.goes_on(&before, ms, &stream), "{ms} {other:?}");
+            }
+        }
     }
 
     #[test]
