@@ -3,6 +3,9 @@
 
 //! The anyway-route program.
 
+// An output that is full or that nobody reads must neither end the engine nor hold it.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -49,6 +52,7 @@ mod memory_lock;
 mod metrics;
 mod newer;
 mod nmos;
+mod output;
 mod page;
 mod pair;
 mod sound_ends;
@@ -56,6 +60,7 @@ mod sound_watch;
 mod supervise;
 
 use interface::InterfaceArg;
+use output::{Lines, To};
 
 /// Where this program's source is: AGPL-3.0-or-later section 13 asks that
 /// users who control it over a network are offered the source of the version
@@ -880,17 +885,32 @@ fn format_line(unix_ms: u64, id: u32, line: &str) -> String {
 /// The line the program prints when the patch file could not be read, which goes to stderr.
 const UNREADABLE: &str = "the patch file could not be read";
 
+/// An alert or a fault, of the lines the core says.
+fn is_fault(line: &str) -> bool {
+    [
+        "alert",
+        "failed",
+        "watchdog",
+        "the engine recovered from a fault",
+    ]
+    .iter()
+    .any(|w| line.starts_with(w))
+}
+
 /// Prints what the core has said since `seen`, and returns the new last sequence number.
 /// Polled, because the history is a list the core adds to and nothing calls back.
 fn print_new(core: &Shared, seen: u64) -> u64 {
-    let events = lock(core).history().since(seen);
+    let (events, logged) = {
+        let core = lock(core);
+        (core.history().since(seen), core.history().is_logged())
+    };
     let mut last = seen;
     for e in events {
         let line = format_line(e.unix_ms, e.subscription, &e.line);
         if e.subscription == 0 && e.line.starts_with(UNREADABLE) {
-            eprintln!("{line}");
+            output::line(To::Err, line);
         } else {
-            println!("{line}");
+            output::history(line, !logged || is_fault(&e.line));
         }
         last = e.seq;
     }
@@ -1072,6 +1092,7 @@ fn input_names(channels: usize) -> Vec<String> {
 }
 
 /// `anyway-route pair`: the link and its code, for the engine on `--interface` at `--port`.
+#[allow(clippy::print_stdout, clippy::print_stderr)] // Not the engine.
 fn pair_command(p: &Pair) -> ExitCode {
     let listing = anyway_stream::net::interfaces();
     let address = match &p.interface {
@@ -1149,6 +1170,7 @@ fn with_pairing(
     Some((Box::leak(all.into_boxed_slice()), link))
 }
 
+#[allow(clippy::print_stderr)] // Not the engine.
 fn devices() -> ExitCode {
     // Rust ignores SIGPIPE, so a closed pipe (`anyway-route devices | head`) would make the listing's
     // println! panic. A listing ends quietly there, as any command-line tool does.
@@ -1817,7 +1839,8 @@ async fn start_server(
     dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
     let face = control::build(core.clone(), Arc::new(move || clock.now()))
-        .with_levels(Box::new(LevelReader::new(listening.levels.clone())));
+        .with_levels(Box::new(LevelReader::new(listening.levels.clone())))
+        .with_refused(|line| output::line(To::Err, format!("AES70: {line}")));
     let sdp_core = core.clone();
     let sdp = SdpSource::new(move |endpoint| control::send_sdp(&sdp_core, endpoint));
     let listen = control::Listen {
@@ -2267,6 +2290,7 @@ fn interfaces_listed(from: Option<&Path>) -> Vec<(String, Ipv4Addr)> {
 
 fn run(mut run: Run) -> Result<(), String> {
     let storage = run.storage(default_path);
+    output::set_log(storage.log.as_deref());
     // The store's lock first, before the patch is read, an old patch file brought forward, a
     // sound device probed or anything saved: a second copy on a store another engine holds
     // stops here, having changed nothing of it. Held until the program ends.
@@ -2365,10 +2389,10 @@ fn run(mut run: Run) -> Result<(), String> {
                 if let Some(name) = program.rechosen.take() {
                     run.interface = InterfaceArg::Name(name);
                 }
-                println!(
+                output::line(To::Out, format!(
                     "interface {}: its address changed from {at} to {to}; starting the engine again on it",
                     run.interface
-                );
+                ));
                 program.notify.status(&format!("starting again on {to}"));
                 address = Some(to);
                 carried = patch.map(|p| *p);
@@ -2401,9 +2425,9 @@ fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<Str
         )
     };
     let chosen = |(name, address): (String, Ipv4Addr)| {
-        println!(
+        output::line(To::Out, format!(
             "interface: {name} ({address}), chosen by the program; --interface <name or address> chooses another"
-        );
+        ));
         Some(name)
     };
     if let Some(c) = look() {
@@ -2414,8 +2438,14 @@ fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<Str
         return Err(format!("--interface auto: {what}; give --interface"));
     }
     match wait_s {
-        Some(s) => println!("interface: {what} yet; waiting up to {s} s for one"),
-        None => println!("interface: {what} yet; waiting for one, however long it takes"),
+        Some(s) => output::line(
+            To::Out,
+            format!("interface: {what} yet; waiting up to {s} s for one"),
+        ),
+        None => output::line(
+            To::Out,
+            format!("interface: {what} yet; waiting for one, however long it takes"),
+        ),
     }
     program
         .notify
@@ -2469,8 +2499,14 @@ fn wait_for_address(
         };
     }
     match wait_s {
-        Some(s) => println!("interface: {what} yet; waiting up to {s} s for it"),
-        None => println!("interface: {what} yet; waiting for it, however long it takes"),
+        Some(s) => output::line(
+            To::Out,
+            format!("interface: {what} yet; waiting up to {s} s for it"),
+        ),
+        None => output::line(
+            To::Out,
+            format!("interface: {what} yet; waiting for it, however long it takes"),
+        ),
     }
     program
         .notify
@@ -2489,9 +2525,12 @@ fn wait_for_address(
             return Ok(None);
         }
         if let Some(a) = interface::resolve(arg, &listing()) {
-            println!(
-                "interface {arg}: {a} is there after {} s",
-                (program.clock.now_ms() - began) / 1000
+            output::line(
+                To::Out,
+                format!(
+                    "interface {arg}: {a} is there after {} s",
+                    (program.clock.now_ms() - began) / 1000
+                ),
             );
             return Ok(Some(a));
         }
@@ -2898,7 +2937,7 @@ fn session(
             described,
             (&slot, dnssd.as_deref()),
             host.as_deref(),
-            (&mut std::io::stdout(), &mut std::io::stderr()),
+            (&mut Lines::to(To::Out), &mut Lines::to(To::Err)),
         )
         .await?;
         // What the firewall (firewalld, ufw, nftables) drops of what the engine needs, said
@@ -3165,7 +3204,7 @@ fn session(
         }
         watchdog.disarm();
         if moved.is_none() {
-            println!("stopping");
+            output::line(To::Out, "stopping");
             sd.send("STOPPING=1");
         }
         // The engine first: it withdraws the sends and fades the sound out.
@@ -3227,13 +3266,19 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Pair(p) => pair_command(&p),
-        Command::Run(r) => match run(*r) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("anyway-route: {e}");
-                ExitCode::FAILURE
+        Command::Run(r) => {
+            output::catch_panics();
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(*r)));
+            if let Ok(Err(e)) = &ended {
+                output::last(format!("anyway-route: {e}"));
             }
-        },
+            output::finish(output::LAST);
+            match ended {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(_)) => ExitCode::FAILURE,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
     }
 }
 

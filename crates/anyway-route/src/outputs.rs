@@ -51,6 +51,9 @@ const SLOW_MS: u64 = 10_000;
 /// How long a closed output has to fade.
 const FADE: Duration = Duration::from_millis(200);
 
+/// Said of [`Looked::moved`].
+const MOVED: &str = "a sound stream of the engine was moved to another output by a program: the move is taken back (route to that output on the page)";
+
 /// One of the system's sound outputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemOutput {
@@ -145,6 +148,8 @@ pub struct Looked {
     pub count: u64,
     /// The IDs of those that went since the last call, though they may be back.
     pub went: Vec<String>,
+    /// A program moved one of the engine's streams to another output, and that was taken back.
+    pub moved: bool,
 }
 
 impl Looked {
@@ -161,6 +166,7 @@ impl Looked {
             new: self.new.take(),
             count: self.count,
             went: std::mem::take(&mut self.went),
+            moved: std::mem::take(&mut self.moved),
         }
     }
 }
@@ -470,6 +476,9 @@ impl Outputs {
     pub fn pass(&mut self, now_ms: u64, unix_ms: u64, core: &Shared, runner: &mut Runner) {
         let looked = self.system.look();
         let changed = looked.new.is_some();
+        if looked.moved {
+            lock(core).say(unix_ms, 0, MOVED);
+        }
         if let Some(look) = looked.new {
             self.look = look.once_each();
         }

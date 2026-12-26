@@ -5,6 +5,9 @@
 //! on, the sessions that send the patch's sends from the input device, and the thread that keeps
 //! them in step with the core.
 
+// An output that is full or that nobody reads must neither end the engine nor hold it.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub use anyway_route_core as core;
 
 pub mod alsa_quiet;

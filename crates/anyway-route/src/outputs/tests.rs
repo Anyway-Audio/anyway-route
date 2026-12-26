@@ -499,6 +499,18 @@ fn an_output_is_open_while_something_is_routed_to_it() {
     assert_eq!(r.group(1).state, OutputState::Ready);
 }
 
+/// A stream that a program moved is told in the history, once a move.
+#[test]
+fn a_move_taken_back_is_said() {
+    let mut r = Rig::new("moved", look(&["laptop"], "laptop"), false);
+    r.run(500);
+    r.system.now().told.moved = true;
+    r.run(500);
+    let core = lock(&r.core);
+    let said = core.history().since(0);
+    assert_eq!(said.iter().filter(|e| e.line == MOVED).count(), 1);
+}
+
 /// Pulled out: silent, told, and nothing is opened in its place, for the Speakers no less than
 /// for one routed to by name. Back, it plays; and a person can send the Speakers on.
 #[test]
