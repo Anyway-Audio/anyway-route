@@ -2711,6 +2711,52 @@ async function soundOutputs(browser) {
   };
   await shot("desktop-open");
 
+  // Edits for these outputs wait, and one of them fails meanwhile (a second device with its ID):
+  // TAKE leaves out that line alone, and says so.
+  const word = () => browser.evaluate(`document.getElementById('lock').textContent`);
+  const says = (want, ms = 30000) => until(`the button says ${want}`, async () => ((await word()) === want ? true : Promise.reject(new Error(await word()))), ms);
+  const routed = () => subscriptionsOf(cb.snapshot()).flatMap((s) => s.map.map(([ch, p]) => `${ch}>${p.Index}`)).sort().join(" ");
+  const press = async (row, output) => click(browser, await cellAt(browser, `Band ${row}`, at(output)));
+  const tv = portsOf(cb.snapshot()).outputs.find((o) => o.index % 256 === 1 && cb.snapshot().outputGroups.some((g) => g.first === o.index && g.name === "Television")).index;
+  const television = () => device("test.tv", "Television", "FL FR");
+  const set = routed();
+  await lockTo(browser, "edit");
+  await press(1, first);
+  await press(2, tv);
+  await press(1, 258);
+  await says("Take 3");
+  ok(routed() === set, `outputs: three edits wait, and nothing has changed (${set})`);
+  television();
+  await until("the television failed", () => cb.snapshot().outputGroups?.find((g) => g.first === tv)?.state === 3, 20000);
+  await says("Take 2");
+  const line = await browser.evaluate(`document.getElementById('status').textContent`);
+  ok(line.includes("could not be opened"), `outputs: one that failed leaves the count, and that is said ("${line}")`);
+  await press(2, tv);
+  await sleep(1000); // the count has just changed: TAKE rests
+  await until("dropped", async () => (await word()) === "Take 2");
+  await press(2, tv);
+  const no = await browser.evaluate(`document.getElementById('status').textContent`);
+  ok(no.includes("could not be opened") && (await word()) === "Take 2", `outputs: planned again it is refused ("${no}")`);
+  await shot("desktop-edit");
+  await pressOn(browser, "#lock");
+  const want = [`1>${first}`, `2>${first + 2}`].sort().join(" ");
+  await until("the take", () => routed() === want, 20000);
+  await says("Locked");
+  await shows(1, first, "playing");
+  ok(true, `outputs: TAKE carries out the others at once (${want})`);
+  for (let n = 0; n < 2; n += 1) gone("test.tv");
+  television();
+  await until("the television is one again", () => cb.snapshot().outputGroups?.find((g) => g.first === tv)?.state !== 3, 20000);
+  // Direct, to the television too, and all as it was.
+  await lockTo(browser, "direct");
+  for (const [row, output] of [[1, tv], [1, 258]]) {
+    await press(row, output);
+    await shows(row, output, "playing");
+  }
+  for (const output of [tv, first]) await press(1, output);
+  await until("as it was", () => routed() === set, 20000);
+  ok(true, "outputs: in Direct each press switches at once");
+
   gone("test.usb");
   const silent = await shows(2, first + 2, "nosound");
   const red = await heads();
