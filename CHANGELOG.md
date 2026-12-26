@@ -35,6 +35,9 @@ Known limits:
   has several, nor with a real plug pulled out.
 - **A device that takes over the address, the name and the group of another with no gap** plays on: it
   can't be told from it.
+- **In rare cases another device plays at the known one's address** though DNS-SD names it there: when the
+  engine goes back, while it runs, from a device of the same name to the known address. Found by reading and
+  once in 3,000 random networks with many restarts; no rule covers it yet.
 - **A pair whose first path comes in another format is silent**, though the second is right. It says
   "format mismatch".
 - **On Fedora** the engine says "another version is ready" without its number.
