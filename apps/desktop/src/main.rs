@@ -16,12 +16,12 @@ mod core;
 mod fake;
 mod guard;
 mod menus;
+mod note;
 mod notify;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod one;
 mod options;
 mod place;
-mod say;
 mod shell;
 mod system;
 mod tray_there;

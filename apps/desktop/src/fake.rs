@@ -29,6 +29,7 @@ struct Script {
     gap: Option<String>,
     answered: Option<String>,
     trouble: Option<String>,
+    brief: Option<String>,
     /// Title and body, sent once each time the file is read.
     notices: Vec<(String, String)>,
 }
@@ -81,6 +82,7 @@ impl Script {
             gap: self.gap,
             answered: self.answered,
             trouble: self.trouble,
+            brief: self.brief.map(|b| &*b.leak()),
         }
     }
 }

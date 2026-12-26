@@ -13,6 +13,10 @@
 //! 4. A problem only when there is one.
 //! 5. An engine that is gone is told by its name in time ([`IN_TIME`]).
 //! 6. No loss is told twice, and none of an engine that answers.
+//! 7. Every engine that answers is in the list, once, and said to answer.
+//! 8. An alert raised while an engine is watched is told in time, once.
+//!
+//! Who answers is what the world handed over, never what the app made of it.
 //!
 //! `ANYWAY_RANDOM=SEEDS` runs that many (100 without), `ANYWAY_SEED=N` one, and prints it.
 
@@ -64,8 +68,21 @@ struct Eng {
     /// Not up since; and up since.
     gone: u64,
     came: u64,
+    failed: Vec<Failed>,
     /// Engines it was up together with, that say its ID and name.
     beside: BTreeSet<usize>,
+}
+
+/// An alert the app has to tell of.
+struct Raised {
+    engine: usize,
+    /// When it was first seen.
+    born: u64,
+    /// Since when it stood while the engine answered, with no break.
+    since: u64,
+    told: bool,
+    /// Its text was in a notification.
+    read: bool,
 }
 
 struct World {
@@ -103,8 +120,14 @@ struct World {
     /// The last time each name was not up.
     not_up: BTreeMap<String, u64>,
     log: Vec<String>,
+    /// The connections handed over as up at this look.
+    up: BTreeSet<u64>,
+    /// By number.
+    alerts: BTreeMap<u64, Raised>,
+    raised: u64,
     loud: bool,
     slowest: u64,
+    slowest_alert: u64,
 }
 
 fn addr(at: u8) -> String {
@@ -145,8 +168,12 @@ impl World {
             back_at: BTreeMap::new(),
             not_up: BTreeMap::new(),
             log: Vec::new(),
+            up: BTreeSet::new(),
+            alerts: BTreeMap::new(),
+            raised: 0,
             loud,
             slowest: 0,
+            slowest_alert: 0,
         };
         for _ in 0..2 + w.dice.below(4) {
             w.new_engine();
@@ -213,6 +240,7 @@ impl World {
             on: None,
             gone: 0,
             came: 0,
+            failed: Vec::new(),
             beside: BTreeSet::new(),
         });
     }
@@ -233,7 +261,7 @@ impl World {
         let n = self.dice.below(self.engines.len());
         let (lag, short) = (self.lag(), self.dice.below(12) as u64 * STEP);
         let now = self.now();
-        let what = self.dice.below(10);
+        let what = self.dice.below(16);
         let runs = self.engines[n].runs;
         let name = self.engines[n].name.clone();
         match what {
@@ -280,6 +308,21 @@ impl World {
                 (e.number, e.conn, e.notice) = (number, None, now + lag);
             }
             8 => self.new_engine(),
+            10..=12 if self.engines[n].failed.len() < 5 => {
+                self.raised += 1;
+                let number = self.raised;
+                self.say(format!("{name} #{n} raises <{number}>"));
+                self.engines[n].failed.push(Failed {
+                    number,
+                    subject: format!("s {number}"),
+                    text: format!("<{number}>"),
+                    acknowledged: false,
+                });
+            }
+            13 | 14 if !self.engines[n].failed.is_empty() => {
+                let f = self.engines[n].failed.remove(0);
+                self.say(format!("{name} #{n}: over <{}>", f.number));
+            }
             _ => {}
         }
     }
@@ -355,7 +398,10 @@ impl World {
             let who = who.map(|e| (e.aid, e.name.clone()));
             self.say(format!("takes the other at {at}: {who:?}"));
             self.saved.insert(at, who);
-            self.type_in(at);
+            let had = self.rows();
+            self.bench.inside.taken_at(&addr(at));
+            (self.meant, self.meant_as) = (None, (at, String::new()));
+            self.replaced(had, at);
             return;
         }
         let on = |e: &Eng| e.gone == 0 && e.seen.is_some() && e.row == id;
@@ -369,7 +415,31 @@ impl World {
         self.say(format!("chooses {name} #{n}"));
         self.saved.insert(at, Some(who));
         (self.meant, self.meant_as) = (Some(n), (at, name));
+        let had = self.rows();
         self.bench.inside.choose_id(id);
+        self.replaced(had, at);
+    }
+
+    fn rows(&self) -> Vec<String> {
+        self.bench.inside.rows.keys().cloned().collect()
+    }
+
+    /// What is taken at `at` puts the one that was there out of the list, and nobody else.
+    fn replaced(&mut self, had: Vec<String>, at: u8) {
+        let now = self.rows();
+        for id in had.iter().filter(|id| !now.contains(id)) {
+            for n in 0..self.engines.len() {
+                let e = &self.engines[n];
+                if e.row != *id || e.seen.is_none() {
+                    continue;
+                }
+                if e.gone == 0 || e.seen.as_ref().is_some_and(|s| s.1 != at) {
+                    self.wrong(format!("#{n} is put out by what is taken at {at}"));
+                }
+                let seen = self.engines[n].seen.take();
+                seen.map(|(name, ..)| self.told.remove(&name));
+            }
+        }
     }
 
     /// What [`Inside::forget`] of row `id` does to what is saved.
@@ -393,6 +463,7 @@ impl World {
     /// The connections that end and are made by now, and what [`Control::engines`] says.
     fn watched(&mut self) -> Vec<Watched> {
         let now = self.now();
+        self.up.clear();
         let mut out = Vec::new();
         for n in 0..self.engines.len() {
             let e = &self.engines[n];
@@ -410,6 +481,7 @@ impl World {
             let e = &self.engines[n];
             let Some(conn) = e.conn else { continue };
             let mut w = up_at(e, conn);
+            self.up.insert(conn);
             if let Some(who) = self.saved.get(&e.at) {
                 w.own = true;
                 let same = match who {
@@ -420,6 +492,7 @@ impl World {
                 if !same {
                     // Another: kept, and offered.
                     let aid = (e.aid != 0).then_some([e.aid; 16]);
+                    self.up.remove(&conn);
                     w = self.silent(e.at);
                     w.other = Some(control::Other {
                         aid,
@@ -542,20 +615,27 @@ impl World {
     /// Brings what the world knows of what the app saw up to date.
     fn true_now(&mut self) {
         let now = self.now();
-        let rows: BTreeMap<u64, String> = self
-            .bench
-            .inside
-            .rows
-            .values()
-            .flat_map(|r| {
-                let up = r.rows.iter().filter(|w| w.up);
-                up.map(|w| (w.conn, r.id.clone()))
-            })
-            .collect();
+        // 7. Each that was handed over is in the list, once.
+        let shown = lock(&self.bench.inside.shared.shown).clone();
+        let mut rows: BTreeMap<u64, String> = BTreeMap::new();
+        for r in self.bench.inside.rows.values() {
+            let said = shown.engines.iter().any(|e| e.id == r.id && e.answers);
+            for w in r.rows.iter().filter(|w| w.up && said) {
+                if rows.insert(w.conn, r.id.clone()).is_some() {
+                    self.wrong(format!("connection {} is listed twice", w.conn));
+                }
+            }
+        }
+        if !rows.keys().eq(self.up.iter()) {
+            self.wrong(format!(
+                "answering are {:?}, listed as that {:?}",
+                self.up, rows
+            ));
+        }
         let up: Vec<bool> = self
             .engines
             .iter()
-            .map(|e| e.conn.is_some_and(|c| rows.contains_key(&c)))
+            .map(|e| e.conn.is_some_and(|c| self.up.contains(&c)))
             .collect();
         for n in 0..self.engines.len() {
             let mut taken = None;
@@ -575,6 +655,7 @@ impl World {
             }
             let twins = !self.engines[n].beside.is_empty();
             let e = &mut self.engines[n];
+            let first = e.seen.is_none();
             let is = (e.name.clone(), e.at, if e.says { e.number } else { 0 });
             let on = e.on == e.conn;
             // Whether the app can know that this is the one of before.
@@ -595,6 +676,20 @@ impl World {
             }
             (e.gone, e.on) = (0, e.conn);
             let row = &rows[&e.conn.unwrap()];
+            // What stood before it was in the list is shown, not told.
+            let anew = first || e.row != *row;
+            if anew {
+                self.alerts.retain(|_, r| r.engine != n);
+            }
+            for f in &e.failed {
+                self.alerts.entry(f.number).or_insert(Raised {
+                    engine: n,
+                    born: now,
+                    since: now,
+                    told: anew,
+                    read: false,
+                });
+            }
             if e.row != *row {
                 if !e.row.is_empty() {
                     self.blurred.insert(e.name.clone());
@@ -666,6 +761,24 @@ impl World {
         for n in notices {
             self.say(format!("TOLD {} / {}", n.title, n.body));
             self.told_of(&n);
+        }
+        // 8. Alerts.
+        for n in 0..self.engines.len() {
+            let e = &self.engines[n];
+            let stands: Vec<u64> = e.failed.iter().map(|f| f.number).collect();
+            let answers = e.gone == 0 && e.seen.is_some();
+            self.alerts
+                .retain(|number, r| r.engine != n || stands.contains(number));
+            for (number, r) in self.alerts.iter_mut().filter(|(_, r)| r.engine == n) {
+                r.since = match answers {
+                    true => r.since.max(self.woke),
+                    false => now,
+                };
+                if !r.told && now - r.since > IN_TIME {
+                    let what = format!("alert <{number}> of #{n} is not told");
+                    self.wrong(what);
+                }
+            }
         }
         // 1. The window.
         let page = self.bench.inside.page.clone();
@@ -751,6 +864,11 @@ impl World {
         }
         // 4. A problem only when there is one.
         let all_up = self.engines.iter().all(|e| e.seen.is_none() || e.gone == 0);
+        let ill = |e: &Eng| e.gone == 0 && e.seen.is_some() && !e.failed.is_empty();
+        if well && self.engines.iter().any(ill) {
+            self.wrong("all well, and an alert stands".into());
+        }
+        let ill = self.engines.iter().any(ill);
         let ids = self.engines.iter().filter(|e| e.gone == 0 && e.aid != 0);
         let ids: Vec<u8> = ids.map(|e| e.aid).collect();
         let distinct = ids.iter().collect::<BTreeSet<_>>().len() == ids.len();
@@ -758,7 +876,7 @@ impl World {
             let there = |e: &Eng| e.gone == 0 && e.at == *at && e.seen.is_some();
             !self.engines.iter().any(there)
         });
-        if all_up && distinct && !waits && !self.estranged && shown.problem {
+        if all_up && distinct && !waits && !ill && !self.estranged && shown.problem {
             self.wrong("a problem, and there is none".into());
         }
     }
@@ -776,6 +894,10 @@ impl World {
             .chain(self.told.keys().cloned())
             .collect();
         let whole = format!("{}, {}", n.title, n.body);
+        if n.title.contains("attention") {
+            self.told_alerts(&whole);
+            return;
+        }
         let said = |name: &String| whole.contains(name.as_str());
         // As it is said: alone, or with an address.
         let keys = |name: &String| {
@@ -819,6 +941,10 @@ impl World {
                 self.slowest = self.slowest.max(late * u64::from(single));
                 self.told.insert(name.clone(), true);
                 self.told_at.extend(keys(name));
+                if more && !single {
+                    // The other of that name may be among them.
+                    self.told_at.insert(name.clone(), now);
+                }
             } else if back && said(name) {
                 self.told.insert(name.clone(), false);
                 self.back_at.extend(keys(name));
@@ -826,9 +952,10 @@ impl World {
                 self.told_at.insert(name.clone(), now);
             } else if more && back {
                 self.told.remove(name);
-                // One that is only just back is not among them yet.
+                // One that is only just back is not among them yet, nor one that is gone again.
                 let back = |e: &Eng| e.gone == 0 && now - e.came >= crate::watch::BACK_AFTER;
-                if self.engines.iter().any(|e| e.name == *name && back(e)) {
+                let mut of = self.engines.iter().filter(|e| e.name == *name).peekable();
+                if of.peek().is_some() && of.all(back) {
                     self.back_at.insert(name.clone(), now);
                 }
             }
@@ -836,15 +963,41 @@ impl World {
     }
 }
 
+impl World {
+    /// Each engine it names, or may be among "more": what stands on it is told.
+    fn told_alerts(&mut self, whole: &str) {
+        let now = self.now();
+        let mut twice = None;
+        for (number, r) in &mut self.alerts {
+            let e = &self.engines[r.engine];
+            let names = [Some(&e.name), e.seen.as_ref().map(|s| &s.0)];
+            let named = names
+                .into_iter()
+                .flatten()
+                .any(|name| whole.contains(name.as_str()));
+            let young = now - r.born < crate::watch::ATTENTION_AFTER;
+            if whole.contains(&format!("<{number}>")) && std::mem::replace(&mut r.read, true) {
+                twice = Some(*number);
+            }
+            if (named || whole.contains(" more")) && !young && !r.told {
+                r.told = true;
+                let since = r.since.max(self.woke);
+                self.slowest_alert = self.slowest_alert.max(now - since);
+            }
+        }
+        if let Some(number) = twice {
+            self.wrong(format!("alert <{number}> is told twice"));
+        }
+    }
+}
+
 /// What an engine that answers says of itself.
 fn up_at(e: &Eng, conn: u64) -> Watched {
-    up(
-        e.at,
-        e.aid,
-        &e.name,
-        conn,
-        if e.says { e.number } else { 0 },
-    )
+    let number = if e.says { e.number } else { 0 };
+    let mut w = up(e.at, e.aid, &e.name, conn, number);
+    w.failed.clone_from(&e.failed);
+    w.attention = !e.failed.is_empty();
+    w
 }
 
 #[test]
@@ -855,11 +1008,12 @@ fn whatever_happens_the_person_is_told_what_is_true() {
         Some(seed) => seed..seed + 1,
         None => 0..number("ANYWAY_RANDOM").unwrap_or(100),
     };
+    let both = |a: (u64, u64), b: (u64, u64)| (a.0.max(b.0), a.1.max(b.1));
     let next = std::sync::atomic::AtomicU64::new(seeds.start);
-    let (mut slowest, mut bad) = (0, Vec::new());
+    let (mut slowest, mut bad) = ((0, 0), Vec::new());
     std::thread::scope(|scope| {
         let run = || {
-            let (mut slowest, mut bad) = (0, Vec::new());
+            let (mut slowest, mut bad) = ((0, 0), Vec::new());
             loop {
                 let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if seed >= seeds.end {
@@ -870,10 +1024,10 @@ fn whatever_happens_the_person_is_told_what_is_true() {
                     for _ in 0..7_200 {
                         w.step();
                     }
-                    w.slowest
+                    (w.slowest, w.slowest_alert)
                 });
                 match std::panic::catch_unwind(all) {
-                    Ok(took) => slowest = u64::max(slowest, took),
+                    Ok(took) => slowest = both(slowest, took),
                     Err(_) => bad.push(seed),
                 }
             }
@@ -881,11 +1035,11 @@ fn whatever_happens_the_person_is_told_what_is_true() {
         let threads: Vec<_> = (0..4).map(|_| scope.spawn(run)).collect();
         for t in threads {
             let (took, seeds) = t.join().unwrap();
-            slowest = u64::max(slowest, took);
+            slowest = both(slowest, took);
             bad.extend(seeds);
         }
     });
-    println!("an hour for each seed; the slowest loss told after {slowest} ms");
+    println!("an hour for each seed; the slowest loss and alert told after {slowest:?} ms");
     bad.sort_unstable();
     assert_eq!(bad, [0; 0], "seeds");
 }

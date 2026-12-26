@@ -33,7 +33,6 @@ libraries, and no other for its tray. Windows 11 has the web engine (WebView2).
 | `src/system/` | what each system's web engine has to be told itself, and the app's one dialog |
 | `src/notify.rs` | the system's notifications |
 | `src/one.rs` | one running app per person, on macOS |
-| `src/say.rs` | the shell's own words, until the core has them |
 | `src/menus.rs` | what stands in the menus and the tray, as data |
 | `src/tray_there.rs` | whether this desktop shows tray icons |
 | `src/place.rs` | the window's size, place and zoom |
@@ -50,12 +49,14 @@ It is somebody else's content.
 - The window goes to the chosen engine's origin and nowhere else. A link elsewhere goes to the
   browser only when the person pressed it: to https://anyway.audio/ and
   https://github.com/Anyway-Audio/ at once; to any other place after a question that shows the whole
-  address, one at a time. (macOS does not tell a press by VoiceOver from the page's own doing: that
-  is always asked, at most once a minute.)
+  address, one at a time. (macOS does not tell a press by VoiceOver, and Windows no press at all, from
+  the page's own doing: there it is always asked, at most once a minute.)
 - Never a frame of another origin, a second window, a download, a dialog, a box for a password or a
   file, printing or the full screen; never the microphone, camera, clipboard or place. It cannot
   close the window. (WebView2 has no setting against its box for a file: there a script stands in for
   one, which a page made for it can get around.)
+- Its process takes at most 3 GB of memory, or half of the computer's when that is less; then it is
+  ended as one that hangs. (A page of 1,000 devices and 64 engines took 1.6 GB.)
 - When the web engine cannot store the rules that keep a page from the app, no engine's page is shown.
 - The app's own page asks for something by a link that is read and not followed, with a token made
   for that visit.
@@ -72,8 +73,8 @@ It is somebody else's content.
 - When what is to come does not either, the window is closed after 5 s and a new one opens; it takes
   the keyboard only if the old one had it.
 - When the process that draws a page ends, or the page gives no sign of life for some 15 s (60 s just
-  after it was loaded), the app says so and loads the page again. After three times in ten minutes the
-  page stands still until the person opens it again.
+  after it was loaded, and with the window out of sight), the app says so and loads the page again.
+  After three times in ten minutes the page stands still until the person opens it again.
 - The title, the menus and the tray are the system's own, drawn from the core: they hold when the web
   engine does not. What does not work on this computer (a full disk, notifications the system does
   not take) is said in all three.

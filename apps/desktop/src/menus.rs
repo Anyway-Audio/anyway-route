@@ -4,14 +4,8 @@
 //! What stands in the menus, as data, so that each system's menu can be tested on any system. Drawn by
 //! src/shell.rs.
 
-use crate::core::words::{HERE, NONE_YET, QUIT, clean, name};
+use crate::core::words::{self, MENU_MOST, NONE_YET, QUIT, clean};
 use crate::core::{Engine, Shown};
-
-/// The most engines a menu lists; the app's own page has them all.
-const LISTED: usize = 24;
-
-/// The longest state shown, in characters.
-const STATE: usize = 60;
 
 /// The longest sentence shown, in characters.
 const SAID: usize = 120;
@@ -123,13 +117,7 @@ fn act(id: &str, words: &str, key: Option<&'static str>) -> Item {
 
 /// An engine's words in a menu, where `&` marks a shortcut's letter unless it is doubled.
 fn engine(e: &Engine) -> Item {
-    let who = name(&e.name);
-    let here = if e.here {
-        format!(" ({HERE})")
-    } else {
-        String::new()
-    };
-    let words = format!("{who}{here}: {}", clean(&e.state, STATE));
+    let words = words::menu_line(&e.name, e.here, &e.state);
     Item::Engine(
         format!("engine:{}", e.id),
         words.replace('&', "&&"),
@@ -138,10 +126,10 @@ fn engine(e: &Engine) -> Item {
 }
 
 fn engines(shown: &Shown) -> Vec<Item> {
-    let mut items: Vec<Item> = shown.engines.iter().take(LISTED).map(engine).collect();
-    let more = shown.engines.len().saturating_sub(LISTED);
+    let mut items: Vec<Item> = shown.engines.iter().take(MENU_MOST).map(engine).collect();
+    let more = shown.engines.len().saturating_sub(MENU_MOST);
     if more > 0 {
-        items.push(act("other", &format!("{more} more…"), None));
+        items.push(act("other", &words::more(more), None));
     }
     items
 }
@@ -162,8 +150,8 @@ pub fn engine_menu(shown: &Shown) -> Vec<Item> {
     items.extend(besides(shown));
     items.extend([
         Item::Line,
-        act("other", "All engines, or by address…", Some("CmdOrCtrl+L")),
-        act("browser", "Open in the browser", None),
+        act("other", words::ALL_ENGINES, Some("CmdOrCtrl+L")),
+        act("browser", words::IN_BROWSER, None),
     ]);
     items
 }
@@ -175,7 +163,7 @@ pub fn tray_menu(shown: &Shown) -> Vec<Item> {
     items.extend(besides(shown));
     items.extend([
         Item::Line,
-        act("open", "Open Anyway", None),
+        act("open", words::OPEN_APP, None),
         act("quit", QUIT, None),
     ]);
     items
@@ -185,14 +173,14 @@ pub fn tray_menu(shown: &Shown) -> Vec<Item> {
 pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
     use System::*;
     let sys = Item::System;
-    let source = act("source", "Source code (AGPL)", None);
-    let engine = ("Engine", engine_menu(shown));
+    let source = act("source", words::SOURCE, None);
+    let engine = (words::MENU_ENGINE, engine_menu(shown));
     let zoom = [
-        act("reload", "Reload", Some("CmdOrCtrl+R")),
+        act("reload", words::RELOAD, Some("CmdOrCtrl+R")),
         Item::Line,
-        act("zoom-in", "Zoom in", Some("CmdOrCtrl+=")),
-        act("zoom-out", "Zoom out", Some("CmdOrCtrl+-")),
-        act("zoom-none", "Actual size", Some("CmdOrCtrl+0")),
+        act("zoom-in", words::ZOOM_IN, Some("CmdOrCtrl+=")),
+        act("zoom-out", words::ZOOM_OUT, Some("CmdOrCtrl+-")),
+        act("zoom-none", words::ZOOM_NONE, Some("CmdOrCtrl+0")),
         Item::Line,
     ];
     match os {
@@ -201,7 +189,7 @@ pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
             view.push(sys(Fullscreen));
             vec![
                 (
-                    "Anyway",
+                    words::APP,
                     vec![
                         sys(About),
                         Item::Line,
@@ -214,9 +202,12 @@ pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
                         act("quit", QUIT, Some("Cmd+Q")),
                     ],
                 ),
-                ("File", vec![act("close", "Close window", Some("Cmd+W"))]),
                 (
-                    "Edit",
+                    words::MENU_FILE,
+                    vec![act("close", words::CLOSE_WINDOW, Some("Cmd+W"))],
+                ),
+                (
+                    words::MENU_EDIT,
                     vec![
                         sys(Undo),
                         sys(Redo),
@@ -228,30 +219,42 @@ pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
                     ],
                 ),
                 engine,
-                ("View", view),
-                ("Window", vec![sys(Minimize), sys(Maximize)]),
-                ("Help", vec![source]),
+                (words::MENU_VIEW, view),
+                (words::MENU_WINDOW, vec![sys(Minimize), sys(Maximize)]),
+                (words::MENU_HELP, vec![source]),
             ]
         }
         Os::Windows | Os::Linux => {
-            let quit = (os == Os::Linux).then_some("Ctrl+Q");
             let mut view = zoom.to_vec();
-            view.push(act("fullscreen", "Full screen", Some("F11")));
+            view.push(act("fullscreen", words::FULL_SCREEN, Some("F11")));
             vec![
                 (
-                    "File",
+                    words::MENU_FILE,
                     vec![
-                        act("close", "Close window", Some("Ctrl+W")),
+                        act("close", words::CLOSE_WINDOW, Some("Ctrl+W")),
                         Item::Line,
-                        act("quit", QUIT, quit),
+                        act("quit", QUIT, Some("Ctrl+Q")),
                     ],
                 ),
                 engine,
-                ("View", view),
-                ("Help", vec![source, sys(About)]),
+                (words::MENU_VIEW, view),
+                (words::MENU_HELP, vec![source, sys(About)]),
             ]
         }
     }
+}
+
+/// What the shortcut `key` ("Ctrl+R") does.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn by_key(os: Os, key: &str) -> Option<Act> {
+    let all = bar(os, &crate::core::nothing());
+    let is = |k: &str| k.replace("CmdOrCtrl", if os == Os::Mac { "Cmd" } else { "Ctrl" }) == key;
+    all.iter()
+        .flat_map(|(_, items)| items)
+        .find_map(|i| match i {
+            Item::Act(id, _, Some(k)) if is(k) => Act::read(id),
+            _ => None,
+        })
 }
 
 #[cfg(test)]
@@ -337,6 +340,28 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_is_found_by_its_keys() {
+        for os in [Os::Windows, Os::Linux] {
+            for (key, act) in [
+                ("Ctrl+Q", Act::Quit),
+                ("Ctrl+W", Act::Close),
+                ("Ctrl+L", Act::Other),
+                ("Ctrl+R", Act::Reload),
+                ("Ctrl+=", Act::ZoomIn),
+                ("Ctrl+-", Act::ZoomOut),
+                ("Ctrl+0", Act::ZoomNone),
+                ("F11", Act::Fullscreen),
+            ] {
+                assert_eq!(by_key(os, key), Some(act), "{os:?}: {key}");
+            }
+            for key in ["R", "Ctrl+C", "Ctrl+", ""] {
+                assert_eq!(by_key(os, key), None, "{key}");
+            }
+        }
+        assert_eq!(by_key(Os::Mac, "Cmd+Q"), Some(Act::Quit));
+    }
+
+    #[test]
     fn quitting_says_what_stops_and_what_goes_on() {
         let s = shown(&[]);
         for os in ALL {
@@ -386,7 +411,7 @@ mod tests {
         let names: Vec<String> = (0..300).map(|i| format!("Engine {i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let items = tray_menu(&shown(&names));
-        assert_eq!(items.len(), 1 + LISTED + 1 + 3);
+        assert_eq!(items.len(), 1 + MENU_MOST + 1 + 3);
         assert!(items.contains(&act("other", "276 more…", None)));
     }
 }

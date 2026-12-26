@@ -28,7 +28,7 @@ use objc2_web_kit::{
 };
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
-use super::{Answer, BY_US, ENDLESS, Question, RULES, Told, an_end};
+use super::{Answer, BY_US, ENDLESS, Question, RULES, Told, an_end, heavy};
 use crate::{note, shell};
 
 /// How long after a press what a page does may come of it.
@@ -341,6 +341,42 @@ pub fn gentle(window: &WebviewWindow) -> tauri::Result<()> {
         if let Some(pid) = process(view) {
             // SAFETY: a number for the web engine's process of our own view.
             unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, 5) };
+        }
+    })
+}
+
+/// The computer's memory in bytes; 0: not known.
+pub fn memory() -> u64 {
+    let mut all = 0u64;
+    let mut size = size_of::<u64>();
+    // SAFETY: the name ends in 0, and the number has the size that is given.
+    unsafe {
+        let to = (&raw mut all).cast();
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            to,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+    all
+}
+
+/// Tells of a page whose process has taken more than [`heavy`].
+pub fn weigh(window: &WebviewWindow) -> tauri::Result<()> {
+    let app = window.app_handle().clone();
+    window.with_webview(move |w| {
+        // SAFETY: Tauri gives the live web view, on the main thread.
+        let view = unsafe { &*w.inner().cast::<WKWebView>() };
+        let Some(pid) = process(view) else { return };
+        // SAFETY: plain numbers, all zero is one of its values.
+        let mut takes: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+        // SAFETY: the flavour is that of the structure, which lives through the call.
+        let asked =
+            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut takes).cast()) };
+        if asked == 0 && takes.ri_phys_footprint > heavy() {
+            shell::told(&app, Told::Floods);
         }
     })
 }

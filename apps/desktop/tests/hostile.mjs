@@ -56,6 +56,8 @@ Object.assign(PAGES, {
   "/whole": `<button ${whole} onclick="document.documentElement.requestFullscreen().then(() => rep('whole'), () => rep('refused'))">TYPE YOUR PASSWORD</button>`,
   "/host": `<a ${whole} href="https://${["a", "b", "c"].map((c) => c.repeat(60)).join(".")}.example/${"p".repeat(700)}">x</a>`,
   "/slow": `<script>const end = performance.now() + 25000; while (performance.now() < end); rep("done")</script>`,
+  // 200 MB a second.
+  "/grows": soon(`const all = []; for (;;) { all.push(new Uint8Array(10 << 20).fill(all.length + 1)); await new Promise((r) => setTimeout(r, 50)) }`),
   "/titles": soon(`const big = "x".repeat(1 << 22); for (let i = 0; i < 1500; i++) { document.title = i + big; history.replaceState(null, "", "#" + i); await new Promise((r) => setTimeout(r, 2)) } rep("sent")`),
 });
 
@@ -181,6 +183,38 @@ const scenes = {
     shoot("hang-lost");
     ok(windows().length === 1 && busy().length === 0, "a page that hangs does not keep the window from saying that the engine is lost");
   },
+  async unseen() {
+    for (const [how, hide] of [["in the tray", () => key("ctrl+w")], ["minimized", () => run("xdotool", "windowminimize", "--sync", windows()[0])]]) {
+      await on("/hang");
+      await hide();
+      await until("out of sight", () => windows().length === 0 || /Iconic/.test(state()));
+      await until("it hangs", () => busy().length === 1);
+      const from = Date.now();
+      await until("it is ended and loaded again", () => asked("/hang") === 2, 90000);
+      ok(true, `a page that hangs while the window is ${how} is ended after ${Math.round((Date.now() - from) / 1000)} s`);
+      ok(windows().length === 0 || /Iconic/.test(state()), "and the window stays where it was");
+      await end();
+      await on("/quiet");
+      await hide();
+      await sleep(65000);
+      ok(asked("/quiet") === 1, `a page that is well is left alone ${how}`);
+      await end();
+    }
+  },
+  async terminal() {
+    show("/quiet");
+    await launch();
+    child.kill("SIGHUP");
+    await until("gone", () => !alive(), 5000);
+    ok(child.over === "0", "the terminal is closed: the app ends as by Quit");
+    await launch({}, "nohup", [APP]);
+    child.kill("SIGHUP");
+    await sleep(3000);
+    ok(alive() && windows().length === 1, "under nohup it stays");
+    child.kill("SIGTERM");
+    await until("gone", () => !alive(), 5000);
+    ok(child.over === "0", "and ends when it is asked to");
+  },
   async engines() {
     for (const [path, what] of [["/press", "that goes"], ["/fights", "that will not go"]]) {
       await on(path);
@@ -245,6 +279,24 @@ const scenes = {
       ok(alive() && most > 0 && most < 400 && browsed().length === 0 && !question(), `${path}: the program's memory stays at ${Math.round(most)} MB (${all})`);
       await end();
     }
+  },
+  async grows() {
+    let most = 0;
+    let own = 0;
+    const weigh = () => {
+      const all = drawing().map((p) => Number(run("ps", "-o", "rss=", "-p", String(p))) / 1024);
+      most = Math.max(most, ...all);
+      own = Math.max(own, Number(run("ps", "-o", "rss=", "-p", String(child.pid))) / 1024);
+    };
+    show("/grows");
+    await launch({ ANYWAY_FAKE_HEAVY: "800" });
+    await until("the page", () => asked("/grows"));
+    const from = Date.now();
+    while (Date.now() - from < 35000) {
+      weigh();
+      await sleep(200);
+    }
+    ok(alive() && most > 700 && most < 1500 && own < 400 && asked("/grows") === 4, `a page that takes ever more memory is ended (limit 800 MB, it had ${Math.round(most)}), loaded again three times (${asked("/grows") - 1}), and then stands still`);
   },
   async close() {
     await on("/close");
@@ -327,18 +379,18 @@ const scenes = {
   },
   async said() {
     await on("/quiet");
-    show("/quiet", 1, { gap: "Nothing was watched from 02:10 to 07:55.", trouble: "The disk is full." });
-    await until("the title", () => /The disk is full/.test(title()));
+    show("/quiet", 1, { gap: "Nothing was watched from 02:10 to 07:55.", trouble: "The disk is full.", brief: "the disk takes nothing" });
+    await until("the title", () => /the disk takes nothing/.test(title()));
     const all = await labels();
     ok(all.includes("The disk is full.") && all.some((l) => l.includes("02:10")), `over an engine's page the title and the tray say what is wrong: "${title()}"`);
     shoot("trouble");
     await bus("notices off");
     show("/quiet", 1, { notices: [["Stagebox A lost", "x"]] });
-    await until("the title", () => /Notifications do not show/.test(title()));
+    await until("the title", () => /alerts do not show/.test(title()));
     ok((await labels()).some((l) => /Notifications do not show/.test(l)), "a notification the system does not take is said there too");
     await bus("notices on");
     show("/quiet", 1, { notices: [["Stagebox A back", "x"]] });
-    await until("the title", () => !/Notifications/.test(title()));
+    await until("the title", () => !/alerts do not/.test(title()));
     ok(true, "until one is taken again");
   },
   async full() {
