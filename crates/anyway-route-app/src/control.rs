@@ -7,7 +7,8 @@
 //!
 //! Each device has a task of its own: it connects (3 s at most), reads the members the page
 //! reads, subscribes to their objects' property changes and reads an object again when it
-//! says it changed, with a keep-alive every 10 s; when the connection is lost the device is
+//! says it changed (again and again while it has no answer: only the keep-alives say that a
+//! device is lost), with a keep-alive every 10 s; when the connection is lost the device is
 //! unreachable and the task connects again after a wait that doubles from 1 s to 30 s. Every
 //! engine's DevicesFound adds the AES70 devices it lists (Dante devices are listed from it as
 //! they are, without a connection).
@@ -3292,10 +3293,8 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
         tokio::select! {
             _ = client.closed() => break,
             _ = poll.tick(), if !unheard.is_empty() => {
-                let ticket = control.ticket(id);
-                match read_parts(client, &unheard, page).await {
-                    Ok(read) => control.apply_read(id, ticket, read, |_| {}),
-                    Err(_) => break,
+                if !read_changed(control, id, client, &unheard).await {
+                    break;
                 }
             }
             part = rx.recv(), if hearing => {
@@ -3313,10 +3312,8 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
                         parts.push(p);
                     }
                 }
-                let ticket = control.ticket(id);
-                match read_parts(client, &parts, page).await {
-                    Ok(read) => control.apply_read(id, ticket, read, |_| {}),
-                    Err(_) => break,
+                if !read_changed(control, id, client, &parts).await {
+                    break;
                 }
             }
         }
@@ -3325,6 +3322,26 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
         f.abort();
     }
     true
+}
+
+/// Reads `parts` of device `id`, which changed. Asked again while there is no answer, for as long
+/// as the keep-alives take to say that the device is lost: a way that is gone for less ends no
+/// connection, and with it the phone's sends and a yes given for it. False: the session is over.
+async fn read_changed(control: &Control, id: &str, client: &Client, parts: &[Part]) -> bool {
+    let settings = &control.settings;
+    let most = Duration::from_millis(3 * u64::from(settings.keep_alive_ms));
+    let began = Instant::now();
+    loop {
+        let ticket = control.ticket(id);
+        match read_parts(client, parts, settings.web_page).await {
+            Ok(read) => {
+                control.apply_read(id, ticket, read, |_| {});
+                return true;
+            }
+            Err(Error::Timeout) if began.elapsed() < most => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// The tickets of one device's endpoint reads (see the module).
