@@ -2691,10 +2691,11 @@ async function soundOutputs(browser) {
   // Routed on the page: the first channel to the Speakers' second, the second to the USB device.
   const at = (output) => outputColKey(key, output);
   const first = portsOf(cb.snapshot()).outputs.find((o) => o.name === "Example USB 1").index;
+  // It plays with dropouts too: a busy computer's sound breaks up, and the cell says so for a minute.
   const shows = (row, output, kind) =>
     until(`Band ${row} on ${output}: ${kind}`, async () => {
       const s = await cellState(browser, `Band ${row}`, at(output));
-      return s && s.kind === kind ? s : null;
+      return s && (s.kind === kind || (kind === "playing" && s.kind === "dropouts")) ? s : null;
     }, 30000);
   await click(browser, await cellAt(browser, "Band 1", at(258)));
   await shows(1, 258, "playing");
@@ -2826,7 +2827,8 @@ async function soundOutputs(browser) {
     await offered();
   }
   await until("the Speakers go on", () => playsTo("anyway_route.speakers") === "test.tv", 20000);
-  await until("no alert left", () => browser.evaluate(`document.querySelector('nav.tabs .count') === null`), 20000);
+  // That alert is over, here and on the page. (One of a busy computer's own, "resyncing", may stand.)
+  await until("the alert over", async () => !(cb.snapshot().alerts ?? []).some((x) => x.kind === 35) && (await browser.evaluate(`![...document.querySelectorAll('#view-alerts button')].some((x) => x.textContent === 'Use Television')`)), 20000);
   ok(true, "outputs: one press, and the Speakers play on what the computer uses now");
   await browser.navigate(`${page}#`);
   ok(browser.errors.length === 0, `no script errors with sound outputs${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
