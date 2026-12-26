@@ -1099,10 +1099,15 @@ fn shows(core: &MobileCore, id: &str) -> (anyway_route_app::Health, Option<Strin
 }
 
 fn as_old(core: &MobileCore, id: &str) -> bool {
-    let (health, note) = shows(core, id);
-    let said = note.is_some_and(|n| n.starts_with("Not answering. Shown as of "));
-    assert_eq!(said, health == anyway_route_app::Health::Unknown);
-    said
+    // Asked for in two calls: it may turn between them, once.
+    for _ in 0..2 {
+        let (health, note) = shows(core, id);
+        let said = note.is_some_and(|n| n.starts_with("Not answering. Shown as of "));
+        if said == (health == anyway_route_app::Health::Unknown) {
+            return said;
+        }
+    }
+    panic!("the health and the line of one engine differ");
 }
 
 /// An engine that goes on sending keep-alives and answers no question: what is shown of it is
@@ -1157,9 +1162,10 @@ fn an_engine_is_asked_now_and_then_whether_it_answers() {
     let asked = &came.0[first..];
     assert!((2..=3).contains(&asked.len()), "{} questions", asked.len());
     for at in asked {
-        let beside = |alive: &Instant| at.saturating_duration_since(*alive);
-        let nearest = came.1.iter().filter(|a| *a <= at).map(beside).min();
-        println!("asked {nearest:?} after a keep-alive");
+        // Just before it or just after: the phone's radio is up once for both.
+        let beside = |alive: &Instant| (*at).max(*alive) - (*at).min(*alive);
+        let nearest = came.1.iter().map(beside).min();
+        println!("asked {nearest:?} from a keep-alive");
         assert!(nearest.is_some_and(|d| d < Duration::from_secs(2)));
     }
     way.hangs(true);
