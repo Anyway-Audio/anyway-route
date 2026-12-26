@@ -162,9 +162,10 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
     if line {
         patch.map.clear();
     }
-    let for_lines: std::collections::BTreeSet<u32> = line.then_some(1).into_iter().collect();
     let (mut r, _) = Resolver::new(std::slice::from_ref(&patch), !line, 0);
-    r.set_for_lines(0, &for_lines);
+    if line {
+        r.set_for_lines(0, true);
+    }
     let mut dir: BTreeMap<String, (StreamInfo, u64)> = BTreeMap::new();
     let mut log: Vec<String> = Vec::new();
     let (mut now, mut session) = (0u64, 1_000u64);
@@ -303,8 +304,10 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
                     let (q, a) = Resolver::new(std::slice::from_ref(&patch), !line, now);
                     r = q;
                     take(a, &mut patch, &mut log, now);
-                    let a = r.set_for_lines(now, &for_lines);
-                    take(a, &mut patch, &mut log, now);
+                    if line {
+                        let a = r.set_for_lines(now, true);
+                        take(a, &mut patch, &mut log, now);
+                    }
                     had = None;
                     for u in &mut units {
                         u.next = now + rng.below(u.period);

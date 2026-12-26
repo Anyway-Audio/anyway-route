@@ -182,6 +182,8 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
     assert_eq!(set(uid, 1, s(), 0), LineError::TooManySources { of: 0 });
     // No loops: by address, and by name where there is no description.
     assert_eq!(set(uid, 1, source("Anyway Out 2", 1), 32), LineError::Loop);
+    // Another system's too: it could carry this one's, and the sound would go round.
+    assert_eq!(set(uid, 1, source("Anyway Out 9", 1), 32), LineError::Loop);
     let sdp = format!(
         "v=0\r\no=- 1 1 IN IP4 192.0.2.10\r\ns=Other\r\nc=IN IP4 {}/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\na=ptime:1\r\n",
         line.group
@@ -322,6 +324,23 @@ fn text_that_contradicts_itself_is_refused() {
         ("there and removed", |d| d.gone.push(d.lines[0].uid)),
         ("by nobody", |d| d.lines[0].by = Id([9; 16])),
         ("no changes", |d| d.chain.changes.clear()),
+        ("another mark", |d| d.lines[0].past.mark.count += 1),
+        ("from a later version", |d| {
+            d.lines[0].past.before[0].count = 99
+        }),
+        ("a version at another address", |d| {
+            let mut other = d.lines[0].clone();
+            other.group = Ipv4Addr::new(239, 69, 9, 9);
+            other.past.mark.id += 1;
+            d.kept_lines.push(other);
+        }),
+        ("too many versions", |d| {
+            for n in 0..=MAX_KEPT as u64 {
+                let mut other = d.lines[0].clone();
+                other.past.mark.id += 1 + n;
+                d.kept_lines.push(other);
+            }
+        }),
     ];
     for (what, change) in changes {
         let mut bad = d.clone();
@@ -410,8 +429,15 @@ fn two_lines_made_apart_with_one_address_are_not_both_sent() {
 /// was followed by another that knew of it; a removed line never comes back.
 #[test]
 fn random_histories_come_to_one_document() {
-    for seed in 1..=400u64 {
+    let mut far = 0;
+    // By hand: HISTORIES=20000 cargo test --release -p anyway-route-core random_histories
+    let seeds = std::env::var("HISTORIES").ok().and_then(|n| n.parse().ok());
+    for seed in 1..=seeds.unwrap_or(400u64) {
         let mut random = numbers(seed);
+        // In some, computers are put back to a copy they had before, or two have one identity (a
+        // cloned disk); in some, one line is changed far more often than its versions are named.
+        let odd = seed.is_multiple_of(3);
+        let long = seed.is_multiple_of(5);
         let computers = 2 + (random() % 4) as u8;
         let first = Document::new(own(), "Studio A", &mut random);
         let mut copies: Vec<Document> = (1..=computers)
@@ -420,17 +446,41 @@ fn random_histories_come_to_one_document() {
                 ..first.clone()
             })
             .collect();
+        if odd {
+            copies[1].own_id = Some(own());
+        }
         let mut removed = BTreeSet::new();
         // Each change to a line: which, by whom, and the count it was.
         let mut made: Vec<(Id, Id, u64)> = Vec::new();
         let mut next = 1u8;
-        for _ in 0..60 {
+        let mut backups: Vec<Vec<Document>> = vec![Vec::new(); usize::from(computers)];
+        for _ in 0..if long { 600 } else { 60 } {
             let i = (random() % u64::from(computers)) as usize;
-            let me = computer(i as u8 + 1);
-            let any = random() as usize;
+            // The first is seldom there, and only takes what the others have.
+            let away = long && i == 0;
+            if away && !random().is_multiple_of(20) {
+                continue;
+            }
+            let me = match odd && i == 1 {
+                true => computer(1),
+                false => computer(i as u8 + 1),
+            };
+            let any = match long && !random().is_multiple_of(4) {
+                true => 0,
+                false => random() as usize,
+            };
+            if odd && random().is_multiple_of(12) {
+                match (random() % 3, backups[i].is_empty()) {
+                    (0, false) => {
+                        let k = random() as usize % backups[i].len();
+                        copies[i] = backups[i][k].clone();
+                    }
+                    _ => backups[i].push(copies[i].clone()),
+                }
+            }
             let line = |d: &Document| d.lines.get(any % d.lines.len().max(1)).map(|l| l.uid);
-            match random() % 10 {
-                0 | 1 => {
+            match if away { 9 } else { random() % 10 } {
+                0 | 1 if !long || copies[i].lines.len() < 3 => {
                     if let Ok(uid) = add(&mut copies[i], me, next, &mut random) {
                         made.push((uid, me, 1));
                     }
@@ -445,7 +495,9 @@ fn random_histories_come_to_one_document() {
                     }
                 }
                 5 => {
-                    if let Some(uid) = line(&copies[i]).filter(|_| random().is_multiple_of(3)) {
+                    if let Some(uid) =
+                        line(&copies[i]).filter(|_| !long && random().is_multiple_of(3))
+                    {
                         copies[i].remove_line(uid).unwrap();
                         removed.insert(uid);
                     }
@@ -466,6 +518,7 @@ fn random_histories_come_to_one_document() {
                     let unit = format!("device={}", random() % 3);
                     copies[i].learn_source(&s, Some(&unit), None);
                 }
+                _ if long && !away && !random().is_multiple_of(12) => {}
                 _ => {
                     let j = (random() % u64::from(computers)) as usize;
                     let given = copies[j].to_shared_text().unwrap();
@@ -475,6 +528,11 @@ fn random_histories_come_to_one_document() {
                 }
             }
         }
+        // Every version that some computer has now.
+        let held: Vec<Line> = copies
+            .iter()
+            .flat_map(|d| d.lines.iter().chain(&d.kept_lines).cloned())
+            .collect();
         // All meet, in orders of their own.
         let mut ends = Vec::new();
         for _ in 0..6 {
@@ -503,14 +561,289 @@ fn random_histories_come_to_one_document() {
             assert_eq!(*e, ends[0], "seed {seed}");
         }
         let end = &ends[0];
-        for (uid, by, count) in made.iter().filter(|(u, ..)| !removed.contains(u)) {
+        let gone: BTreeSet<Id> = end.gone.iter().copied().collect();
+        for v in held.iter().filter(|v| !gone.contains(&v.uid)) {
+            let ends = || {
+                let all = end.lines.iter().chain(&end.kept_lines);
+                all.filter(|l| l.uid == v.uid)
+            };
+            let same = |l: &&Line| l.past.mark == v.past.mark;
+            let from = ends().any(|l| is_older(v, l));
+            assert!(
+                ends().any(|l| same(&l)) || from,
+                "seed {seed}: {v:?} is lost"
+            );
+            let named = |l: &Line| l.past.before.contains(&v.past.mark);
+            far += u32::from(!ends().any(|l| same(&l) || named(l)));
+        }
+        assert!(end.agrees(&first).is_ok());
+        // Where some were put back, a change can be gone with the only copy that had it.
+        let made = made.iter().filter(|_| !odd);
+        for (uid, by, count) in made.filter(|(u, ..)| !removed.contains(u)) {
             let mut versions = end.lines.iter().chain(&end.kept_lines);
             let has = versions.any(|l| l.uid == *uid && l.changes.get(by) >= Some(count));
             assert!(has, "seed {seed}: change {count} of {by} to {uid} is lost");
         }
-        assert!(end.lines.iter().all(|l| !removed.contains(&l.uid)));
+        assert!(odd || end.lines.iter().all(|l| !removed.contains(&l.uid)));
         assert_eq!(Document::parse(&end.to_text().unwrap()).as_ref(), Ok(end));
     }
+    assert!(far > 0, "some versions were older than any named");
+}
+
+fn plays(d: &Document, uid: Id) -> &str {
+    &d.line(uid).unwrap().routes[0].stream
+}
+
+fn set(d: &mut Document, by: Id, uid: Id, stream: &str) {
+    d.set_route(by, uid, 1, Some(source(stream, 1)), 32)
+        .unwrap();
+}
+
+/// Found by the review: with the counts alone, a person's newest change on a computer that had been
+/// put back to an old copy was lost without a word (one change after it) or beat the others' (three).
+#[test]
+fn a_change_after_an_old_copy_was_put_back_is_never_lost() {
+    for changes in 1..=3 {
+        let old = doc(2);
+        let uid = old.lines[0].uid;
+        let mut a = old.clone();
+        set(&mut a, own(), uid, "X");
+        set(&mut a, own(), uid, "Y");
+        let mut b = a.clone();
+        b.own_id = Some(computer(2));
+        let mut a = old.clone();
+        for k in 1..=changes {
+            set(&mut a, own(), uid, &format!("NEW {k}"));
+        }
+        for m in [a.merge(&b).unwrap(), b.merge(&a).unwrap()] {
+            let mut all = vec![plays(&m, uid).to_string()];
+            all.extend(m.kept_lines.iter().map(|l| l.routes[0].stream.clone()));
+            all.sort();
+            assert_eq!(all, [format!("NEW {changes}"), "Y".into()]);
+        }
+    }
+    // The same for two computers with one disk.
+    let base = doc(1);
+    let uid = base.lines[0].uid;
+    let (mut a, mut b) = (base.clone(), base);
+    set(&mut a, own(), uid, "A");
+    set(&mut b, own(), uid, "B 1");
+    set(&mut b, own(), uid, "B 2");
+    let m = a.merge(&b).unwrap();
+    assert_eq!((m.lines.len(), m.kept_lines.len()), (1, 1));
+    // The same change to the same version is one change.
+    let mut c = a.clone();
+    set(&mut c, own(), uid, "C");
+    let mut d = a.clone();
+    set(&mut d, own(), uid, "C");
+    assert_eq!(c.merge(&d).unwrap(), c);
+}
+
+/// Found by the review: the word a person gave for a source on one line cleared its unit on all, but
+/// was counted for that line alone.
+#[test]
+fn a_unit_accepted_is_accepted_on_every_line_and_on_the_other_computer() {
+    let mut a = doc(2);
+    let (one, two) = (a.lines[0].uid, a.lines[1].uid);
+    set(&mut a, own(), one, "Stage : 1");
+    set(&mut a, own(), two, "Stage : 1");
+    a.learn_source("Stage : 1", Some("OLD"), None);
+    let mut b = a.clone();
+    b.own_id = Some(computer(2));
+    set(&mut a, own(), two, "Stage : 1");
+    let early = a.merge(&b).unwrap();
+    assert_eq!(early.known_of("Stage : 1").0, None, "not the old one again");
+    a.learn_source("Stage : 1", Some("NEW"), None);
+    let given = Document::parse(&a.to_shared_text().unwrap()).unwrap();
+    let b = b.merge(&given).unwrap();
+    for l in &b.lines {
+        assert_eq!(l.routes[0].unit.as_deref(), Some("NEW"));
+    }
+    assert!(b.kept_lines.is_empty());
+}
+
+/// Found by the review: with a version kept beside a line, choosing another computer to carry the
+/// lines changed what the line plays.
+#[test]
+fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
+    let one = |n: u8| Computer {
+        id: computer(n),
+        name: format!("C{n}"),
+    };
+    let mut a = doc(1);
+    let uid = a.lines[0].uid;
+    let mut b = a.clone();
+    set(&mut a, own(), uid, "A's");
+    set(&mut b, computer(2), uid, "B's");
+    let mut m = a.merge(&b).unwrap();
+    assert_eq!(plays(&m, uid), "A's");
+    m.set_chain(own(), vec![one(2)]).unwrap();
+    assert_eq!((plays(&m, uid), m.kept_lines.len()), ("A's", 1));
+    // Also for one that only has the other version, in either order.
+    for d in [m.merge(&b).unwrap(), b.merge(&m).unwrap()] {
+        assert_eq!((plays(&d, uid), d.kept_lines.len()), ("A's", 1));
+    }
+    // A person settles it.
+    set(&mut m, own(), uid, "A's");
+    assert!(m.kept_lines.is_empty());
+    assert!(m.merge(&b).unwrap().kept_lines.is_empty());
+
+    // Of two chains, the one that holds can be chosen again, which settles it.
+    let (mut a, mut b) = (doc(1), doc(1));
+    a.set_delay(own(), 10).unwrap();
+    b.set_chain(computer(2), vec![one(2)]).unwrap();
+    let mut m = a.merge(&b).unwrap();
+    assert_eq!(m.kept_chains.len(), 1);
+    let (ms, who) = (m.chain.delay_ms, m.chain.computers.clone());
+    assert_eq!(m.clone().set_chain(own(), who), Ok(true));
+    assert_eq!(m.set_delay(own(), ms), Ok(true));
+    assert!(m.kept_chains.is_empty());
+}
+
+const MOST: Most = Most {
+    lines: 16,
+    bytes: 512 * 1024,
+};
+
+/// The one door for what comes from elsewhere: whatever is wrong with it, nothing here changes.
+#[test]
+fn a_document_given_changes_no_line_but_by_what_a_person_chose() {
+    let me = own();
+    let take = |here: Option<&Document>, given: &Document| {
+        Document::take(here, me, &given.to_shared_text().unwrap(), MOST)
+    };
+    let mut here = doc(3);
+    route(&mut here, 1, "Stage box : 1", 2);
+    let uid = here.lines[0].uid;
+    // Another computer changes a line: taken; and what it changes besides is refused.
+    let changed = |f: fn(&mut Line)| {
+        let mut d = here.clone();
+        set(&mut d, computer(2), uid, "Other");
+        f(&mut d.lines[0]);
+        d.lines[0].mark();
+        d
+    };
+    let (doc_, holds) = take(Some(&here), &changed(|_| {})).unwrap();
+    assert_eq!((plays(&doc_, uid), holds), ("Other", Holds::Given));
+    assert_eq!(doc_.own_id, here.own_id, "its own stays");
+    let moves: Vec<fn(&mut Line)> = vec![
+        |l| l.group = Ipv4Addr::new(239, 1, 2, 3),
+        |l| l.port = 5006,
+        |l| l.session_id += 1,
+        |l| l.origin = Ipv4Addr::new(192, 0, 2, 99),
+        |l| l.number = 9,
+        |l| l.channels = 8,
+    ];
+    for f in moves {
+        let refused = take(Some(&here), &changed(f)).unwrap_err();
+        assert!(matches!(refused, LineError::Moved(_)), "{refused:?}");
+    }
+    // Counts near the top: nothing could be counted after them.
+    let ahead = |by: u64| {
+        let mut d = here.clone();
+        d.lines[0].changes.insert(computer(2), by);
+        d.lines[0].by = computer(2);
+        d.lines[0].past = Past::after(std::iter::once(&here.lines[0].past));
+        d.lines[0].mark();
+        d
+    };
+    assert_eq!(
+        take(Some(&here), &ahead(1 << 53)),
+        Err(LineError::Ahead),
+        "refused"
+    );
+    assert_eq!(take(None, &ahead(1 << 53)), Err(LineError::Ahead));
+    assert!(take(Some(&here), &ahead(1 << 10)).is_ok());
+    // Rules by which this version cannot make packets.
+    let mut newer = here.clone();
+    newer.chain.rules = 2;
+    count(&mut newer.chain.changes, computer(2));
+    newer.chain.by = computer(2);
+    newer.chain.mark();
+    let refused = take(Some(&here), &newer).unwrap_err();
+    assert!(matches!(refused, LineError::Newer(_)), "{refused:?}");
+    // One that names 256 computers would leave no place for the next change.
+    let mut many = here.clone();
+    for n in 0..=255u8 {
+        let mut id = [n; 16];
+        id[15] = 1;
+        many.lines[0].changes.insert(Id(id), 1);
+    }
+    many.lines[0].mark();
+    let refused = take(Some(&here), &many).unwrap_err();
+    assert!(matches!(refused, LineError::Unreadable(_)), "{refused:?}");
+    // More lines than this computer sends, or two at one address: a line that is here would lose its
+    // place to one that comes.
+    let mut random = numbers(77);
+    let mut more = here.clone();
+    for n in 20..34 {
+        let of = more.lines.len() + 1;
+        more.add_line(
+            computer(2),
+            HERE,
+            receiver(n),
+            2,
+            of,
+            &nothing_there(),
+            &mut random,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        take(Some(&here), &more).unwrap_err(),
+        LineError::TooManyLines { of: 16 }
+    );
+    let carried = Computer {
+        id: computer(2),
+        name: String::new(),
+    };
+    let mut elsewhere = here.clone();
+    elsewhere.set_chain(own(), vec![carried]).unwrap();
+    let mut both = elsewhere.clone();
+    both.lines.clone_from(&more.lines);
+    assert!(take(Some(&elsewhere), &both).is_ok(), "it sends none");
+    let mut twin = here.clone();
+    let twins = add(&mut twin, computer(2), 20, &mut random).unwrap();
+    let group = here.lines[0].group;
+    twin.lines
+        .iter_mut()
+        .find(|l| l.uid == twins)
+        .unwrap()
+        .group = group;
+    assert!(matches!(
+        take(Some(&here), &twin),
+        Err(LineError::SameAddress(_))
+    ));
+    // Longer than can be passed on.
+    let small = Most { bytes: 500, ..MOST };
+    let text = here.to_shared_text().unwrap();
+    assert_eq!(
+        Document::take(None, me, &text, small),
+        Err(LineError::TooLong { most: 500 })
+    );
+}
+
+/// Where there is no line there is no system yet: the first document with lines is taken, and one
+/// without tells nothing.
+#[test]
+fn a_computer_without_lines_can_join_any_system() {
+    let me = computer(9);
+    let take = |here: Option<&Document>, given: &Document| {
+        Document::take(here, me, &given.to_text().unwrap(), MOST)
+    };
+    let strangers = Document::new(computer(2), "x", &mut numbers(9));
+    assert_eq!(take(None, &strangers), Err(LineError::Empty));
+    let mut mine = doc(1);
+    let uid = mine.lines[0].uid;
+    mine.remove_line(uid).unwrap();
+    mine.system = Id([3; 16]);
+    let (taken, holds) = take(Some(&mine), &doc(2)).unwrap();
+    assert_eq!((taken.lines.len(), holds), (2, Holds::Given));
+    assert_eq!(taken.own_id, Some(me), "never the one that was given");
+    let mut other = doc(1);
+    other.system = Id([4; 16]);
+    let refused = take(Some(&taken), &other);
+    assert_eq!(refused, Err(LineError::OtherSystem(other.system)));
 }
 
 /// One source is received once, so what is known of its unit is known for every channel: else a

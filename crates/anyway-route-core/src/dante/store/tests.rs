@@ -78,7 +78,8 @@ fn a_damaged_file_comes_back_from_its_copy_and_with_both_gone_that_is_said() {
     let mut store = d.store();
     assert!(matches!(store.load(), Loaded::Lost(_)));
     assert!(d.names().iter().filter(|n| n.contains("damaged")).count() >= 2);
-    assert_eq!(d.store().load(), Loaded::Absent, "set aside, not deleted");
+    // Set aside, not deleted; and still said at the next start, until there are lines again.
+    assert!(matches!(d.store().load(), Loaded::Lost(why) if why.contains("the lines are lost")));
     store.save(&two).unwrap();
     assert_eq!(d.store().load(), Loaded::Document(Box::new(two)));
 }
@@ -90,7 +91,7 @@ fn a_newer_programs_file_is_left_alone() {
     let text = "version = 2\nwhat = \"nobody knows yet\"\n";
     std::fs::write(&file, text).unwrap();
     let mut store = d.store();
-    assert!(matches!(store.load(), Loaded::NotRead(why) if why.contains("version 2")));
+    assert!(matches!(store.load(), Loaded::NotRead(why, None) if why.contains("version 2")));
     assert!(store.save(&doc(1)).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     assert_eq!(d.names(), [DANTE_FILE]);
@@ -136,4 +137,74 @@ fn the_id_kept_is_this_copys_own() {
     route(&mut with, 1, "Stage box : 1", 2);
     d.store().save(&with).unwrap();
     assert_eq!(kept_id(&d.0), Some(own().0));
+}
+
+/// Found by the review: 69 of 2,190 lengths read as a whole document with fewer lines or routes.
+#[test]
+fn a_file_cut_short_anywhere_is_not_taken_for_a_whole_one() {
+    let d = Dir::new("cut");
+    let mut whole = doc(4);
+    route(&mut whole, 1, "Stage box : 1", 2);
+    route(&mut whole, 2, "Desk : 1", 1);
+    d.store().save(&whole).unwrap();
+    d.store().save(&whole).unwrap();
+    let file = d.0.join(DANTE_FILE);
+    let text = std::fs::read(&file).unwrap();
+    // Past the checksum itself only a word on it is cut.
+    let last = String::from_utf8_lossy(&text).rfind(CHECKSUM_PREFIX);
+    let last = last.unwrap() + CHECKSUM_PREFIX.len() + 8;
+    let mut other = 0;
+    for cut in 0..text.len() {
+        std::fs::write(&file, &text[..cut]).unwrap();
+        match read(&file) {
+            Read::Document(got) => assert!(*got == whole && cut >= last, "at {cut}"),
+            Read::Damaged(_) => other += 1,
+            _ => panic!("at {cut}"),
+        }
+    }
+    assert_eq!(other, last);
+    std::fs::write(&file, &text[..text.len() / 2]).unwrap();
+    assert!(matches!(d.store().load(), Loaded::Recovered(back, _) if *back == whole));
+}
+
+/// A file with a checksum that matches, put there by hand or by another program: a line that is
+/// here keeps its address.
+#[test]
+fn a_file_that_moves_a_line_is_not_taken() {
+    let d = Dir::new("moved");
+    let one = doc(2);
+    d.store().save(&one).unwrap();
+    let mut moved = one.clone();
+    moved.lines[1].group = std::net::Ipv4Addr::new(239, 69, 99, 99);
+    d.store().save(&moved).unwrap();
+    let loaded = d.store().load();
+    let Loaded::Recovered(back, why) = loaded else {
+        panic!("{loaded:?}");
+    };
+    assert_eq!(*back, one);
+    assert!(
+        why.contains("another address or session for Anyway Out 2"),
+        "{why}"
+    );
+}
+
+/// A file that cannot be read now (a folder in its place stands for a bad sector): the copy before
+/// it is sent from, and nothing is written.
+#[test]
+fn a_file_that_cannot_be_read_is_left_and_its_copy_is_used() {
+    let d = Dir::new("unreadable");
+    let (one, two) = (doc(1), doc(2));
+    d.store().save(&one).unwrap();
+    d.store().save(&two).unwrap();
+    let file = d.0.join(DANTE_FILE);
+    let text = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let mut store = d.store();
+    assert!(matches!(store.load(), Loaded::NotRead(_, Some(copy)) if *copy == one));
+    assert!(store.save(&two).is_err());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, text).unwrap();
+    assert_eq!(store.load(), Loaded::Document(Box::new(two.clone())));
+    store.save(&two).unwrap();
 }

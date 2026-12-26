@@ -3416,7 +3416,7 @@ fn a_subscription_only_a_line_uses_is_received_with_no_output_and_no_sound_devic
     patch.map.clear();
     let (mut r, start) = Resolver::new(std::slice::from_ref(&patch), false, 0);
     assert!(!start.iter().any(|a| matches!(a, Action::Join { .. })));
-    let acts = r.set_for_lines(0, &[1].into());
+    let acts = r.set_for_lines(0, true);
     assert!(acts.iter().any(|a| matches!(a, Action::Join { id: 1, .. })));
     assert_eq!(r.state(1).unwrap().fine, Fine::Found);
     assert!(r.is_listening(1), "it listens first, as any does");
@@ -3427,13 +3427,13 @@ fn a_subscription_only_a_line_uses_is_received_with_no_output_and_no_sound_devic
     assert!(r.device(200, true).is_empty());
     assert!(r.device(300, false).is_empty());
     // The line gone, it is as before.
-    let acts = r.set_for_lines(400, &Default::default());
+    let acts = r.set_for_lines(400, false);
     assert!(acts.iter().any(|a| matches!(a, Action::Leave { id: 1 })));
     assert_eq!(r.state(1).unwrap().fine, Fine::NoOutputDevice);
     // Told before the subscription is there.
     let mut two = patch.clone();
     two.id = 2;
-    r.set_for_lines(500, &[2].into());
+    r.set_for_lines(500, true);
     let acts = r.upsert(500, &two);
     assert!(acts.iter().any(|a| matches!(a, Action::Join { id: 2, .. })));
     // Switched off by a person, it is off.

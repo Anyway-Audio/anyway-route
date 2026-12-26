@@ -86,6 +86,12 @@ impl Profile {
     pub fn session_queue_bytes(self) -> usize {
         self.of(1 << 20, 256 << 10)
     }
+
+    /// The Dante lines' document as it is passed on, in bytes: half of what a session queues, so that
+    /// a computer that has one can give it.
+    pub fn document_bytes(self) -> usize {
+        self.session_queue_bytes() / 2
+    }
 }
 
 /// What the received audio of a stream at `sample_rate` takes with `channels` of its channels

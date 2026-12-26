@@ -4,15 +4,18 @@
 //! Where the Dante lines are kept: `dante.toml`, beside the patch file (docs/dante-lines-file.md).
 //! Written as the patch file is: whole or not at all, with the copy before it as
 //! `dante.toml.previous` and a checksum line at its end. Unlike the patch file it is no file to
-//! edit by hand: one that does not match its checksum line counts as damaged, since a changed
-//! digit could be another group or another channel. There is none until the first line is made.
+//! edit by hand: one that has no checksum line (it was cut short) or does not match it counts as
+//! damaged, since a changed digit could be another group or another channel. So does one that has
+//! another address or session for a line than the copy before it: those never change. There is none
+//! until the first line is made.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::document::{Document, Id, ReadError};
+use super::document::{line_name, Document, Id, ReadError};
 use crate::store::{
     aside, check_checksum, checksum_line, second_name, sync_folder, with_suffix, Mode,
+    CHECKSUM_PREFIX,
 };
 
 /// The file beside the patch file.
@@ -30,6 +33,9 @@ pub struct DanteStore {
     left_alone: bool,
 }
 
+/// What is said where the lines were lost, at each start until there are lines again.
+const LOST: &str = "the lines are lost, and their receivers are to be subscribed to new ones";
+
 /// What reading the file gave.
 #[derive(Debug, PartialEq)]
 pub enum Loaded {
@@ -38,17 +44,21 @@ pub enum Loaded {
     Document(Box<Document>),
     /// The file was missing or damaged (why): this is the copy before it.
     Recovered(Box<Document>, String),
-    /// The file and its copy are damaged, and were set aside: the lines are lost.
+    /// The file and its copy are damaged, and were set aside (why): the lines are lost.
     Lost(String),
-    /// A newer program's, or it cannot be read now: left alone. No line is sent, and none changed.
-    NotRead(String),
+    /// A newer program's (why), or it cannot be read now: left alone, and no line can be changed. The
+    /// copy before one that cannot be read is what can be sent meanwhile.
+    NotRead(String, Option<Box<Document>>),
 }
 
 enum Read {
     Document(Box<Document>),
     Absent,
     Damaged(String),
+    /// A newer program's.
     LeftAlone(String),
+    /// Nothing is known of its bytes.
+    Unreadable(String),
 }
 
 fn read(path: &Path) -> Read {
@@ -63,13 +73,17 @@ fn read(path: &Path) -> Read {
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             return Read::Damaged(format!("{at}: {e}"))
         }
-        // Says nothing of the bytes.
-        Err(e) => return Read::LeftAlone(format!("{at} cannot be read: {e}")),
+        Err(e) => return Read::Unreadable(format!("{at} cannot be read: {e}")),
     };
     if let Err(why) = check_checksum(&text) {
         return Read::Damaged(format!("{at} {why}"));
     }
+    let whole = text
+        .lines()
+        .last()
+        .is_some_and(|l| l.starts_with(CHECKSUM_PREFIX));
     match Document::parse(&text) {
+        Ok(_) if !whole => Read::Damaged(format!("{at} has no checksum line: it was cut short")),
         Ok(d) => Read::Document(Box::new(d)),
         Err(ReadError::Newer(v)) => Read::LeftAlone(format!(
             "{at} is version {v}, written by a newer Anyway Route"
@@ -112,13 +126,30 @@ impl DanteStore {
     pub fn load(&mut self) -> Loaded {
         self.left_alone = false;
         let previous = with_suffix(&self.path, ".previous");
-        let (why, damaged) = match read(&self.path) {
-            Read::Document(d) => return Loaded::Document(d),
-            Read::LeftAlone(why) => return self.leave_alone(why),
-            Read::Absent => (format!("{} is missing", self.path.display()), false),
-            Read::Damaged(why) => (why, true),
+        let copy = read(&previous);
+        let (why, damaged) = match (read(&self.path), &copy) {
+            (Read::Document(d), Read::Document(before)) => match d.agrees(before) {
+                Ok(()) => return Loaded::Document(d),
+                Err(n) => {
+                    let at = self.path.display();
+                    let why = format!("{at} has another address or session for {}", line_name(n));
+                    (why, true)
+                }
+            },
+            (Read::Document(d), _) => return Loaded::Document(d),
+            (Read::LeftAlone(why), _) => return self.leave_alone(why),
+            (Read::Unreadable(why), _) => {
+                self.left_alone = true;
+                let copy = match copy {
+                    Read::Document(d) => Some(d),
+                    _ => None,
+                };
+                return Loaded::NotRead(why, copy);
+            }
+            (Read::Absent, _) => (format!("{} is missing", self.path.display()), false),
+            (Read::Damaged(why), _) => (why, true),
         };
-        match read(&previous) {
+        match copy {
             Read::Document(d) => {
                 // The damaged file must not become the copy at the next save.
                 if damaged && !self.set_aside(&self.path) {
@@ -126,8 +157,13 @@ impl DanteStore {
                 }
                 Loaded::Recovered(d, why)
             }
-            Read::Absent if !damaged => Loaded::Absent,
-            Read::LeftAlone(also) => self.leave_alone(format!("{why}; {also}")),
+            Read::Absent if !damaged => match self.lost_before() {
+                Some(why) => Loaded::Lost(format!("{why}: {LOST}")),
+                None => Loaded::Absent,
+            },
+            Read::LeftAlone(also) | Read::Unreadable(also) => {
+                self.leave_alone(format!("{why}; {also}"))
+            }
             Read::Absent => self.lost(why, &[&self.path.clone()]),
             Read::Damaged(also) => {
                 let both = [self.path.clone(), previous];
@@ -136,14 +172,36 @@ impl DanteStore {
         }
     }
 
+    /// A damaged file of an earlier start that nothing has taken the place of since.
+    fn lost_before(&self) -> Option<String> {
+        let damaged =
+            [&self.path, &with_suffix(&self.path, ".previous")].map(|p| with_suffix(p, ".damaged"));
+        let there = damaged.iter().find(|p| p.symlink_metadata().is_ok())?;
+        Some(format!("{} did not read", there.display()))
+    }
+
+    /// Keeps the file as it is now beside it (`dante.toml.before`), whatever was kept so before: what
+    /// another computer's document takes away can be had back from there.
+    pub fn keep_before(&self) -> io::Result<()> {
+        if self.mode != Mode::Normal || !self.path.exists() {
+            return Ok(());
+        }
+        let (to, tmp) = (
+            with_suffix(&self.path, ".before"),
+            with_suffix(&self.path, ".before.tmp"),
+        );
+        second_name(&self.path, &tmp)?;
+        std::fs::rename(&tmp, &to)
+    }
+
     fn leave_alone(&mut self, why: String) -> Loaded {
         self.left_alone = true;
-        Loaded::NotRead(why)
+        Loaded::NotRead(why, None)
     }
 
     fn lost(&mut self, why: String, files: &[&Path]) -> Loaded {
         if files.iter().all(|f| self.set_aside(f)) {
-            Loaded::Lost(why)
+            Loaded::Lost(format!("{why}: {LOST}"))
         } else {
             self.leave_alone(why)
         }

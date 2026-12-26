@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Several computers with one document on one network, in steps of 10 ms: two of a chain, or two of
+//! which one's disk is a copy of the other's. The simulation is the reviewer's of 2026-12-25: with
+//! what was here then, two that started together both sent for ever (12 of 20 runs), or neither did
+//! (12 of 20, with the window told before the report).
+
+use super::*;
+use crate::dante::document::tests::{computer, doc};
+use crate::dante::store::DanteStore;
+use crate::resolve::LINE_SETTLE_MS;
+
+/// How a runner and a network behave, in milliseconds.
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+    /// From one report on the path to the next.
+    report: u64,
+    /// From one window of listening to the next: before the line is open and in its first seconds,
+    /// and later.
+    early: u64,
+    late: u64,
+    /// From the open to the first packet.
+    start: u64,
+    /// From the join of the group to its first packet: a switch.
+    join: u64,
+    /// The window is told before the report of the same pass.
+    heard_first: bool,
+}
+
+const USUAL: Timing = Timing {
+    report: 100,
+    early: 100,
+    late: 1_000,
+    start: 20,
+    join: 0,
+    heard_first: false,
+};
+
+struct Machine {
+    d: Dir,
+    c: Option<Core>,
+    at: u8,
+    id: Id,
+    phase: u64,
+    /// Its line's path, and when it was opened.
+    open: Option<(SendSpec, u64)>,
+    listens: Option<(u32, u64)>,
+    next_look: u64,
+    next_report: u64,
+    /// When its packets were on the network, from and to.
+    sent: Vec<(u64, u64)>,
+    /// Which half of a cut network it is on.
+    half: u8,
+}
+
+struct Net {
+    all: Vec<Machine>,
+    now: u64,
+    t: Timing,
+    ssrc: u32,
+    /// How long nobody has sent, and more than one, in milliseconds.
+    none: u64,
+    both: u64,
+    /// Windows lost, in a hundred.
+    loss: u64,
+    random: Box<dyn FnMut() -> u64>,
+}
+
+impl Machine {
+    fn sends(&self, now: u64, t: &Timing) -> bool {
+        self.c.is_some() && self.open.as_ref().is_some_and(|o| now >= o.1 + t.start)
+    }
+    fn stop(&mut self) {
+        (self.c, self.open, self.listens) = (None, None, None);
+    }
+    fn alerts(&self) -> Vec<u8> {
+        let c = self.c.as_ref().unwrap();
+        c.health()
+            .alerts()
+            .iter()
+            .map(|a| a.kind.number())
+            .collect()
+    }
+}
+
+impl Net {
+    /// `n` computers of one chain, not started.
+    fn new(tag: &str, n: u8, seed: u64, t: Timing) -> Net {
+        let mut random = numbers(seed);
+        let mut one = doc(1);
+        one.chain.computers = (1..=n)
+            .map(|k| Computer {
+                id: computer(k),
+                name: format!("C{k}"),
+            })
+            .collect();
+        let machine = |k: u8| {
+            let d = Dir::new(&format!("pair-{tag}-{seed}-{k}"));
+            let mine = Document {
+                own_id: Some(computer(k)),
+                ..one.clone()
+            };
+            DanteStore::beside(&d.file(), Mode::Normal)
+                .save(&mine)
+                .unwrap();
+            Machine {
+                d,
+                c: None,
+                at: 10 + k,
+                id: computer(k),
+                phase: random() % 10 * 10,
+                open: None,
+                listens: None,
+                next_look: 0,
+                next_report: 0,
+                sent: Vec::new(),
+                half: 0,
+            }
+        };
+        Net {
+            all: (1..=n).map(machine).collect(),
+            now: 0,
+            t,
+            ssrc: one.lines[0].ssrc(),
+            none: 0,
+            both: 0,
+            loss: 0,
+            random: Box::new(random),
+        }
+    }
+
+    /// Two of which one's disk is a copy of the other's: one device ID, a chain of one.
+    fn clones(tag: &str, seed: u64, t: Timing) -> Net {
+        let mut net = Net::new(tag, 2, seed, t);
+        for m in &mut net.all {
+            m.id = computer(1);
+            DanteStore::beside(&m.d.file(), Mode::Normal)
+                .save(&doc(1))
+                .unwrap();
+        }
+        net
+    }
+
+    fn boot(&mut self, i: usize) {
+        let now = self.now;
+        let m = &mut self.all[i];
+        m.stop();
+        let mut c = start(&m.d, now, false, m.id);
+        c.set_own_address(host(m.at));
+        m.c = Some(c);
+    }
+
+    fn take(&mut self, i: usize) {
+        let (now, t) = (self.now, self.t);
+        let m = &mut self.all[i];
+        let acts = m.c.as_mut().map(Core::take_send_actions);
+        for a in acts.into_iter().flatten() {
+            match a {
+                SendAction::Open { spec } => {
+                    m.next_report = now + t.report;
+                    m.open = Some((spec, now));
+                }
+                SendAction::Close { .. } => m.open = None,
+                SendAction::Listen { id, at: Some(_) } => {
+                    m.listens = Some((id, now));
+                    m.next_look = now + 100;
+                }
+                SendAction::Listen { at: None, .. } => m.listens = None,
+                _ => {}
+            }
+        }
+    }
+
+    fn clock(&mut self, i: usize, ptp: PtpState) {
+        let now = self.now;
+        if let Some(c) = self.all[i].c.as_mut() {
+            c.send_clock(now, now, ptp);
+        }
+        self.take(i);
+    }
+
+    fn step(&mut self) {
+        self.now += 10;
+        let now = self.now;
+        let on: Vec<bool> = self.all.iter().map(|m| m.sends(now, &self.t)).collect();
+        match on.iter().filter(|on| **on).count() {
+            0 => self.none += 10,
+            1 => {}
+            _ => self.both += 10,
+        }
+        for (m, on) in self.all.iter_mut().zip(on) {
+            match m.sent.last_mut() {
+                Some(last) if on && last.1 == now - 10 => last.1 = now,
+                _ if on => m.sent.push((now, now)),
+                _ => {}
+            }
+        }
+        for i in 0..self.all.len() {
+            let m = &self.all[i];
+            if m.c.is_none() || !(now + m.phase).is_multiple_of(100) {
+                continue;
+            }
+            let heard = self.window(i);
+            for told in [self.t.heard_first, !self.t.heard_first] {
+                match told {
+                    true => self.look(i, &heard),
+                    false => self.report(i),
+                }
+                self.take(i);
+            }
+            if let Some(c) = self.all[i].c.as_mut() {
+                c.tick(now, now);
+            }
+            self.take(i);
+        }
+    }
+
+    /// What machine `i` could hear in the 100 ms just past.
+    fn window(&mut self, i: usize) -> Vec<Heard> {
+        let (now, ssrc) = (self.now, self.ssrc);
+        let Some((_, since)) = self.all[i].listens else {
+            return Vec::new();
+        };
+        let from = (now - 100).max(since + self.t.join);
+        let (half, own) = (self.all[i].half, self.all[i].at);
+        let mut out = Vec::new();
+        for m in &self.all {
+            if m.half != half && m.at != own {
+                continue;
+            }
+            let last = m.sent.iter().rev().take(3);
+            let ms: u64 = last
+                .map(|(a, b)| (*b).min(now).saturating_sub((*a).max(from)))
+                .sum();
+            if ms > 0 && (m.at == own || (self.random)() % 100 >= self.loss) {
+                out.push(Heard {
+                    from: host(m.at),
+                    packets: ms as u32,
+                    ssrc,
+                    sequence: 1,
+                    timestamp: 1,
+                });
+            }
+        }
+        out
+    }
+
+    fn look(&mut self, i: usize, heard: &[Heard]) {
+        let (now, t) = (self.now, self.t);
+        let m = &mut self.all[i];
+        let Some((id, _)) = m.listens.filter(|_| now >= m.next_look) else {
+            return;
+        };
+        let open = m.open.as_ref();
+        let settled = open.is_some_and(|o| now - o.1 > LINE_SETTLE_MS);
+        m.next_look = now + if settled { t.late } else { t.early };
+        m.c.as_mut().unwrap().line_heard(now, now, id, heard);
+    }
+
+    fn report(&mut self, i: usize) {
+        let (now, t) = (self.now, self.t);
+        let m = &mut self.all[i];
+        let (Some((spec, opened)), true) = (&m.open, now >= m.next_report) else {
+            return;
+        };
+        m.next_report = now + t.report;
+        let report = SendReport {
+            open: true,
+            sent: now.saturating_sub(opened + t.start),
+            failed: 0,
+            resyncs: 0,
+            source_gaps: 0,
+            sdp: None,
+            died: None,
+            generation: spec.generation,
+        };
+        let id = spec.id;
+        m.c.as_mut().unwrap().send_report(now, now, id, report);
+    }
+
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            self.step();
+        }
+    }
+
+    fn zero(&mut self) {
+        (self.none, self.both) = (0, 0);
+    }
+
+    fn count(&self) -> usize {
+        let on = self.all.iter().filter(|m| m.sends(self.now, &self.t));
+        on.count()
+    }
+}
+
+fn timings() -> Vec<Timing> {
+    vec![
+        USUAL,
+        Timing {
+            heard_first: true,
+            ..USUAL
+        },
+        Timing { join: 700, ..USUAL },
+        Timing {
+            report: 1_000,
+            heard_first: true,
+            ..USUAL
+        },
+        // One that looks once a second from the start.
+        Timing {
+            early: 1_000,
+            ..USUAL
+        },
+    ]
+}
+
+#[test]
+fn of_two_that_start_together_one_sends() {
+    for t in timings() {
+        for apart in [0, 50, 100, 300, 700, 1_000, 2_000] {
+            for seed in 1..=6 {
+                for clones in [false, true] {
+                    let mut net = match clones {
+                        true => Net::clones("start", seed, t),
+                        false => Net::new("start", 2, seed, t),
+                    };
+                    net.boot(0);
+                    net.run(apart);
+                    net.boot(1);
+                    net.run(15_000);
+                    let what = format!("{t:?}, {apart} ms apart, seed {seed}");
+                    assert_eq!(net.count(), 1, "{what}");
+                    assert!(net.none <= 4_000, "{what}: nobody for {} ms", net.none);
+                    assert!(net.both <= 4_000, "{what}: both for {} ms", net.both);
+                }
+            }
+        }
+    }
+}
+
+/// The one grandmaster of the network was started again: every computer's clock comes back at
+/// nearly the same moment.
+#[test]
+fn of_two_whose_clock_comes_back_one_sends() {
+    for within in [1, 100, 500, 1_000, 3_000] {
+        for seed in 1..=8 {
+            let mut net = Net::new("clock", 2, seed, USUAL);
+            net.boot(0);
+            net.run(3_000);
+            net.boot(1);
+            net.run(5_000);
+            (0..2).for_each(|i| net.clock(i, PtpState::Unlocked));
+            net.run(8_000);
+            assert_eq!(net.count(), 0);
+            let first = (net.random)() as usize % 2;
+            net.clock(first, PtpState::Following);
+            let wait = (net.random)() % within;
+            net.run(wait);
+            net.clock(1 - first, PtpState::Following);
+            net.zero();
+            net.run(15_000);
+            assert_eq!(net.count(), 1, "within {within} ms, seed {seed}");
+            assert!(net.none <= 2_000 && net.both <= 4_000);
+        }
+    }
+}
+
+#[test]
+fn of_two_spares_one_takes_over() {
+    for seed in 1..=20 {
+        let mut net = Net::new("dies", 3, seed, USUAL);
+        net.boot(0);
+        net.run(3_000);
+        net.boot(1);
+        net.boot(2);
+        net.run(5_000);
+        assert_eq!(net.count(), 1);
+        // Standing by is no fault, and is said as what it is.
+        for m in &net.all[1..] {
+            assert_eq!(m.alerts(), [0; 0]);
+            let now = m.c.as_ref().unwrap().lines().unwrap();
+            let line = &now.lines[0];
+            let from = (line.standby, line.why.clone(), line.shared);
+            assert_eq!(from, (Some(host(11)), None, None));
+        }
+        net.all[0].stop();
+        net.zero();
+        net.run(20_000);
+        assert_eq!(net.count(), 1, "seed {seed}");
+        assert!(net.none <= 1_500, "silent for {} ms", net.none);
+        assert!(net.both <= 1_500, "both for {} ms", net.both);
+    }
+}
+
+/// Both halves sent, as they should. Joined again, both did so for ever.
+#[test]
+fn of_two_halves_of_a_network_that_join_one_sends() {
+    for seed in 1..=10 {
+        let mut net = Net::new("cut", 2, seed, USUAL);
+        net.boot(0);
+        net.run(3_000);
+        net.boot(1);
+        net.run(5_000);
+        net.all[1].half = 1;
+        net.run(20_000);
+        assert_eq!(net.count(), 2);
+        net.all[1].half = 0;
+        net.zero();
+        net.run(10_000);
+        assert_eq!(net.count(), 1, "seed {seed}");
+        assert_eq!(net.none, 0, "without a gap");
+        net.run(60_000);
+        assert_eq!((net.count(), net.none), (1, 0));
+        for m in &net.all {
+            assert_eq!(m.alerts(), [0; 0]);
+        }
+    }
+}
+
+/// It kept a healthy one from taking over, and nobody sent for 38 to 88 % of the time.
+#[test]
+fn one_that_restarts_again_and_again_loses_its_place() {
+    for (up, down) in [
+        (3_000, 1_000),
+        (3_000, 3_000),
+        (2_000, 4_000),
+        (1_200, 4_500),
+    ] {
+        let mut net = Net::new("restarts", 2, 3, USUAL);
+        net.boot(0);
+        net.run(5_000);
+        net.boot(1);
+        net.run(5_000);
+        net.zero();
+        let from = net.now;
+        for _ in 0..120_000 / (up + down) {
+            net.all[0].stop();
+            net.run(down);
+            net.boot(0);
+            net.run(up);
+        }
+        let all = net.now - from;
+        assert!(
+            net.none * 100 <= all * 3 && net.both * 100 <= all * 3,
+            "up {up}, down {down}: nobody for {} ms, both for {} ms of {all}",
+            net.none,
+            net.both
+        );
+    }
+}
+
+/// Computers stop, start, are cut off and lose their clock, and windows of listening are lost; then
+/// there is peace.
+fn history(seed: u64) -> Result<(), String> {
+    let mut random = numbers(seed * 7 + 1);
+    let mut pick = |of: &[u64]| of[(random() % of.len() as u64) as usize];
+    let t = Timing {
+        report: pick(&[100, 300, 1_000]),
+        early: pick(&[100, 200, 500]),
+        late: pick(&[100, 1_000]),
+        start: pick(&[0, 20, 200]),
+        join: pick(&[0, 0, 200, 700]),
+        heard_first: pick(&[0, 1]) == 1,
+    };
+    let n = 2 + u8::from(seed.is_multiple_of(3));
+    let mut net = match seed % 4 {
+        1 => Net::clones("random", seed, t),
+        _ => Net::new("random", n, seed, t),
+    };
+    net.loss = pick(&[0, 0, 5, 30]);
+    let k = net.all.len();
+    for _ in 0..25 {
+        let i = (random() % k as u64) as usize;
+        match random() % 6 {
+            0 => net.all[i].stop(),
+            1 | 2 => net.boot(i),
+            3 => net.all[i].half = 1,
+            4 => net.all.iter_mut().for_each(|m| m.half = 0),
+            _ => {
+                net.clock(i, PtpState::Unlocked);
+                net.run(random() % 2_000);
+                net.clock(i, PtpState::Following);
+            }
+        }
+        net.run(random() % 9_000);
+    }
+    net.all.iter_mut().for_each(|m| m.half = 0);
+    net.loss = 0;
+    for i in 0..k {
+        if net.all[i].c.is_none() {
+            net.boot(i);
+        }
+    }
+    net.run(20_000);
+    net.zero();
+    net.run(40_000);
+    let end = (net.count(), net.none, net.both);
+    match end {
+        (1, 0, 0) => Ok(()),
+        _ => Err(format!("seed {seed}, {t:?}: {end:?}")),
+    }
+}
+
+#[test]
+fn after_any_history_exactly_one_sends() {
+    // By hand: PAIRS_FROM=1 PAIRS=1000 cargo test --release -p anyway-route-core exactly_one_sends
+    let of = |n: &str, d| {
+        let given = std::env::var(n).ok().and_then(|v| v.parse().ok());
+        given.unwrap_or(d)
+    };
+    let first = of("PAIRS_FROM", 1u64);
+    let wrong: Vec<String> = (first..first + of("PAIRS", 40))
+        .filter_map(|seed| history(seed).err())
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

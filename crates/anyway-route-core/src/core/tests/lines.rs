@@ -106,6 +106,15 @@ struct Rig {
     routes: BTreeMap<u32, Vec<Option<(u32, u16)>>>,
     device: bool,
     looks: u64,
+    /// What a report says of the session's clock, where a test has it otherwise than the units.
+    clock_why: Option<StreamClockWhy>,
+    /// Announcements are not repeated.
+    quiet: bool,
+    /// Nothing listens on the lines' groups; no path opens.
+    deaf: bool,
+    broken: bool,
+    /// The path of the lines leaves from an address the engine was not given.
+    odd_address: bool,
 }
 
 fn start(d: &Dir, now: u64, device: bool, aid: Id) -> Core {
@@ -156,6 +165,11 @@ impl Rig {
             routes: BTreeMap::new(),
             device: false,
             looks: 0,
+            clock_why: None,
+            quiet: false,
+            deaf: false,
+            broken: false,
+            odd_address: false,
         };
         for u in units {
             r.come(u.clone());
@@ -305,7 +319,7 @@ impl Rig {
         self.now += 100;
         let now = self.now;
         self.take();
-        if now.is_multiple_of(30_000) {
+        if now.is_multiple_of(30_000) && !self.quiet {
             for i in 0..self.units.len() {
                 self.announce(i);
             }
@@ -330,11 +344,14 @@ impl Rig {
             }
             let (at, by_ptp, last) = (s.at, s.by_ptp, s.last_ms);
             self.looks += 1;
+            let why = (!by_ptp)
+                .then_some(StreamClockWhy::Other)
+                .or(self.clock_why);
             let report = Report {
                 playing: plays && (routed || mapped),
                 packet_age_ms: last.map(|t| now - t),
-                ptp: Some(by_ptp),
-                stream_clock_why: (!by_ptp).then_some(StreamClockWhy::Other),
+                ptp: Some(why.is_none()),
+                stream_clock_why: why,
                 look: Look {
                     number: self.looks,
                     paths: [self.heard_at(at), Vec::new()],
@@ -345,7 +362,7 @@ impl Rig {
             self.take();
         }
         for (id, (spec, sent)) in &mut self.open {
-            *sent += 100;
+            *sent += if self.broken { 0 } else { 100 };
             let report = SendReport {
                 open: true,
                 sent: *sent,
@@ -359,12 +376,18 @@ impl Rig {
             self.c.send_report(now, now, *id, report);
         }
         for (id, at) in self.listens.clone() {
+            if self.deaf {
+                break;
+            }
             let mut heard = self.heard_at(at);
-            if self.open.contains_key(&id) {
+            if let Some((spec, _)) = self.open.get(&id) {
+                let Feed::Line { ssrc, .. } = spec.feed else {
+                    panic!("no line");
+                };
                 heard.push(Heard {
-                    from: host(HOST),
+                    from: host(if self.odd_address { 201 } else { HOST }),
                     packets: 100,
-                    ssrc: 5,
+                    ssrc,
                     sequence: 0,
                     timestamp: 0,
                 });
@@ -412,6 +435,13 @@ impl Rig {
     fn alert(&self, kind: AlertKind) -> Option<String> {
         let mut all = self.c.health().alerts().iter();
         all.find(|a| a.kind == kind).map(|a| a.text.clone())
+    }
+
+    /// The alert of this kind whose text names `what`.
+    fn alert_of(&self, kind: AlertKind, what: &str) -> Option<String> {
+        let all = self.c.health().alerts().iter();
+        let mut all = all.filter(|a| a.kind == kind && a.text.contains(what));
+        all.next().map(|a| a.text.clone())
     }
 
     fn kept(&self) -> Option<Document> {
@@ -568,7 +598,7 @@ fn a_source_that_comes_back_is_sent_again() {
 }
 
 #[test]
-fn a_persons_subscription_and_a_line_receive_one_source_once() {
+fn a_persons_subscription_and_a_line_receive_one_source_each_for_itself() {
     let mut r = Rig::new("lines-shared", &[Unit::new("Stage : 1", 1)]);
     r.device = true;
     r.restart();
@@ -579,47 +609,40 @@ fn a_persons_subscription_and_a_line_receive_one_source_once() {
     r.run(3_000);
     let uid = r.add(1);
     r.route(uid, 1, Some(("Stage : 1", 2)));
-    let joins = r.joins;
     r.run(3_000);
     let line = r.line();
     assert_eq!(r.audio(line), [Some((0, 2)), None]);
-    assert_eq!(
-        (r.sessions.len(), r.joins),
-        (1, joins),
-        "nothing is joined for the line"
-    );
-    // Its last output taken away, the line goes on with the same session, and the page does not
-    // say that it is played here.
-    r.c.set_map(r.now, r.now, 1, Vec::new()).unwrap();
-    r.run(3_000);
-    assert_eq!(r.audio(line), [Some((0, 2)), None]);
-    assert_eq!(r.joins, joins);
-    assert_eq!(r.c.state(1).unwrap().fine, Fine::NoOutputs);
-    // Switched off or removed, it is the person's no more: the line has one of its own.
-    r.c.set_enabled(r.now, r.now, 1, false).unwrap();
-    r.run(3_000);
-    assert_eq!(r.c.state(1).unwrap().fine, Fine::Disabled);
-    assert_eq!(r.audio(line), [Some((0, 2)), None]);
-    r.c.remove(r.now, r.now, 1).unwrap();
-    r.run(3_000);
-    assert_eq!(r.audio(line), [Some((0, 2)), None]);
-    assert_eq!(r.sessions.len(), 1);
-    // Another subscription of the person's: the unit the line knows is not forgotten for it.
-    let unit = |r: &Rig| {
-        let doc = r.c.lines().unwrap().document.unwrap();
-        doc.known_of("Stage : 1").0.is_some()
+    assert_eq!(r.sessions.len(), 2);
+    // Whatever a person does with theirs, the line's session is not touched.
+    let joins = r.joins;
+    let plays = |r: &mut Rig, sessions: usize, joined: usize| {
+        for _ in 0..50 {
+            r.step();
+            assert_eq!(r.audio(line), [Some((0, 2)), None], "at {}", r.now);
+        }
+        assert_eq!((r.sessions.len(), r.joins - joins), (sessions, joined));
     };
-    assert!(unit(&r));
+    r.c.set_map(r.now, r.now, 1, Vec::new()).unwrap();
+    plays(&mut r, 1, 0);
+    assert_eq!(r.c.state(1).unwrap().fine, Fine::NoOutputs);
+    r.c.set_enabled(r.now, r.now, 1, false).unwrap();
+    plays(&mut r, 1, 0);
+    r.c.set_source(r.now, r.now, 1, "Desk : 1".into(), None)
+        .unwrap();
+    plays(&mut r, 1, 0);
+    r.c.remove(r.now, r.now, 1).unwrap();
+    plays(&mut r, 1, 0);
     let id = r.c.patch().next_id();
     let mut own = sub(id, "Stage : 1", &[(1, 1)], None);
     own.follow = Some(Follow::Name);
     r.c.add(r.now, r.now, own).unwrap();
-    for _ in 0..50 {
-        r.step();
-        assert!(unit(&r), "at {}", r.now);
-    }
-    assert_eq!(r.sessions.len(), 1, "one receive again");
-    assert_eq!(r.audio(line), [Some((0, 2)), None]);
+    // It listens first, then joins.
+    plays(&mut r, 2, 2);
+    // Nor theirs by what is done with the line.
+    r.route(uid, 1, None);
+    r.run(3_000);
+    assert_eq!((r.sessions.len(), r.joins - joins), (1, 2));
+    assert_eq!(r.c.state(id).unwrap().fine, Fine::Receiving);
 }
 
 #[test]
@@ -948,6 +971,7 @@ fn others_at_a_lines_address_or_under_its_name_are_said() {
     r.run(6_000);
     assert_eq!(r.open.len(), 1);
     assert_eq!(r.alert(AlertKind::LineAddressShared), None);
+    r.run(3_000);
     r.strangers.push((66, at));
     r.run(3_000);
     assert_eq!((r.open.len(), r.opened), (1, 1), "it goes on");
@@ -1071,6 +1095,9 @@ fn network(seed: u64) -> (u64, Vec<String>) {
     let mut carried = 0;
     // Since when a channel's audio does not flow though its state says so.
     let mut untrue: BTreeMap<(Id, u16), u64> = BTreeMap::new();
+    // Since when a channel that has a source is silent, or carries it, whatever the engine says.
+    let mut silent: BTreeMap<(Id, u16), u64> = BTreeMap::new();
+    let mut sounds: BTreeMap<(Id, u16), u64> = BTreeMap::new();
     const BUSY: u64 = 900_000;
     let end = r.now + BUSY + 400_000;
     let calm = r.now + BUSY;
@@ -1086,6 +1113,8 @@ fn network(seed: u64) -> (u64, Vec<String>) {
                 // A person routes, routes again, or takes a route away.
                 0..=2 => {
                     if let Some(uid) = uid {
+                        silent.remove(&(uid, channel));
+                        untrue.remove(&(uid, channel));
                         let to = (NAMES[below(3) as usize], 1 + below(2) as u16);
                         r.route(uid, channel, Some(to));
                         chosen.insert((uid, channel), (to.0.to_string(), to.1));
@@ -1175,6 +1204,7 @@ fn network(seed: u64) -> (u64, Vec<String>) {
                 // The engine started again, now and then with a sound device.
                 13 => {
                     r.device = below(2) == 0;
+                    silent.clear();
                     r.restart();
                 }
                 // The person's own subscription to one of them comes, goes, is switched off.
@@ -1244,6 +1274,36 @@ fn network(seed: u64) -> (u64, Vec<String>) {
                         return (carried, log);
                     }
                 }
+                // Silence has its word, and what sounds has none.
+                let said = [AlertKind::LineSilent, AlertKind::LineOtherClock]
+                    .into_iter()
+                    .filter_map(|k| r.alert_of(k, &format!("{}, ", l.line.name())))
+                    .any(|t| t.contains(&format!("channel {channel}: ")));
+                if carries.is_some() || !chosen.contains_key(&key) {
+                    silent.remove(&key);
+                    // The alert goes after 5 s of sound without a break; a session begun anew is one.
+                    if l.channels[usize::from(channel) - 1].0 != SourceState::Sent {
+                        sounds.remove(&key);
+                    }
+                    let since = *sounds.entry(key).or_insert(r.now);
+                    if said && r.now - since > 5_500 {
+                        log.push(format!("{:>8} WRONG: silent, says {key:?}", r.now));
+                        return (carried, log);
+                    }
+                } else {
+                    sounds.remove(&key);
+                    let since = *silent.entry(key).or_insert(r.now);
+                    // 7 s, and 2.5 s until a silence is noticed, twice where one device goes and
+                    // another comes and goes in its place.
+                    if !said && r.now - since > 12_000 {
+                        let state = &l.channels[usize::from(channel) - 1];
+                        log.push(format!(
+                            "{:>8} WRONG: silent without a word {key:?} {state:?}",
+                            r.now
+                        ));
+                        return (carried, log);
+                    }
+                }
                 // "Sent" is never said of silence for longer than a stream may pause.
                 let sent = l.channels[usize::from(channel) - 1].0 == SourceState::Sent;
                 if sent && carries.is_none() {
@@ -1282,6 +1342,10 @@ fn network(seed: u64) -> (u64, Vec<String>) {
     }
     (carried, log)
 }
+
+mod apart;
+mod found;
+mod pair;
 
 #[test]
 fn a_line_never_carries_anything_but_what_a_person_chose() {

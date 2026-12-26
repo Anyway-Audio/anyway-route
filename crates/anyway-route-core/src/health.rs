@@ -283,6 +283,13 @@ pub enum AlertKind {
     LineNameTaken,
     /// The file of the Dante lines was damaged, or is a newer program's.
     LinesFile,
+    /// The source a Dante line carries may be another device than the one chosen.
+    LineSource,
+    /// A document given by another computer took Dante lines away.
+    LinesTakenAway,
+    /// A Dante line, or who carries them, was changed on two computers that were apart: one version
+    /// holds, the other waits.
+    LineVersions,
 }
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
@@ -303,7 +310,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 40] = [
+    pub const ALL: [AlertKind; 43] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -344,6 +351,9 @@ impl AlertKind {
         AlertKind::LineOtherClock,
         AlertKind::LineNameTaken,
         AlertKind::LinesFile,
+        AlertKind::LineSource,
+        AlertKind::LinesTakenAway,
+        AlertKind::LineVersions,
     ];
 
     pub fn number(self) -> u8 {
@@ -388,7 +398,15 @@ impl AlertKind {
             AlertKind::LineOtherClock => 42,
             AlertKind::LineNameTaken => 43,
             AlertKind::LinesFile => 44,
+            AlertKind::LineSource => 45,
+            AlertKind::LinesTakenAway => 46,
+            AlertKind::LineVersions => 47,
         }
+    }
+
+    /// Whether it is about the Dante lines: about the engine, then, though several may stand.
+    pub fn is_of_lines(self) -> bool {
+        (39..=47).contains(&self.number())
     }
 
     /// Its name, as /metrics labels it.
@@ -434,6 +452,9 @@ impl AlertKind {
             AlertKind::LineOtherClock => "line_other_clock",
             AlertKind::LineNameTaken => "line_name_taken",
             AlertKind::LinesFile => "lines_file",
+            AlertKind::LineSource => "line_source",
+            AlertKind::LinesTakenAway => "lines_taken_away",
+            AlertKind::LineVersions => "line_versions",
         }
     }
 
@@ -451,7 +472,8 @@ impl AlertKind {
             | AlertKind::LineAddressShared
             | AlertKind::LineSilent
             | AlertKind::LineOtherClock
-            | AlertKind::LinesFile => Level::Fail,
+            | AlertKind::LinesFile
+            | AlertKind::LinesTakenAway => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -516,10 +538,13 @@ impl AlertKind {
             AlertKind::MayBeAnother => "another device may be playing",
             AlertKind::LineAddressShared => "another device sends to a Dante line's address",
             AlertKind::LineReceiver => "another unit answers to the name of a Dante line's receiver",
-            AlertKind::LineSilent => "a Dante line's channel is silent",
+            AlertKind::LineSilent => "a Dante line is silent",
             AlertKind::LineOtherClock => "a Dante line's source is on another clock",
             AlertKind::LineNameTaken => "two Dante lines have one name",
             AlertKind::LinesFile => "the file of the Dante lines did not read",
+            AlertKind::LineSource => "a Dante line may carry another device",
+            AlertKind::LinesTakenAway => "Dante lines were taken away",
+            AlertKind::LineVersions => "two versions of a Dante line",
             AlertKind::ChannelsMissing => "channels not sent",
         }
     }
@@ -569,6 +594,14 @@ pub struct Alert {
 impl Alert {
     pub fn level(&self) -> Level {
         self.kind.level()
+    }
+
+    /// The endpoint a controller is told: a Dante line has none (`endpoint` tells its alerts apart).
+    pub fn about(&self) -> u32 {
+        match self.kind.is_of_lines() {
+            true => 0,
+            false => self.endpoint,
+        }
     }
 }
 

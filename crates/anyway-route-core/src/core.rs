@@ -316,7 +316,10 @@ pub struct Core {
     lines: Option<Box<lines::Lines>>,
     /// The lines sent, by their sends' IDs.
     line_names: BTreeMap<u32, String>,
-    /// What the resolver said of the subscriptions held for them alone.
+    /// The subscriptions held for them, and what the resolver said of those.
+    line_sources: BTreeSet<u32>,
+    /// The resolver they are in; None while there is none.
+    line_resolver: Option<Box<Resolver>>,
     source_acts: Vec<Action>,
 }
 
@@ -823,6 +826,8 @@ impl Core {
             sap: SapDirectory::default(),
             lines: None,
             line_names: BTreeMap::new(),
+            line_sources: BTreeSet::new(),
+            line_resolver: None,
             source_acts: Vec::new(),
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
@@ -1197,7 +1202,7 @@ impl Core {
 
     /// The announcements (discovery's keys) that may describe what subscription `id` receives.
     pub fn described_by(&self, id: u32) -> Vec<&str> {
-        self.resolver.described_by(id)
+        self.resolver_of(id).described_by(id)
     }
 
     /// The streams subscription `id` is joined on now: its first path's, and its second's if
@@ -1209,7 +1214,30 @@ impl Core {
         &anyway_stream_proto::sdp::StreamInfo,
         Option<&anyway_stream_proto::sdp::StreamInfo>,
     )> {
-        self.resolver.joined(id)
+        self.resolver_of(id).joined(id)
+    }
+
+    /// The resolver this subscription is in.
+    fn resolver_of(&self, id: u32) -> &Resolver {
+        let lines = self.line_resolver.as_deref();
+        lines
+            .filter(|_| self.line_sources.contains(&id))
+            .unwrap_or(&self.resolver)
+    }
+
+    /// The same for the resolver of the Dante lines' sources, where there is one. What it says of the
+    /// engine as a whole, the other has said.
+    fn on_lines(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        f: impl FnOnce(&mut Resolver) -> Vec<Action>,
+    ) {
+        if let Some(r) = self.line_resolver.as_mut() {
+            let mut acts = f(r);
+            acts.retain(|a| !matches!(a, Action::Say { id: 0, .. }));
+            self.apply(now_ms, unix_ms, acts);
+        }
     }
 
     /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
@@ -1223,7 +1251,7 @@ impl Core {
                 | Action::FollowName { id }
                 | Action::Changed { id, .. }
                 | Action::Say { id, .. }
-                    if lines::is_source_id(id) =>
+                    if self.line_sources.contains(&id) =>
                 {
                     self.source_acts.push(act)
                 }
@@ -1309,7 +1337,6 @@ impl Core {
         }
         self.refresh();
         self.whose_audio(unix_ms);
-        self.follow_lines(now_ms, unix_ms);
     }
 
     /// Raises and clears the alerts of the resolver's rules 20 to 22: a subscription silent
@@ -1389,14 +1416,6 @@ impl Core {
             .iter()
             .filter_map(|s| {
                 let mut st = self.resolver.state(s.id)?.clone();
-                // Rule 26: received for a Dante line, it is still not played here.
-                if s.enabled && self.resolver.is_for_line(s.id) && st.fine != Fine::Held {
-                    if !self.resolver.has_device() {
-                        st.fine = Fine::NoOutputDevice;
-                    } else if s.map.is_empty() {
-                        st.fine = Fine::NoOutputs;
-                    }
-                }
                 st.last_heard_unix_ms = self.heard.get(&s.id).copied();
                 Some((s.id, st))
             })
@@ -1641,7 +1660,7 @@ impl Core {
     /// The group is one no send uses and no stream announced on the network uses.
     pub fn add_send(&mut self, now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
         let mut copy = self.patch.clone();
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         let send = make_send(&copy, s, &announced, &mut || (self.random)());
         let id = send.id;
         copy.add_send(send)?;
@@ -1650,6 +1669,14 @@ impl Core {
         self.upsert_send(now_ms, unix_ms, id);
         self.sends_changed();
         Ok(id)
+    }
+
+    /// The groups a new send must not take: those announced, and those of the Dante lines, announced
+    /// or not.
+    fn taken_groups(&self) -> BTreeSet<Ipv4Addr> {
+        let mut all = self.sends.announced_groups();
+        all.extend(self.line_groups());
+        all
     }
 
     /// Adds a send to the unicast address and port `to`, for the AES70 session whose peer is
@@ -1824,6 +1851,11 @@ impl Core {
         if on && self.is_held(id) {
             return Err(self.still_held(unix_ms, id));
         }
+        // Only a patch file that was changed by hand has one there: a Dante receiver listens.
+        let group = self.patch.send(id).filter(|_| on).map(|s| s.group);
+        if let Some(g) = group.filter(|g| self.line_groups().contains(g)) {
+            return Err(PatchError::BadGroup(g).into());
+        }
         let what = if on {
             RouteChange::Enabled
         } else {
@@ -1860,7 +1892,7 @@ impl Core {
             Some(s) if s.is_unicast() => return Err(PatchError::BadGroup(s.group).into()),
             Some(_) => {}
         }
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         let group = self.patch.pick_group(&announced, &mut || (self.random)());
         self.edit_send(now_ms, unix_ms, (id, RouteChange::SourceSet), |s| {
             s.group = group
@@ -1899,6 +1931,7 @@ impl Core {
         let moved = (current.group, current.port) != (group, port);
         if moved
             && (!sendable_group(group)
+                || self.line_groups().contains(&group)
                 || self
                     .patch
                     .sends
@@ -2496,7 +2529,7 @@ impl Core {
             name_up_to(&mut copy.inputs, c.inputs, "In");
         }
         copy.version = copy.file_version();
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         // The virtual card given settles the default send (a patch that has decided it keeps
         // its decision).
         let mut lines =
@@ -2717,7 +2750,7 @@ impl Core {
         let mut copy = self.patch.clone();
         let count = names.len();
         copy.inputs = names;
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         let lines = settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
         if copy == self.patch {
             return Ok(());
@@ -2768,6 +2801,9 @@ impl Core {
     }
 
     pub fn found(&mut self, now_ms: u64, unix_ms: u64, sighting: Sighting) {
+        if self.line_resolver.is_some() {
+            self.on_lines(now_ms, unix_ms, |r| r.found(now_ms, sighting.clone()));
+        }
         let acts = self.resolver.found(now_ms, sighting);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -2785,6 +2821,7 @@ impl Core {
 
     /// The announcement with this key (see Sighting) went.
     pub fn lost(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
+        self.on_lines(now_ms, unix_ms, |r| r.lost(now_ms, key));
         let acts = self.resolver.lost(now_ms, key);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -2796,12 +2833,15 @@ impl Core {
             }
         }
         self.audio.insert(id, report.audio_bytes);
-        if report.change_waits {
+        if report.change_waits && !self.line_sources.contains(&id) {
             self.change_waits.insert(id);
         } else {
             self.change_waits.remove(&id);
         }
-        self.line_source_report(id, &report);
+        if self.line_sources.contains(&id) {
+            self.line_source_report(id, &report);
+            return self.on_lines(now_ms, unix_ms, |r| r.report(now_ms, id, report));
+        }
         let acts = self.resolver.report(now_ms, id, report);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -2844,6 +2884,7 @@ impl Core {
     }
 
     pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {
+        self.on_lines(now_ms, unix_ms, |r| r.tick(now_ms));
         let acts = self.resolver.tick(now_ms);
         self.apply(now_ms, unix_ms, acts);
         // A stop the rate limit held back is said once its time is up.
@@ -2858,6 +2899,7 @@ impl Core {
         }
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
+        self.follow_lines(now_ms, unix_ms);
         self.health_tick(now_ms, unix_ms);
     }
 
@@ -2905,15 +2947,17 @@ impl Core {
     fn take_change(&mut self, unix_ms: u64, change: Change) {
         match change {
             Change::Raised(a) => {
-                self.say(unix_ms, a.endpoint, format!("alert: {}", a.text));
+                self.say(unix_ms, a.about(), format!("alert: {}", a.text));
+                let about = a.about();
                 let kind = Kind::AlertRaised { text: a.text };
-                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.log(unix_ms, about, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
             }
             Change::Cleared(a) => {
-                self.say(unix_ms, a.endpoint, format!("alert cleared: {}", a.text));
+                self.say(unix_ms, a.about(), format!("alert cleared: {}", a.text));
+                let about = a.about();
                 let kind = Kind::AlertCleared { text: a.text };
-                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.log(unix_ms, about, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
             }
             Change::LeaderChanged { from, to } => {
@@ -3218,7 +3262,7 @@ impl Core {
     /// Whose packets a subscription's session takes, per path.
     #[cfg(test)]
     pub fn resolver_takes(&self, id: u32) -> [Option<Ipv4Addr>; 2] {
-        self.resolver.takes(id)
+        self.resolver_of(id).takes(id)
     }
 
     /// The address its streams are sent from, once its identity is set: a stream of its own that
@@ -3226,7 +3270,14 @@ impl Core {
     pub fn set_own_address(&mut self, address: Ipv4Addr) {
         self.own_address = Some(address);
         let own = self.own_device().map(|(at, id)| (at, [id].into()));
-        self.resolver.set_devices(own.collect());
+        self.set_devices(own.collect());
+    }
+
+    fn set_devices(&mut self, devices: crate::network::Devices) {
+        if let Some(r) = &mut self.line_resolver {
+            r.set_devices(devices.clone());
+        }
+        self.resolver.set_devices(devices);
     }
 
     fn own_device(&self) -> impl Iterator<Item = (Ipv4Addr, String)> + use<> {
@@ -3249,7 +3300,7 @@ impl Core {
         for (at, id) in self.own_device() {
             devices.entry(at).or_default().insert(id);
         }
-        self.resolver.set_devices(devices);
+        self.set_devices(devices);
         // Those that state this device's ID: the engine is never in its own list. Two systems
         // from one image, which only a person can tell from one another.
         let own = self.identity.aid;

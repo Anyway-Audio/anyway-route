@@ -36,6 +36,10 @@ name = "Studio A"
 [chain.changes]                              # how many changes, by the computer they were made on
 0123456789abcdef0123456789abcdef = 2
 
+[chain.past]                                 # which version this is, and which it came from
+mark = "2-1122334455667788"
+before = ["1-8877665544332211"]
+
 [[line]]
 uid = "c4ca4238a0b923820dcc509a6f75849b"
 number = 3                                   # "Anyway Out 3"
@@ -48,6 +52,11 @@ by = "0123456789abcdef0123456789abcdef"
 
 [line.changes]
 0123456789abcdef0123456789abcdef = 7
+
+[line.past]
+mark = "7-00c0ffee00c0ffee"                  # the changes that led to it, and a number made of it
+before = ["6-0123456789abcdef", "5-fedcba9876543210"]  # newest first, 32 at most
+forgotten = 4                                # the highest count no longer named
 
 [line.receiver]
 device = "001dc1fffe0000010000000000000000"  # Dante's 8 bytes, then 8 zero bytes
@@ -64,7 +73,11 @@ sdp = "..."                                  # its description as last known (le
 ```
 
 `kept_chains` and `kept_lines` hold what was chosen on another computer while the two were apart
-and does not hold (below).
+and does not hold (below), at most 16 versions of each.
+
+**What never changes.** A line's `number`, `session_id`, `origin`, `group`, `port` and `channels` are
+what its receiver was subscribed to. No text brings others for a line that is there: another
+computer's document that has them is refused, and a file that has them counts as damaged.
 
 **Rules 1.** L24 at 48 kHz, 48 frames a packet. A packet's sequence number is its first media
 frame divided by 48, by the full count. The SSRC is the first four bytes of the line's `uid`, or 1
@@ -74,8 +87,12 @@ know the number keeps the file and sends no line.
 ## Reading and writing
 
 - Written whole or not at all, with the file before it as `dante.toml.previous`.
+- A file without a checksum line was cut short, and is damaged like one that does not match it.
 - A damaged file is set aside (`dante.toml.damaged`) and the previous copy is used; with both damaged the
-  lines are lost, and that is said (alert 44).
+  lines are lost. Both are said (alert 44), the second at each start until there are lines again.
+- When the file cannot be read (a disk error), nothing is written over it: the previous copy is sent
+  from, no line can be changed, and the file is tried again every 30 s.
+- Before another computer's document takes lines away, the file is kept as `dante.toml.before`.
 - A `version` that is newer than the program is left alone: no line is sent, and none can be
   changed.
 - What the engine learns (`unit`, `sdp`, a receiver's new name) is saved at most once a second and is no
@@ -87,14 +104,33 @@ file `device-id`; when that is missing or damaged it is taken from `own_id`. Whe
 
 ## When two copies meet
 
-A copy of the chain, or of a line, is newer when none of its counts is lower and one is higher.
+A version of the chain, or of a line, is newer than another when it came from it: none of its counts is
+lower, and the other's mark is in its `before` (or that one's count is not above `forgotten`). The
+counts alone would not tell a computer that was put back to an old copy, or whose disk was cloned,
+and counted on from there: its changes would be lost without a word.
 Lines made apart simply join. Where both sides changed one line, the version made on the
 computer that stands earlier in the chain holds, and the other is kept beside it until somebody
-changes that line. A line removed anywhere stays removed. Copies of two systems (`system`)
-never mix.
+changes that line (alert 47). Choosing another computer to carry the lines changes none of that:
+the version that holds goes on holding (`confirmed` counts how often). A line removed anywhere stays
+removed. Copies of two systems (`system`) never mix, but for a computer that has no line left.
+
+A document given is refused as a whole, and nothing changes, when it would
+
+- change what never changes (above);
+- bring more lines than this computer sends, where it carries them, or two at one address: a line that
+  is here would lose its place;
+- have counts of changes far past those here (more than 1,048,576), changes from 256 computers or
+  more, or rules that this version does not know;
+- be longer than this computer can pass on (512 KiB, 128 KiB with `--profile small`), or have no
+  line and be another system's.
+
+What a document changes is written in the history, line by line, with who gave it. Lines it takes
+away are an alert too (46).
 
 ## Limits
 
-16 lines (4 with `--profile small`) beside the patch's sends, and 32 sources (4) that only lines use beside
-its subscriptions. A document may hold more, up to 256, when two halves joined; the first 16 are
-sent.
+16 lines (4 with `--profile small`) beside the patch's sends, and 32 sources (4) beside its
+subscriptions: a line's sources are received for the lines alone, also where a subscription of the
+patch is to the same stream. A document may hold up to 256 lines on a computer that does not carry
+them. Of a file that has more than are sent, the first are, and the others are said (alert 41).
+The last 1,024 lines removed are remembered; an old copy could bring back one removed before those.

@@ -18,7 +18,7 @@ listed at its end.
 - The core of "Dante through Route": a line is a stream with a fixed address for one Dante receiver, which
   a person subscribes to it once in Dante Controller. What it carries is chosen on Route. This version has
   the file it is kept in ([dante-lines-file.md](docs/dante-lines-file.md)), the rules of what a line may
-  carry, and alerts 39 to 44; no program starts it, and no page shows it.
+  carry, and alerts 39 to 47; no program starts it, and no page shows it.
 - **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
   where there is one. Without one, a new ID is made, as before.
 

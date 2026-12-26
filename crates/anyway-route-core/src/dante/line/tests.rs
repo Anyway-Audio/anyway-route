@@ -145,37 +145,6 @@ fn a_source_is_sent_on_only_when_it_may_play_and_is_on_the_lines_clock() {
     assert_eq!(source_state(&r, 1, unknown, &none), (Sent, true));
 }
 
-#[test]
-fn a_persons_subscription_stands_for_a_source_only_by_name_and_unit() {
-    let sub = Subscription {
-        id: 1,
-        label: String::new(),
-        name: "Stage box : 1".into(),
-        identity: Some("device=aa".into()),
-        enabled: true,
-        follow: Some(Follow::Name),
-        last_ptp: true,
-        redundant_set: 0,
-        map: Vec::new(),
-        paths: Vec::new(),
-    };
-    let of = |s: &Subscription, unit| may_share(s, "Stage box : 1", unit);
-    assert!(of(&sub, None));
-    assert!(of(&sub, Some("device=aa")));
-    assert!(!of(&sub, Some("device=bb")), "known by another unit");
-    let is = |change: fn(&mut Subscription)| {
-        let mut s = sub.clone();
-        change(&mut s);
-        of(&s, None)
-    };
-    assert!(!is(|s| s.enabled = false));
-    assert!(!is(|s| s.name.push('0')));
-    // Whoever sends at an address is not a source a person chose by name.
-    assert!(!is(|s| s.follow = Some(Follow::Address)));
-    assert!(!is(|s| s.follow = Some(Follow::Sdp)));
-    assert!(!is(|s| s.follow = None));
-}
-
 /// The table of the design's section 3: identity decides, never the name alone, and never an
 /// address.
 #[test]

@@ -7,11 +7,18 @@
 //! `uid`, a source by its stream's name.
 //!
 //! **Which copy is newer** is counted, not timed. The chain, and each line, hold a count of
-//! persons' changes for each computer that made some. A version is newer when none of its counts is
-//! lower and one is higher. Of two that both went on while apart, the one whose last change was
-//! made on the computer that stands earlier in the chain holds, and the other is kept beside it
-//! ([`Document::kept_lines`]) until a person changes that line again. A line removed anywhere
-//! stays removed. So [`Document::merge`] gives the same whatever the order copies meet in.
+//! persons' changes for each computer that made some, and the marks of the versions they came from
+//! ([`Past`]). A version is newer than another when it came from it: none of its counts is lower, and
+//! it names the other's mark. (Counts alone do not tell a computer that was put back to an old copy,
+//! or whose disk was cloned, and counted on from there.) Of two that both went on while apart, the
+//! one whose last change was made on the computer that stands earlier in the chain holds, and the
+//! other is kept beside it ([`Document::kept_lines`]) until a person changes that line again. A line
+//! removed anywhere stays removed. So [`Document::merge`] gives the same whatever the order copies
+//! meet in.
+//!
+//! **What never changes.** A line's number, session, origin, group, port and channels are what a
+//! person subscribed its receiver to. Nothing in here writes them again, and no text brings other
+//! ones for a line that is here ([`Document::agrees`]): not another computer's, not a file put back.
 //!
 //! What an engine learns by itself (a source's description and unit, a receiver's new name) is not
 //! counted: it is no person's change, and each computer learns it alone.
@@ -25,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ident::session_id_from;
 use crate::patch::{check_sdp, check_text, MAX_ROUTE_CHANNEL, SEND_PORT};
+use crate::unit::{Likeness, Unit};
 
 /// The version of the document's form this program writes, and the newest it reads.
 pub const DOCUMENT_VERSION: u32 = 1;
@@ -41,8 +49,18 @@ pub const MAX_CHAIN: usize = 16;
 pub const MAX_LINES_HELD: usize = 256;
 /// The removed lines remembered at most; past it the smallest `uid` goes.
 pub const MAX_GONE: usize = 1024;
+/// The versions of a line, or of the chain, kept beside the one that holds, at most: more than
+/// computers can make apart.
+pub const MAX_KEPT: usize = MAX_CHAIN;
+/// The computers whose changes to one line, or to the chain, are counted at most.
+const MAX_CHANGERS: usize = 256;
 /// The highest count of changes read.
 const MAX_COUNT: u64 = 1 << 53;
+/// How far past the highest count here one of a document given may be: past what persons do while two
+/// are apart, and far from [`MAX_COUNT`], where nothing could be counted any more.
+const MAX_AHEAD: u64 = 1 << 20;
+/// The marks of earlier versions that a version names at most.
+const MAX_BEFORE: usize = 32;
 /// The delays from a source's timestamp to a Dante receiver's output, in milliseconds.
 pub const DELAYS_MS: [u16; 2] = [5, 10];
 /// What a Dante receiver in AES67 mode adds of its own (measured on an adapter's default).
@@ -99,6 +117,100 @@ impl<'de> Deserialize<'de> for Id {
 /// How many changes persons made, by the computer they made them on.
 pub type Changes = BTreeMap<Id, u64>;
 
+/// The mark of one version: the changes that led to it, and a number made of what it says and what it
+/// came from. The same change made to the same version has the same mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mark {
+    pub count: u64,
+    pub id: u64,
+}
+
+impl std::fmt::Display for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{:016x}", self.count, self.id)
+    }
+}
+
+impl Serialize for Mark {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Mark {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Mark, D::Error> {
+        let text = String::deserialize(d)?;
+        let read = text.split_once('-').and_then(|(count, id)| {
+            let mark = Mark {
+                count: count.parse().ok()?,
+                id: u64::from_str_radix(id, 16).ok()?,
+            };
+            (mark.to_string() == text).then_some(mark)
+        });
+        read.ok_or_else(|| serde::de::Error::custom("a mark is a count, a dash and 16 digits"))
+    }
+}
+
+/// Which versions a version came from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Past {
+    pub mark: Mark,
+    /// Those before it, newest first, as many as are named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<Mark>,
+    /// The highest count among those that are not named any more: up to it, the counts alone say
+    /// what is older.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub forgotten: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Past {
+    /// That of a version made from all of `versions`; its own mark is still to be made.
+    fn after<'a>(versions: impl Iterator<Item = &'a Past>) -> Past {
+        let mut out = Past::default();
+        for p in versions {
+            out.before.push(p.mark);
+            out.before.extend(&p.before);
+            out.forgotten = out.forgotten.max(p.forgotten);
+        }
+        out.before.sort_unstable_by(|a, b| b.cmp(a));
+        out.before.dedup();
+        if let Some(first) = out.before.get(MAX_BEFORE) {
+            out.forgotten = out.forgotten.max(first.count);
+        }
+        out.before.truncate(MAX_BEFORE);
+        out.before.retain(|m| m.count > out.forgotten);
+        out
+    }
+
+    fn check(&self, changes: &Changes) -> Result<(), String> {
+        let falls = self.before.windows(2).all(|w| w[0] > w[1]);
+        let within = |m: &Mark| m.count < self.mark.count && m.count > self.forgotten;
+        let ok = self.mark.count == changes_in(changes)
+            && self.forgotten < self.mark.count
+            && self.before.len() <= MAX_BEFORE
+            && falls
+            && self.before.iter().all(within);
+        ok.then_some(())
+            .ok_or_else(|| "its marks do not match its changes".into())
+    }
+}
+
+fn changes_in(changes: &Changes) -> u64 {
+    changes.values().fold(0, |a, n| a.saturating_add(*n))
+}
+
+/// FNV-1a: tells texts apart, and keeps nobody out.
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     pub version: u32,
@@ -133,6 +245,7 @@ pub struct Chain {
     pub changes: Changes,
     /// The computer the last change was made on.
     pub by: Id,
+    pub past: Past,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +267,11 @@ pub struct Line {
     pub channels: u16,
     pub changes: Changes,
     pub by: Id,
+    pub past: Past,
+    /// How often this version, or one it came from, went on holding over another by what a person
+    /// changed elsewhere (the chain): the higher one holds, whoever stands first by then.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub confirmed: u64,
     pub receiver: Receiver,
     /// By channel.
     #[serde(default, rename = "route", skip_serializing_if = "Vec::is_empty")]
@@ -219,14 +337,30 @@ pub enum LineError {
     /// It announces no device ID, so it could not be told from another of its name.
     NoIdentity,
     BadText(&'static str),
-    /// The source is one of the lines.
+    /// The source is a Dante line, of this system or another.
     Loop,
+    /// The source is not announced, and not known as one of the lines'.
+    NoSource(String),
     /// The device that was to be accepted is not the one seen under that name now.
     NotThatOne,
     /// Other systems' lines are looked for first, for this many seconds more.
     Looking(u64),
     /// The document is another system's.
     OtherSystem(Id),
+    /// It has another address, session or number for this line, which never change.
+    Moved(u16),
+    /// Its counts of changes are far past those here.
+    Ahead,
+    /// It has no lines, and is not this system's.
+    Empty,
+    /// It is longer than this computer passes on.
+    TooLong {
+        most: usize,
+    },
+    /// Two different lines in it, this one and an earlier, have one address.
+    SameAddress(u16),
+    /// Another computer carries the lines: this one.
+    NotCarrier(String),
     /// It was written by a newer program (the reason): left as it is.
     Newer(String),
     /// It does not read (the reason).
@@ -267,6 +401,23 @@ impl std::fmt::Display for LineError {
             LineError::NotThatOne => write!(f, "another device has that name by now"),
             LineError::Looking(s) => write!(f, "Looking for other lines first ({s} s)"),
             LineError::OtherSystem(id) => write!(f, "these are another system's lines ({id})"),
+            LineError::NoSource(name) => write!(f, "{name} is not announced from there"),
+            LineError::Moved(n) => write!(
+                f,
+                "it has another address, session or number for {}, which never change",
+                line_name(*n)
+            ),
+            LineError::Ahead => write!(f, "its counts of changes are out of range"),
+            LineError::Empty => write!(f, "it has no lines"),
+            LineError::TooLong { most } => write!(f, "it is longer than {most} bytes"),
+            LineError::SameAddress(n) => write!(
+                f,
+                "another line has the address of {} too: remove one of the two first",
+                line_name(*n)
+            ),
+            LineError::NotCarrier(who) => {
+                write!(f, "{who} carries the Dante lines: add it there")
+            }
             LineError::Newer(why) | LineError::Unreadable(why) => f.write_str(why),
             LineError::NoAddress => write!(f, "this computer has no network address"),
             LineError::NotHere => write!(f, "this engine carries no Dante lines"),
@@ -306,9 +457,19 @@ pub enum Holds {
     Joined,
 }
 
+/// What this computer takes at most of a document it is given.
+#[derive(Clone, Copy, Debug)]
+pub struct Most {
+    /// Lines, where it carries them.
+    pub lines: usize,
+    /// Bytes of the text it passes on.
+    pub bytes: usize,
+}
+
 /// A part of the document that is changed as a whole.
 trait Version: Clone + PartialEq {
     fn changes(&self) -> &Changes;
+    fn past(&self) -> &Past;
     /// Itself without what is learned.
     fn chosen(&self) -> Self;
     /// Takes what `other`, the same version, has learned and this one has not.
@@ -320,6 +481,9 @@ trait Version: Clone + PartialEq {
 impl Version for Chain {
     fn changes(&self) -> &Changes {
         &self.changes
+    }
+    fn past(&self) -> &Past {
+        &self.past
     }
     fn chosen(&self) -> Chain {
         self.clone()
@@ -333,6 +497,9 @@ impl Version for Chain {
 impl Version for Line {
     fn changes(&self) -> &Changes {
         &self.changes
+    }
+    fn past(&self) -> &Past {
+        &self.past
     }
     fn chosen(&self) -> Line {
         let mut line = self.clone();
@@ -377,23 +544,26 @@ fn count(changes: &mut Changes, own: Id) {
     *n = (*n + 1).min(MAX_COUNT);
 }
 
-/// Of several versions of one part, those that no other is newer than. Two of the same counts
-/// that differ (a computer put back to an old copy, that counted on from there) both stay.
+/// Whether version `b` came from `a`.
+fn is_older<V: Version>(a: &V, b: &V) -> bool {
+    let (mark, past) = (a.past().mark, b.past());
+    let named = past.before.contains(&mark) || mark.count <= past.forgotten;
+    mark != past.mark && named && covers(b.changes(), a.changes())
+}
+
+/// Of several versions of one part, those that no other came from.
 fn newest<V: Version>(all: Vec<V>) -> Vec<V> {
     let mut out: Vec<V> = Vec::new();
     for v in all {
-        if let Some(same) = out
-            .iter_mut()
-            .find(|o| o.changes() == v.changes() && o.chosen() == v.chosen())
-        {
+        let same = |o: &&mut V| o.past().mark == v.past().mark && o.chosen() == v.chosen();
+        if let Some(same) = out.iter_mut().find(same) {
             same.learn(&v);
             continue;
         }
-        let older = |a: &V, b: &V| a.changes() != b.changes() && covers(b.changes(), a.changes());
-        if out.iter().any(|o| older(&v, o)) {
+        if out.iter().any(|o| is_older(&v, o)) {
             continue;
         }
-        out.retain(|o| !older(o, &v));
+        out.retain(|o| !is_older(o, &v));
         out.push(v);
     }
     out
@@ -428,7 +598,22 @@ impl Line {
 
     /// Persons' changes to it, on all computers.
     pub fn change_count(&self) -> u64 {
-        self.changes.values().fold(0, |a, n| a.saturating_add(*n))
+        changes_in(&self.changes)
+    }
+
+    /// What is the same in every version of it.
+    fn fixed(&self) -> (u16, u64, Ipv4Addr, Ipv4Addr, u16, u16) {
+        let at = (self.group, self.port, self.channels);
+        (self.number, self.session_id, self.origin, at.0, at.1, at.2)
+    }
+
+    /// The mark of the version it has become.
+    fn mark(&mut self) {
+        self.past.mark = Mark {
+            count: changes_in(&self.changes),
+            id: 0,
+        };
+        self.past.mark.id = hash(&tie(self));
     }
 
     fn check(&self) -> Result<(), String> {
@@ -475,12 +660,14 @@ impl Line {
             text("unit", r.unit.as_deref().unwrap_or_default())?;
             check_sdp(r.sdp.as_deref()).map_err(|e| format!("line {n}: {e}"))?;
         }
-        check_changes(&self.changes, self.by).or_else(fail)
+        let of = check_changes(&self.changes, self.by);
+        of.and_then(|()| self.past.check(&self.changes))
+            .or_else(fail)
     }
 }
 
 fn check_changes(changes: &Changes, by: Id) -> Result<(), String> {
-    if !changes.contains_key(&by) || changes.len() > MAX_LINES_HELD {
+    if !changes.contains_key(&by) || changes.len() > MAX_CHANGERS {
         return Err("its changes do not say who made the last".into());
     }
     if changes.values().any(|n| *n == 0 || *n > MAX_COUNT) {
@@ -493,13 +680,48 @@ pub fn line_name(number: u16) -> String {
     format!("{LINE_NAME} {number}")
 }
 
+/// Whether two units, as [`crate::unit::Unit::to_text`] writes them, are told apart. False where one
+/// is not known.
+pub fn is_another_unit(a: Option<&str>, b: Option<&str>) -> bool {
+    let of = |t: Option<&str>| t.and_then(Unit::parse);
+    let both = of(a).zip(of(b));
+    both.is_some_and(|(a, b)| a.like(&b) == Likeness::Other)
+}
+
+/// Whether two descriptions are of two sessions. False where one is not known.
+pub fn is_other_session(a: Option<&str>, b: Option<&str>) -> bool {
+    let of = |t: Option<&str>| {
+        let sdp = Sdp::parse(t?).ok()?;
+        let s = sdp.streams().into_iter().next()?;
+        Some((s.origin, s.session_id))
+    };
+    of(a).zip(of(b)).is_some_and(|(a, b)| a != b)
+}
+
+/// Whether a stream of this name is a Dante line, of whatever system: no other is named so.
+pub fn is_line_name(name: &str) -> bool {
+    let number = name.strip_prefix(LINE_NAME).map(str::trim_start);
+    let number = number.and_then(|n| n.parse::<u16>().ok());
+    number.is_some_and(|n| line_name(n) == name)
+}
+
 impl Chain {
     fn check(&self) -> Result<(), String> {
         if !DELAYS_MS.contains(&self.delay_ms) {
             return Err(format!("delay_ms {} is not 5 or 10", self.delay_ms));
         }
         check_computers(&self.computers).map_err(|e| format!("chain: {e}"))?;
-        check_changes(&self.changes, self.by)
+        check_changes(&self.changes, self.by)?;
+        self.past.check(&self.changes)
+    }
+
+    /// The mark of the version it has become.
+    fn mark(&mut self) {
+        self.past.mark = Mark {
+            count: changes_in(&self.changes),
+            id: 0,
+        };
+        self.past.mark.id = hash(&tie(self));
     }
 }
 
@@ -522,7 +744,7 @@ fn check_computers(computers: &[Computer]) -> Result<(), String> {
 impl Document {
     /// The document of a new system, with no line yet: `own` carries its lines.
     pub fn new(own: Id, name: &str, random: &mut dyn FnMut() -> u64) -> Document {
-        Document {
+        let mut doc = Document {
             version: DOCUMENT_VERSION,
             system: Id::random(random),
             own_id: Some(own),
@@ -535,12 +757,15 @@ impl Document {
                 }],
                 changes: Changes::from([(own, 1)]),
                 by: own,
+                past: Past::default(),
             },
             lines: Vec::new(),
             gone: Vec::new(),
             kept_chains: Vec::new(),
             kept_lines: Vec::new(),
-        }
+        };
+        doc.chain.mark();
+        doc
     }
 
     /// The one door a document's text comes through, from the file and from another computer.
@@ -587,8 +812,7 @@ impl Document {
         self.chain.check()?;
         self.kept_chains.iter().try_for_each(Chain::check)?;
         if self.lines.len() > MAX_LINES_HELD
-            || self.kept_lines.len() > MAX_LINES_HELD
-            || self.kept_chains.len() > MAX_LINES_HELD
+            || self.kept_chains.len() > MAX_KEPT
             || self.gone.len() > MAX_GONE
         {
             return Err("more lines than a document holds".into());
@@ -605,6 +829,25 @@ impl Document {
             if !uids.contains(&line.uid) {
                 return Err(format!("kept line {} is not among the lines", line.uid));
             }
+        }
+        for line in &self.lines {
+            let n = line.number;
+            let of = || self.kept_lines.iter().filter(|l| l.uid == line.uid);
+            if of().count() > MAX_KEPT {
+                return Err(format!("line {n}: more than {MAX_KEPT} versions of it"));
+            }
+            if of().any(|l| l.fixed() != line.fixed()) {
+                return Err(format!("line {n}: its address and session never change"));
+            }
+            // One more is to find a place among them: the computer that changes it next.
+            let all = of().map(|l| &l.changes).chain([&line.changes]);
+            if joined(all).len() >= MAX_CHANGERS {
+                return Err(format!("line {n}: changed on too many computers"));
+            }
+        }
+        let chains = self.kept_chains.iter().map(|c| &c.changes);
+        if joined(chains.chain([&self.chain.changes])).len() >= MAX_CHANGERS {
+            return Err("the chain: changed on too many computers".into());
         }
         if self.gone.iter().any(|g| uids.contains(g)) {
             return Err("a line is there and removed".into());
@@ -634,12 +877,104 @@ impl Document {
                 continue;
             }
             let mut versions = newest(versions);
-            versions.sort_by_cached_key(|l| (place(&self.chain.computers, l.by), l.by, tie(l)));
+            versions.sort_by_cached_key(|l| {
+                let place = place(&self.chain.computers, l.by);
+                (std::cmp::Reverse(l.confirmed), place, l.by, tie(l))
+            });
             self.lines.push(versions.remove(0));
             self.kept_lines.append(&mut versions);
         }
         self.gone.drain(..over);
         self.lines.sort_by_key(|l| (l.number, l.uid));
+    }
+
+    /// Whether both have the same address, session and number for each line that both know; else
+    /// the number of one where they do not. They never change, so one of the two is wrong.
+    pub fn agrees(&self, other: &Document) -> Result<(), u16> {
+        let all = |d: &Document| -> BTreeMap<Id, _> {
+            let lines = d.lines.iter().chain(&d.kept_lines);
+            lines.map(|l| (l.uid, l.fixed())).collect()
+        };
+        let theirs = all(other);
+        let odd = all(self).into_iter().find(|(uid, mine)| {
+            let its = theirs.get(uid);
+            its.is_some_and(|its| its != mine)
+        });
+        odd.map_or(Ok(()), |(_, fixed)| Err(fixed.0))
+    }
+
+    /// The highest count of changes in it.
+    fn top(&self) -> u64 {
+        let lines = self.lines.iter().chain(&self.kept_lines);
+        let chains = self.kept_chains.iter().chain([&self.chain]);
+        let all = lines.map(|l| &l.changes).chain(chains.map(|c| &c.changes));
+        all.flat_map(BTreeMap::values).copied().max().unwrap_or(0)
+    }
+
+    /// The one door for a document from elsewhere: another computer's, or a person's copy given back.
+    /// What this computer has from then on, `here` being what it has now, and whose that is. Nothing
+    /// of an existing line but what a person chooses can change by it, and no line that is here loses
+    /// its place to one that comes.
+    pub fn take(
+        here: Option<&Document>,
+        own: Id,
+        text: &str,
+        most: Most,
+    ) -> Result<(Document, Holds), LineError> {
+        if text.len() > most.bytes {
+            return Err(LineError::TooLong { most: most.bytes });
+        }
+        let mut given = Document::parse(text).map_err(|e| match e {
+            ReadError::Newer(v) => {
+                LineError::Newer(format!("version {v} of the Dante lines is not known here"))
+            }
+            ReadError::Syntax(why) | ReadError::Contradicts(why) => LineError::Unreadable(why),
+        })?;
+        // It says which computer that copy was on, which is not this one's to have.
+        given.own_id = None;
+        let rules = given.kept_chains.iter().map(|c| c.rules);
+        let odd = rules.chain([given.chain.rules]).find(|r| *r != RULES);
+        if let Some(r) = odd {
+            let why = format!("the rules {r} of the Dante lines are not known here");
+            return Err(LineError::Newer(why));
+        }
+        let had = here.map_or(0, |d| d.lines.len());
+        let shared = |d: &Document| d.lines.iter().filter(|l| d.shares_address(l)).count();
+        // One with no line left is no system any more.
+        let here = here.filter(|d| d.system == given.system || !d.lines.is_empty());
+        let (doc, holds) = match here {
+            Some(here) => {
+                let mut doc = here.merge(&given)?;
+                let holds = here.whose(&given, &doc);
+                // A description is not passed on; what this computer has learned of it, it keeps.
+                for r in doc.lines.iter_mut().flat_map(|l| &mut l.routes) {
+                    let (unit, sdp) = here.known_of(&r.stream);
+                    if r.sdp.is_none() && !is_another_unit(r.unit.as_deref(), unit.as_deref()) {
+                        r.sdp = sdp;
+                    }
+                }
+                (doc, holds)
+            }
+            None if given.lines.is_empty() => return Err(LineError::Empty),
+            None if given.top() > MAX_AHEAD => return Err(LineError::Ahead),
+            None => {
+                given.own_id = Some(own);
+                (given, Holds::Given)
+            }
+        };
+        let of = most.lines;
+        if doc.is_carried_by(own) && doc.lines.len() > of.max(had) {
+            return Err(LineError::TooManyLines { of });
+        }
+        if shared(&doc) > here.map_or(0, shared) {
+            let mut both = doc.lines.iter().filter(|l| doc.shares_address(l));
+            let number = both.next().map_or(0, |l| l.number);
+            return Err(LineError::SameAddress(number));
+        }
+        if doc.to_shared_text().map_or(0, |t| t.len()) > most.bytes {
+            return Err(LineError::TooLong { most: most.bytes });
+        }
+        Ok((doc, holds))
     }
 
     /// This document and `other`, a copy from another computer, as one. The order in which copies
@@ -648,6 +983,10 @@ impl Document {
     pub fn merge(&self, other: &Document) -> Result<Document, LineError> {
         if self.system != other.system {
             return Err(LineError::OtherSystem(other.system));
+        }
+        self.agrees(other).map_err(LineError::Moved)?;
+        if other.top() > self.top().saturating_add(MAX_AHEAD) {
+            return Err(LineError::Ahead);
         }
         let mut both = self.clone();
         both.kept_chains.push(other.chain.clone());
@@ -705,32 +1044,55 @@ impl Document {
         routes.map(|r| r.stream.as_str()).collect()
     }
 
-    /// Whether a stream of this name, described so, is one of the lines.
-    pub fn is_a_line(&self, name: &str, sdp: Option<&str>) -> bool {
+    /// Whether a stream, described so, is at the address of one of the lines.
+    fn is_a_line(&self, sdp: Option<&str>) -> bool {
         let at = sdp.and_then(|t| Sdp::parse(t).ok());
         let at = at.and_then(|s| s.streams().into_iter().next());
-        let at = at.map(|s| s.destination);
-        let is = |l: &Line| Some(l.group) == at || (at.is_none() && l.name() == name);
-        self.lines.iter().any(is)
+        at.is_some_and(|s| self.lines.iter().any(|l| l.group == s.destination))
     }
 
     /// One change by a person on computer `own`: the newest of all, whatever was kept beside it.
     fn count_line(&mut self, own: Id, uid: Id) {
-        let versions = self.lines.iter().chain(&self.kept_lines);
-        let mut changes = joined(versions.filter(|l| l.uid == uid).map(|l| &l.changes));
+        let of = |l: &&Line| l.uid == uid;
+        let versions = || self.lines.iter().chain(&self.kept_lines).filter(of);
+        let mut changes = joined(versions().map(|l| &l.changes));
         count(&mut changes, own);
+        let past = Past::after(versions().map(|l| &l.past));
+        let confirmed = versions().map(|l| l.confirmed).max().unwrap_or(0);
         self.kept_lines.retain(|l| l.uid != uid);
         if let Some(l) = self.lines.iter_mut().find(|l| l.uid == uid) {
-            (l.changes, l.by) = (changes, own);
+            (l.changes, l.by, l.past, l.confirmed) = (changes, own, past, confirmed);
+            l.mark();
+        }
+    }
+
+    /// The version of a line that holds goes on, by what a person changed elsewhere on computer
+    /// `own`; what is kept beside it stays kept.
+    fn go_on(&mut self, own: Id, uid: Id) {
+        let kept = self.kept_lines.iter().filter(|l| l.uid == uid);
+        let over = kept.map(|l| l.confirmed).max();
+        if let Some(l) = self.lines.iter_mut().find(|l| l.uid == uid) {
+            l.past = Past::after(std::iter::once(&l.past));
+            count(&mut l.changes, own);
+            l.by = own;
+            l.confirmed = over.map_or(l.confirmed, |o| o.max(l.confirmed) + 1);
+            l.mark();
         }
     }
 
     fn count_chain(&mut self, own: Id) {
-        let versions = std::iter::once(&self.chain).chain(&self.kept_chains);
-        let mut changes = joined(versions.map(|c| &c.changes));
+        let versions = || std::iter::once(&self.chain).chain(&self.kept_chains);
+        let mut changes = joined(versions().map(|c| &c.changes));
         count(&mut changes, own);
+        let past = Past::after(versions().map(|c| &c.past));
         self.kept_chains.clear();
-        (self.chain.changes, self.chain.by) = (changes, own);
+        (self.chain.changes, self.chain.by, self.chain.past) = (changes, own, past);
+        self.chain.mark();
+        // Another computer first in the chain is no word on what a line carries.
+        let waiting: BTreeSet<Id> = self.kept_lines.iter().map(|l| l.uid).collect();
+        for uid in waiting {
+            self.go_on(own, uid);
+        }
         self.settle();
     }
 
@@ -774,7 +1136,7 @@ impl Document {
         let mut groups = avoid.groups.clone();
         groups.extend(self.lines.iter().map(|l| l.group));
         let uid = Id::random(random);
-        self.lines.push(Line {
+        let mut line = Line {
             uid,
             number,
             session_id: session_id_from(&mut || random() as u32, &taken),
@@ -784,9 +1146,13 @@ impl Document {
             channels,
             changes: Changes::from([(own, 1)]),
             by: own,
+            past: Past::default(),
+            confirmed: 0,
             receiver,
             routes: Vec::new(),
-        });
+        };
+        line.mark();
+        self.lines.push(line);
         self.settle();
         Ok(uid)
     }
@@ -801,7 +1167,8 @@ impl Document {
 
     /// What channel `channel` of a line carries from now on. The source it has already, given
     /// again, is a person's word that the unit found for it now is the right one: what was known
-    /// of its unit is forgotten. False when nothing changed.
+    /// of its unit is forgotten. So is another device of its name, picked by its own description.
+    /// False when nothing changed.
     pub fn set_route(
         &mut self,
         own: Id,
@@ -818,6 +1185,7 @@ impl Document {
             return Ok(false);
         }
         let mut route = None;
+        let mut forgot = BTreeSet::new();
         if let Some(s) = source {
             if s.stream.is_empty() || check_text("stream", &s.stream).is_err() {
                 return Err(LineError::BadText("stream's name"));
@@ -828,7 +1196,7 @@ impl Document {
             if check_sdp(s.sdp.as_deref()).is_err() {
                 return Err(LineError::BadText("stream's description"));
             }
-            if self.is_a_line(&s.stream, s.sdp.as_deref()) {
+            if is_line_name(&s.stream) || self.is_a_line(s.sdp.as_deref()) {
                 return Err(LineError::Loop);
             }
             // The place the old source leaves is free.
@@ -841,10 +1209,10 @@ impl Document {
             if !others.contains(s.stream.as_str()) && others.len() >= most {
                 return Err(LineError::TooManySources { of: most });
             }
-            let again = line
-                .route(channel)
-                .is_some_and(|r| (&r.stream, r.from) == (&s.stream, s.from));
             let known = self.known_of(&s.stream);
+            let same = |r: &Route| (&r.stream, r.from) == (&s.stream, s.from);
+            let again = line.route(channel).is_some_and(same)
+                || is_other_session(known.1.as_deref(), s.sdp.as_deref());
             route = Some(Route {
                 channel,
                 from: s.from,
@@ -853,10 +1221,16 @@ impl Document {
                 sdp: s.sdp.or(known.1),
                 stream: s.stream,
             });
-            if again {
-                let routes = self.lines.iter_mut().flat_map(|l| &mut l.routes);
-                let its = routes.filter(|r| Some(&r.stream) == route.as_ref().map(|r| &r.stream));
-                its.for_each(|r| r.unit = None);
+            for l in self.lines.iter_mut().filter(|_| again) {
+                let its = |r: &&mut Route| Some(&r.stream) == route.as_ref().map(|r| &r.stream);
+                for r in l.routes.iter_mut().filter(its) {
+                    if r.unit.take().is_some() && l.uid != uid {
+                        forgot.insert(l.uid);
+                    }
+                    if let Some(sdp) = route.as_ref().and_then(|r| r.sdp.as_ref()) {
+                        r.sdp = Some(sdp.clone());
+                    }
+                }
             }
         }
         let i = self.lines.iter().position(|l| l.uid == uid);
@@ -865,6 +1239,12 @@ impl Document {
         line.routes.extend(route);
         line.routes.sort_by_key(|r| r.channel);
         self.count_line(own, uid);
+        // The word holds for the source on every line: else another computer's copy, which still
+        // knows the old unit, would count as the same.
+        for uid in forgot {
+            self.go_on(own, uid);
+        }
+        self.settle();
         Ok(true)
     }
 
@@ -904,6 +1284,7 @@ impl Document {
         let line = line.ok_or(LineError::UnknownLine)?;
         self.kept_lines.push(std::mem::replace(line, kept));
         self.count_line(own, uid);
+        self.settle();
         Ok(())
     }
 
@@ -912,7 +1293,8 @@ impl Document {
         if !DELAYS_MS.contains(&ms) {
             return Err(LineError::BadDelay(ms));
         }
-        if self.chain.delay_ms == ms {
+        // Of two versions, the one that holds, chosen again, settles it.
+        if self.chain.delay_ms == ms && self.kept_chains.is_empty() {
             return Ok(false);
         }
         self.chain.delay_ms = ms;
@@ -925,7 +1307,7 @@ impl Document {
         if check_computers(&computers).is_err() || computers.len() > 1 {
             return Err(LineError::BadChain);
         }
-        if self.chain.computers == computers {
+        if self.chain.computers == computers && self.kept_chains.is_empty() {
             return Ok(false);
         }
         self.chain.computers = computers;

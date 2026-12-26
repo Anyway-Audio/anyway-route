@@ -35,11 +35,11 @@
 //! line's group ([`line`]). Its receiver plays whatever comes to the address, so nobody else is to
 //! send there:
 //!
-//! | Heard there, steady, not from this engine | The line |
-//! |---|---|
-//! | nobody | sends |
-//! | another, before the line was sent | is not started, and it is said who sends |
-//! | another, while the line is sent | goes on, and it is said: were it stopped, its receiver would play the other device alone |
+//! | Heard there, steady, not from this engine | Not sent yet | Just opened (the first 3 s) | Sent |
+//! |---|---|---|---|
+//! | nobody | is sent | goes on; settled once alone for 1.5 s | goes on |
+//! | another device (its packets have another SSRC) | is not started, and it is said who sends | gives way: that one was there first, and was not heard yet | goes on, and it is said: were it stopped, its receiver would play the other device alone |
+//! | this very line, from another computer (the line's SSRC) | stands by | of two that opened together the lower address goes on; one still there after 3 s was first | goes on; both still there after 6 s (a network that was cut), the lower address goes on |
 //!
 //! Listening tells what announcements cannot: a sender that announces nothing, and a second
 //! computer with this one's own lines (a copied folder), whose announcement reads as this one's.
@@ -323,13 +323,35 @@ pub fn second(
     (g.bare || is_told(g, a) || (g.own.is_some() && heard[0].is_empty())).then_some(a)
 }
 
+/// How long a line that has opened may still give way: whoever sent there before may be heard only
+/// now, as a switch takes its time to pass a group on.
+pub const LINE_SETTLE_MS: u64 = 3_000;
+/// Alone for this long after it opened, it is settled.
+pub const LINE_ALONE_MS: u64 = 1_500;
+/// How long two computers that are both settled send one line side by side before the one of the
+/// higher address gives way. Longer than [`LINE_SETTLE_MS`]: one that has just opened gives way first.
+pub const LINE_BESIDE_MS: u64 = 6_000;
+
+/// Where a Dante line of this engine stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// It is not sent.
+    Waits,
+    /// It was opened this long ago, and is not settled.
+    New(u64),
+    /// It is sent, and another computer has sent it too for this long (0: none does).
+    Settled(u64),
+}
+
 /// A Dante line's group.
 #[derive(Clone, Copy, Debug)]
 pub struct LineGroup<'a> {
-    /// This engine's own addresses: what comes from there is its own.
+    /// This engine's own addresses, first the one the line leaves from: what comes from there is
+    /// its own.
     pub ours: &'a [Ipv4Addr],
-    /// The line is being sent, and nobody else was heard there before it was.
-    pub held: bool,
+    /// The SSRC of the line's packets, the same whichever computer makes them.
+    pub ssrc: u32,
+    pub stands: Stands,
 }
 
 /// Who sends on a Dante line's group.
@@ -337,20 +359,31 @@ pub struct LineGroup<'a> {
 pub enum OnLine {
     /// This engine alone may.
     Ours,
-    /// This one did before: the line is not started.
+    /// This device did before: the line is not started, or stopped again.
     Taken(Ipv4Addr),
-    /// This one came to a line that is sent: it goes on, and that is said.
+    /// This device came to a line that is sent: it goes on, and that is said.
     Intruder(Ipv4Addr),
+    /// This computer sends the line, and this engine stands by.
+    Standby(Ipv4Addr),
+    /// This computer sends the line too, and it is not told yet who goes on.
+    Beside(Ipv4Addr),
 }
 
 /// Whether a line may be sent, of the steady senders `heard` on its group.
 pub fn line(g: LineGroup<'_>, heard: &[Heard]) -> OnLine {
-    let others = heard.iter().filter(|h| !g.ours.contains(&h.from));
+    let others = || heard.iter().filter(|h| !g.ours.contains(&h.from));
     // Of several the same one each time, so that what is said does not change at every look.
-    match (others.map(|h| h.from).min(), g.held) {
-        (None, _) => OnLine::Ours,
-        (Some(a), false) => OnLine::Taken(a),
-        (Some(a), true) => OnLine::Intruder(a),
+    let stranger = others().filter(|h| h.ssrc != g.ssrc).map(|h| h.from).min();
+    let copy = others().filter(|h| h.ssrc == g.ssrc).map(|h| h.from).min();
+    let lower = |a: Ipv4Addr| g.ours.first().is_none_or(|own| a < *own);
+    match (g.stands, stranger, copy) {
+        (Stands::Waits | Stands::New(_), Some(a), _) => OnLine::Taken(a),
+        (Stands::Waits, None, Some(a)) => OnLine::Standby(a),
+        (Stands::New(ms), None, Some(a)) if lower(a) || ms >= LINE_SETTLE_MS => OnLine::Standby(a),
+        (Stands::Settled(ms), _, Some(a)) if lower(a) && ms >= LINE_BESIDE_MS => OnLine::Standby(a),
+        (Stands::Settled(_), Some(a), _) => OnLine::Intruder(a),
+        (Stands::New(_) | Stands::Settled(_), None, Some(a)) => OnLine::Beside(a),
+        (_, None, None) => OnLine::Ours,
     }
 }
 
@@ -511,25 +544,50 @@ mod tests {
 
     #[test]
     fn the_table_of_a_line() {
-        use OnLine::{Intruder, Ours, Taken};
+        use OnLine::{Beside, Intruder, Ours, Standby, Taken};
+        use Stands::{New, Settled, Waits};
+        const LINE: u32 = 77;
+        type Row<'a> = (&'a str, Stands, Vec<(u8, u32)>, OnLine);
         let ours = [at(10), at(11)];
+        // `c`: this line from another computer.
+        let c = |from: u8| (from, LINE);
+        let x = |from: u8| (from, 5);
         #[rustfmt::skip]
-        let rows: Vec<(&str, bool, &[u8], OnLine)> = vec![
-            ("nobody, before", false, &[], Ours),
-            ("nobody, while sent", true, &[], Ours),
-            ("its own packets, before", false, &[10], Ours),
-            ("its own packets, while sent", true, &[10], Ours),
-            ("its own from its second address", true, &[11, 10], Ours),
-            ("another, before", false, &[9], Taken(at(9))),
-            ("another beside its own, before", false, &[10, 9], Taken(at(9))),
-            ("another, while sent", true, &[10, 9], Intruder(at(9))),
-            ("another alone, while sent", true, &[9], Intruder(at(9))),
-            ("two others: the same one each time", true, &[12, 9, 10], Intruder(at(9))),
-            ("two others, in another order", true, &[9, 10, 12], Intruder(at(9))),
+        let rows: Vec<Row<'_>> = vec![
+            ("nobody, before", Waits, vec![], Ours),
+            ("nobody, just opened", New(0), vec![], Ours),
+            ("nobody, while sent", Settled(0), vec![], Ours),
+            ("its own packets, before", Waits, vec![c(10)], Ours),
+            ("its own packets, while sent", Settled(0), vec![c(10)], Ours),
+            ("its own from its second address", Settled(0), vec![c(11), c(10)], Ours),
+            ("a device, before", Waits, vec![x(9)], Taken(at(9))),
+            ("a device beside its own, before", Waits, vec![c(10), x(9)], Taken(at(9))),
+            ("a device, just opened: it was first", New(100), vec![c(10), x(12)], Taken(at(12))),
+            ("a device, while sent", Settled(0), vec![c(10), x(9)], Intruder(at(9))),
+            ("a device alone, while sent", Settled(0), vec![x(9)], Intruder(at(9))),
+            ("two devices: the same one each time", Settled(0), vec![x(12), x(9), c(10)], Intruder(at(9))),
+            ("two devices, in another order", Settled(0), vec![x(9), c(10), x(12)], Intruder(at(9))),
+            ("another computer, before", Waits, vec![c(12)], Standby(at(12))),
+            ("opened together, the other is lower", New(100), vec![c(9)], Standby(at(9))),
+            ("opened together, the other is higher", New(100), vec![c(12)], Beside(at(12))),
+            ("it is still there: it was first", New(3_000), vec![c(12)], Standby(at(12))),
+            ("a cut network joined", Settled(5_999), vec![c(9)], Beside(at(9))),
+            ("and still, the other is lower", Settled(6_000), vec![c(9)], Standby(at(9))),
+            ("and still, the other is higher", Settled(60_000), vec![c(12)], Beside(at(12))),
+            ("a computer and a device, before", Waits, vec![c(12), x(9)], Taken(at(9))),
+            ("both, while sent", Settled(0), vec![c(12), x(9)], Intruder(at(9))),
+            ("both, and the computer is lower", Settled(6_000), vec![c(8), x(9)], Standby(at(8))),
         ];
-        for (what, held, heard, want) in rows {
-            let g = LineGroup { ours: &ours, held };
-            assert_eq!(line(g, &steady(heard)), want, "{what}");
+        for (what, stands, heard, want) in rows {
+            let from: Vec<u8> = heard.iter().map(|h| h.0).collect();
+            let mut all = steady(&from);
+            all.iter_mut().zip(&heard).for_each(|(h, w)| h.ssrc = w.1);
+            let g = LineGroup {
+                ours: &ours,
+                ssrc: LINE,
+                stands,
+            };
+            assert_eq!(line(g, &all), want, "{what}");
         }
     }
 

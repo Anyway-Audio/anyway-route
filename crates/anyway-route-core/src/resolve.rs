@@ -178,12 +178,14 @@
 //!   (`Resolver::admit`). Another name announced so at an address only keeps a
 //!   sender that nothing tells from being played there. (That the addresses agree is no proof: they
 //!   can be forged on the same network.)
-//! - **Rule 26, received for a Dante line.** A subscription whose stream a Dante line carries
-//!   (`Resolver::set_for_lines`) is received though no output here uses it and with no sound device:
-//!   an empty map and an absent device do not stop its join, and a map none of whose channels the
-//!   stream has does not end it. A line needs its source timed by PTP: one that names a PTP clock only
-//!   since it was joined is joined again for it. Every other rule holds as it is: what may be played
-//!   may be sent on, and nothing else. "Receiving" then says that its audio came to an output or to a line.
+//! - **Rule 26, received for a Dante line.** A subscription the core holds for the Dante lines
+//!   (in a resolver of their own, `Resolver::for_lines`) is received though no output uses it and with
+//!   no sound device: an empty map and an absent device do not stop its join. A line needs its source
+//!   timed by PTP, so one that names a PTP clock and is timed by its own is joined again for it: after
+//!   [`RETRY_MS`] where it named none when it was joined, after [`REJOIN_MISSING_MS`] where the lock
+//!   was missing or too noisy then, and every [`LINE_CLOCK_AGAIN_MS`] where its timestamps did not keep
+//!   to the clock it names. Every other rule holds as it is: what may be played may be sent on, and
+//!   nothing else. "Receiving" then says that its audio came to a line.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -196,7 +198,7 @@ use crate::patch::{Follow, MapEntry, Subscription, MAX_CHANNELS};
 use crate::unit::{By, Last, Likeness, Unit};
 
 mod who;
-pub(crate) use who::{line as on_line, LineGroup, OnLine};
+pub(crate) use who::{line as on_line, LineGroup, OnLine, Stands, LINE_ALONE_MS, LINE_SETTLE_MS};
 use who::{Group, Other, Who};
 pub use who::{Heard, LISTEN_MS, NEWCOMER_MS};
 
@@ -227,6 +229,9 @@ const CLOCK_CHANGED_MS: u64 = 10_000;
 /// Rule 9: how long a joined session is missing before it is left and joined again (and again
 /// as often while it stays missing), for an interface that went and came back.
 pub const REJOIN_MISSING_MS: u64 = 30_000;
+
+/// Rule 26: how often a line's source that did not keep to the PTP clock it names is tried again.
+pub const LINE_CLOCK_AGAIN_MS: u64 = 600_000;
 
 /// Rule 18: the jumps of a playout, within [`RESYNCING_WINDOW_MS`], that make a subscription
 /// that receives "resyncing".
@@ -682,6 +687,17 @@ struct Joined {
     look: u64,
     /// Rule 21: since when the session has these senders and could have brought their audio.
     from_ms: u64,
+    /// Rule 26: it was (re)started on the stream's own clock: it named no PTP clock, or that had
+    /// lost its lock.
+    own_clock: bool,
+}
+
+/// Whether a stream names a PTP clock.
+pub(crate) fn names_ptp(stream: &StreamInfo) -> bool {
+    matches!(
+        stream.ref_clock,
+        RefClock::Ptp { .. } | RefClock::PtpTraceable
+    )
 }
 
 /// Rule 21: a sender played that no announcement of the name gave.
@@ -1476,15 +1492,12 @@ impl Sub {
         second: Option<StreamInfo>,
         force_stream_clock: bool,
     ) -> Action {
-        let names_ptp = matches!(
-            stream.ref_clock,
-            RefClock::Ptp { .. } | RefClock::PtpTraceable
-        );
+        let stream_clock = force_stream_clock || !names_ptp(&stream);
         Action::Join {
             id: self.id,
             second,
             wait_for_ptp_ms: if self.last_ptp { PTP_WAIT_MS } else { 0 },
-            stream_clock: force_stream_clock || !names_ptp,
+            stream_clock,
             stream,
             // Filled in by `settle`, which sees every join before the runner does.
             listen: false,
@@ -1505,6 +1518,7 @@ impl Sub {
         now: u64,
     ) {
         let second = self.leg_two(&stream, announced_second.as_ref());
+        let own_clock = !names_ptp(&stream);
         acts.push(self.join_action(stream.clone(), second.clone(), false));
         self.end_session_clock();
         self.joined = Some(Joined {
@@ -1524,6 +1538,7 @@ impl Sub {
             watch: false,
             look: 0,
             from_ms: now,
+            own_clock,
         });
     }
 
@@ -1583,6 +1598,7 @@ impl Sub {
         };
         j.at_ms = now;
         j.unlocked_since_ms = None;
+        j.own_clock = force_stream_clock || !names_ptp(&j.stream);
         let stream = j.stream.clone();
         let announced = j.announced_second.clone();
         let second = self.leg_two(&stream, announced.as_ref());
@@ -3768,8 +3784,8 @@ pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
     /// Those that are on and do not run.
     not_run: BTreeSet<u32>,
-    /// Rule 26.
-    for_lines: BTreeSet<u32>,
+    /// Rule 26: its subscriptions are the Dante lines'.
+    for_lines: bool,
     /// Those in front (rules 17 and 20), drawn from `held` at every change of it.
     sources: Vec<Source>,
     /// Rule 25: those that another host sent than the one they name, and the lists of the
@@ -3811,7 +3827,7 @@ impl Resolver {
         let mut r = Resolver {
             subs: subs.iter().map(|s| (s.id, Sub::new(s))).collect(),
             not_run: BTreeSet::new(),
-            for_lines: BTreeSet::new(),
+            for_lines: false,
             sources: Vec::new(),
             by_others: Vec::new(),
             views: BTreeMap::new(),
@@ -3836,29 +3852,42 @@ impl Resolver {
         self.not_run = held;
     }
 
-    /// Rule 26: the subscriptions whose streams Dante lines carry; one not there yet, from when it
-    /// is.
-    pub fn set_for_lines(&mut self, now_ms: u64, ids: &BTreeSet<u32>) -> Vec<Action> {
+    /// Rule 26: one for the subscriptions held for the Dante lines, with all that is announced and
+    /// found now and none of these subscriptions. What an old announcement counts for depends on who
+    /// still holds to it (rule 17): in one resolver a line would change what a person's own
+    /// subscription follows, and that what the line carries.
+    pub fn for_lines(&self) -> Resolver {
+        let mut r = Resolver {
+            subs: BTreeMap::new(),
+            not_run: BTreeSet::new(),
+            for_lines: true,
+            sources: Vec::new(),
+            by_others: Vec::new(),
+            views: BTreeMap::new(),
+            held: self.held.clone(),
+            device_present: false,
+            devices: self.devices.clone(),
+            devices_new: false,
+            sightings: self.sightings,
+            // Said by the other one.
+            full_said: true,
+            most: self.most,
+        };
+        r.derive();
+        r
+    }
+
+    /// Its subscriptions are the Dante lines' from here on, or no more.
+    #[cfg(test)]
+    pub(crate) fn set_for_lines(&mut self, now_ms: u64, on: bool) -> Vec<Action> {
+        self.for_lines = on;
         let mut acts = Vec::new();
-        self.for_lines = ids.clone();
         for sub in self.subs.values_mut() {
-            let is = ids.contains(&sub.id);
-            if std::mem::replace(&mut sub.for_line, is) != is {
-                let sources = view(&self.views, &self.sources, sub.id);
-                evaluate(sub, sources, self.device_present, now_ms, &mut acts);
-            }
+            sub.for_line = on;
+            let sources = view(&self.views, &self.sources, sub.id);
+            evaluate(sub, sources, self.device_present, now_ms, &mut acts);
         }
         self.finish(now_ms, acts)
-    }
-
-    /// Rule 26: whether a Dante line carries its stream.
-    pub fn is_for_line(&self, id: u32) -> bool {
-        self.for_lines.contains(&id)
-    }
-
-    /// Rule 13: whether there is a sound device to play on.
-    pub fn has_device(&self) -> bool {
-        self.device_present
     }
 
     /// Rule 21: whether a subscription only listens yet: nothing of its stream is taken.
@@ -4334,10 +4363,7 @@ impl Resolver {
             }
         }
         let j = sub.joined.as_mut().expect("joined above");
-        let names_ptp = matches!(
-            j.stream.ref_clock,
-            RefClock::Ptp { .. } | RefClock::PtpTraceable
-        );
+        let names_ptp = names_ptp(&j.stream);
 
         // No room for its audio: held, until the runner has started it.
         if let Some(used) = report.no_room {
@@ -4483,12 +4509,17 @@ impl Resolver {
             if !by_ptp && usable_arrived && without_lock && names_ptp {
                 sub.restart(&mut acts, now_ms, false);
             }
-            // Rule 26: a stream that has named a PTP clock only since it was joined.
-            let named_since = report.stream_clock_why == Some(StreamClockWhy::Other) && names_ptp;
-            let joined_ms = sub.joined.as_ref().map_or(now_ms, |j| j.at_ms);
-            let settled = now_ms.saturating_sub(joined_ms) >= RETRY_MS;
-            if sub.for_line && !by_ptp && named_since && report.ptp_usable && settled {
-                sub.restart(&mut acts, now_ms, false);
+            // Rule 26.
+            if let Some(j) = sub.joined.as_ref().filter(|_| sub.for_line) {
+                let wait_ms = match report.stream_clock_why {
+                    Some(StreamClockWhy::Other) if j.own_clock => RETRY_MS,
+                    Some(StreamClockWhy::Other) | None => LINE_CLOCK_AGAIN_MS,
+                    Some(StreamClockWhy::NoLock | StreamClockWhy::NoisyLock) => REJOIN_MISSING_MS,
+                };
+                let due = now_ms.saturating_sub(j.at_ms) >= wait_ms;
+                if due && !by_ptp && names_ptp && report.ptp_usable {
+                    sub.restart(&mut acts, now_ms, false);
+                }
             }
             if by_ptp {
                 if report.ptp_locked {
@@ -4603,7 +4634,7 @@ impl Resolver {
                 let mut new = Sub::new(sub);
                 new.accepted_ms = Some(now_ms);
                 new.held = self.not_run.contains(&sub.id);
-                new.for_line = self.for_lines.contains(&sub.id);
+                new.for_line = self.for_lines;
                 self.subs.insert(sub.id, new);
             }
         }
@@ -4678,6 +4709,19 @@ impl Resolver {
     pub fn announced_as<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a StreamInfo> {
         let named = move |a: &&Arc<Announced>| a.stream.name == name;
         self.held.iter().filter(named).map(|a| &a.stream)
+    }
+
+    /// Who announces a stream of this session at this group.
+    pub(crate) fn senders_at(
+        &self,
+        group: Ipv4Addr,
+        session: u64,
+    ) -> impl Iterator<Item = Ipv4Addr> + '_ {
+        let its = move |a: &&Arc<Announced>| {
+            (a.stream.destination, a.stream.session_id) == (group, session)
+        };
+        let from = |a: &Arc<Announced>| a.heard_from.unwrap_or_else(|| sender(&a.stream));
+        self.held.iter().filter(its).map(from)
     }
 
     /// The name of every stream announced now.

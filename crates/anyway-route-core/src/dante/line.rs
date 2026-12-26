@@ -14,9 +14,7 @@ use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::document::{Id, Receiver};
 use crate::network::{FoundEngine, CAP_DANTE_FOUND};
-use crate::patch::{Follow, Subscription};
 use crate::resolve::Fine;
-use crate::unit::{Likeness, Unit};
 
 /// How long after the engine's own leader changed a source that was on the line's clock may go on
 /// naming another: a sender describes itself anew only with its next announcement (about every
@@ -143,18 +141,6 @@ pub fn source_state(
         (Some(true), _) => (SourceState::Silent, true),
         (None, _) => (SourceState::Silent, false),
     }
-}
-
-/// Whether a person's own subscription may stand for a line's source `stream`, of which `unit` was
-/// accepted: it is on, follows that name (not an address, whoever sends there), and is not known by
-/// another unit.
-pub fn may_share(sub: &Subscription, stream: &str, unit: Option<&str>) -> bool {
-    let of = |t: Option<&str>| t.and_then(Unit::parse);
-    let other = match (of(unit), of(sub.identity.as_deref())) {
-        (Some(a), Some(b)) => a.like(&b) == Likeness::Other,
-        _ => false,
-    };
-    sub.enabled && sub.name == stream && sub.follow == Some(Follow::Name) && !other
 }
 
 /// What is seen of a line's receiver on the network. Never whether it plays the line.

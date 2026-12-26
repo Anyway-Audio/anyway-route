@@ -15,6 +15,10 @@ name = "Studio A"
 [chain.changes]
 0123456789abcdef0123456789abcdef = 2
 
+[chain.past]
+mark = "2-1122334455667788"
+before = ["1-8877665544332211"]
+
 [[line]]
 uid = "c4ca4238a0b923820dcc509a6f75849b"
 number = 3
@@ -27,6 +31,11 @@ by = "0123456789abcdef0123456789abcdef"
 
 [line.changes]
 0123456789abcdef0123456789abcdef = 7
+
+[line.past]
+mark = "7-00c0ffee00c0ffee"
+before = ["6-0123456789abcdef", "5-fedcba9876543210"]
+forgotten = 4
 
 [line.receiver]
 device = "001dc1fffe0000010000000000000000"

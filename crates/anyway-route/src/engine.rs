@@ -1445,8 +1445,9 @@ impl Pass {
             for (id, report) in reports {
                 // Its description is not that of what comes: read again, where that can be asked. (Of
                 // each listing: the one it follows may be one the device has given up.)
-                let misread = report.misread_ms.is_some();
-                let keys = if misread {
+                // Nor, for a Dante line, whose clock it follows after a change of leader.
+                let ask = report.misread_ms.is_some() || core.line_source_to_ask(now, id);
+                let keys = if ask {
                     core.described_by(id)
                 } else {
                     Vec::new()

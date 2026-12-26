@@ -97,15 +97,24 @@ fn line_refused(e: LineError) -> FaceRefused {
         LineError::BadChannels(_)
         | LineError::BadDelay(_)
         | LineError::BadChain
-        | LineError::NotThatOne => FaceRefused::OutOfRange,
-        LineError::BadText(_) | LineError::NoIdentity | LineError::Loop => FaceRefused::BadText,
+        | LineError::NotThatOne
+        | LineError::NoSource(_) => FaceRefused::OutOfRange,
+        LineError::BadText(_)
+        | LineError::NoIdentity
+        | LineError::Loop
+        | LineError::Unreadable(_)
+        | LineError::Empty
+        | LineError::Moved(_)
+        | LineError::Ahead => FaceRefused::BadText,
+        LineError::TooLong { .. } => FaceRefused::TooLong,
         LineError::NotHere => FaceRefused::NotImplemented,
         LineError::Paired(_)
         | LineError::Looking(_)
         | LineError::NoAddress
         | LineError::OtherSystem(_)
-        | LineError::Newer(_)
-        | LineError::Unreadable(_) => FaceRefused::Failed,
+        | LineError::SameAddress(_)
+        | LineError::NotCarrier(_)
+        | LineError::Newer(_) => FaceRefused::Failed,
     }
 }
 
@@ -380,7 +389,7 @@ pub fn alert_entry(a: &Alert) -> AlertEntry {
         seq: a.seq,
         kind: a.kind.number(),
         level: a.level().number(),
-        endpoint: a.endpoint,
+        endpoint: a.about(),
         since: wire_time(a.since_unix_ms),
         text: a.text.clone(),
     }
