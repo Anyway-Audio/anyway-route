@@ -289,7 +289,7 @@ checksum = "4a478302bee9796047af2d2e09edc9270b8c35bb0d122659891e1dcd2eb45332"
 
 [[package]]
 name = "anyway-route"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "alsa-sys",
  "anyway-card-bridge",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-cli"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-conformance",
  "anyway-control-device",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-mobile"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-client",
  "anyway-control-face",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-page"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "face-on-loopback"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-route-core",
  "tokio",
@@ -1624,7 +1624,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "page-gzip"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "zopfli",
 ]

@@ -194,7 +194,7 @@ checksum = "4a478302bee9796047af2d2e09edc9270b8c35bb0d122659891e1dcd2eb45332"
 
 [[package]]
 name = "anyway-route"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "alsa-sys",
  "anyway-card-bridge",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-mobile"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyway-control-client",
  "anyway-control-face",
