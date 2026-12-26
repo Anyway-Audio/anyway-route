@@ -1595,6 +1595,15 @@ export function refusalText(error) {
 // ---------------------------------------------------------------------
 // The routing core (anyway-route-core, in the page's WebAssembly module: tools/anyway-route-page).
 
+/**
+ * Whether a location's name, in capitals of some 9 px, stands on end: it does not fit over so few
+ * columns of 24 px, and has more room (120 px) upwards.
+ */
+export function nameOnEnd(name, columns) {
+  const room = columns * 24 - 20;
+  return room < 120 && [...name].length * 9 > room;
+}
+
 /** The WebAssembly module's exports, once loaded (useCore). */
 let core = null;
 
@@ -4458,6 +4467,7 @@ function start() {
       lh.scope = "colgroup";
       if (v.byLocation) {
         lh.title = first.loc.name;
+        lh.classList.toggle("onend", nameOnEnd(first.loc.name, inLoc.length));
         lh.append(foldButton(`c:${first.loc.key}`, first.loc.name, first.loc.name));
       }
       h0.append(lh);

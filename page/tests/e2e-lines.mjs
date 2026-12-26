@@ -125,6 +125,10 @@ export async function danteLines(browser, t) {
     ok(line.name === "Anyway Out 1" && line.receiver.name === "Stage left amp" && line.channels.length === 2, `lines: Add makes ${line.name} at ${line.group}`);
     const steps = await until("what to press", async () => ((await panel()).includes("Once, in Dante Controller") || (await panel()).includes("ONCE, IN DANTE CONTROLLER") ? panel() : null));
     ok(steps.includes(line.group) && steps.includes("RTP Multicast Address Prefix 239.69"), "lines: the panel says what to do in Dante Controller, with the address");
+    const cut = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner) .fold-name')].filter((x) => x.scrollWidth > x.clientWidth || x.scrollHeight > x.clientHeight).map((x) => x.textContent)`);
+    ok(cut.length === 0, `lines: the group names over two columns are read whole (${JSON.stringify(cut)})`);
+    const near = await browser.evaluate(`(() => { const at = (x) => { const r = document.createRange(); r.selectNodeContents(x); return r.getBoundingClientRect(); }; const h = [...document.querySelectorAll('.ln.head > span')].filter((x) => x.textContent).map(at); return Math.min(...h.slice(1).map((b, i) => b.left - h[i].right)); })()`);
+    ok(near >= 8, `lines: the panel's heads stand apart (${near} px)`);
     const heads = await browser.evaluate(`[...document.querySelectorAll('#matrix thead th')].map((x) => x.textContent.trim())`);
     ok(heads.some((h) => h.includes("Dante lines")) && heads.some((h) => h.includes("Stage left amp")) && heads.includes("Out 1"), "lines: it is a Receive column under the receiver's name, in a section of its own");
     // A press routes; another takes it off.
@@ -145,6 +149,7 @@ export async function danteLines(browser, t) {
       throw new Error(`${e.message}: ${JSON.stringify(peer.danteLines?.lines)}`);
     });
     ok(kind.includes("not reported") && peer.danteLines.lines[0].state === 1, `lines: it is sent, and never said to play ("${kind}")`);
+    if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
     if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-matrix.png"));
     await on("Console mix 2");
     await until("the route is off", () => peer.danteLines?.lines[0]?.channels[0]?.source.channel === 0);
@@ -163,6 +168,7 @@ export async function danteLines(browser, t) {
     await peer.call("ApplyEndpointCommand", [1, "Stop"]);
     await until("the line says why it is silent", async () => (await panel()).includes("channel 1: Console mix"), 60000);
     ok(true, "lines: a source that is gone is said in the panel");
+    if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
     if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-fault.png"));
     // Refused: the engine's own words, not a number.
     await lockTo(browser, "direct");

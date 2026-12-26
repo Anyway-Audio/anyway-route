@@ -1110,7 +1110,7 @@ async function main() {
       const heads = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].filter((t) => t.title.startsWith(${JSON.stringify(LONG_7C_TOP)}));
       if (heads.length < 2) return null;
       const widths = [...m.querySelectorAll('th.ch')].map((t) => Math.round(t.getBoundingClientRect().width));
-      const cut = heads.map((t) => t.querySelector('.fold-name')).map((e) => Boolean(e) && e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis');
+      const cut = heads.map((t) => t.querySelector('.fold-name')).map((e) => Boolean(e) && (e.scrollWidth > e.clientWidth || (e.closest('th.onend') && e.scrollHeight > e.clientHeight)) && getComputedStyle(e).textOverflow === 'ellipsis');
       const squares = ${SQUARES};
       const titles = heads.map((t) => t.title);
       return { cut, squares, titles, same: new Set(widths).size === 1 };
