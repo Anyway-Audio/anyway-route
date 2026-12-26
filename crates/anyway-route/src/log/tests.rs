@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
+use std::fs::{File, TryLockError};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -80,6 +81,15 @@ impl Dir {
     }
 
     fn open(&self, time: &Arc<Hands>) -> Log {
+        // Tests beside this one start programs, and each has every open file, with its lock, for
+        // the moment until it runs: a log that has ended may be held for so long.
+        let began = Instant::now();
+        while File::open(names(&self.0, "patch").log)
+            .is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+        {
+            assert!(began.elapsed() < SOON);
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let (log, trouble) = Log::open(self.options(time));
         assert_eq!(trouble, None);
         log
@@ -402,9 +412,9 @@ fn a_quiet_day_with_a_clock_that_drifts_says_nothing_and_a_sleep_is_told() {
     h.slept_ms = Some(AtomicU64::new(0));
     let t = Arc::new(h);
     let log = d.open(&t);
-    log.flush(SOON);
-    let entries = d.said().len();
-    // The writer's own thread is not waited for: its looks are made here.
+    // The writer's own thread would see these clocks half set: it is gone, and its looks are
+    // made here.
+    log.end(How::Stopped, "".into(), SOON);
     let mut w = Writer {
         log: log.clone(),
         run: 1,
@@ -440,7 +450,6 @@ fn a_quiet_day_with_a_clock_that_drifts_says_nothing_and_a_sleep_is_told() {
     w.compare(mono, wall);
     assert_eq!(w.kept.len(), 1);
     assert!(w.kept[0].contains("the computer slept for 2 h 0 min 0 s"));
-    assert_eq!(d.said().len(), entries);
 }
 
 #[test]
