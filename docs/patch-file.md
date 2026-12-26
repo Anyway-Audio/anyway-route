@@ -74,18 +74,24 @@ addresses, identities, paths) by their bytes, so that a report can leave them ou
 parts are not known. A line a controller's change made ends with who made it.
 
 At 4 MiB (1 MiB with `--profile small`) the file becomes `patch.engine.1.log`, in place of an older one.
-Of one kind of line 20 a minute are kept and the rest counted. A disk that is full costs entries: how many
-are missing is said once it can be written again. Two engines never write one file; the second says so and
-keeps its log in memory.
+Of one kind of line 64 a minute are kept and the rest counted (2,000 while an engine starts, and of what a
+controller changes). A disk that is full costs entries: the history says that the log cannot be written, and
+the log, once it can be, how many are missing. A log that is deleted while the engine runs is begun anew. Two
+engines never write one file; the second says so and keeps its log in memory.
 
-Beside the patch file `patch.mark` says which run this is and how it ended, for the next start to tell,
-and `patch.crash` holds what broke, if something did. Neither is written with `--read-only` or `--pinned`.
+Beside the patch file `patch.mark` says which run this is and how it ended, for the next start to tell
+(there is a copy beside the log, if that is elsewhere). After five starts within ten minutes that did not end
+in order, the ordinary lines of a start's first minute are left out, and the mark beside the patch file is
+written once in ten minutes. `patch.crash` holds what broke, if something did. Neither is written with
+`--read-only` or `--pinned`.
 
 Earlier versions wrote `patch.log`. It is not written any more, and an old one is left alone.
 
 **A report.** `anyway-route report` makes one text file of the log, the patch and what is known of the
-computer, for whoever looks for a fault; it needs no running engine. Names, addresses and identities are
-replaced by codes, the same code for the same one, and text whose private parts are not known is left out.
+computer, for whoever looks for a fault; it needs no running engine, but where the log is in memory (the
+packages' system unit) make it before you stop the engine. It opens ordinary files only, never a link. Names,
+addresses and identities are replaced by codes, the same code for the same one, and text whose private parts
+are not known is left out. Made with `sudo`, both files belong to the person who called it.
 What the codes stand for is written to a second file, `...-names-KEEP-PRIVATE.txt`, for you alone. Read the
 report before you give it to anybody. `--names` leaves the names in.
 

@@ -60,7 +60,7 @@ body:
     id: report
     attributes:
       label: Report
-      description: Run `anyway-route report` on the computer with the fault, soon after it. It writes one text file with codes in place of names and addresses. Read it, then drag it in here. Never add the second file, `...-names-KEEP-PRIVATE.txt`.
+      description: Run `anyway-route report` on the computer with the fault, soon after it and before you stop the engine. It writes one text file with codes in place of names and addresses. Read it, then drag it in here. Never add the second file, `...-names-KEEP-PRIVATE.txt`.
     validations:
       required: true
   - type: textarea
