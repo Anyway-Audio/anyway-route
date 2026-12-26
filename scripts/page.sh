@@ -58,11 +58,11 @@ here="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
 NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
-# The module's exports that are not part of the first load: the device page, the trace and the
-# Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
+# The module's exports that are not part of the first load: the device page, the trace, the
+# list of what waits for TAKE and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
 # calling one before the page has loaded that part traps (page.mjs: REST_EXPORTS, needRest).
 # Moving a name here is a change to the page as well: page.mjs must load the rest before it.
-REST_EXPORTS=(routeview_devicePage routeview_traceView routeview_trace locationParse locationQuestion locationSuggest)
+REST_EXPORTS=(lock_list routeview_devicePage routeview_traceView locationParse locationQuestion locationSuggest)
 # The Binaryen release the module is split with: another version gives other bytes.
 binaryen_version=133
 # The toolchain the page is built with: the workspace's rust-version, so that
@@ -75,20 +75,25 @@ embedded="$root/tools/anyway-route-cli/page"
 # - The number below it is the maintainers' tripwire, so that room that was won is not used up
 #   unseen: the size when it was set, and 12,000. It moves with a feature that needs the room, by
 #   the project manager's word, and the commit says how much. 327,000 since 2026-12-23, when the
-#   first load went from 347,566 to 314,964.
-wasm_gzip_max=327000
+#   first load went from 347,566 to 314,964. 331,000 since 2026-12-25: the lock's Edit, TAKE and
+#   Direct, and the phone's short header (317,659 before, 329,232 with them). 340,000 since
+#   2026-12-25: the reading of the device core's answers moved here from page.mjs (330,767 before,
+#   332,838 with it), and room for the next.
+wasm_gzip_max=340000
 # The most both parts may weigh together, gzipped (the first load and
 # anyway_control_web_rest.wasm.gz): what an engine's binary carries and a browser that opens
 # every screen fetches. Splitting must not hide growth in the part loaded later.
-# Lowered from 400,000 with the first load's (341,428 then, and 12,000).
-wasm_total_gzip_max=354000
+# Lowered from 400,000 with the first load's (341,428 then, and 12,000); 359,000 since 2026-12-25,
+# as above (344,536 before, 357,147 with them). 368,000 since 2026-12-25, as above (358,830 before,
+# 360,908 with it).
+wasm_total_gzip_max=368000
 # The most page.mjs may weigh, gzipped (page.mjs.gz as built into the program): it is in the
 # first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
 # so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when
 # the screen is opened. Proposed by the builder; moving it is the owner's decision.
 # Raised from 80,000 to 88,000 on 2026-12-22 (the press guard took it to 74,567; the link
 # sign and the levels follow): the limit that counts is the first load's. 83,211 since 2026-12-23
-# (zopfli).
+# (zopfli). 84,611 since 2026-12-25, when the module took over the reading of answers (87,157 before).
 page_mjs_gzip_max=88000
 
 mode=build

@@ -15,7 +15,7 @@ use anyway_route_core::view::matrix::MatrixOptions;
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
-    self, fold, location, lock, matrix, status, trace, trace_view, tree, AdaptationKind, Call,
+    self, fold, location, lock, matrix, status, take, trace_view, tree, AdaptationKind, Call,
     Device, Plan,
 };
 use serde_json::{json, Value};
@@ -157,13 +157,13 @@ pub(crate) fn free_set_id_json(peer: &str) -> String {
 
 pub(crate) fn route_plan_json(
     peer: &str,
-    name: &str,
+    (name, to): (&str, &str),
     channel: u16,
     output: u16,
     on: bool,
 ) -> String {
     with_peer(peer, |d| {
-        plan_value(&view::route_plan(d, name, channel, output, on))
+        plan_value(&view::route_plan(d, (name, to), channel, output, on))
     })
 }
 
@@ -214,8 +214,8 @@ pub fn free_set_id(peer: &str) -> String {
 }
 
 #[wasm_bindgen(js_name = routePlan)]
-pub fn route_plan(peer: &str, name: &str, channel: u16, output: u16, on: bool) -> String {
-    route_plan_json(peer, name, channel, output, on)
+pub fn route_plan(peer: &str, name: &str, to: &str, channel: u16, output: u16, on: bool) -> String {
+    route_plan_json(peer, (name, to), channel, output, on)
 }
 
 #[wasm_bindgen(js_name = pickPlan)]
@@ -605,19 +605,151 @@ pub fn location_question(peers_json: &str, except: &str, typed: &str) -> String 
     location_question_json(peers_json, except, typed)
 }
 
-/// How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop". Any screen other
-/// than "phone" is the desktop (the narrow screen shares the desktop's default).
-#[wasm_bindgen(js_name = lockDefault)]
-pub fn lock_default(screen: &str) -> String {
-    let screen = match screen {
-        "phone" => lock::Screen::Phone,
-        _ => lock::Screen::Desktop,
-    };
-    match lock::Mode::default_for(screen) {
-        lock::Mode::Locked => "locked",
-        lock::Mode::Unlocked => "unlocked",
+/// What each device is called in the phone's short header (view::take::short_names): `names` as
+/// `[[name, px]]`, `chars` the width of each character in them (`{"A": 7.3}`).
+#[wasm_bindgen(js_name = shortNames)]
+pub fn short_names(names: &str, chars: &str) -> String {
+    fn px(v: &Value) -> Result<f64, serde_json::Error> {
+        Ok(v.as_f64().unwrap_or(0.0))
     }
-    .to_string()
+    let names = match peer::read_with(names, |v| peer::seq(v, |x| peer::pair(x, peer::string, px)))
+    {
+        Ok(n) => n,
+        Err(e) => return error(e),
+    };
+    let chars: Value = serde_json::from_str(chars).unwrap_or_default();
+    let wide = |c: char| {
+        chars[c.encode_utf8(&mut [0; 4]) as &str]
+            .as_f64()
+            .unwrap_or(0.0)
+    };
+    json!(take::short_names(&names, &wide)).to_string()
+}
+
+// ---------------------------------------------------------------------
+// The lock and what waits for TAKE.
+
+/// The lock of the page (view::take::Take). Few exports, each with a verb: every one of them
+/// costs the module some 500 bytes. Times are the page's own clock, in ms.
+#[wasm_bindgen]
+pub struct Lock {
+    take: take::Take,
+}
+
+#[wasm_bindgen]
+impl Lock {
+    /// As the page opens: locked, or the edits a reload kept (`saved`). `clock`: the time in words.
+    #[wasm_bindgen(constructor)]
+    pub fn new(saved: &str, clock: &str) -> Lock {
+        Lock {
+            take: take::Take::restored(saved, clock),
+        }
+    }
+
+    /// On what a press found drawn. `state`: the edits against `view`, then what a draw needs
+    /// (view::take::State, by place); `edit`: a press on the crossing of `row` and `col`, in
+    /// words; `again`: what was not taken planned again, and what to know of it. `live`: the page's own link is.
+    pub fn on(
+        &mut self,
+        what: &str,
+        view: &RouteView,
+        row: &str,
+        col: &str,
+        now: f64,
+        live: bool,
+    ) -> String {
+        let Ok(m) = &view.matrix else {
+            return String::new();
+        };
+        match what {
+            "edit" => self.take.edit(m, &view.devices, row, col),
+            "again" => self.take.again(m, &view.devices),
+            _ => {
+                self.take.check(m, &view.devices, now as u64, live);
+                let s = self.take.state(m, now as u64, live);
+                let mode = match s.mode {
+                    lock::Mode::Locked => "locked",
+                    lock::Mode::Edit => "edit",
+                    lock::Mode::Direct => "direct",
+                };
+                let marks = s.marks.iter().map(|m| texts(m)).collect();
+                Value::Array(vec![
+                    texts(&[mode.into(), s.word, s.bad, s.quiet, s.done]),
+                    s.planned.into(),
+                    s.off.into(),
+                    s.failed.into(),
+                    Value::Array(marks),
+                ])
+                .to_string()
+            }
+        }
+    }
+
+    /// With no view: `press` (`text`: the button's word as it went down; "take" when it is one),
+    /// `hold`, `pressed` (in the matrix, in Direct, or a field), `away`, `cancel`, `opened` (the
+    /// list), `drop` (`text`: which), `answered` (`text`: the device, `more`: why not), `devices`
+    /// (one a line; those that send to `text`, when it is one of them), `saved`, `beat`
+    /// (`down`: the time on the wall; "locked" when it locked). `down`: when the button went down.
+    pub fn act(
+        &mut self,
+        what: &str,
+        text: &str,
+        more: &str,
+        down: f64,
+        now: f64,
+        live: bool,
+    ) -> String {
+        let (t, down, now) = (&mut self.take, down as u64, now as u64);
+        match what {
+            "press" if t.press(text, down, now, live) => return "take".into(),
+            "hold" => return t.hold(down, now),
+            "pressed" => t.pressed(now),
+            "away" => t.away(),
+            "cancel" => return t.cancel(),
+            "opened" => t.opened(),
+            "drop" => return t.drop_edit(text.parse().unwrap_or(usize::MAX)),
+            "answered" => {
+                let (device, clock) = text.split_once('\n').unwrap_or((text, ""));
+                t.answered(device, more, clock);
+            }
+            "devices" => return t.devices(text).join("\n"),
+            "beat" if t.beat(now, down) => return "locked".into(),
+            "saved" => return t.saved(),
+            _ => {}
+        }
+        String::new()
+    }
+
+    /// The take's calls on engine `id` of `peers` (its snapshot and its senders'), as `routePlan`
+    /// gives one route's.
+    pub fn plan(&mut self, peers: &str, id: &str) -> String {
+        plan_value(&peer::devices(peers).and_then(|d| self.take.plan(&d, id))).to_string()
+    }
+
+    /// The list (the module's second part): its title, what stands under it, "Plan n again", and
+    /// each line's heading, output, words, mark, red words, words after them, what a press on its
+    /// mark does, and what it starts besides.
+    pub fn list(&self) -> String {
+        let l = self.take.list();
+        let mut out = vec![texts(&[l.title, l.sub, l.again])];
+        for s in l.steps {
+            let mark = s.mark.to_string();
+            out.push(texts(&[
+                s.heading, s.out, s.what, mark, s.red, s.after, s.cancel, s.also,
+            ]));
+        }
+        Value::Array(out).to_string()
+    }
+}
+
+/// A list of texts.
+#[inline(never)]
+fn texts(t: &[String]) -> Value {
+    let mut out = Vec::with_capacity(t.len());
+    for x in t {
+        out.push(Value::String(x.clone()));
+    }
+    Value::Array(out)
 }
 
 // ---------------------------------------------------------------------
@@ -689,13 +821,14 @@ peer::members!(strict TraceViewOptions {
     "phone" => phone: peer::boolean,
 });
 
-/// "locked" or "unlocked".
+/// "locked", "edit" or "direct".
 pub(crate) fn mode_of(mode: &str) -> Result<lock::Mode, String> {
     match mode {
         "locked" => Ok(lock::Mode::Locked),
-        "unlocked" => Ok(lock::Mode::Unlocked),
+        "edit" => Ok(lock::Mode::Edit),
+        "direct" => Ok(lock::Mode::Direct),
         _ => Err(format!(
-            "unknown variant `{mode}`, expected `locked` or `unlocked`"
+            "unknown variant `{mode}`, expected one of `locked`, `edit`, `direct`"
         )),
     }
 }
@@ -765,13 +898,6 @@ impl RouteView {
         })
     }
 
-    pub(crate) fn summary_json(&self, rows: &str, cols: &str) -> String {
-        self.on(|m| {
-            crate::out::value(fold::summary(m, &keys(rows)?, &keys(cols)?))
-                .map_err(|e| e.to_string())
-        })
-    }
-
     pub(crate) fn summaries_json(&self, rows: &str, cols: &str) -> String {
         self.on(|m| {
             let lists =
@@ -797,10 +923,12 @@ impl RouteView {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
-            crate::out::value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
+            crate::out::value(view::trace::trace(m, &self.devices, &from))
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -855,9 +983,10 @@ impl RouteView {
             let mode = mode_of(mode)?;
             let t = crate::input::target(target)?;
             Ok(match lock::tap(m, &self.devices, mode, &t) {
-                lock::Tap::Plan { device, plan } => {
-                    json!({ "type": "plan", "device": device, "plan": plan_value(&plan) })
+                lock::Tap::Plan { device, plan, also } => {
+                    json!({ "type": "plan", "device": device, "plan": plan_value(&plan), "also": also })
                 }
+                lock::Tap::Edit => json!({ "type": "edit" }),
                 lock::Tap::Open { open } => json!({ "type": "open", "open": open }),
                 lock::Tap::Nothing { why } => json!({ "type": "nothing", "why": why }),
             })
@@ -903,13 +1032,9 @@ impl RouteView {
         self.columns_json(folds)
     }
 
-    pub fn summary(&self, rows: &str, cols: &str) -> String {
-        self.summary_json(rows, cols)
-    }
-
     /// The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
-    /// row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
-    /// by cell.
+    /// row and column stands for; `[[row, column, problem]]` by their places. As the
+    /// core's `fold::summary` cell by cell.
     pub fn summaries(&self, rows: &str, cols: &str) -> String {
         self.summaries_json(rows, cols)
     }
@@ -932,10 +1057,6 @@ impl RouteView {
         }
     }
 
-    pub fn trace(&self, from: &str) -> String {
-        self.trace_json(from)
-    }
-
     /// The trace in the words the screens draw; `options`: `{"phone": bool}`.
     #[wasm_bindgen(js_name = traceView)]
     pub fn trace_view(&self, from: &str, options: &str) -> String {
@@ -946,12 +1067,18 @@ impl RouteView {
         self.tree_json(options)
     }
 
-    /// A crossing in words (or `null` when it is gone); `mode`: "locked" or "unlocked".
+    /// A crossing in words (or `null` when it is gone); `mode`: "locked", "edit" or "direct".
     pub fn crossing(&self, mode: &str, row: &str, col: &str) -> String {
         self.crossing_json(mode, row, col)
     }
 
-    /// `mode`: "locked" or "unlocked".
+    /// A column in words, `[its device and output, the rest]`, or `null` when it is gone.
+    #[wasm_bindgen(js_name = columnWords)]
+    pub fn column_words(&self, col: &str) -> String {
+        self.on(|m| Ok(json!(take::column_words(m, col))))
+    }
+
+    /// `mode`: "locked", "edit" or "direct".
     pub fn tap(&self, mode: &str, target: &str) -> String {
         self.tap_json(mode, target)
     }

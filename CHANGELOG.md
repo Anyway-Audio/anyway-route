@@ -140,6 +140,43 @@ listed at its end.
   "Play it" plays it at once.
 - An engine that plays its own stream no longer says "unit replaced" when its own address changes.
 
+### Changed: the lock on the routing page: Edit, Take, Direct
+
+- **Unlocked is gone.** A press on **Locked** goes to **Edit**: presses in the matrix are planned, seen
+  in the grid, and change nothing until **Take**, which carries all out at once and locks again.
+  An edit is dropped by pressing it again, all by **Cancel**.
+- **Direct**, the button held for 0.6 s, is what Unlocked was: each press switches at once. The
+  button blinks, and it ends by itself after 5 minutes without a press, and when the computer or
+  the phone wakes from a sleep. So does Edit with nothing planned.
+- **A send's input, picked on a device's page in Edit, is asked about first** ("Changes the sound
+  now": Change or Cancel), under the select itself. In Direct it changes at once, as before.
+- Every screen opens Locked, the desktop too.
+- **A take does what its list says, or not.** What somebody else changed since it was planned is
+  marked and not taken: an output, the input that a send's channel carries, a send renamed or made
+  anew, another device at the same address (known by its device ID). When part of a take fails, the
+  page says which, why, and what plays now.
+- **A grey Take says why**, and no device holds the others for more than 10 s.
+- **What was not taken is not carried out later.** A device whose link was lost for some seconds
+  carried out a given-up take or press when it was back, over whatever was set meanwhile. It is asked
+  first whether it answers; if it does not within 1.5 s, nothing is sent, and that is said.
+  When a link goes just as a change is on its way, nobody can know, and the page says that too:
+  "No answer: maybe made. Look before you press again."
+- **Two devices with a send of the same name: the picked one plays.** An engine finds a stream by its
+  name, so a route could play the other device's send and be called taken. It is given the picked
+  one's address now, the list and the line name its device, and when an engine cannot tell the two
+  apart, the route is refused and that is said. A backup keeps its place: when the picked device goes,
+  its namesake takes over, flagged.
+- **A key held down is one press**: Enter held on a crosspoint switched the route on and off again
+  and again.
+- What takes an edit out is said: somebody else's change ("changed since"), or that it is done
+  already.
+- A stopped subscription is started whole. The list says so before the take ("also starts: Out 2"),
+  and in Direct the line does.
+- **On a phone** the matrix's header shrinks to 48 px while one scrolls, and the line above it is
+  one row and stays in sight. Held sideways, a phone has the same page: no crosspoint could be
+  reached there. Below 390 px the logo is smaller, so that the link's word stays in sight.
+- The page draws its matrix once its own device is read: the first column no longer comes in
+  before the others under a finger.
 ## 0.1.0-beta.6 (2026-12-24)
 
 What a user notices first:

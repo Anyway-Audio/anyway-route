@@ -107,7 +107,7 @@ pub fn host_key(host: &str) -> String {
 }
 
 /// What a Send device is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RowKind {
     /// An engine.
@@ -115,6 +115,7 @@ pub enum RowKind {
     /// Another device, by its address.
     Host,
     /// Not a device: the streams no engine sees, or those from no known address.
+    #[default]
     None,
 }
 
@@ -598,7 +599,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         }
         if shared {
             title.push(
-                "another stream has this name: an engine finds a stream by its name, and picks either"
+                "another stream has this name: picked, this one plays; when it goes, the other takes over"
                     .to_string(),
             );
         }

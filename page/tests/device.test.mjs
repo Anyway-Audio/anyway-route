@@ -4,6 +4,7 @@
 // A device opened (its view, what an edit plans) and the clear of alerts and events:
 // node --test page/tests/
 import "./core.mjs";
+import { Reader } from "./old-readers.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -208,6 +209,10 @@ test("a press settles exactly what was read, or nothing", () => {
   assert.deepEqual([two.words, two.right], ["Change over", "It is right"]);
   assert.deepEqual(args(false), [2, streamAdaptation(name, sdp.replace("192.0.2.4", "192.0.2.7"))]);
   assert.deepEqual(args(true), [2, streamAdaptation(name)]);
+  // Two streams of that name: the description says which one, so it is no obstacle.
+  maybe.streamsSeen = ["239.69.1.1:5004", "239.69.1.2:5004"].map((destination) => ({ name, destination }));
+  assert.deepEqual(args(false), [2, streamAdaptation(name, sdp.replace("192.0.2.4", "192.0.2.7"))]);
+  assert.deepEqual(args(true), [2, streamAdaptation(name)]);
   // A third unit by then, the alert over, another stream, the subscription gone: nothing.
   const changed = /changed meanwhile/;
   assert.match(settlePlan(asking(sentence.replaceAll("00b2", "00c3")), 2, read.settle).error, changed);
@@ -352,7 +357,6 @@ test("event cutoffs kept are checked and capped", () => {
 import {
   ENGINE,
   ENGINE_CALLS,
-  Reader,
   acknowledgeParams,
   engineKeepsAlerts,
   engineKeepsEvents,

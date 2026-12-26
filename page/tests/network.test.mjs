@@ -93,7 +93,9 @@ class FakeEngine {
   call(ono, method, args) {
     const id = this.next++;
     this.calls.push({ id, ono, method, args });
-    if (this.serve) this.serve(id, method, args);
+    // The question before a plan (Network.heard) is answered at once, but by a silent device.
+    if (method === "GetOperationalState" && !this.silent) this.push({ type: "answer", request: id, ok: true });
+    else if (this.serve) this.serve(id, method, args);
     return id;
   }
   push(...changes) {
@@ -175,6 +177,7 @@ function livePeer(clock) {
 const M = {
   deviceInfo: [DEVICE, 1],
   states: [DEVICE, 2],
+  sendStates: [DEVICE, 3],
   clock: [DEVICE, 6],
   streamsSeen: [ENGINE, 1],
   devicesFound: [ENGINE, 2],
@@ -183,7 +186,58 @@ const M = {
   events: [ENGINE, 7],
 };
 const rawOf = (fake, [ono, index]) => fake.raw.filter((r) => r.ono === ono && r.index === index && r.level === 3);
+// GetDeviceInfo's answer from the device with ID `aid`.
+const deviceInfo = (aid) => [...u16(1), ...aid.match(/../g).map((h) => parseInt(h, 16)), ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...u64(0), 0, ...u64(0), ...u32(0), 0, ...u16(0), ...u16(0), ...u16(0), ...u16(0)];
+/** The answers a plan waits for on each connection: who the device is, and its states (none). */
+function tellStates(fake, aid = NO_AID, not = "") {
+  const bytes = { deviceInfo: deviceInfo(aid), states: states([]), sendStates: states([]) };
+  for (const [key, b] of Object.entries(bytes)) {
+    if (key !== not) fake.push({ type: "answer", request: rawOf(fake, M[key]).at(-1).id, ok: true, bytes: b });
+  }
+}
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("nothing is sent to a device that does not answer, and a plan is made after its answer", async () => {
+  const net = new Network({ homeUrl: "ws://127.0.0.1:1/", glue, WebSocketImpl: class {}, now: () => performance.now(), onChange: () => {}, answerMs: 250 });
+  made.push(net);
+  const fake = FakeEngine.last;
+  const peer = net.peer(net.homeKey);
+  fake.push({ type: "state", state: "live" });
+  peer.drive();
+  let planned = 0;
+  const plan = () => ((planned += 1), { ops: [{ method: "Try", args: [] }] });
+  const tried = () => fake.calls.filter((c) => c.method === "Try").length;
+  fake.silent = true;
+  let ended = 0;
+  peer.connectAgain = () => (ended += 1);
+  await assert.rejects(net.runNow(peer, plan, "a route"), /^Error: no answer: nothing was sent$/);
+  assert.deepEqual([planned, tried(), ended, peer.pending], [0, 0, 1, ""]);
+  // A slow way: the answer waits behind others, and those are heard meanwhile.
+  peer.connectAgain = () => assert.fail("a connection that is heard is not ended");
+  const words = setInterval(() => (peer.lastWord = performance.now()), 50);
+  const slow = net.runNow(peer, () => ({ ops: [] }), "a route");
+  await new Promise((r) => setTimeout(r, 700));
+  clearInterval(words);
+  fake.push({ type: "answer", request: fake.calls.at(-1).id, ok: true });
+  peer.drive();
+  await slow;
+  peer.connectAgain = () => (ended += 1);
+  // It answers; its call is given up: the connection ends, and nothing more is sent on it.
+  fake.silent = false;
+  fake.serve = (id) => fake.push({ type: "answer", request: id, ok: false, error: "no answer within the command timeout" });
+  const two = () => ((planned += 1), { ops: [{ method: "Try", args: [] }, { method: "Try", args: [] }] });
+  await assert.rejects(net.runNow(peer, two, "a route"), /^Error: No answer: maybe made\. Look before you press again\.$/);
+  assert.deepEqual([planned, tried(), ended], [1, 1, 2]);
+  // The connection goes while the call is out: it may have been made as well; it is made again by itself.
+  for (const error of ["the connection is closed: the transport failed", "the connection is closed: nothing heard from the device for three keep-alive intervals"]) {
+    fake.serve = (id) => fake.push({ type: "answer", request: id, ok: false, error });
+    await assert.rejects(net.runNow(peer, plan, "a route"), /^Error: No answer: maybe made\./);
+  }
+  assert.equal(ended, 2);
+  // A refusal is one.
+  fake.serve = (id) => fake.push({ type: "answer", request: id, ok: false, error: "the device answered Locked" });
+  await assert.rejects(net.runNow(peer, plan, "a route"), /^Error: the device answered Locked$/);
+});
 
 test("an older GetStates answer never overwrites a newer States change in the same batch", () => {
   const { peer, fake } = livePeer();
@@ -459,6 +513,7 @@ function servePatch(peer, fake, endpoints, { refuse = "", late = false, early = 
     answer({ type: "answer", request: id, ok: true, outputs: [] });
     if (method !== "ApplyEndpointCommand") raise();
   };
+  tellStates(fake);
   fake.push(prop("3.1", PORTS), prop("3.10", structuredClone(endpoints)), prop("3.11", []));
   peer.drive();
   return control;
@@ -560,6 +615,37 @@ test("endpoints raised as stale are not planned from", async () => {
   fake.push(prop("3.10", []));
   peer.drive();
   assert.equal(peer.snapshot().endpointsStale, false);
+});
+
+test("after a reconnect no plan is made until the device says again who it is, and its states", async () => {
+  const { net, peer, fake } = liveNetwork();
+  servePatch(peer, fake, []);
+  assert.equal(peer.snapshot().endpointsStale, false);
+  for (const not of ["deviceInfo", "states", "sendStates"]) {
+    fake.push({ type: "state", state: "connecting" }, { type: "state", state: "live" }, prop("3.10", []));
+    peer.drive();
+    assert.equal(peer.snapshot().endpointsStale, true);
+    tellStates(fake, "11".repeat(16), not);
+    peer.drive();
+    await assert.rejects(net.route(peer.key, studio, true), /being read again/, `without ${not}`);
+    // Refused for once: asked again with the clock, and read then.
+    const asks = rawOf(fake, M[not]);
+    fake.push({ type: "answer", request: asks.at(-1).id, ok: false, error: "the device answered DeviceError" });
+    peer.drive();
+    peer.tick();
+    assert.equal(rawOf(fake, M[not]).length, asks.length + 1);
+    tellStates(fake, "11".repeat(16));
+    peer.drive();
+    assert.equal(peer.snapshot().endpointsStale, false);
+  }
+  // Its ports, still those of the connection before.
+  fake.push(prop("3.1", PORTS, "stale"));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, true);
+  fake.push(prop("3.1", PORTS));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, false);
+  assert.equal(planCalls(fake).length, 0);
 });
 
 test("the subscriptions on no output are removed when the person asks, those only", async () => {
@@ -1043,6 +1129,27 @@ test("the engine's name, changed by any controller, is taken from the device man
   fake.push({ type: "notification", ono: 1, event: "1.1", id: "3.4", property: "DeviceName", value: "Renamed" });
   peer.drive();
   assert.equal(peer.snapshot().identity.name, "Renamed");
+  peer.close();
+});
+
+test("a rename between a connection's first read and its subscription is not lost", () => {
+  const { peer, fake } = livePeer();
+  const name = () => peer.snapshot().identity.name;
+  const asks = () => fake.calls.filter((c) => c.method === "GetDeviceName");
+  assert.equal(asks().length, 1, "asked once it is subscribed");
+  fake.push({ type: "answer", request: asks()[0].id, ok: true, outputs: ["Renamed"] });
+  peer.drive();
+  assert.equal(name(), "Renamed");
+  // On each connection; a change raised after the answer, in one batch with it, is the newer.
+  fake.push({ type: "state", state: "connecting" }, { type: "state", state: "live" });
+  peer.drive();
+  assert.equal(name(), "Engine");
+  fake.push(
+    { type: "answer", request: asks()[1].id, ok: true, outputs: ["Older"] },
+    { type: "notification", ono: 1, event: "1.1", id: "3.4", property: "DeviceName", value: "Newer" },
+  );
+  peer.drive();
+  assert.equal(name(), "Newer");
   peer.close();
 });
 

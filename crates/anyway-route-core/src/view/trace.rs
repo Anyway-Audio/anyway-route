@@ -133,7 +133,7 @@ pub fn mark_line(steps: &mut [Step]) {
 }
 
 /// A row of the matrix: a stream's channel and the device it is under.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct RowAt {
     pub key: String,
     pub name: String,
@@ -143,6 +143,8 @@ pub(super) struct RowAt {
     pub device_name: String,
     pub kind: RowKind,
     pub missing: bool,
+    /// Another stream has its name ([`super::matrix::SendGroup::shared`]).
+    pub shared: bool,
 }
 
 /// Every row, in the matrix's order.
@@ -161,6 +163,7 @@ pub(super) fn rows_of(m: &Matrix) -> Vec<RowAt> {
                         device_name: d.name.clone(),
                         kind: d.kind,
                         missing: g.missing,
+                        shared: g.shared,
                     });
                 }
             }
@@ -215,7 +218,7 @@ fn device_of<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
 }
 
 /// An engine's send of a row's stream.
-fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super::Send)> {
+pub(super) fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super::Send)> {
     if row.kind != RowKind::Engine {
         return None;
     }
@@ -447,6 +450,7 @@ pub fn trace(m: &Matrix, devices: &[Device], from: &TraceFrom) -> Trace {
                     device_name: String::new(),
                     kind: RowKind::None,
                     missing: true,
+                    shared: false,
                 });
             if !down(m, devices, &row, &cols, &mut t) {
                 t.note = "not received anywhere".to_string();

@@ -38,7 +38,7 @@ fn err(plan: Plan) -> String {
 #[test]
 fn a_route_to_an_engine_without_the_stream_adds_a_subscription() {
     let p = with(engine("a", "A"), vec![send(1, "A", &[1, 2])]);
-    let plan = route_plan(&p, "Desk PC", 2, 1, true).unwrap();
+    let plan = route_plan(&p, ("Desk PC", ""), 2, 1, true).unwrap();
     assert_eq!(plan.len(), 1);
     let Call::Add { endpoint } = &plan[0] else {
         panic!("{plan:?}")
@@ -70,7 +70,7 @@ fn a_route_from_a_stream_already_had_joins_its_map() {
         vec![out(1), out(2), out(3)],
     );
     assert_eq!(
-        route_plan(&p, "Desk", 2, 3, true).unwrap(),
+        route_plan(&p, ("Desk", ""), 2, 3, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![to_output(1, 1), to_output(2, 3)],
@@ -81,7 +81,7 @@ fn a_route_from_a_stream_already_had_joins_its_map() {
     let mut off = p.clone();
     off.states = vec![state(2, 0, "Desk")];
     assert_eq!(
-        ops(&route_plan(&off, "Desk", 2, 3, true)),
+        ops(&route_plan(&off, ("Desk", ""), 2, 3, true)),
         vec![
             ("SetEndpointChannelMap", "2".into()),
             ("ApplyEndpointCommand", "2".into())
@@ -103,7 +103,7 @@ fn a_route_takes_an_output_from_another_stream() {
         ),
         vec![out(1), out(2), out(3)],
     );
-    let plan = route_plan(&p, "New", 1, 1, true);
+    let plan = route_plan(&p, ("New", ""), 1, 1, true);
     // The new route first, so the output is silent no longer than the engine takes.
     assert_eq!(
         ops(&plan),
@@ -121,7 +121,7 @@ fn a_route_takes_an_output_from_another_stream() {
         }
     );
     assert_eq!(
-        ops(&route_plan(&p, "New", 1, 3, true)),
+        ops(&route_plan(&p, ("New", ""), 1, 3, true)),
         vec![
             ("AddEndpoint", "new".into()),
             ("DeleteEndpoint", "3".into())
@@ -129,7 +129,7 @@ fn a_route_takes_an_output_from_another_stream() {
     );
     // Another channel of the same stream on that output: its own map changes, nothing else.
     assert_eq!(
-        route_plan(&p, "Old", 2, 1, true).unwrap(),
+        route_plan(&p, ("Old", ""), 2, 1, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![to_output(2, 2), to_output(2, 1)],
@@ -137,7 +137,7 @@ fn a_route_takes_an_output_from_another_stream() {
         }]
     );
     // Already so: nothing to do.
-    assert_eq!(route_plan(&p, "Old", 1, 1, true).unwrap(), vec![]);
+    assert_eq!(route_plan(&p, ("Old", ""), 1, 1, true).unwrap(), vec![]);
 }
 
 /// "a route turned off takes its entry out, and removes a subscription left with no output"
@@ -154,7 +154,7 @@ fn a_route_turned_off_takes_its_entry_out() {
         vec![out(1), out(2), out(3)],
     );
     assert_eq!(
-        route_plan(&p, "Desk", 1, 1, false).unwrap(),
+        route_plan(&p, ("Desk", ""), 1, 1, false).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![to_output(2, 2)],
@@ -162,10 +162,10 @@ fn a_route_turned_off_takes_its_entry_out() {
         }]
     );
     assert_eq!(
-        route_plan(&p, "Lone", 1, 3, false).unwrap(),
+        route_plan(&p, ("Lone", ""), 1, 3, false).unwrap(),
         vec![Call::Delete { id: 3 }]
     );
-    assert!(err(route_plan(&p, "Desk", 2, 1, false)).contains("not there"));
+    assert!(err(route_plan(&p, ("Desk", ""), 2, 1, false)).contains("not there"));
 }
 
 /// "of two paths, the first is planned for, and a two-path subscription keeps its second path"
@@ -179,7 +179,7 @@ fn of_two_paths_the_first_is_planned_for() {
         ],
     );
     assert_eq!(
-        route_plan(&p, "Two", 1, 2, true).unwrap(),
+        route_plan(&p, ("Two", ""), 1, 2, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![to_output(1, 1), to_output(1, 2)],
@@ -199,11 +199,11 @@ fn a_two_path_subscription_is_removed_by_its_first_path() {
         ],
     );
     assert_eq!(
-        route_plan(&p, "Two", 1, 1, false).unwrap(),
+        route_plan(&p, ("Two", ""), 1, 1, false).unwrap(),
         vec![Call::Delete { id: 2 }]
     );
     assert_eq!(
-        ops(&route_plan(&p, "Other", 1, 1, true)),
+        ops(&route_plan(&p, ("Other", ""), 1, 1, true)),
         vec![
             ("AddEndpoint", "new".into()),
             ("DeleteEndpoint", "2".into())
@@ -216,11 +216,11 @@ fn a_two_path_subscription_is_removed_by_its_first_path() {
 fn an_engine_not_read_is_not_planned_for() {
     let mut p = engine("a", "A");
     p.endpoints = None;
-    assert!(err(route_plan(&p, "S", 1, 1, true)).contains("not been read yet"));
+    assert!(err(route_plan(&p, ("S", ""), 1, 1, true)).contains("not been read yet"));
     assert!(err(pick_plan(&p, 1, 1, 1)).contains("not been read yet"));
     let mut stale = with(engine("a", "A"), vec![sub(2, "Old", stereo())]);
     stale.endpoints_stale = true;
-    assert!(err(route_plan(&stale, "S", 1, 1, true)).contains("being read again"));
+    assert!(err(route_plan(&stale, ("S", ""), 1, 1, true)).contains("being read again"));
     assert!(err(pick_plan(&stale, 1, 1, 1)).contains("being read again"));
 }
 
@@ -228,16 +228,16 @@ fn an_engine_not_read_is_not_planned_for() {
 #[test]
 fn a_route_the_engine_would_refuse_is_not_tried() {
     let p = engine("a", "A");
-    assert!(err(route_plan(&p, "a\tb", 1, 1, true)).contains("control character"));
-    assert!(err(route_plan(&p, "S", 1, 3, true)).contains("no such output"));
-    assert!(err(route_plan(&p, "S", 0, 1, true)).contains("no such channel"));
-    assert!(err(route_plan(&p, "S", 65, 1, true)).contains("no such channel"));
-    assert!(err(route_plan(&p, "  ", 1, 1, true)).contains("no name"));
+    assert!(err(route_plan(&p, ("a\tb", ""), 1, 1, true)).contains("control character"));
+    assert!(err(route_plan(&p, ("S", ""), 1, 3, true)).contains("no such output"));
+    assert!(err(route_plan(&p, ("S", ""), 0, 1, true)).contains("no such channel"));
+    assert!(err(route_plan(&p, ("S", ""), 65, 1, true)).contains("no such channel"));
+    assert!(err(route_plan(&p, ("  ", ""), 1, 1, true)).contains("no name"));
     // 256 bytes: 128 two-byte characters.
     let long: String = "é".repeat(128);
-    assert!(err(route_plan(&p, &long, 1, 1, true)).contains("longer than 255 bytes"));
+    assert!(err(route_plan(&p, (&long, ""), 1, 1, true)).contains("longer than 255 bytes"));
     // 255 bytes is still a name: 127 two-byte characters and one more byte.
-    assert!(route_plan(&p, &format!("{}x", "é".repeat(127)), 1, 1, true).is_ok());
+    assert!(route_plan(&p, (&format!("{}x", "é".repeat(127)), ""), 1, 1, true).is_ok());
 }
 
 /// "a route leaves subscriptions that play on no output alone: the page cannot tell whose
@@ -250,11 +250,11 @@ fn a_route_leaves_subscriptions_on_no_output_alone() {
     );
     // One to the same stream with no output yet is joined, not doubled.
     assert_eq!(
-        ops(&route_plan(&p, "New", 1, 1, true)),
+        ops(&route_plan(&p, ("New", ""), 1, 1, true)),
         vec![("SetEndpointChannelMap", "6".into())]
     );
     assert_eq!(
-        ops(&route_plan(&p, "Other", 1, 1, true)),
+        ops(&route_plan(&p, ("Other", ""), 1, 1, true)),
         vec![("AddEndpoint", "new".into())]
     );
 }
@@ -337,7 +337,7 @@ fn a_new_subscription_gets_a_set_of_its_own() {
         send(1, "Desk", &[1]),
     ]);
     assert_eq!(free_set_id(&p), 2);
-    let plan = route_plan(&p, "Other", 1, 2, true).unwrap();
+    let plan = route_plan(&p, ("Other", ""), 1, 2, true).unwrap();
     let add = plan
         .iter()
         .find_map(|c| match c {
@@ -361,7 +361,7 @@ fn a_route_on_an_output_taken_away_is_kept() {
     // A route made beside it: the map given leaves output 3 out (the engine refuses a port it
     // has not), and the engine keeps it.
     assert_eq!(
-        route_plan(&p, "Stage", 2, 2, true).unwrap(),
+        route_plan(&p, ("Stage", ""), 2, 2, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![to_output(1, 1), to_output(2, 2)],
@@ -370,7 +370,7 @@ fn a_route_on_an_output_taken_away_is_kept() {
     );
     // The last route it plays turned off: the subscription stays, for the route kept.
     assert_eq!(
-        route_plan(&p, "Stage", 1, 1, false).unwrap(),
+        route_plan(&p, ("Stage", ""), 1, 1, false).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![],
@@ -549,7 +549,7 @@ fn a_pick_on_the_phone_list_is_the_page_s_route_plan() {
         vec![sub(2, "Desk", stereo())],
     );
     assert_eq!(
-        route_plan(&a, "Desk", 2, 1, true).unwrap(),
+        route_plan(&a, ("Desk", ""), 2, 1, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![to_output(2, 2), to_output(2, 1)],
@@ -557,7 +557,7 @@ fn a_pick_on_the_phone_list_is_the_page_s_route_plan() {
         }]
     );
     assert_eq!(
-        route_plan(&a, "Desk", 2, 2, false).unwrap(),
+        route_plan(&a, ("Desk", ""), 2, 2, false).unwrap(),
         vec![Call::SetMap {
             id: 2,
             map: vec![to_output(1, 1)],
@@ -666,7 +666,7 @@ fn statuses_say_on_when_no_state_is_read() {
     )];
     assert!(!subscriptions_of(&p)[0].on);
     assert_eq!(
-        ops(&route_plan(&p, "Desk", 1, 2, true)),
+        ops(&route_plan(&p, ("Desk", ""), 1, 2, true)),
         vec![
             ("SetEndpointChannelMap", "2".into()),
             ("ApplyEndpointCommand", "2".into())

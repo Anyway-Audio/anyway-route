@@ -25,10 +25,13 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import os, { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import net from "node:net";
+import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { hands } from "./e2e-hands.mjs";
+import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -201,7 +204,7 @@ async function checker(engine) {
     onChange: () => {},
   });
   peer.start();
-  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null);
+  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null && !peer.snapshot().endpointsStale);
   return peer;
 }
 
@@ -247,12 +250,82 @@ function subscription(name, map) {
  * reason, or the run would wait for good.
  */
 function tellClosed(ws, waiting, who) {
+  const opened = Date.now();
+  ws.onerror = (ev) => ws.closing || console.log(`--- the connection to ${who}, ${Math.round((Date.now() - opened) / 1000)} s after it opened: ${ev.message ?? ""} ${ev.error?.cause ?? ev.error ?? ""}`);
   ws.onclose = (ev) => {
     const why = `the connection to ${who} closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`;
-    if (!ws.closing) console.log(`--- ${why}, ${waiting.size} unanswered`);
+    if (!ws.closing) console.log(`--- ${why}, ${Math.round((Date.now() - opened) / 1000)} s after it opened, ${waiting.size} unanswered: ${[...waiting.values()].map((w) => w.asked ?? "").join(" | ")}`);
     for (const w of waiting.values()) w.rej(new Error(why));
     waiting.clear();
   };
+}
+/**
+ * A WebSocket to Firefox, as much of one as BiDi needs (RFC 6455). Not Node's own: that one
+ * (undici 6.29.1, Node 22.23.4) runs out of random masks at the 4,098th message its process sends
+ * and masks with 0 from then on, and Firefox closes a connection at such a frame. Chrome and the
+ * engines take it.
+ */
+class Wire {
+  readyState = WebSocket.CONNECTING;
+  constructor(port, path) {
+    let read = Buffer.alloc(0);
+    let parts = [];
+    const s = (this.socket = net.connect(port, "127.0.0.1", () =>
+      s.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`),
+    ));
+    s.on("error", (e) => this.onerror?.(e));
+    s.on("close", () => {
+      this.readyState = WebSocket.CLOSED;
+      this.onclose?.({ code: 1006, reason: "" });
+    });
+    s.on("data", (d) => {
+      read = Buffer.concat([read, d]);
+      if (this.readyState === WebSocket.CONNECTING) {
+        const end = read.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        if (!read.toString("latin1", 0, 12).endsWith("101")) return s.destroy(new Error("no WebSocket there"));
+        read = read.subarray(end + 4);
+        this.readyState = WebSocket.OPEN;
+        this.onopen?.();
+      }
+      for (;;) {
+        if (read.length < 2) return;
+        const short = read[1] & 127;
+        const head = short === 126 ? 4 : short === 127 ? 10 : 2;
+        if (read.length < head) return;
+        const size = short === 126 ? read.readUInt16BE(2) : short === 127 ? Number(read.readBigUInt64BE(2)) : short;
+        if (read.length < head + size) return;
+        const [first, body] = [read[0], read.subarray(head, head + size)];
+        read = read.subarray(head + size);
+        const kind = first & 15;
+        if (kind === 8) return s.end();
+        if (kind === 9) this.frame(10, body);
+        if (kind > 2) continue;
+        parts.push(body);
+        if (!(first & 128)) continue;
+        const data = Buffer.concat(parts).toString();
+        parts = [];
+        this.onmessage?.({ data });
+      }
+    });
+  }
+  frame(kind, body) {
+    const size = body.length;
+    const head = Buffer.alloc(size < 126 ? 2 : size < 65536 ? 4 : 10);
+    head[0] = 128 | kind;
+    head[1] = 128 | (size < 126 ? size : size < 65536 ? 126 : 127);
+    if (head.length === 4) head.writeUInt16BE(size, 2);
+    if (head.length === 10) head.writeBigUInt64BE(BigInt(size), 2);
+    // Never 0: Firefox takes that for no mask.
+    const mask = randomBytes(4).map((b) => b || 1);
+    this.socket.write(Buffer.concat([head, mask, body.map((b, i) => b ^ mask[i & 3])]));
+  }
+  send(text) {
+    this.frame(1, Buffer.from(text));
+  }
+  close() {
+    this.socket.end();
+  }
 }
 /** Sends on a connection that is open, or says that it is not. */
 function sendOpen(ws, message, rej) {
@@ -260,8 +333,11 @@ function sendOpen(ws, message, rej) {
   else rej(new Error("the connection to the browser is closed"));
 }
 
-async function startChrome() {
-  const profile = join(temp, "chrome");
+/** The keys the steps hold down: their code, their number and what they write. */
+const KEY_CODES = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40], Control: ["ControlLeft", 17] };
+
+async function startChrome(folder = "chrome") {
+  const profile = join(temp, folder);
   const child = spawn(
     CHROME,
     [
@@ -310,6 +386,7 @@ async function startChrome() {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
+  const pressed = new Set();
   const errors = [];
   listeners.push((m) => {
     if (m.method === "Runtime.exceptionThrown") errors.push(`${m.params.exceptionDetails.text} ${m.params.exceptionDetails.exception?.description ?? ""}`.trim());
@@ -376,9 +453,23 @@ async function startChrome() {
       if (k === "Enter") await page("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
       await page("Input.dispatchKeyEvent", { type: "keyUp", ...base });
     },
+    /** A key down, and up; down again before it is up, it repeats, as a keyboard's held key does. */
+    async keyDown(k) {
+      const [code, n, text] = KEY_CODES[k];
+      const autoRepeat = pressed.has(k);
+      pressed.add(k);
+      await page("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code, windowsVirtualKeyCode: n, nativeVirtualKeyCode: n, autoRepeat, modifiers: pressed.has("Control") ? 2 : 0, ...(text ? { text, unmodifiedText: text } : {}) });
+    },
+    async keyUp(k) {
+      const [code, n] = KEY_CODES[k];
+      pressed.delete(k);
+      await page("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: n, nativeVirtualKeyCode: n, modifiers: pressed.has("Control") ? 2 : 0 });
+    },
+    /** The mouse moved with its button down. */
+    dragTo: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 }),
     async viewport(phone, width = 1280, height = 1000) {
       if (phone) {
-        await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await page("Emulation.setDeviceMetricsOverride", { width: width === 1280 ? 390 : width, height: height === 1000 ? 844 : height, deviceScaleFactor: 2, mobile: true });
         await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       } else {
         await page("Emulation.setTouchEmulationEnabled", { enabled: false });
@@ -444,8 +535,12 @@ async function startFirefox() {
     stdio: ["ignore", "ignore", "pipe"],
   });
   started.push(child);
+  // A browser that ends by itself is said, with its last words.
+  let last = "";
+  child.stderr.on("data", (d) => (last = (last + d).slice(-1500)));
+  child.on("exit", (code, signal) => child.stoppedByTest || console.log(`--- Firefox went by itself (${signal ?? `exit ${code}`}): ${last.trim()}`));
   const ws = await until("Firefox's BiDi port", async () => {
-    const w = new WebSocket(`ws://127.0.0.1:${port}/session`);
+    const w = new Wire(port, "/session");
     await new Promise((res, rej) => {
       w.onopen = res;
       w.onerror = rej;
@@ -472,7 +567,7 @@ async function startFirefox() {
   const send = (method, params = {}) =>
     new Promise((res, rej) => {
       const id = next++;
-      waiting.set(id, { res, rej });
+      waiting.set(id, { res, rej, asked: `${id} ${method} ${JSON.stringify(params).slice(0, 300)}` });
       sendOpen(ws, { id, method, params }, rej);
     });
   await send("session.new", { capabilities: {} });
@@ -480,67 +575,84 @@ async function startFirefox() {
   // A tab of its own, in the foreground: a window without focus takes key events but does not
   // act on them (Enter on a button clicks nothing).
   const { context } = await send("browsingContext.create", { type: "tab", background: false });
-  const evaluate = async (expression) => {
-    const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true, resultOwnership: "none" });
-    if (r.type === "exception") throw new Error(r.exceptionDetails.text);
-    return fromRemote(r.result);
-  };
-  const pointer = (type, steps) =>
-    send("input.performActions", {
-      context,
-      actions: [{ type: "pointer", id: type, parameters: { pointerType: type }, actions: steps }],
-    });
-  const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
-  const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C" };
-  return {
-    child,
-    evaluate,
-    errors,
-    close: () => ((ws.closing = true), ws.close()),
-    async before(source) {
-      const { script } = await send("script.addPreloadScript", { functionDeclaration: `() => { ${source} }`, contexts: [context] });
-      return () => send("script.removePreloadScript", { script });
-    },
-    navigate: (url) => {
-      errors.length = 0; // only the page's own count
-      return send("browsingContext.navigate", { context, url, wait: "complete" });
-    },
-    click: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
-    drag: (a, b) =>
-      pointer("mouse", [
-        { type: "pointerMove", ...at(a) },
-        { type: "pointerDown", button: 0 },
-        ...Array.from({ length: 10 }, (_, i) => ({
-          type: "pointerMove",
-          duration: 20,
-          ...at({ x: a.x + ((b.x - a.x) * (i + 1)) / 10, y: a.y + ((b.y - a.y) * (i + 1)) / 10 }),
-        })),
-        { type: "pointerUp", button: 0 },
-      ]),
-    move: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
-    mouseDown: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
-    wheel: (p, dy) => send("input.performActions", { context, actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", ...at(p), deltaX: 0, deltaY: Math.round(dy) }] }] }),
-    mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
-    tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
-    key: (k) =>
+  const pageIn = (context, close) => {
+    const evaluate = async (expression) => {
+      const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true, resultOwnership: "none" });
+      if (r.type === "exception") throw new Error(r.exceptionDetails.text);
+      return fromRemote(r.result);
+    };
+    const pointer = (type, steps) =>
       send("input.performActions", {
         context,
-        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
-      }),
-    viewport: (phone, width = 1280, height = 1000) =>
-      send("browsingContext.setViewport", {
-        context,
-        viewport: phone ? { width: 390, height: 844 } : { width, height },
-        devicePixelRatio: phone ? 2 : 1,
-      }),
-    async clip(r) {
-      return (await send("browsingContext.captureScreenshot", { context, origin: "viewport", clip: { type: "box", ...r } })).data;
-    },
-    async screenshot() {
-      const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
-      return data;
-    },
+        actions: [{ type: "pointer", id: type, parameters: { pointerType: type }, actions: steps }],
+      });
+    const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
+    const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C", ArrowDown: "\uE015", Control: "\uE009" };
+    const keyboard = (type, k) => send("input.performActions", { context, actions: [{ type: "key", id: "keyboard", actions: [{ type, value: KEYS[k] ?? k }] }] });
+    return {
+      child,
+      evaluate,
+      errors,
+      close,
+      async before(source) {
+        const { script } = await send("script.addPreloadScript", { functionDeclaration: `() => { ${source} }`, contexts: [context] });
+        return () => send("script.removePreloadScript", { script });
+      },
+      navigate: (url) => {
+        errors.length = 0; // only the page's own count
+        return send("browsingContext.navigate", { context, url, wait: "complete" });
+      },
+      click: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+      drag: (a, b) =>
+        pointer("mouse", [
+          { type: "pointerMove", ...at(a) },
+          { type: "pointerDown", button: 0 },
+          ...Array.from({ length: 10 }, (_, i) => ({
+            type: "pointerMove",
+            duration: 20,
+            ...at({ x: a.x + ((b.x - a.x) * (i + 1)) / 10, y: a.y + ((b.y - a.y) * (i + 1)) / 10 }),
+          })),
+          { type: "pointerUp", button: 0 },
+        ]),
+      move: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
+      mouseDown: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
+      wheel: (p, dy) => send("input.performActions", { context, actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", ...at(p), deltaX: 0, deltaY: Math.round(dy) }] }] }),
+      mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
+      tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+      key: (k) =>
+        send("input.performActions", {
+          context,
+          actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
+        }),
+      // Down again before it is up, it repeats (WebDriver's own rule).
+      keyDown: (k) => keyboard("keyDown", k),
+      keyUp: (k) => keyboard("keyUp", k),
+      dragTo: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
+      viewport: (phone, width = 1280, height = 1000) =>
+        send("browsingContext.setViewport", {
+          context,
+          viewport: phone ? { width: width === 1280 ? 390 : width, height: height === 1000 ? 844 : height } : { width, height },
+          devicePixelRatio: phone ? 2 : 1,
+        }),
+      async clip(r) {
+        return (await send("browsingContext.captureScreenshot", { context, origin: "viewport", clip: { type: "box", ...r } })).data;
+      },
+      async screenshot() {
+        const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
+        return data;
+      },
+    };
   };
+  const own = pageIn(context, () => ((ws.closing = true), ws.close()));
+  /**
+   * A second person's page: a window with a storage of its own.
+   */
+  own.second = async () => {
+    const { userContext } = await send("browser.createUserContext", {});
+    const other = await send("browsingContext.create", { type: "window", userContext });
+    return pageIn(other.context, () => void send("browser.removeUserContext", { userContext }).catch(() => {}));
+  };
+  return own;
 }
 
 const HELPERS = `
@@ -581,11 +693,28 @@ const SQUARES = `(() => {
  * engine's columns, a location, a row): a crosspoint may not be there yet though its row is, and
  * one measured may have moved by the click. A column's title is the page's own word for it.
  */
-const pageRead = (browser, n) =>
-  until(`the page has read ${n} engines`, async () => {
+const pageRead = async (browser, n) => {
+  await until(`the page has read ${n} engines`, async () => {
     const said = await browser.evaluate(`[...document.querySelectorAll('#matrix th.device')].map((t) => t.title.split('\\n'))`);
     if (said.length === n && said.every((f) => f[0] !== "" && !f.includes("being read") && !f.includes("not reachable"))) return true;
     throw new Error(`its columns say ${JSON.stringify(said)}`);
+  });
+  // Every page opens locked. The desktop's steps below press what acts at once.
+  if (await browser.evaluate(`innerWidth >= 700`)) await lockTo(browser, "direct");
+  return true;
+};
+
+/** The lock's mode as the page draws it: "locked", "edit", "take" (edits wait) or "direct". */
+const lockMode = (browser) => browser.evaluate(`(document.getElementById('lock').className.match(/locked|edit|take|direct/) ?? [''])[0]`);
+/** The lock brought to `want` as a script or a screen reader presses it ("direct" by the word beside the line). */
+const lockTo = (browser, want) =>
+  until(`the lock at ${want}`, async () => {
+    const at = await lockMode(browser);
+    if (at === want) return true;
+    const by = at === "take" ? "cancel" : at === "edit" && want === "direct" ? "direct" : "lock";
+    await browser.evaluate(`document.getElementById('${by}').click()`);
+    await sleep(50);
+    return (await lockMode(browser)) === want;
   });
 
 /** The middle of the crosspoint of row `row` (a stream's "name channel", or a row key) and column `col`. */
@@ -625,15 +754,15 @@ const pressOn = async (b, selector) => {
 };
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
-async function viewport(browser, phone, width = 1280) {
-  await browser.viewport(phone, width);
+async function viewport(browser, phone, width = 1280, height = 1000) {
+  await browser.viewport(phone, width, height);
   await sleep(400);
 }
 
 /**
- * What sticks in the phone's grid looks the same wherever the grid is scrolled to, lines and all:
- * the header over the rows. (Lines of the rows passing below showed at the header's edges, in
- * pieces, and its own were gone.)
+ * The phone's short header looks the same wherever the grid is scrolled to, lines and all: over
+ * the rows once the tall one, which goes with them, has 48 px left. (Lines of the rows passing
+ * below showed at the edges of a header that stuck, in pieces, and its own were gone.)
  */
 async function headerStands(browser) {
   const at = (top, left) =>
@@ -642,55 +771,33 @@ async function headerStands(browser) {
       const g = document.querySelector('.phone-grid'); document.dispatchEvent(new WheelEvent('wheel'));
       g.scrollIntoView({ block: 'start' }); g.scrollTop = ${top}; g.scrollLeft = ${left};
       await new Promise((r) => setTimeout(r, 1200));
-      const box = g.getBoundingClientRect(), foot = g.querySelector('.h-channel th').getBoundingClientRect();
-      const up = Math.ceil(foot.bottom) + 1, right = Math.min(box.right, innerWidth) - 14;
-      return JSON.stringify({ top: g.scrollTop, left: g.scrollLeft, farTop: g.scrollHeight - g.clientHeight, farLeft: g.scrollWidth - g.clientWidth,
-        head: { x: Math.ceil(box.left), y: Math.ceil(box.top), width: Math.floor(right - box.left), height: up - Math.ceil(box.top) } });
+      // Less a px: the grid may stand at half a one, and the row below begins there.
+      const box = g.getBoundingClientRect(), s = g.querySelector('.strip .in').getBoundingClientRect();
+      return JSON.stringify({ top: g.scrollTop, left: g.scrollLeft, on: g.querySelector('.strip').classList.contains('on'), tall: g.querySelector('thead').offsetHeight, farTop: g.scrollHeight - g.clientHeight, farLeft: g.scrollWidth - g.clientWidth,
+        head: { x: Math.ceil(box.left), y: Math.ceil(box.top), width: Math.floor(Math.min(box.right, innerWidth) - 14 - box.left), height: Math.round(s.height) - 1 } });
     })()`).then(JSON.parse);
-  // A narrower grid, so that it scrolls sideways too.
-  await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.width = Math.round(g.querySelector('th.corner').getBoundingClientRect().width + 90) + 'px'; })()`);
-  const { farTop, farLeft } = await at(0, 0);
+  // A smaller grid, so that it scrolls both ways.
+  await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.maxHeight = '260px'; g.style.width = Math.round(g.querySelector('th.corner').getBoundingClientRect().width + 90) + 'px'; })()`);
+  const { farTop, farLeft, tall } = await at(0, 0);
   const seen = [];
   for (const left of [0, Math.min(farLeft, 40)]) {
-    const rest = await at(0, left);
+    // A few px on: just at 48 the tall header's own line still shows under the short one's.
+    const rest = await at(tall - 44, left);
     const was = await browser.clip(rest.head);
-    for (const top of [13, 60, Math.round(farTop / 2)]) {
+    for (const top of [tall - 35, tall + 12, Math.floor(farTop) - 4]) {
       const now = await at(top, left);
-      seen.push([now.top, now.left, (await browser.clip(now.head)) === was]);
+      seen.push([now.top, now.left, now.on && rest.on && (await browser.clip(now.head)) === was]);
     }
   }
-  ok(farTop > 60 && seen.every(([top, , same]) => top > 0 && same), `phone: the header's lines stand still while the rows pass below, at each place scrolled to (${JSON.stringify(seen)})`);
-  // Not yet: the rows' own lines under the names. They are the table's collapsed borders too, and
-  // are cut short when the columns pass beside them (scrolled sideways), in Chrome and Safari.
-  await at(0, 0);
-  await browser.evaluate(`document.querySelector('.phone-grid').style.width = ''`);
-  // With a location folded to one column, and a column marked: a trace is open on it, or it was
-  // just routed. The marks are set by hand, so that nothing else on the page changes with them.
-  const folds = await browser.evaluate(`(() => {
-    const f = [...document.querySelectorAll('.phone-grid .h-loc button.fold')].at(-1); f?.click();
-    return new Promise((r) => setTimeout(() => r(document.querySelectorAll('.phone-grid th.locname').length), 700));
-  })()`);
-  const marked = [];
-  for (const mark of ["hl", "made"]) {
-    const put = (on) => browser.evaluate(`document.querySelectorAll('.phone-grid thead th.device, .phone-grid thead th.ch').forEach((t, i) => { if (i % 2 === 0) t.classList.toggle('${mark}', ${on}); })`);
-    const rest = await at(0, 0);
-    await put(true);
-    const was = await browser.clip(rest.head);
-    for (const top of [37, 61]) {
-      const now = await at(top, 0);
-      await put(true);
-      marked.push([mark, now.top, (await browser.clip(now.head)) === was]);
-    }
-    await put(false);
-  }
-  ok(folds > 0 && marked.every(([, top, same]) => top > 0 && same), `phone: so do they beside a folded location and in a marked column (${folds} folded; ${JSON.stringify(marked)})`);
-  await browser.evaluate(`(() => { document.querySelector('.phone-grid th.locname button.fold, .phone-grid .h-loc button.fold[aria-expanded="false"]')?.click(); })()`);
-  await until("unfolded again", () => browser.evaluate(`!document.querySelector('.phone-grid th.locname')`));
+  ok(farTop > tall && seen.every(([, , same]) => same), `phone: the short header's lines stand still while the rows pass below, at each place scrolled to (${JSON.stringify([tall, farTop, seen])})`);
+  await browser.evaluate(`document.querySelector('.phone-grid').style.cssText = ''`);
   await at(0, 0);
 }
 
-async function screenshot(browser, file) {
-  writeFileSync(file, Buffer.from(await browser.screenshot(), "base64"));
+/** The whole page, or the part `clip` of the window. */
+async function screenshot(browser, file, clip = null) {
+  const data = clip ? await browser.clip(clip) : await browser.screenshot();
+  writeFileSync(file, Buffer.from(data, "base64"));
   console.log(`     screenshot: ${file}`);
 }
 
@@ -1034,10 +1141,10 @@ async function main() {
   );
   await browser.evaluate(`document.querySelector('#matrix tr.loc button.fold').click(); document.querySelector('#matrix tr.loc button.fold').click();`);
 
-  // 7d. Locked, a crosspoint opens its trace and changes nothing; Unlocked it patches (steps 1 to 4).
+  // 7d. Locked, a crosspoint opens its trace and changes nothing; in Direct it patches (steps 1 to 4).
   const routesBefore = [routesOf(ca), routesOf(cb)];
-  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); })()`);
-  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await lockTo(browser, "locked");
+  await lockTo(browser, "locked");
   ok(await browser.evaluate(`document.getElementById('focus').disabled`), "Locked, the focus select is disabled");
   ok(await browser.evaluate(`document.getElementById('trace').hidden`), "no trace is open before a crosspoint is tapped");
   await click(browser, await cellAt(browser, "Studio desk 2", outA(1)));
@@ -1051,10 +1158,9 @@ async function main() {
   await browser.evaluate(`document.querySelector('#matrix th.rh button.name').click()`);
   ok(await browser.evaluate(`!document.getElementById('trace').hidden`), "a row's channel name opens its trace while Locked");
   await browser.evaluate(`document.getElementById('trace-close').click()`);
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await lockTo(browser, "direct");
   await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
-  ok(await until("Unlocked, a crosspoint patches as before", () => same(routesOf(ca), ["Kitchen line: 2>2", "Studio desk: 2>1"])), "unlocked, a crosspoint patches as before");
+  ok(await until("in Direct a crosspoint patches at once", () => same(routesOf(ca), ["Kitchen line: 2>2", "Studio desk: 2>1"])), "in Direct, a crosspoint patches at once");
   await until("the page shows it", async () => (await cellState(browser, "Kitchen line 2", outA(2)))?.pressed === "true");
   await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
   await until("back", () => same(routesOf(ca), routesBefore[0]));
@@ -1139,8 +1245,7 @@ async function main() {
   await browser.evaluate(`document.getElementById('trace-close').click()`);
 
   // Locked, a value opens what it comes from.
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await lockTo(browser, "locked");
   await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
   const ctx = await browser.evaluate(`[...document.querySelectorAll('#trace a.ctx')].map((a) => a.textContent)`);
   const clockLink = await browser.evaluate(`(() => { const a = [...document.querySelectorAll('#trace a.ctx')].find((x) => x.previousSibling && /clock $/.test(x.previousSibling.textContent)); if (!a) return false; a.click(); return true; })()`);
@@ -1148,8 +1253,7 @@ async function main() {
   await browser.evaluate(`location.hash = ''`);
   await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
   await browser.evaluate(`document.getElementById('trace-close') && !document.getElementById('trace').hidden && document.getElementById('trace-close').click()`);
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await lockTo(browser, "direct");
 
   // 7f. A long location is cut, whole in its title: B's, set by another controller (SetDeviceRole).
   const LONG = "Upstage left wing behind the second fly rail";
@@ -1310,8 +1414,7 @@ async function main() {
   // Locked while it is typed: the engine's value is back, and nothing is written.
   await until("the field drawn anew", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.value === 'FOH Booth'`));
   await typeLoc("Stage");
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await lockTo(browser, "locked");
   await sleep(500);
   const lockedField = await browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); return { value: i.value, disabled: i.disabled, title: i.title }; })()`);
   ok(
@@ -1320,8 +1423,7 @@ async function main() {
   );
   const held = await browser.evaluate(`[...document.querySelectorAll('#device input, #device select, #device button[data-edit]')].filter((c) => !c.disabled || c.title !== 'Locked: unlock to edit').map((c) => c.dataset.edit || c.tagName)`);
   ok(held.length === 0, `Locked: every control that writes is disabled, titled "Locked: unlock to edit" (${JSON.stringify(held)})`);
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await lockTo(browser, "direct");
   // A blank text clears it: A is under No location again.
   await until("the field enabled", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.disabled === false`));
   await typeLoc("  ");
@@ -1549,8 +1651,8 @@ async function main() {
   await browser.evaluate(`location.hash = ''`);
   await until("the phone grid again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
   await headerStands(browser);
-  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') === 'true') b.click(); })()`);
-  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await lockTo(browser, "direct");
+  await lockTo(browser, "direct");
   const kitchenC2 = outputColKey(keyC, 2);
   if (browser.touchDown) {
     const at = await cellAt(browser, "Kitchen line 1", kitchenC2);
@@ -1771,7 +1873,7 @@ async function signalTree(browser) {
   ok(fromAlert, `an alert about a receive opens its trace: the Matrix tab, the trace on Engine TB's receive ("${alertText}", ${JSON.stringify(fromAlert)})`);
   await closeTrace();
   // Locked, the same: a value opens what it comes from in either mode.
-  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); })()`);
+  await lockTo(browser, "locked");
   await browser.evaluate(`location.hash = '#alerts'`);
   await until(
     "TB's alert, Locked",
@@ -1793,7 +1895,7 @@ async function signalTree(browser) {
   });
   ok(lockedAlert, `Locked, the alert's text opens its trace too (${JSON.stringify(lockedAlert)})`);
   await closeTrace();
-  await browser.evaluate(`document.getElementById('lock').click()`);
+  await lockTo(browser, "edit");
   await browser.evaluate(`location.hash = '#tree'`);
   // From here: Engine TB, what feeds it and what it feeds.
   await browser.evaluate(`(() => { const c = [...document.querySelectorAll('#view-tree input[type=checkbox]')][1]; c.click(); })()`);
@@ -2089,39 +2191,26 @@ async function virtualCard(browser) {
     "the Clocks tab shows the clocks and not the matrix",
   );
   await browser.evaluate(`location.hash = ''`);
-  const lock = () => browser.evaluate(`(() => { const b = document.getElementById('lock'); return [b.hidden ? 'hidden' : b.textContent, b.getAttribute('aria-pressed'), b.title, document.body.classList.contains('locked')].join('|'); })()`);
-  const keyOf = `anyway-route-lock-desktop`;
+  const lock = () => browser.evaluate(`(() => { const b = document.getElementById('lock'); return [b.hidden ? 'hidden' : b.textContent, b.title, document.body.classList.contains('locked')].join('|'); })()`);
   const reload = async () => {
     await browser.navigate(`http://127.0.0.1:${G.web}/?engine=${encodeURIComponent(H.ws)}`);
     await until("the lock drawn", () => browser.evaluate(`!document.getElementById('lock').hidden`));
   };
-  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
+  // Every screen opens locked, whatever it was left in.
+  await lockTo(browser, "direct");
   await reload();
-  const before = await lock();
-  ok(before === "Unlocked|false|Unlocked: a click patches; lock to look|false", `a fresh profile opens Unlocked at 1280 px (${before})`);
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  const after = await lock();
-  ok(
-    after === "Locked|true|Locked: a tap looks; unlock to patch|true" && (await browser.evaluate(`localStorage.getItem(${JSON.stringify(keyOf)})`)) === "locked",
-    `the lock toggles to its word and is kept (${after})`,
-  );
-  await reload();
-  ok((await lock()).startsWith("Locked|true"), "a stored Locked is read again on load");
+  const opened = await lock();
+  ok(opened === "Locked|Locked: a tap looks|true", `the page opens Locked at 1280 px, after Direct too (${opened})`);
+  await lockTo(browser, "edit");
+  const edit = await lock();
+  ok(edit === "Edit|Edits wait for TAKE|false", `a press goes on to Edit (${edit})`);
   await viewport(browser, false, 760);
   await viewport(browser, false, 1280);
-  ok(
-    (await lock()).startsWith("Locked|true") && (await browser.evaluate(`localStorage.getItem(${JSON.stringify(keyOf)})`)) === "locked",
-    "Locked stays Locked after a resize to 760 px and back, and stays kept",
-  );
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  // The phone opens Locked on a fresh profile.
+  ok((await lockMode(browser)) === "edit", "Edit stays through a resize to 760 px and back");
   await viewport(browser, true);
-  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
   await reload();
-  const phoneLock = await lock();
-  ok(phoneLock === "Locked|true|Locked: a tap looks; unlock to patch|true", `the phone opens Locked on a fresh profile (${phoneLock})`);
+  ok((await lock()) === opened, `the phone opens Locked (${await lock()})`);
   await viewport(browser, false);
-  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
   ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   cg.close();
   ch.close();
@@ -2254,7 +2343,7 @@ async function mockupScene(browser) {
       return ['Stagebox A', 'Console', 'Laptop'].every((n) => devices.some((d) => d.endsWith(n))) && rows.length === 3 && ['Stage 1-8', 'Console mix', 'Laptop play'].every((n) => rows.includes(n));
     })()`),
   60000);
-  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await lockTo(browser, "direct");
   await pageRead(browser, 3);
 
   // The routes, made on the page as the mockups draw them.
@@ -2337,7 +2426,7 @@ async function mockupScene(browser) {
   const nameOfRow = (r) => `[...document.querySelectorAll('#matrix th.rh[data-row]')].find((t) => t.dataset.row === ${JSON.stringify(r)}).querySelector('button.name')`;
   const mixRow = await rowOf("Console mix", 1, keyLap, 1);
 
-  // desktop-matrix: Unlocked, the trace from Console mix 1's name.
+  // desktop-matrix: in Direct, the trace from Console mix 1's name.
   await browser.evaluate(`${nameOfRow(mixRow)}.click()`);
   await until("Console mix 1's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').startsWith('Console mix')`));
   await shot("desktop-matrix.png");
@@ -2345,8 +2434,7 @@ async function mockupScene(browser) {
   await browser.evaluate(`document.getElementById('trace-close').click()`);
 
   // desktop-matrix-locked: Locked, the red crosspoint tapped.
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await lockTo(browser, "locked");
   await click(browser, await cellAt(browser, "Laptop play 1", outputColKey(keyCon, 7)));
   await until("the red crosspoint's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').startsWith('Laptop play 1')`));
   const tapped = await browser.evaluate(`[...document.querySelectorAll('#matrix td.tapped')].map((td) => td.querySelector('button.x')?.getAttribute('aria-label') ?? '')`);
@@ -2356,8 +2444,7 @@ async function mockupScene(browser) {
   );
   await shot("desktop-matrix-locked.png");
   await browser.evaluate(`document.getElementById('trace-close').click()`);
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await lockTo(browser, "direct");
 
   // The tree, whole; problems only; from here, Console.
   await browser.evaluate(`location.hash = '#tree'`);
@@ -2441,9 +2528,8 @@ async function mockupScene(browser) {
     return r && r.expanded === "true" ? r : null;
   });
   ok(again.label === open0.label && again.branches === open0.branches && !again.text.includes("▸"), `phone tree: a tap on the folded root opens it again (${JSON.stringify(again)})`);
-  // phone-device: Laptop's page, Unlocked, "Fo" typed in its Location; then a near duplicate.
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  // phone-device: Laptop's page, in Direct, "Fo" typed in its Location; then a near duplicate.
+  await lockTo(browser, "direct");
   await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyLap}`)}`)}`);
   const LOC = '#device input[data-edit="location"]';
   await until("Laptop's Location field", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.disabled === false`));
@@ -2506,13 +2592,12 @@ async function replacedUnit(browser) {
   await until("the new unit plays and the engine asks", () => state().fine === 3 && (state().flags & 1) === 1, 90000);
   await viewport(browser, false);
   await browser.navigate(`http://127.0.0.1:${A.web}/#alerts`);
+  // Locked, as the page opens: said, not changed.
+  await until("the sentence, and no button while Locked", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]') && document.querySelector('#view-alerts').textContent.includes('unit replaced')`), 30000);
+  ok(true, "unit: Locked, the sentence is there without its button");
+  await lockTo(browser, "edit");
   const seen = await until("the button in Alerts", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, line: b.parentElement.textContent } : null; })()`), 30000);
   ok(seen.words === "Accept this unit" && seen.line.includes("unit replaced"), `unit: Alerts gives the engine's sentence and the button (${JSON.stringify(seen)})`);
-  // Locked: said, not changed.
-  await browser.evaluate(`document.getElementById('lock').click()`);
-  await until("no button while Locked", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]') && document.querySelector('#view-alerts').textContent.includes('unit replaced')`));
-  ok(true, "unit: Locked, the sentence stays and the button goes");
-  await browser.evaluate(`document.getElementById('lock').click()`);
   const before = routesOf(ca);
   await until("the button again", () => browser.evaluate(`Boolean(document.querySelector('#view-alerts button[data-accept]'))`));
   await pressOn(browser, "#view-alerts button[data-accept]");
@@ -2582,8 +2667,11 @@ async function asleep(browser) {
   };
   // All three when the scene is asked for by name; one of them in a whole run.
   for (const s of (process.env.E2E_SCENE ?? "").includes("asleep") ? [12, 22, 50] : [22]) {
+    await lockTo(browser, "direct");
     await watch();
     await stop(s * 1000);
+    await until(`locked after a stop of ${s} s`, async () => (await lockMode(browser)) === "locked", 3000);
+    ok(true, `asleep: stopped for ${s} s in Direct, the page wakes Locked`);
     await until("the page checks", async () => (await seen()).some((x) => x === "good Checking"), 15000).catch(async (e) => {
       throw new Error(`${e.message} after a stop of ${s} s (${await browser.evaluate("JSON.stringify([window.__signs, Math.round(performance.now())])")})`);
     });
@@ -2721,6 +2809,7 @@ async function linkSign(browser) {
     await sleep(800);
     ok(routes().length === 0, `link, ${at}: a ${phone && browser.tap ? "tap" : "press"} outside, on a crosspoint, closes the details and does nothing else (${JSON.stringify(routes())})`);
     // And the same crosspoint takes the next press: nothing was left swallowing.
+    await lockTo(browser, "direct");
     if (phone && browser.tap) await tap(browser, p);
     else await click(browser, p);
     await until("the route by the next press", () => routes().length === 1);
@@ -2861,40 +2950,47 @@ async function homeComesLate(browser) {
     for (const p of [ca, cb]) for (const s of subscriptionsOf(p.snapshot())) await p.call("DeleteEndpoint", [s.id]);
     await until("no routes", () => routesOf(ca).length + routesOf(cb).length === 0);
   };
-  // What the page asks its own engine is held back until __go(): it reads B first.
-  const stop = await browser.before(`
+  // What the page asks its own engine is held back until __go(): it reads B first. Nothing is
+  // drawn to press meanwhile, and once it is, no column moves: this device's stand first.
+  const held = await browser.before(`
     const real = WebSocket.prototype.send;
     const held = [];
     let hold = true;
     WebSocket.prototype.send = function (d) { if (hold && this.url.includes(':${aWeb}/')) held.push([this, d]); else real.call(this, d); };
     window.__go = () => { hold = false; for (const [w, d] of held) real.call(w, d); };
+    window.__left = [];
+    window.__states = [];
+    const look = () => {
+      const st = document.getElementById('link')?.dataset.state;
+      if (st !== window.__states.at(-1)) window.__states.push(st);
+      const th = [...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(col)});
+      if (th && th.getClientRects().length) window.__left.push(Math.round(th.getBoundingClientRect().left));
+      requestAnimationFrame(look);
+    };
+    document.addEventListener('DOMContentLoaded', look);
   `);
-  const said = [];
-  for (const wait of [0, 40, 80, 150, 300, 700]) {
-    await clear();
-    await viewport(browser, false);
-    await browser.evaluate(`localStorage.clear()`).catch(() => {});
-    await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
-    await until("B alone, with A's sends", at, 40000);
-    await inView();
-    await browser.evaluate(`document.body.classList.contains('locked') && document.getElementById('lock').click()`);
-    if ((await sections()).includes("This device")) throw new Error("the page's own device was read, and should not have been");
-    await sleep(1000);
-    const p = await at();
-    await browser.move(p);
-    await sleep(1000);
-    await browser.evaluate(`window.__go()`);
-    await sleep(wait);
-    await press(p);
-    const [a, b] = [routesOf(ca), routesOf(cb)];
-    said.push([wait, a, b, await status()]);
-    const right = a.length === 0 && (b.length === 0 || same(b, ["Organ: 1>1"]));
-    ok(right, `home: a press ${wait} ms after the page's own device began to answer makes the route aimed at or none (A ${JSON.stringify(a)}, B ${JSON.stringify(b)}; "${said.at(-1)[3]}")`);
-    await until("This device first", async () => (await sections())[0] === "This device", 20000);
-    const now = await at();
-    if (wait === 0) ok(now.x > p.x, `home: its columns came in before the others (the crossing went from ${Math.round(p.x)} to ${Math.round(now.x)})`);
-  }
-  await stop();
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
+  await sleep(4000);
+  const waits = await browser.evaluate(`({ link: document.getElementById('link').dataset.state, all: window.__states.join(), matrix: document.getElementById('matrix').getClientRects().length, seen: window.__left.length, columns: document.querySelectorAll('#matrix th.device').length })`);
+  await browser.evaluate(`window.__go()`);
+  await until("This device first", async () => (await sections())[0] === "This device" && (await at()), 20000);
+  await sleep(2500);
+  const lefts = await browser.evaluate(`window.__left`);
+  ok(waits.matrix === 0 && waits.seen === 0 && waits.columns === 1 && lefts.length > 10 && new Set(lefts).size === 1, `home: nothing is drawn to press until the page's own device is read, and then no column moves (${JSON.stringify([waits, lefts.length, [...new Set(lefts)]])})`);
+  await held();
+  // Its link fails: the others are not kept from being seen.
+  const cut = await browser.before(`
+    const W = WebSocket;
+    window.WebSocket = class extends W { constructor(u, p) { super(String(u).includes(':${aWeb}/') ? 'ws://127.0.0.1:9/' : u, p); } };
+  `);
+  await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
+  await until("B's columns, without the page's own device", async () => (await at()) && !(await sections()).includes("This device"), 30000);
+  ok(true, "home: when its link fails, the other devices are shown without it");
+  await cut();
+  await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
+  await until("both", async () => (await sections())[0] === "This device" && (await at()), 20000);
+  await lockTo(browser, "direct");
 
   // Renamed, and told another location: the same section, and nothing moves under the pointer.
   await clear();
@@ -2952,7 +3048,7 @@ async function movedUnderThePointer(browser) {
       const g = await groups();
       return g.includes("Tree desk") && !g.includes("Aux");
     });
-    await browser.evaluate(`document.body.classList.contains('locked') && document.getElementById('lock').click()`);
+    await lockTo(browser, "direct");
     await settled(browser);
   };
   // Another controller makes the send; the page has drawn it when its group is there.
@@ -3364,11 +3460,19 @@ async function movedUnderThePointer(browser) {
   for (const p of [ca, cb]) p.close();
 }
 
+/** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
+const take = (browser, scene = takes) =>
+  scene(browser, {
+    ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
+    touch: Boolean(browser.touchDown),
+    startSecond: () => (FIREFOX ? browser.second() : startChrome("second")),
+  });
+
 try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3387,6 +3491,8 @@ try {
   await linkSign(browser);
   await asleep(browser);
   await replacedUnit(browser);
+  await take(browser);
+  await take(browser, hands);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

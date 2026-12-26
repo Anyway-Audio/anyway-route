@@ -133,9 +133,7 @@ test("a live Peer's snapshot reads its unsupported members from a Set, as a snap
   assert.equal(peerSnapshot(live(undefined)).acknowledgedAlerts.length, 1);
 });
 
-test("the core answers the lock's default, and the location the user typed", () => {
-  assert.equal(glue.lockDefault("phone"), "locked");
-  assert.equal(glue.lockDefault("desktop"), "unlocked");
+test("the core answers the location the user typed", () => {
   const engine = (id, name, role) => ({ id, reachable: true, engine: true, name, role });
   const peers = JSON.stringify([
     engine("c", "Console", "FOH Booth / Rack B"),
