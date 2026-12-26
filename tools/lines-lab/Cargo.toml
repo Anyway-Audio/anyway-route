@@ -1,0 +1,13 @@
+[package]
+name = "lines-lab"
+description = "Sources, a clock and a strict receiver for Dante lines, for scripts/test-dante-lines.py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyway-route-core = { path = "../../crates/anyway-route-core" }
+anyway-stream = "=0.1.0-beta.15"

@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The lines' side of the runner with real packets on loopback: a grandmaster, sources whose every
+//! sample says which stream, channel and moment it is of, and what a line made of them puts on its
+//! group. (Several computers, a network that loses packets and 16 lines are the lab's:
+//! scripts/test-dante-lines.py.)
+#![cfg(feature = "ptp")]
+
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use anyway_route_core::send_state::{Close, Feed, LineRoutes, SendClock, SendSpec};
+use anyway_stream::clock::{ClockModel, MediaClock};
+use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
+
+use super::super::tests::loopback_ptp_on;
+use super::*;
+use crate::line_relays::Relays;
+use crate::send_runner::{SendPath, SessionSends};
+use crate::sink::TestSink;
+
+const DOMAIN: u8 = 116;
+const SHIFT: u32 = 144;
+const LINE: u32 = 900;
+
+fn sample(stream: u8, channel: u16, at: u32) -> i32 {
+    let mut x = (u64::from(stream) << 48) ^ (u64::from(channel) << 32) ^ u64::from(at);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((x ^ (x >> 31)) % 8_388_606) as i32 + 1
+}
+
+struct Pattern(u8);
+
+impl PacketSource for Pattern {
+    fn fill(&mut self, frame: i64, _: &ClockModel, media: &MediaClock, out: &mut [f32]) -> i64 {
+        for (n, pair) in out.chunks_mut(2).enumerate() {
+            let at = media.timestamp(frame + n as i64);
+            for (c, s) in (1..).zip(pair) {
+                *s = sample(self.0, c, at) as f32 / 8_388_608.0;
+            }
+        }
+        frame
+    }
+}
+
+struct Lab {
+    runner: Runner,
+    sends: SessionSends,
+    relays: Relays,
+    group: Ipv4Addr,
+    streams: Vec<StreamInfo>,
+    interface: Ipv4Addr,
+    stop: Arc<AtomicBool>,
+    socket: UdpSocket,
+    /// The packets of the line, as they came: number, timestamp, samples of two channels.
+    heard: Vec<(u16, u32, Vec<[i32; 2]>)>,
+    _gm: Arc<PtpService>,
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.sends.stop_all();
+        self.runner.stop_all();
+    }
+}
+
+impl Lab {
+    /// Two sources of two channels, and a line of two.
+    fn new(at: u16, last: u8) -> Option<Lab> {
+        let interface = crate::discover::loopback()?;
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: at,
+            general_port: at + 1,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let gm = PtpConfig::prefer(DOMAIN, 1);
+        let gm = PtpService::start_for_test(interface, gm, network).expect("a grandmaster");
+        let gm = Arc::new(gm);
+        let wait = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let began = Instant::now();
+            while !done() {
+                assert!(began.elapsed() < Duration::from_secs(60), "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait("it never served", &mut || {
+            gm.clock().is_some() && gm.status().role == Role::Master
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut streams = Vec::new();
+        for n in 1..=2u8 {
+            let mut config = SendConfig::new(format!("anyway-route line source {last} {n}"), 2);
+            config.destination = Some(Ipv4Addr::new(239, 69, 249, last + n));
+            config.domain = DOMAIN;
+            let model = gm.clock().unwrap();
+            let mut s = SendSession::open(interface, config, Some(gm.clone()), model).unwrap();
+            streams.push(s.stream().clone());
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut pattern = Pattern(n);
+                while !stop.load(Ordering::Relaxed) {
+                    s.send_next(&mut pattern);
+                }
+            });
+        }
+        let sink = TestSink::new(2, 48_000);
+        let mut runner = Runner::new(interface, Box::new(move || Ok(Box::new(sink.clone()))));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked, at));
+        runner.set_domain(DOMAIN);
+        runner.set_may_serve(false);
+        let clock = runner.ptp_service(DOMAIN).unwrap();
+        wait("it never locked", &mut || clock.status().locked());
+        let group = Ipv4Addr::new(239, 69, 249, last);
+        let socket = net::open_receiver(group, 5004, interface, true).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut lab = Lab {
+            runner,
+            sends: SessionSends::new(interface, Box::new(|| Err("no input device".into()))),
+            relays: Relays::default(),
+            group,
+            streams,
+            interface,
+            stop,
+            socket,
+            heard: Vec::new(),
+            _gm: gm,
+        };
+        let spec = lab.spec();
+        lab.sends.open(&spec, Some(clock)).unwrap();
+        lab.relays.opened(&spec);
+        Some(lab)
+    }
+
+    fn spec(&self) -> SendSpec {
+        SendSpec {
+            id: LINE,
+            name: format!("Anyway Out {}", self.group.octets()[3]),
+            uid: "0123456789abcdef0123456789abcdef".into(),
+            session_id: 77,
+            group: self.group,
+            port: 5004,
+            feed: Feed::Line {
+                channels: 2,
+                shift_frames: SHIFT,
+                ssrc: 0x0123_4567,
+                origin: self.interface,
+            },
+            clock: SendClock::Ptp { domain: DOMAIN },
+            generation: 1,
+        }
+    }
+
+    /// Joins source `n` (from 1) under the ID `n`.
+    fn join(&mut self, n: u8, over_running: bool) {
+        let action = Action::Join {
+            id: u32::from(n),
+            stream: self.streams[usize::from(n) - 1].clone(),
+            second: None,
+            wait_for_ptp_ms: 5_000,
+            stream_clock: false,
+            listen: false,
+            watch: false,
+            from: [Some(self.interface), None],
+            over_running,
+        };
+        let done = self.runner.apply_line(&action, channel_set(&[1, 2]));
+        assert_eq!(done, Ok(()));
+    }
+
+    fn route(&mut self, one: Option<(u32, u16)>, two: Option<(u32, u16)>) {
+        self.relays.routes(&LineRoutes {
+            line: LINE,
+            channels: vec![one, two],
+        });
+    }
+
+    /// Passes of 10 ms.
+    fn run(&mut self, ms: u64) {
+        for _ in 0..ms / 10 {
+            std::thread::sleep(Duration::from_millis(10));
+            let now = local_now_ns();
+            self.runner.line_reports(now);
+            self.relays.step(&mut self.runner, &mut self.sends, now);
+            let mut buffer = [0u8; 2048];
+            while let Ok((length, _)) = self.socket.recv_from(&mut buffer) {
+                let word = |at: usize| u32::from_be_bytes(buffer[at..at + 4].try_into().unwrap());
+                assert_eq!((length, word(8)), (12 + 288, 0x0123_4567));
+                let value = |b: &[u8]| i32::from_be_bytes([b[0], b[1], b[2], 0]) >> 8;
+                let frames = buffer[12..length].chunks(6);
+                let frames = frames.map(|f| [value(&f[..3]), value(&f[3..])]);
+                let packet = (word(0) as u16, word(4), frames.collect());
+                self.heard.push(packet);
+            }
+        }
+    }
+
+    /// Of the packets heard: every number once and in order, whatever changed.
+    fn no_packet_is_lost(&self) {
+        for pair in self.heard.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert_eq!(b.0, a.0.wrapping_add(1), "a packet is missing");
+            assert_eq!(b.1, a.1.wrapping_add(48));
+        }
+    }
+
+    /// How many of the packets heard have channel `c` (0 or 1) whole from `from`, are silent there,
+    /// and are neither.
+    fn count(&self, c: usize, from: (u8, u16)) -> (usize, usize, usize) {
+        let mut out = (0, 0, 0);
+        for (_, at, frames) in &self.heard {
+            let of = |n: usize| at.wrapping_add(n as u32).wrapping_sub(SHIFT);
+            let right = |(n, f): (usize, &[i32; 2])| f[c] == sample(from.0, from.1, of(n));
+            if frames.iter().enumerate().all(right) {
+                out.0 += 1;
+            } else if frames.iter().all(|f| f[c] == 0) {
+                out.1 += 1;
+            } else {
+                out.2 += 1;
+            }
+        }
+        out
+    }
+}
+
+/// What a channel of a source has leaves on the channel of the line it is routed to, to the bit and
+/// with its own timestamp and the shift; a change of route loses no packet and leaves no hole, and
+/// nothing is heard that was not chosen.
+#[test]
+fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
+    let Some(mut lab) = Lab::new(42_304, 10) else {
+        return;
+    };
+    lab.join(1, false);
+    lab.join(2, false);
+    lab.run(500);
+    assert_eq!(lab.count(0, (1, 1)).0, 0, "silence before it is routed");
+    assert!(lab.heard.len() > 300 && lab.count(0, (1, 1)).2 == 0);
+    lab.route(Some((1, 2)), Some((2, 1)));
+    lab.run(200);
+    lab.heard.clear();
+    lab.run(1_000);
+    let all = lab.heard.len();
+    // (A busy computer may be late with a packet of a source now and then.)
+    assert!(
+        lab.count(0, (1, 2)).0 > all * 9 / 10,
+        "{:?}",
+        lab.count(0, (1, 2))
+    );
+    assert!(
+        lab.count(1, (2, 1)).0 > all * 9 / 10,
+        "{:?}",
+        lab.count(1, (2, 1))
+    );
+    let counted = lab.relays.carried(&mut lab.sends);
+    let [(LINE, 1, channels)] = &counted[..] else {
+        panic!("{counted:?}");
+    };
+    assert_eq!(channels[0].from, Some((1, 2)));
+    assert!(channels[0].audio > 40_000 && channels[0].no_tap.is_none());
+    // To and fro, 100 times.
+    lab.heard.clear();
+    for n in 0..100u32 {
+        lab.route(Some((1 + n % 2, 1 + (n / 2 % 2) as u16)), Some((2, 1)));
+        lab.run(20);
+    }
+    lab.no_packet_is_lost();
+    let all = lab.heard.len();
+    let of = |s, c| lab.count(0, (s, c)).0;
+    let whole = of(1, 1) + of(1, 2) + of(2, 1) + of(2, 2);
+    let silent = lab.count(0, (1, 1)).1;
+    // A change is a fade over one packet.
+    assert!(whole + 101 + all / 10 >= all, "{whole} of {all} whole");
+    assert!(silent <= all / 10, "{silent} of {all} silent");
+    assert!(
+        lab.count(1, (2, 1)).0 > all * 9 / 10,
+        "the other is untouched"
+    );
+    // To nothing: silence at once.
+    lab.route(None, Some((2, 1)));
+    lab.run(100);
+    lab.heard.clear();
+    lab.run(300);
+    assert_eq!(lab.count(0, (1, 1)).1, lab.heard.len());
+}
+
+/// A session that takes the place of another (a second path that came back, a lock that did): the one
+/// before is sent on until the new one can be.
+#[test]
+fn a_session_in_the_place_of_another_leaves_no_hole() {
+    let Some(mut lab) = Lab::new(42_314, 20) else {
+        return;
+    };
+    lab.join(1, false);
+    lab.route(Some((1, 1)), None);
+    lab.run(700);
+    lab.heard.clear();
+    for _ in 0..5 {
+        lab.join(1, true);
+        lab.run(700);
+    }
+    lab.no_packet_is_lost();
+    let (right, silent, other) = lab.count(0, (1, 1));
+    let all = lab.heard.len();
+    assert!(
+        right > all * 9 / 10 && other <= all / 20,
+        "{right} {silent} {other}"
+    );
+    assert_eq!(
+        lab.runner.lines.sources[&1].held.replaced.len(),
+        0,
+        "let go of"
+    );
+    // One that is no such thing: what is left is sent on no more.
+    let gone = Action::Leave { id: 1 };
+    lab.runner.apply_line(&gone, ChannelSet::NONE).unwrap();
+    lab.run(200);
+    lab.heard.clear();
+    lab.run(200);
+    assert_eq!(lab.count(0, (1, 1)).1, lab.heard.len());
+}
+
+/// A source chosen that cannot be sent on: the one before is not on the air for ever, and why is told.
+#[test]
+fn a_source_that_cannot_be_tapped_is_said_and_the_one_before_goes() {
+    let Some(mut lab) = Lab::new(42_324, 30) else {
+        return;
+    };
+    lab.join(1, false);
+    lab.route(Some((1, 1)), None);
+    lab.run(500);
+    lab.route(Some((1, 7)), None);
+    lab.run(200);
+    let carried = lab.relays.carried(&mut lab.sends);
+    let c = &carried[0].2[0];
+    assert_eq!(c.from, Some((1, 1)), "until the new one is there");
+    let why = c.no_tap.clone().unwrap();
+    assert!(why.contains("the stream has 2 channels"), "{why}");
+    lab.run(2_200);
+    assert_eq!(lab.relays.carried(&mut lab.sends)[0].2[0].from, None);
+    lab.route(Some((2, 1)), None);
+    lab.run(100);
+    let carried = lab.relays.carried(&mut lab.sends);
+    let why = carried[0].2[0].no_tap.clone().unwrap();
+    assert_eq!(why, "it has no session yet");
+    lab.join(2, false);
+    lab.run(300);
+    lab.heard.clear();
+    lab.run(300);
+    assert!(lab.count(0, (2, 1)).0 > lab.heard.len() * 9 / 10);
+    // A line that is closed and opened again is told anew what it carries.
+    lab.relays.closed(LINE);
+    lab.sends.close(LINE, Close::LeaveAnnounced);
+    assert!(lab.relays.carried(&mut lab.sends).is_empty());
+}
+
+/// The engine's clock is started again (it could not hear the network): nothing goes on on the old one.
+#[test]
+fn sources_are_joined_again_when_the_clock_is_started_again() {
+    let Some(mut lab) = Lab::new(42_344, 50) else {
+        return;
+    };
+    lab.join(1, false);
+    lab.route(Some((1, 1)), None);
+    lab.run(300);
+    let was = Arc::downgrade(&lab.runner.ptp_service(DOMAIN).unwrap());
+    lab.runner.keep_serving(None);
+    assert!(lab.runner.running_ptp(DOMAIN).is_some(), "a source uses it");
+    lab.sends.close(LINE, Close::LeaveAnnounced);
+    lab.sends.stop_all();
+    assert!(lab.runner.restart_clock(DOMAIN, "started again"));
+    let reports = lab.runner.line_reports(local_now_ns());
+    assert_eq!(reports[0].1.failed.as_deref(), Some("started again"));
+    assert!(!reports[0].1.joined && !reports[0].1.playing);
+    assert!(was.upgrade().is_none(), "nothing holds the old one");
+}
+
+/// The lines' audio has a share of its own: past it a source is held, whatever the patch leaves.
+#[test]
+fn a_source_past_the_lines_share_is_held() {
+    let Some(mut lab) = Lab::new(42_334, 40) else {
+        return;
+    };
+    let one = audio_bytes(48_000, 2);
+    // (The patch's: no bound for the other tests of this program.)
+    lab.runner.lines.shares = Some((u64::MAX / 2, one));
+    lab.join(1, false);
+    lab.join(2, false);
+    lab.run(1_500);
+    let reports = lab.runner.line_reports(local_now_ns());
+    assert!(reports[0].1.playing && reports[0].1.no_room.is_none());
+    assert_eq!(reports[1].1.no_room, Some(2), "two channels are used");
+    let gone = Action::Leave { id: 1 };
+    lab.runner.apply_line(&gone, ChannelSet::NONE).unwrap();
+    lab.run(1_500);
+    let reports = lab.runner.line_reports(local_now_ns());
+    assert!(reports[0].1.playing && reports[0].1.no_room.is_none());
+    lab.runner.lines.shares = None;
+    anyway_stream::ring::set_buffer_limit(usize::MAX);
+}
+
+/// The contract of listening (`send_state::Listening`).
+#[test]
+fn an_ear_tells_every_window_an_empty_one_too() {
+    let Some(interface) = crate::discover::loopback() else {
+        return;
+    };
+    let at = (Ipv4Addr::new(239, 69, 249, 60), 5004);
+    let mut ear = LineEar::new(at, Listening::Closely);
+    let ms = |n: i64| n * 1_000_000;
+    // The time is the test's own.
+    let mut windows = Vec::new();
+    for t in (0..=1_000).step_by(50) {
+        if let Some(Ok(heard)) = ear.step(interface, ms(t)) {
+            windows.push((t, heard.len()));
+        }
+    }
+    assert_eq!(
+        windows[0],
+        (600, 0),
+        "not before the group is surely passed on"
+    );
+    assert_eq!(windows.len(), 5, "one after the other: {windows:?}");
+    // Somebody sends.
+    let socket = UdpSocket::bind((interface, 0)).unwrap();
+    socket.set_multicast_loop_v4(true).unwrap();
+    let mut packet = [0u8; 300];
+    packet[0] = 0x80;
+    packet[8..12].copy_from_slice(&7u32.to_be_bytes());
+    let mut told = Vec::new();
+    for t in (1_050..=1_300).step_by(50) {
+        for _ in 0..50 {
+            socket.send_to(&packet, at).unwrap();
+        }
+        if let Some(Ok(heard)) = ear.step(interface, ms(t)) {
+            told = heard;
+        }
+    }
+    let [one] = told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!((one.from, one.ssrc), (interface, 7));
+    assert!(one.packets >= 50, "{one:?}");
+    // Less closely: one a second, and what came between is of no window.
+    (ear.how, ear.next_ns) = (Listening::Steadily, 0);
+    let mut windows = Vec::new();
+    for t in (1_350..=4_350).step_by(50) {
+        if let Some(Ok(_)) = ear.step(interface, ms(t)) {
+            windows.push(t);
+        }
+    }
+    assert!((3..=4).contains(&windows.len()), "{windows:?}");
+    // Now and then, with the group joined only for that.
+    let mut ear = LineEar::new(at, Listening::Seldom);
+    ear.next_ns = 0;
+    let (mut windows, mut open) = (0, 0);
+    for t in (0..20_000).step_by(50) {
+        windows += u32::from(matches!(ear.step(interface, ms(t)), Some(Ok(_))));
+        open += u32::from(ear.socket.is_some());
+    }
+    assert_eq!(windows, 4);
+    assert!(open * 50 <= 4 * 700, "{open}");
+    // One that cannot be opened tells no window, and why once.
+    let mut ear = LineEar::new(at, Listening::Closely);
+    let all = (0..20_000).step_by(50);
+    let all: Vec<_> = all
+        .filter_map(|t| ear.step(Ipv4Addr::new(192, 0, 2, 77), ms(t)))
+        .collect();
+    assert!(matches!(&all[..], [Err(_)]), "{all:?}");
+}

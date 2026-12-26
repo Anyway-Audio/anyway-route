@@ -164,7 +164,6 @@ fn the_runner_can_tell_what_is_for_a_line() {
         0,
     );
     assert!(!none.sends_lines() && !none.is_line_source(1));
-    assert_eq!(none.audio_limit(), Profile::Ordinary.audio_bytes());
 }
 
 /// The runner's words of a line's source went to an endpoint that does not exist, its counts nowhere,
@@ -224,10 +223,6 @@ fn the_lines_have_a_share_of_the_memory_and_no_more() {
     let mut r = Rig::new("runner-memory", &units);
     r.c.patch.profile = Profile::Small;
     let small = Profile::Small;
-    assert_eq!(
-        r.c.audio_limit(),
-        small.audio_bytes() + small.line_audio_bytes()
-    );
     let uids: Vec<Id> = (1..=4)
         .map(|n| r.c.add_line(r.now, r.now, receiver(n), 8).unwrap())
         .collect();
@@ -269,9 +264,10 @@ fn the_lines_have_a_share_of_the_memory_and_no_more() {
     let refused = give(&mut r, &d).unwrap_err().to_string();
     assert!(refused.contains("has 8 MB for it: use fewer"), "{refused}");
     assert!(since(&r, seq).contains(&refused));
-    // Each kind has its own share, whoever joins first.
+    // What the runner is to keep of a source.
     r.run(1_000);
-    let source = *r.sessions.keys().next().unwrap();
-    assert_eq!(r.c.audio_share(source), small.line_audio_bytes());
-    assert_eq!(r.c.audio_share(1), small.audio_bytes());
+    let boxes: Vec<u32> = r.sessions.keys().copied().collect();
+    let of = |id: &u32| r.c.line_source_channels(*id).len();
+    assert_eq!(boxes.iter().map(of).sum::<usize>(), 24);
+    assert_eq!(r.c.line_source_channels(1), [0; 0]);
 }

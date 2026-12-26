@@ -20,16 +20,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::backoff::Backoff;
 use crate::deaf::{Guard, Reading, TimedBy};
 use crate::input_gaps::OutputErrors;
+use crate::line_relays::Relays;
 use crate::outputs::Outputs;
 use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::dropouts::Sample;
 use anyway_route_core::metrics::CardCounts;
 use anyway_route_core::network::{
     ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
 };
-use anyway_route_core::resolve::{Action, Sighting, RETRY_MS};
+use anyway_route_core::resolve::{Action, Report, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
-    Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
-    SendRules, SendSpec,
+    Announced, ClockChange, Close, LineRoutes, LinkKind, PtpState, SendAction, SendClock,
+    SendReport, SendRules, SendSpec,
 };
 use anyway_route_core::store::{LockError, StoreLock};
 use anyway_stream::browse::{Browser, Lookup, StreamEvent};
@@ -41,7 +43,7 @@ use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 
 use crate::discover::{Discover, DiscoveryStart};
-use crate::runner::Runner;
+use crate::runner::{channel_set, Runner};
 use crate::send_runner::{panic_text, SendPath};
 
 pub struct EngineOptions {
@@ -650,6 +652,10 @@ struct Pass {
     /// The core's trusted-leader list as last given to the clocks, by its generation; None
     /// before the first pass.
     guards_given: Option<u64>,
+    /// What the open Dante lines carry.
+    relays: Relays,
+    /// What a line is to carry whose open waits for the clock.
+    held_routes: BTreeMap<u32, LineRoutes>,
 }
 
 impl Pass {
@@ -937,9 +943,13 @@ impl Pass {
             return;
         }
         for spec in held.into_values() {
+            let routes = self.held_routes.remove(&spec.id);
             let action = SendAction::Open { spec };
             if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.apply_send(&action))) {
                 self.mend(&action, panic_text(panic.as_ref()));
+            }
+            if let Some(routes) = routes {
+                self.relays.routes(&routes);
             }
         }
     }
@@ -967,14 +977,25 @@ impl Pass {
                     },
                     SendClock::Own => None,
                 };
-                if let Err(why) = self.sends.open(spec, ptp) {
-                    self.send_died(spec, why);
+                match self.sends.open(spec, ptp) {
+                    Ok(()) => self.relays.opened(spec),
+                    Err(why) => self.send_died(spec, why),
                 }
             }
             SendAction::Close { id, how } => {
                 self.held_opens.remove(id);
+                self.held_routes.remove(id);
+                self.relays.closed(*id);
                 self.sends.close(*id, *how)
             }
+            SendAction::Routes(r) => match self.held_opens.contains_key(&r.line) {
+                // Its open waits for the clock: it is told these once it is open.
+                true => {
+                    self.held_routes.insert(r.line, r.clone());
+                }
+                false => self.relays.routes(r),
+            },
+            SendAction::Listen { id, at, how } => self.runner.listen_at_line(*id, *at, *how),
             _ => {}
         }
     }
@@ -1123,7 +1144,7 @@ impl Pass {
     }
 
     /// The clock of the send domain: its service is started, to serve in the patch's clock
-    /// role, once the patch holds an enabled send or a pinned role (tried again every
+    /// role, once the patch holds an enabled send, there is a Dante line to send, or a role is pinned (tried again every
     /// RETRY_MS), and what it says goes to the core when it changes. A new grandmaster followed
     /// is a slew to the sends.
     fn check_send_clock(&mut self, due: bool) {
@@ -1137,7 +1158,9 @@ impl Pass {
         let (enabled, pin) = {
             let core = lock(&self.core);
             let patch = core.patch();
-            (patch.sends.iter().any(|s| s.enabled), core.clock_pin())
+            // A Dante line is timed as a send is, and lets the clock lead as a send does.
+            let sends = patch.sends.iter().any(|s| s.enabled) || core.sends_lines();
+            (sends, core.clock_pin())
         };
         let serves = enabled || !pin.is_auto();
         if !serves {
@@ -1296,7 +1319,11 @@ impl Pass {
             return;
         }
         let (now, unix) = (self.now_ms(), unix_ms());
+        let carried = self.relays.carried(self.sends.as_mut());
         let mut core = lock(&self.core);
+        for (id, generation, channels) in &carried {
+            core.line_carries(now, *id, *generation, channels);
+        }
         for (id, report) in reports {
             core.send_report(now, unix, id, report);
         }
@@ -1332,6 +1359,59 @@ impl Pass {
         }
     }
 
+    /// A Join, Leave or Watch for a source of the Dante lines, which carry `used` of it.
+    fn apply_line_source(&mut self, action: &Action, used: &[u16]) {
+        let (id, used) = (action_id(action), channel_set(used));
+        let runner = &mut self.runner;
+        let applied = catch_unwind(AssertUnwindSafe(|| runner.apply_line(action, used)));
+        let applied = applied.unwrap_or_else(|panic| {
+            let fault = panic_text(panic.as_ref());
+            let why = format!("the engine recovered from a fault: {fault}");
+            runner.abandon_line(action, &why);
+            Err(why)
+        });
+        match applied {
+            Ok(()) => {
+                self.join_said.remove(&id);
+            }
+            Err(e) => self.say_for(id, e),
+        }
+    }
+
+    /// The Dante lines' part of a pass: who is heard at their addresses, what their sources bring, and
+    /// what each channel of them carries. Nothing at all while there is no line.
+    fn follow_lines(&mut self) {
+        let now_ns = local_now_ns();
+        let windows = self.runner.line_windows(now_ns);
+        if !windows.is_empty() {
+            let (now, unix) = (self.now_ms(), unix_ms());
+            let mut core = lock(&self.core);
+            for (id, heard) in &windows {
+                core.line_heard(now, unix, *id, heard);
+            }
+        }
+        let sources = self.runner.line_sources();
+        if !sources.is_empty() {
+            let used: Vec<Vec<u16>> = {
+                let core = lock(&self.core);
+                let all = sources.iter();
+                all.map(|id| core.line_source_channels(*id)).collect()
+            };
+            for (id, used) in sources.iter().zip(&used) {
+                self.runner.use_for_lines(*id, channel_set(used));
+            }
+        }
+        let mut samples = Vec::new();
+        let mut reports = Vec::new();
+        for (id, report, sample) in self.runner.line_reports(now_ns) {
+            samples.push((id, sample));
+            reports.push((id, report));
+        }
+        self.tell_reports(samples, reports);
+        self.relays
+            .step(&mut self.runner, self.sends.as_mut(), now_ns);
+    }
+
     fn once(&mut self) {
         #[cfg(test)]
         if self.fault_each_pass {
@@ -1354,6 +1434,7 @@ impl Pass {
 
         self.at(Part::Decide);
         let (now, unix) = (self.now_ms(), unix_ms());
+        let mut for_lines = Vec::new();
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
             self.timed_by
@@ -1363,6 +1444,14 @@ impl Pass {
             let actions = core
                 .take_actions()
                 .into_iter()
+                .filter_map(|action| {
+                    let id = action_id(&action);
+                    if core.is_line_source(id) || self.runner.has_line_source(id) {
+                        for_lines.push((core.line_source_channels(id), action));
+                        return None;
+                    }
+                    Some(action)
+                })
                 .map(|action| {
                     let map = match &action {
                         Action::Join { id, .. } | Action::Refeed { id } => {
@@ -1377,6 +1466,10 @@ impl Pass {
         };
 
         self.at(Part::Receives);
+        // The lines' first, at a start too: the memory they have is their own.
+        for (used, action) in for_lines {
+            self.apply_line_source(&action, &used);
+        }
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;
@@ -1405,6 +1498,7 @@ impl Pass {
 
         self.at(Part::Reports);
         self.report();
+        self.follow_lines();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
             self.say_for(id, line);
@@ -1466,6 +1560,10 @@ impl Pass {
     fn report(&mut self) {
         let reports = self.runner.reports(local_now_ns());
         let samples = self.runner.take_samples();
+        self.tell_reports(samples, reports);
+    }
+
+    fn tell_reports(&mut self, samples: Vec<(u32, Sample)>, reports: Vec<(u32, Report)>) {
         if !reports.is_empty() {
             let (now, unix) = (self.now_ms(), unix_ms());
             let mut core = lock(&self.core);
@@ -1608,6 +1706,8 @@ impl Pass {
             send_ptp_last: std::sync::Weak::new(),
             ptp_watch: Default::default(),
             guards_given: None,
+            relays: Relays::default(),
+            held_routes: BTreeMap::new(),
         }
     }
 }
@@ -1675,8 +1775,13 @@ impl Engine {
             lock(&core).say(unix_ms(), 0, said);
         }
         // What the received audio of the whole program may take.
-        let most = lock(&core).patch().profile.audio_bytes();
+        let profile = lock(&core).patch().profile;
+        let most = profile.audio_bytes();
         anyway_stream::ring::set_buffer_limit(usize::try_from(most).unwrap_or(usize::MAX));
+        let mut runner = runner;
+        if lock(&core).lines().is_some() {
+            runner.give_lines_a_share(most, profile.line_audio_bytes());
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();

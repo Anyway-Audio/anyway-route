@@ -168,8 +168,9 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
         });
     }
     // In one network of four only a Dante line uses it (rule 26): no output, no sound device.
-    // By the seed itself, so that the networks of the other seeds stay what they were.
-    let line = seed % 4 == 1;
+    // By the seed itself, so that the networks of the other seeds stay what they were. (Not where a
+    // person changes the outputs.)
+    let line = seed % 4 == 1 && !edits;
     if line {
         patch.map.clear();
     }

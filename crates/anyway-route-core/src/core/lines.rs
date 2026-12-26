@@ -905,23 +905,18 @@ impl Core {
         !self.line_names.is_empty()
     }
 
-    /// The memory received audio may take in the whole program: the patch's share, and the lines' as
-    /// soon as the program carries any ([`Core::carry_lines`]).
-    pub fn audio_limit(&self) -> u64 {
-        let profile = self.patch.profile;
-        let lines = self.lines.as_ref().map(|_| profile.line_audio_bytes());
-        profile.audio_bytes() + lines.unwrap_or(0)
-    }
-
-    /// The share of it that subscription `id` is in: a join that would take all of its kind past it
-    /// has no room ([`Report::no_room`]), however much the other kind leaves. Edits are refused before
-    /// that. Where a file asks for more from the start, the lines' sources are joined first, then the
-    /// patch's in its order.
-    pub fn audio_share(&self, id: u32) -> u64 {
-        match self.is_line_source(id) {
-            true => self.patch.profile.line_audio_bytes(),
-            false => self.patch.profile.audio_bytes(),
-        }
+    /// The channels, from 1, that the lines this engine sends carry of the source of subscription
+    /// `id`: what the runner is to keep of its audio.
+    pub fn line_source_channels(&self, id: u32) -> Vec<u16> {
+        let name = self.line_sources.get(&id);
+        let Some((l, name)) = self.lines.as_ref().zip(name) else {
+            return Vec::new();
+        };
+        let sent = l.doc.iter().flat_map(|d| &d.lines);
+        let sent = sent.filter(|line| l.sent.contains(&line.uid));
+        let its = sent.flat_map(|line| &line.routes);
+        let its: BTreeSet<u16> = its.filter(|r| r.stream == *name).map(|r| r.from).collect();
+        its.into_iter().collect()
     }
 
     /// What each channel of an open line puts on the network, once a pass and before the pass's
@@ -1652,6 +1647,7 @@ impl Core {
             false => self.sessions_of(l.doc.as_ref()),
         };
         let (mut told, mut changed) = (Vec::new(), Vec::new());
+        let mut lacking = Vec::new();
         let mut now = BTreeMap::new();
         for line in sent {
             let mut states = Vec::new();
@@ -1704,6 +1700,10 @@ impl Core {
                 carries.push(carried);
             }
             let id = l.ids[&line.uid];
+            let has = |s: &SourceState| matches!(s, SourceState::None | SourceState::Sent);
+            // (Unknown: the line itself is not sent.)
+            let lacks = states.iter().any(|s| !has(s) && *s != SourceState::Unknown);
+            lacking.push((id, lacks));
             // Silent at first: that needs no telling.
             let was = self.line_routes.get(&id);
             let silent = was.is_none() && carries.iter().all(Option::is_none);
@@ -1717,6 +1717,9 @@ impl Core {
             now.insert(line.uid, states);
         }
         self.send_actions.append(&mut told);
+        for (id, lacks) in lacking {
+            self.sends.line_lacks(id, lacks);
+        }
         self.line_routes.extend(changed);
         if now != l.channels {
             l.channels = now;

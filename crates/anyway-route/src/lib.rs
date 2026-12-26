@@ -19,6 +19,7 @@ pub mod discover;
 pub mod engine;
 mod input_gaps;
 pub mod levels;
+mod line_relays;
 pub mod listing;
 #[cfg(target_os = "macos")]
 pub mod mac_card;

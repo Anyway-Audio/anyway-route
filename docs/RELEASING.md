@@ -8,7 +8,7 @@ on crates.io, since `anyway-route-core` then took `anyway-control-nmos` from git
 `0.1.0-alpha.3` and later are on both, the crates published through `publish.yml` (see "Trusted
 publishing" below). Three crates are
 published, `anyway-route-core`, `anyway-route` and `anyway-route-cli`
-(the program `anyway-route`); `face-on-loopback` (a bench tool) and
+(the program `anyway-route`); `face-on-loopback` (a bench tool), `lines-lab` (for the test of the Dante lines) and
 `anyway-route-fuzz` keep `publish = false`. This page is the policy, in the shape of
 Anyway Stream's `docs/RELEASING.md`.
 

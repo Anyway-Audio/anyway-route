@@ -20,12 +20,16 @@ listed at its end.
 - **Fixed** Windows: repairing the installation while Anyway Route runs no longer needs a restart of the computer.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
-### Prepared: Dante lines (nothing of it runs yet)
+### Prepared: Dante lines (off unless there is a line, and no page or controller makes one yet)
 
-- The core of "Dante through Route": a line is a stream with a fixed address for one Dante receiver, which
-  a person subscribes to it once in Dante Controller. What it carries is chosen on Route. This version has
-  the file it is kept in ([dante-lines-file.md](docs/dante-lines-file.md)), the rules of what a line may
-  carry, and alerts 39 to 47; no program starts it, and no page shows it.
+- "Dante through Route": a line is a stream with a fixed address for one Dante receiver, which a person
+  subscribes to it once in Dante Controller. What it carries is chosen on Route: channels of other streams,
+  each sample as it came, with its own time and 3 or 8 ms more. The engine sends the lines that are in
+  `dante.toml` beside the patch file ([dante-lines-file.md](docs/dante-lines-file.md)); with no such file
+  nothing of it runs. Alerts 39 to 47 say what is wrong with a line.
+- Two computers can carry the same lines: one sends, the other takes over when it is not heard for a
+  second (in namespaces on one machine: a hole of 1.0 to 1.2 s; not tried with a Dante device).
+- A line needs PTP, as a send does, and lets the engine lead when nobody else serves a clock.
 - **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
   where there is one. Without one, a new ID is made, as before.
 

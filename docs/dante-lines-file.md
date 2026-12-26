@@ -5,8 +5,8 @@ address and its session never change, so a person subscribes the receiver to it 
 Controller; what its channels carry is chosen in Route. The lines are kept in `dante.toml`,
 beside the [patch file](patch-file.md). There is none until the first line is made.
 
-**Status: provisional.** No released program writes this file yet. The format has a version number
-of its own, and version 1 may still change until one does.
+**Status: provisional.** The engine sends the lines of this file, and no page or controller makes one
+yet. The format has a version number of its own, and version 1 may still change until a release does.
 
 **Not to be edited by hand.** The file ends with a checksum line, as the patch file does. Unlike
 there, a file that does not match it counts as damaged: one changed digit could be another
@@ -83,6 +83,14 @@ computer's document that has them is refused, and a file that has them counts as
 frame divided by 48, by the full count. The SSRC is the first four bytes of the line's `uid`, or 1
 when they are zero. All the computers of a chain make the same packets, so an engine that does not
 know the number keeps the file and sends no line.
+
+**On the air.** The audio of a line's channel is its source's own, to the bit; its RTP timestamps are the
+source's and `delay_ms` less 2 ms (what a Dante receiver adds by itself). A source that is not timed by
+the PTP leader the engine follows is silence. Of two computers that send one line, one gives way within
+6 s: one that lacks the audio of a channel, else the one of the higher address. A line stays announced
+when the engine stops; its announcement is withdrawn when the line is removed.
+`scripts/test-dante-lines.py` tries all this with real packets between network namespaces, and can run
+one engine on a real network (`pi`).
 
 ## Reading and writing
 

@@ -249,6 +249,14 @@ impl PacketSource for MeteredFeed {
         self.tap.measure(samples);
         first
     }
+
+    fn format(&self) -> Option<(u32, u16)> {
+        self.feed.format()
+    }
+
+    fn left_out(&self) -> bool {
+        self.feed.left_out()
+    }
 }
 
 impl SendFeed for MeteredFeed {

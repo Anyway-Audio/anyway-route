@@ -86,7 +86,8 @@
 //!   nobody else there; another that sends there first keeps it in Conflict until it has been gone
 //!   for [`RETRY_MS`], or, where it is this very line from another computer, for [`COPY_GONE_MS`];
 //!   another device that comes while the line is sent is said, and the line goes on. Of two computers
-//!   that send one line, one gives way. Its
+//!   that send one line, one gives way: the one that lacks the audio of a channel, else the one of the
+//!   higher address. Its
 //!   announcement is withdrawn only when the line is removed: whether a receiver keeps its
 //!   subscription to a stream withdrawn is not known.
 //! - **S9, saying.** Each call ends with one Changed and one Say for each send whose state shown
@@ -473,6 +474,10 @@ struct LineSend {
     /// A window of listening has told since it began; and when the last one did.
     looked: bool,
     window_ms: u64,
+    /// None has for a while.
+    deaf: bool,
+    /// A channel that has a source is silent.
+    lacks: bool,
     stands: Standing,
     who: OnLine,
     /// S6: why it failed last.
@@ -572,6 +577,8 @@ impl LineSend {
             other_ms: None,
             looked: false,
             window_ms: 0,
+            deaf: false,
+            lacks: false,
             stands: Standing::Waits,
             who: OnLine::Ours,
             failed: String::new(),
@@ -603,7 +610,7 @@ impl LineSend {
         let Feed::Line { ssrc, .. } = self.feed else {
             return;
         };
-        (self.looked, self.window_ms) = (true, now);
+        (self.looked, self.window_ms, self.deaf) = (true, now, false);
         let steady = heard.iter().filter(|h| h.is_steady(LINE_PACKET_US));
         let steady: Vec<Heard> = steady.copied().collect();
         let since = |t: u64| now.saturating_sub(t);
@@ -612,7 +619,15 @@ impl LineSend {
             Standing::New { since_ms } => Stands::New(since(since_ms)),
             Standing::Settled { beside_ms } => Stands::Settled(beside_ms.map_or(0, since)),
         };
-        let who = on_line(LineGroup { ours, ssrc, stands }, &steady);
+        let who = on_line(
+            LineGroup {
+                ours,
+                ssrc,
+                stands,
+                lacks: self.lacks,
+            },
+            &steady,
+        );
         match who {
             OnLine::Taken(_) | OnLine::Standby(_) => {
                 (self.stands, self.other_ms) = (Standing::Waits, Some(now));
@@ -661,8 +676,9 @@ impl LineSend {
     /// Settled with time alone where nothing listens any more. Nor does it stand by then for one that
     /// it cannot hear: it listens anew, and is said to be deaf where that comes to nothing.
     fn age(&mut self, now: u64) {
-        let deaf = now.saturating_sub(self.window_ms) >= LINE_SETTLE_MS;
-        if deaf && matches!(self.who, OnLine::Standby(_) | OnLine::Taken(_)) {
+        let since = self.window_ms.max(self.listening_since.unwrap_or(now));
+        self.deaf = now.saturating_sub(since) >= LINE_SETTLE_MS;
+        if self.deaf && matches!(self.who, OnLine::Standby(_) | OnLine::Taken(_)) {
             (self.who, self.looked, self.other_ms) = (OnLine::Ours, false, None);
         }
         if let Standing::New { since_ms } = self.stands {
@@ -1278,6 +1294,14 @@ impl SendMachine {
         line.flows_ms = now_ms;
     }
 
+    /// S10: whether a channel of a line that has a source is silent. Where another computer sends the
+    /// line too, that is a reason to leave it to that one.
+    pub(crate) fn line_lacks(&mut self, id: u32, lacks: bool) {
+        if let Some(l) = self.sends.get_mut(&id).and_then(|s| s.line.as_mut()) {
+            l.lacks = lacks;
+        }
+    }
+
     /// S10: whether channel `channel` (from 1) of a line puts the audio of `from` on the network.
     pub(crate) fn line_goes(&self, now_ms: u64, id: u32, channel: u16, from: (u32, u16)) -> Goes {
         let send = self.sends.get(&id);
@@ -1321,7 +1345,7 @@ impl SendMachine {
         match send.state.fine {
             SendFine::Sending => None,
             SendFine::Failed => Some(LineWhy::It(format!("it cannot be sent: {}", line.failed))),
-            _ if !line.looked => Some(LineWhy::It(
+            _ if !line.looked && line.deaf => Some(LineWhy::It(
                 "it cannot be told whether somebody else sends to its address: nothing listens there"
                     .to_string(),
             )),

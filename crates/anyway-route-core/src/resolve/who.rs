@@ -332,6 +332,10 @@ pub const LINE_ALONE_MS: u64 = 1_500;
 /// higher address gives way. Longer than [`LINE_SETTLE_MS`]: one that has just opened gives way first.
 pub const LINE_BESIDE_MS: u64 = 6_000;
 
+/// The same for one that lacks the audio of a channel, whatever its address: the other may have it. (One
+/// of the higher address that lacks some gives way at once, so that never both do.)
+pub const LINE_LACKS_MS: u64 = 2_000;
+
 /// Where a Dante line of this engine stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
@@ -352,6 +356,8 @@ pub struct LineGroup<'a> {
     /// The SSRC of the line's packets, the same whichever computer makes them.
     pub ssrc: u32,
     pub stands: Stands,
+    /// A channel of it that has a source is silent here.
+    pub lacks: bool,
 }
 
 /// Who sends on a Dante line's group.
@@ -380,7 +386,12 @@ pub fn line(g: LineGroup<'_>, heard: &[Heard]) -> OnLine {
         (Stands::Waits | Stands::New(_), Some(a), _) => OnLine::Taken(a),
         (Stands::Waits, None, Some(a)) => OnLine::Standby(a),
         (Stands::New(ms), None, Some(a)) if lower(a) || ms >= LINE_SETTLE_MS => OnLine::Standby(a),
-        (Stands::Settled(ms), _, Some(a)) if lower(a) && ms >= LINE_BESIDE_MS => OnLine::Standby(a),
+        (Stands::Settled(ms), _, Some(a))
+            if (lower(a) && (g.lacks || ms >= LINE_BESIDE_MS))
+                || (g.lacks && ms >= LINE_LACKS_MS) =>
+        {
+            OnLine::Standby(a)
+        }
         (Stands::Settled(_), Some(a), _) => OnLine::Intruder(a),
         (Stands::New(_) | Stands::Settled(_), None, Some(a)) => OnLine::Beside(a),
         (_, None, None) => OnLine::Ours,
@@ -586,9 +597,25 @@ mod tests {
                 ours: &ours,
                 ssrc: LINE,
                 stands,
+                lacks: false,
             };
             assert_eq!(line(g, &all), want, "{what}");
         }
+        // One that lacks the audio of a channel leaves the line to the other, but never both at once.
+        let lacking = |ms, n| {
+            let mut all = steady(&[n]);
+            all[0].ssrc = LINE;
+            let g = LineGroup {
+                ours: &ours,
+                ssrc: LINE,
+                stands: Settled(ms),
+                lacks: true,
+            };
+            line(g, &all)
+        };
+        assert_eq!(lacking(0, 9), Standby(at(9)), "the other is lower: at once");
+        assert_eq!(lacking(1_999, 12), Beside(at(12)));
+        assert_eq!(lacking(2_000, 12), Standby(at(12)), "it is still there");
     }
 
     /// What confirms a sender, each alone: time and having played do not.

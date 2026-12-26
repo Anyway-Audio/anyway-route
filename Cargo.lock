@@ -1363,6 +1363,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lines-lab"
+version = "0.1.0-beta.6"
+dependencies = [
+ "anyway-route-core",
+ "anyway-stream",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

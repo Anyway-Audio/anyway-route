@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! What the Dante lines receive, and whom they hear at their addresses: a receiving session for each
+//! source of a line, with no player and no map ([`Runner::apply_line`]), the taps by which a relay
+//! sends its channels on, and an ear for each line's group.
+//!
+//! Beside the patch's joins, never among them: nothing here is touched by a feed or a sound device,
+//! and with no line there is nothing here at all. The memory of its audio is a share of its own: the
+//! program's limit is the patch's share and what is held here ([`Runner::give_lines_a_share`]).
+//!
+//! All of it runs on the engine's thread. An ear reads what has come and never waits.
+
+use super::*;
+use anyway_route_core::profile::audio_bytes;
+use anyway_route_core::send_state::{Listening, LINE_LISTEN_MS, LINE_WATCH_MS};
+use anyway_stream::relay::Tap;
+
+/// How long a replaced session is kept beside the new one after that could be tapped: some passes, in
+/// which each relay changes over.
+const CHANGES_OVER_NS: i64 = 500_000_000;
+/// How long until an ear that could not be opened is tried again.
+const EAR_AGAIN_NS: i64 = 5_000_000_000;
+/// How often a line that is sent is listened to.
+const STEADILY_NS: i64 = 1_000_000_000;
+/// How long before a window a group is joined that is heard only now and then: as long as a switch may
+/// take to pass it on, and a little more.
+const JOINED_NS: i64 = LINE_LISTEN_MS as i64 * 1_000_000;
+
+/// A line's source.
+struct Source {
+    held: Held,
+    /// The channels the lines carry of it, from 0.
+    used: ChannelSet,
+    /// Since when its session has had packets.
+    comes_ns: Option<i64>,
+    /// The session it took the place of, which is in `Held::replaced`: its number, and since when.
+    before: Option<(u64, i64)>,
+    /// The packets last counted, and how long they are in all, in ms.
+    packets: (u64, u64),
+    sent_ms: f64,
+}
+
+impl Source {
+    /// Whether channels of its session can be sent on with no break: it has had packets for `ns`.
+    fn is_ready(&self, ns: i64, now_ns: i64) -> bool {
+        let since = self.comes_ns.map(|t| now_ns.saturating_sub(t));
+        self.held.session.is_some() && since.is_some_and(|t| t >= ns)
+    }
+}
+
+/// Who sends to a line's address, heard as closely as the core asks ([`Listening`]).
+struct LineEar {
+    at: (Ipv4Addr, u16),
+    how: Listening,
+    socket: Option<(UdpSocket, Membership)>,
+    joined_ns: i64,
+    /// A packet has come since: the network passes the group on.
+    passes: bool,
+    table: Vec<Heard>,
+    /// When the window under way ends.
+    until_ns: Option<i64>,
+    /// When the next one begins, or the group is joined for it.
+    next_ns: i64,
+    /// Why it cannot be opened, as it was said.
+    refused: Option<String>,
+}
+
+impl LineEar {
+    fn new(at: (Ipv4Addr, u16), how: Listening) -> LineEar {
+        // The lines of another computer are not all heard in one moment.
+        let place = u64::from(u32::from(at.0)) * 617 % LINE_WATCH_MS;
+        let next_ns = match how {
+            Listening::Seldom => local_now_ns().saturating_add(place as i64 * 1_000_000),
+            _ => 0,
+        };
+        LineEar {
+            at,
+            how,
+            socket: None,
+            joined_ns: 0,
+            passes: false,
+            table: Vec::new(),
+            until_ns: None,
+            next_ns,
+            refused: None,
+        }
+    }
+
+    fn open(&mut self, interface: Ipv4Addr, now_ns: i64) -> std::io::Result<()> {
+        let (group, port) = self.at;
+        let socket = net::open_receiver(group, port, interface, true)?;
+        socket.set_nonblocking(true)?;
+        let mut membership = Membership::joined(group, interface);
+        membership.heard(i64::MIN);
+        self.socket = Some((socket, membership));
+        (self.joined_ns, self.passes, self.until_ns) = (now_ns, false, None);
+        self.table.clear();
+        Ok(())
+    }
+
+    /// Takes in what came; whether anything did.
+    fn read(&mut self, now_ns: i64) -> bool {
+        let Some((socket, membership)) = self.socket.as_mut() else {
+            return false;
+        };
+        membership.poll(socket, now_ns);
+        let mut packet = [0u8; 2048];
+        let mut any = false;
+        for _ in 0..EAR_PACKETS {
+            match socket.recv_from(&mut packet) {
+                Ok((length, SocketAddr::V4(from))) => {
+                    membership.heard(now_ns);
+                    any = true;
+                    if let Some(new) = heard(*from.ip(), &packet[..length]) {
+                        count(&mut self.table, new);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        any
+    }
+
+    /// One pass: a window that has ended, or why nothing can be heard, once.
+    fn step(&mut self, interface: Ipv4Addr, now_ns: i64) -> Option<Result<Vec<Heard>, String>> {
+        if self.socket.is_none() {
+            if now_ns < self.next_ns {
+                return None;
+            }
+            if let Err(e) = self.open(interface, now_ns) {
+                self.next_ns = now_ns.saturating_add(EAR_AGAIN_NS);
+                let why = e.to_string();
+                let new = self.refused.as_ref() != Some(&why);
+                self.refused = Some(why.clone());
+                return new.then_some(Err(why));
+            }
+            self.refused = None;
+        }
+        if self.passes && self.how == Listening::Steadily && self.until_ns.is_none() {
+            // What comes between the windows is left to the system to drop.
+            if now_ns < self.next_ns {
+                if let Some((socket, membership)) = self.socket.as_mut() {
+                    membership.poll(socket, now_ns);
+                }
+                return None;
+            }
+        }
+        self.passes |= self.read(now_ns);
+        let Some(until_ns) = self.until_ns else {
+            // Between windows: what came is of no window. An empty one counts only once the group
+            // is surely passed on.
+            self.table.clear();
+            let sure = self.passes || now_ns.saturating_sub(self.joined_ns) >= JOINED_NS;
+            if sure && (now_ns >= self.next_ns || self.how == Listening::Closely) {
+                self.until_ns = Some(now_ns.saturating_add(LISTEN_NS));
+            }
+            return None;
+        };
+        if now_ns < until_ns {
+            return None;
+        }
+        self.until_ns = None;
+        match self.how {
+            Listening::Closely => self.until_ns = Some(now_ns.saturating_add(LISTEN_NS)),
+            Listening::Steadily => {
+                self.next_ns = now_ns.saturating_add(STEADILY_NS - 2 * LISTEN_NS);
+            }
+            Listening::Seldom => {
+                self.socket = None;
+                let every = LINE_WATCH_MS as i64 * 1_000_000 - JOINED_NS - LISTEN_NS;
+                self.next_ns = now_ns.saturating_add(every);
+            }
+        }
+        Some(Ok(std::mem::take(&mut self.table)))
+    }
+}
+
+/// What the lines have of the runner.
+#[derive(Default)]
+pub(super) struct LineSide {
+    sources: BTreeMap<u32, Source>,
+    ears: BTreeMap<u32, LineEar>,
+    /// The most bytes the patch's received audio takes, and the lines'.
+    shares: Option<(u64, u64)>,
+}
+
+impl LineSide {
+    pub(super) fn joins(&self) -> impl Iterator<Item = &Held> {
+        self.sources.values().map(|s| &s.held)
+    }
+
+    /// What the sessions here hold.
+    fn holds(&self) -> u64 {
+        let all = self.sources.values().map(|s| &s.held);
+        let sessions = all.flat_map(|h| h.session.iter().chain(&h.replaced));
+        sessions.map(|s| s.buffer_bytes() as u64).sum()
+    }
+
+    /// Lets the whole program take the patch's share and what is held here, and `more`.
+    fn bound(&self, more: u64) {
+        if let Some((patch, _)) = self.shares {
+            let most = patch.saturating_add(self.holds()).saturating_add(more);
+            anyway_stream::ring::set_buffer_limit(usize::try_from(most).unwrap_or(usize::MAX));
+        }
+    }
+
+    /// Whether a source's audio of `needs` bytes fits the lines' share, beside the other sources. (A
+    /// session that is replaced goes on for a moment beside the new one, past it.)
+    fn fits(&self, needs: u64) -> bool {
+        let sessions = self
+            .sources
+            .values()
+            .filter_map(|s| s.held.session.as_ref());
+        let others: u64 = sessions.map(|s| s.buffer_bytes() as u64).sum();
+        self.shares
+            .is_none_or(|(_, lines)| others.saturating_add(needs) <= lines)
+    }
+}
+
+fn needs(stream: &StreamInfo, used: ChannelSet) -> u64 {
+    audio_bytes(stream.sample_rate, how_many(used))
+}
+
+/// The channels `all` of the lines, from 1, as a set from 0.
+pub fn channel_set(all: &[u16]) -> ChannelSet {
+    ChannelSet::of(all.iter().filter_map(|c| c.checked_sub(1)))
+}
+
+impl Runner {
+    /// The engine carries Dante lines: `patch` bytes are the most that the patch's received audio
+    /// takes from now on, and `lines` the lines'. Without this call the limit is the program's own.
+    pub fn give_lines_a_share(&mut self, patch: u64, lines: u64) {
+        self.lines.shares = Some((patch, lines));
+        self.lines.bound(0);
+    }
+
+    /// The sources received for lines.
+    pub fn line_sources(&self) -> Vec<u32> {
+        self.lines.sources.keys().copied().collect()
+    }
+
+    pub fn has_line_source(&self, id: u32) -> bool {
+        self.lines.sources.contains_key(&id)
+    }
+
+    /// As [`Runner::apply`], for a source of the lines, which carry `used` of its channels.
+    pub fn apply_line(&mut self, action: &Action, used: ChannelSet) -> Result<(), String> {
+        let (id, over) = match action {
+            Action::Join {
+                id, over_running, ..
+            } => (*id, *over_running),
+            Action::Leave { id } => {
+                self.lines.sources.remove(id);
+                self.lines.bound(0);
+                return Ok(());
+            }
+            Action::Watch { id, on } => {
+                if let Some(s) = self.lines.sources.get_mut(id) {
+                    s.held.watch = *on;
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        let mut old = self.lines.sources.remove(&id);
+        if !over {
+            // Another sender, or another address: nothing of the one before is sent on.
+            old = None;
+        }
+        self.join_line(id, action, used, old)
+    }
+
+    fn join_line(
+        &mut self,
+        id: u32,
+        action: &Action,
+        used: ChannelSet,
+        old: Option<Source>,
+    ) -> Result<(), String> {
+        let Action::Join {
+            stream,
+            second,
+            wait_for_ptp_ms,
+            stream_clock,
+            listen,
+            watch,
+            from,
+            ..
+        } = action
+        else {
+            return Ok(());
+        };
+        let now_ns = local_now_ns();
+        let never = self.ptp_policy == PtpPolicy::Never;
+        let domain = ptp_domain(stream, self.domain).filter(|_| !never);
+        let mut held = Held::new(stream, Vec::new(), domain, *stream_clock || never);
+        held.second = second.clone();
+        (held.listening, held.watch, held.from) = (*listen, *watch, *from);
+        let mut old = old.filter(|o| o.held.session.is_some());
+        let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
+            Some(Ok(service)) => (Some(service), None),
+            Some(Err(e)) => (None, Some(e)),
+            None => (None, None),
+        };
+        let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
+        let hold = !listen && old.is_none() && !held.stream_clock && ptp.is_some() && !locked;
+        let wait_ns = i64::try_from(wait_for_ptp_ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
+        let mut new = Source {
+            held,
+            used,
+            comes_ns: None,
+            before: None,
+            packets: (0, 0),
+            sent_ms: old.as_ref().map_or(0.0, |o| o.sent_ms),
+        };
+        let started = if hold && wait_ns > 0 {
+            new.held.wait_until_ns = Some(now_ns.saturating_add(wait_ns));
+            Ok(())
+        } else {
+            let sessions = old
+                .iter()
+                .flat_map(|o| o.held.session.iter().chain(&o.held.replaced));
+            let beside = sessions.map(|s| s.buffer_bytes() as u64).sum();
+            self.start_line(&mut new, ptp, beside, now_ns)
+        };
+        if let Some(mut was) = old.take() {
+            if new.held.session.is_none() {
+                // It could not be opened: what is received goes on, and it is tried again.
+                let (least, most) = self.second_retry_ns;
+                let waited = was.held.waiting.as_ref().map(|w| w.wait_ns);
+                let wait_ns = waited.map_or(least, |w| w.saturating_mul(2).clamp(least, most));
+                let why = match &started {
+                    Err(why) => why.clone(),
+                    Ok(()) => NO_MEMORY_BESIDE.to_string(),
+                };
+                was.held.waiting = Some(Waiting {
+                    action: action.clone(),
+                    why: why.clone(),
+                    at_ns: now_ns.saturating_add(wait_ns),
+                    wait_ns,
+                });
+                self.lines.sources.insert(id, was);
+                let line = format!("{why}; what is received goes on, and it is tried again");
+                return waited.map_or(Err(line), |_| Ok(()));
+            }
+            new.before = Some((was.held.session_number, now_ns));
+            new.held.replaced = was.held.session.take().into_iter().collect();
+        }
+        self.lines.sources.insert(id, new);
+        self.lines.bound(0);
+        combine([started, ptp_error.map_or(Ok(()), Err)])
+    }
+
+    /// Opens a source's session, or listens who sends it. `beside`: what the session it takes the place
+    /// of holds.
+    fn start_line(
+        &self,
+        s: &mut Source,
+        ptp: Option<Arc<PtpService>>,
+        beside: u64,
+        now_ns: i64,
+    ) -> Result<(), String> {
+        let held = &mut s.held;
+        held.wait_until_ns = None;
+        if held.listening {
+            return held.listen(self.interfaces(), now_ns);
+        }
+        let no_room = held.no_room.take();
+        let needs = needs(&held.stream, s.used);
+        let opened = if self.lines.fits(needs) {
+            self.lines.bound(needs + beside);
+            let (interfaces, retry) = (self.interfaces(), self.second_retry_ns);
+            match open(interfaces, held, ptp, s.used, now_ns, retry) {
+                Ok(session) => Ok(Some(session)),
+                Err(e) if e.kind() == std::io::ErrorKind::OutOfMemory => Ok(None),
+                Err(e) => Err(e),
+            }
+        } else {
+            Ok(None)
+        };
+        match opened {
+            Ok(Some(session)) => {
+                held.session = Some(session);
+                held.session_number = next_number();
+                held.started_ns = now_ns;
+                s.comes_ns = None;
+                Ok(())
+            }
+            Ok(None) => {
+                held.retry_at_ns = None;
+                held.no_room = Some(NoRoom::again(no_room, now_ns));
+                Ok(())
+            }
+            Err(e) => {
+                held.retry_at_ns = None;
+                let why = format!("the stream could not be joined: {e}");
+                held.failed = Some(why.clone());
+                Err(why)
+            }
+        }
+    }
+
+    /// After `apply_line` panicked: a failed join, which the resolver joins again.
+    pub fn abandon_line(&mut self, action: &Action, why: &str) {
+        let (Action::Join { id, .. } | Action::Leave { id }) = action else {
+            return;
+        };
+        self.lines.sources.remove(id);
+        if let Action::Join { stream, .. } = action {
+            let s = Source {
+                held: Held::failed(stream, why),
+                used: ChannelSet::NONE,
+                comes_ns: None,
+                before: None,
+                packets: (0, 0),
+                sent_ms: 0.0,
+            };
+            self.lines.sources.insert(*id, s);
+        }
+    }
+
+    /// The clock of `domain` is started anew ([`Runner::restart_clock`]): the sources timed by the old
+    /// one are failed joins, which the resolver joins again.
+    pub(super) fn lines_lose_clock(&mut self, domain: u8, why: &str) {
+        for s in self.lines.sources.values_mut() {
+            if s.held.domain == Some(domain) {
+                s.held = Held {
+                    second: s.held.second.take(),
+                    ..Held::failed(&s.held.stream.clone(), why)
+                };
+                (s.comes_ns, s.before) = (None, None);
+            }
+        }
+        self.lines.bound(0);
+    }
+
+    /// The channels the lines carry of a source now.
+    pub fn use_for_lines(&mut self, id: u32, used: ChannelSet) {
+        let Some(s) = self.lines.sources.get(&id).filter(|s| s.used != used) else {
+            return;
+        };
+        let more = needs(&s.held.stream, used);
+        self.lines.bound(more);
+        if let Some(s) = self.lines.sources.get_mut(&id) {
+            let session = s.held.session.as_ref();
+            // Refused, it is asked again at the next pass; the tap says why.
+            if session.is_none_or(|session| session.use_channels(used).is_ok()) {
+                s.used = used;
+            }
+        }
+        self.lines.bound(0);
+    }
+
+    /// One report and one sample for each source, as [`Runner::reports`] gives them for the patch's
+    /// joins. "Playing" is that its packets come and can be sent on.
+    pub fn line_reports(&mut self, now_ns: i64) -> Vec<(u32, Report, Sample)> {
+        let mut out = Vec::with_capacity(self.lines.sources.len());
+        for id in self.line_sources() {
+            let Some(mut s) = self.lines.sources.remove(&id) else {
+                continue;
+            };
+            let clock = s.held.domain.and_then(|d| self.ptp.get(&d));
+            let ptp = clock.map(|c| c.service.clone());
+            let due = s.held.waiting.as_ref().filter(|w| now_ns >= w.at_ns);
+            if let Some(action) = due.map(|w| w.action.clone()) {
+                let used = s.used;
+                if let Err(line) = self.join_line(id, &action, used, Some(s)) {
+                    self.notes.push((id, line));
+                }
+                match self.lines.sources.remove(&id) {
+                    Some(again) => s = again,
+                    None => continue,
+                }
+            }
+            let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
+            let held_for = s.held.wait_until_ns;
+            let waited = held_for.is_some_and(|until| locked || now_ns >= until);
+            let none = s.held.session.is_none();
+            let room = s.held.no_room.is_some_and(|n| none && now_ns >= n.again_ns);
+            if waited || room {
+                let started = self.start_line(&mut s, ptp.clone(), 0, now_ns);
+                note(&mut self.notes, id, &s.held, started);
+            }
+            if s.held.listening {
+                s.held.ear.read(now_ns);
+            } else {
+                s.held.look(self.interfaces(), now_ns);
+            }
+            self.both_paths(&mut s, ptp.clone(), now_ns);
+            let session = s.held.session.as_ref();
+            if s.comes_ns.is_none() && session.is_some_and(|s| s.last_packet_ns().is_some()) {
+                s.comes_ns = Some(now_ns);
+            }
+            let over = s.before.is_some_and(|(_, since)| {
+                let waited = now_ns.saturating_sub(since);
+                waited >= OUTGOING_NS + CHANGES_OVER_NS || s.is_ready(CHANGES_OVER_NS, now_ns)
+            });
+            if over {
+                s.before = None;
+                s.held.replaced.clear();
+            }
+            let (mut report, mut sample) =
+                report(&Cards::default(), &mut s.held, ptp.as_deref(), now_ns);
+            let sends = |session: &ReceiveSession| {
+                let held = !session.stream_timed() && !session.anchor().read().playing;
+                session.last_packet_ns().is_some() && !held
+            };
+            let sessions = s.held.session.iter().chain(&s.held.replaced);
+            report.playing = sessions.into_iter().any(sends);
+            report.no_room = report.no_room.map(|_| how_many(s.used));
+            // It has no player: what comes counts as played. (Whether it goes out, the line says.)
+            let (number, had) = s.packets;
+            let new = match number == sample.session {
+                true => sample.packets.saturating_sub(had),
+                false => sample.packets,
+            };
+            s.packets = (sample.session, sample.packets);
+            let rate = f64::from(sample.rate.max(1));
+            s.sent_ms += new as f64 * f64::from(sample.packet_frames) * 1_000.0 / rate;
+            sample.played_ms = s.sent_ms;
+            sample.feed = sample.session;
+            sample.margin_ms = (new > 0).then_some(1_000.0);
+            out.push((id, report, sample));
+            self.lines.sources.insert(id, s);
+        }
+        if !out.is_empty() {
+            self.lines.bound(0);
+        }
+        out
+    }
+
+    /// A source on one path of two, as the other could not be joined: both are tried again, and the
+    /// session on both takes the place of this one with no break.
+    fn both_paths(&mut self, s: &mut Source, ptp: Option<Arc<PtpService>>, now_ns: i64) {
+        let held = &mut s.held;
+        let due = held.session.is_some() && held.retry_at_ns.is_some_and(|at| now_ns >= at);
+        let Some(second) = held.second.clone().filter(|_| due) else {
+            return;
+        };
+        let mut options = ReceiveOptions::default();
+        options.stream_clock = held.stream_clock;
+        options.used = s.used;
+        // `s` is not among the sources now: what it holds counts too.
+        let mine = held.session.as_ref().map_or(0, |s| s.buffer_bytes() as u64);
+        self.lines.bound(mine + needs(&held.stream, s.used));
+        match open_both(self.interfaces(), held, &second, ptp, options) {
+            Ok(session) => {
+                (held.second_refused, held.alone, held.retry_at_ns) = (None, None, None);
+                s.before = Some((held.session_number, now_ns));
+                held.replaced = held.session.replace(session).into_iter().collect();
+                held.session_number = next_number();
+                (held.started_ns, s.comes_ns) = (now_ns, None);
+            }
+            Err(e) => {
+                held.second_refused = Some(match e.kind() {
+                    std::io::ErrorKind::OutOfMemory => ONE_PATH_NO_MEMORY.to_string(),
+                    _ => e.to_string(),
+                });
+                let (least, most) = self.second_retry_ns;
+                held.retry_wait_ns = held.retry_wait_ns.saturating_mul(2).clamp(least, most);
+                held.retry_at_ns = Some(now_ns.saturating_add(held.retry_wait_ns));
+            }
+        }
+    }
+
+    /// The session a line is to send a source on from now: its newest, or, until that has had packets
+    /// for `shift_ns`, the one it takes the place of. None: it has none.
+    pub(crate) fn line_session(&self, id: u32, shift_ns: i64, now_ns: i64) -> Option<u64> {
+        let s = self.lines.sources.get(&id).filter(|s| !s.held.listening)?;
+        let waits = |since: i64| now_ns.saturating_sub(since) < OUTGOING_NS;
+        match s.before {
+            Some((old, since)) if !s.is_ready(shift_ns, now_ns) && waits(since) => Some(old),
+            _ => s.held.session.as_ref().map(|_| s.held.session_number),
+        }
+    }
+
+    /// Channel `channel` (from 1) of the session numbered `session` of a source, for a relay.
+    pub(crate) fn line_tap(&mut self, id: u32, session: u64, channel: u16) -> Result<Tap, String> {
+        let gone = || "its session has just ended".to_string();
+        let s = self.lines.sources.get(&id).ok_or_else(gone)?;
+        let one = needs(&s.held.stream, ChannelSet::of([0]));
+        let old = s.before.filter(|(number, _)| *number == session);
+        let session = match old {
+            Some(_) => s.held.replaced.first(),
+            None => s.held.session.as_ref(),
+        };
+        // One that nobody used yet takes memory.
+        self.lines.bound(one);
+        let tap = session.ok_or_else(gone)?.tap(channel.wrapping_sub(1));
+        self.lines.bound(0);
+        tap.map_err(|e| e.to_string())
+    }
+
+    /// Listens to who sends at a line's address from now on, as closely as `how` says; or no more.
+    pub fn listen_at_line(&mut self, id: u32, at: Option<(Ipv4Addr, u16)>, how: Listening) {
+        let Some(at) = at else {
+            self.lines.ears.remove(&id);
+            return;
+        };
+        match self.lines.ears.get_mut(&id).filter(|e| e.at == at) {
+            Some(ear) => (ear.how, ear.next_ns) = (how, 0),
+            None => {
+                self.lines.ears.insert(id, LineEar::new(at, how));
+            }
+        }
+    }
+
+    /// The windows of listening that have ended, each with who was heard in it. An ear that cannot
+    /// be opened tells none, and says why.
+    pub fn line_windows(&mut self, now_ns: i64) -> Vec<(u32, Vec<Heard>)> {
+        let mut out = Vec::new();
+        for (id, ear) in &mut self.lines.ears {
+            match ear.step(self.interface, now_ns) {
+                Some(Ok(heard)) => out.push((*id, heard)),
+                Some(Err(why)) => {
+                    let line = format!("nobody can be heard at its address: {why}");
+                    self.notes.push((*id, line));
+                }
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// The lines' sessions and ears end with the engine.
+    pub(super) fn stop_lines(&mut self) {
+        self.lines.sources.clear();
+        self.lines.ears.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -40,6 +40,9 @@ use crate::levels::{LevelHub, Points, ReceivePoint};
 use crate::outputs::Outputs;
 use crate::sink::Sink;
 
+mod lines;
+pub use lines::channel_set;
+
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
 ///
 /// `Auto` (the default; only in a build with the feature `ptp`, on by default) is the engine as
@@ -410,6 +413,8 @@ pub struct Runner {
     level_hub: Option<Arc<LevelHub>>,
     /// The computer's other sound outputs, until the engine takes them (see set_outputs).
     outputs: Option<Outputs>,
+    /// What the Dante lines receive and hear.
+    lines: lines::LineSide,
 }
 
 /// The PTP domain a stream is timed in, if it names PTP; a stream that names traceable time
@@ -2211,6 +2216,7 @@ impl Runner {
             samples: Vec::new(),
             level_hub: None,
             outputs: None,
+            lines: Default::default(),
         };
         runner.open();
         runner
@@ -2454,7 +2460,7 @@ impl Runner {
         self.serve = domain;
         let wanted: BTreeMap<u8, Option<ClockPin>> =
             self.ptp.keys().map(|d| (*d, self.start_role(*d))).collect();
-        let joined: Vec<u8> = self.held.values().filter_map(|h| h.domain).collect();
+        let joined: Vec<u8> = self.domains_joined().collect();
         self.ptp.retain(|d, clock| {
             clock.started == wanted[d]
                 || Arc::strong_count(&clock.service) > 1
@@ -2483,6 +2489,7 @@ impl Runner {
             let left = self.left.remove(&id);
             self.hold_failed(id, &stream, why, want, left);
         }
+        self.lines_lose_clock(domain, why);
         true
     }
 
@@ -2500,7 +2507,13 @@ impl Runner {
             && clock.started != self.start_role(domain)
             && Arc::ptr_eq(&clock.service, held)
             && Arc::strong_count(held) == 2
-            && !self.held.values().any(|h| h.domain == Some(domain))
+            && !self.domains_joined().any(|d| d == domain)
+    }
+
+    /// The PTP domains of the joins held, the Dante lines' sources too.
+    fn domains_joined(&self) -> impl Iterator<Item = u8> + '_ {
+        let joins = self.held.values().chain(self.lines.joins());
+        joins.filter_map(|h| h.domain)
     }
 
     /// The clock role the serving domain's clock is in, from the patch; told at every pass,
@@ -3195,6 +3208,7 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.held.clear();
+        self.stop_lines();
         self.collect();
     }
 }
@@ -6132,7 +6146,7 @@ pub(crate) mod tests {
 
     /// As loopback_ptp, on `port` and the next (each test its own, as tests run at once).
     #[cfg(feature = "ptp")]
-    fn loopback_ptp_on(asked: Arc<std::sync::Mutex<Vec<Serve>>>, port: u16) -> PtpStart {
+    pub(crate) fn loopback_ptp_on(asked: Arc<std::sync::Mutex<Vec<Serve>>>, port: u16) -> PtpStart {
         Box::new(move |_, config| {
             asked.lock().unwrap().push(config.serve);
             let network = anyway_stream::ptp_service::TestNetwork {

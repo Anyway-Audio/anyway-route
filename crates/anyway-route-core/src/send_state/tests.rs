@@ -1869,8 +1869,13 @@ fn why_a_line_is_not_sent_is_told() {
     let Some(LineWhy::It(w)) = why(&sim) else {
         panic!();
     };
+    assert_eq!(w, "it is being opened");
+    // Not told of a window for 3 s.
+    sim.at(LINE_SETTLE_MS);
+    let Some(LineWhy::It(w)) = why(&sim) else {
+        panic!();
+    };
     assert!(w.contains("nothing listens there"), "{w}");
-    sim.at(LINE_LISTEN_MS);
     sim.heard(&[]);
     sim.report(LINE, sent(10));
     assert_eq!(why(&sim), None);

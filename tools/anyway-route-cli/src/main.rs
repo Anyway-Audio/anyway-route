@@ -2774,11 +2774,13 @@ fn session(
     } else {
         0
     };
-    lock(&core).set_identity(anyway_route::core::core::Identity {
+    let identity = anyway_route::core::core::Identity {
         aid,
         caps: control::ENGINE_CAPS | page_host,
-    });
-    lock(&core).set_own_address(address);
+    };
+    // With no lines beside the patch file (dante.toml) nothing comes of it.
+    let (now, unix) = clock.now();
+    lock(&core).carry_lines(now, unix, identity, address);
     lock(&core).set_instance(anyway_route::core::ident::instance());
     // What is said at start waits until the AES70 address is known, so that the lines naming
     // the devices, the patch file and the address come before the history lines.
