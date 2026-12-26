@@ -126,3 +126,65 @@ jobs:
           ! grep -q "no licence file in the published package" "$RUNNER_TEMP/n.txt"
       - name: The installer's own checks
         run: sh packaging/macos/test-product.sh
+
+  # What the throwaway runner tries of the real app became these two jobs. Both by hand only, on
+  # GitHub's free hosted runners with a desktop, never on a push; nothing is published or signed.
+  # The pictures are an artifact.
+  windows-scenes:
+    name: Desktop app (Windows scenes, by hand)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build the app and the engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --release --manifest-path apps/desktop/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'the app did not build' }
+          Copy-Item apps/desktop/target/release/anyway-desktop.exe "$env:RUNNER_TEMP/anyway-desktop.exe"
+          cargo build --locked --release -p anyway-route-cli
+          if ($LASTEXITCODE -ne 0) { throw 'the engine did not build' }
+          Copy-Item target/release/anyway-route.exe "$env:RUNNER_TEMP/anyway-route.exe"
+      - name: The page, stop, back, toasts, tray
+        if: always()
+        shell: pwsh
+        run: ./packaging/windows/test/real-try.ps1 -App "$env:RUNNER_TEMP/anyway-desktop.exe" -Engine "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/earlier"
+      - name: The web process ended, a second start
+        if: always()
+        shell: pwsh
+        run: ./packaging/windows/test/hostile-try.ps1 -Part lives -AppExe "$env:RUNNER_TEMP/anyway-desktop.exe" -EngineExe "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/lives"
+      - name: A hostile page (a page that goes to anyway.audio is asked about), the page's port stopped
+        if: always()
+        shell: pwsh
+        run: ./packaging/windows/test/hostile-try.ps1 -Part hostile -AppExe "$env:RUNNER_TEMP/anyway-desktop.exe" -EngineExe "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/hostile"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: desktop-windows-pictures
+          path: ${{ runner.temp }}/pictures
+
+  macos-scenes:
+    name: Desktop app (macOS scenes, by hand)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: A test build in its bundle
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path apps/desktop/Cargo.toml --features fake-core
+          sh packaging/macos/try/make-app.sh apps/desktop/target/debug/anyway-desktop apps/desktop/icons/icon.icns 0.1.0-beta.6 "$RUNNER_TEMP"
+      - name: The scenes, pictures
+        run: node packaging/macos/try/shell.mjs "$RUNNER_TEMP/Anyway.app" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: desktop-macos-pictures
+          path: ${{ runner.temp }}/pictures
