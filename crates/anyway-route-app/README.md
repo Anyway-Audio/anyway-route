@@ -13,8 +13,9 @@ of its own.
 | Desktop | directly, in Rust: feature `desktop` |
 
 - `src/control.rs`: one live mirror per device over OCP.1 on TCP. Keep-alive is 10 s and
-  reconnects back off from 1 s to 30 s. Every engine's DevicesFound is added. An engine
-  has 3 s for each answer to a write. A change without an answer ends its connection at once
+  reconnects back off from 1 s to 30 s. Every engine's DevicesFound is added. A write is
+  planned from the engine's endpoints as they are at its turn. An engine has 3 s for each answer
+  to it, 10 s for a large one that is coming in. A change without an answer ends its connection at once
   (`src/line.rs`), so that it is not made later by itself.
 - `src/known.rs`: the devices a person added, kept on disk. `src/search.rs`: finding engines
   without Bonjour. `src/pairing.rs`: an engine's QR code.

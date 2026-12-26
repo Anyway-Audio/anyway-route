@@ -29,6 +29,12 @@ listed at its end.
   phone says that the change may have been made and reads the engine anew. An engine has 3 s for
   each answer (it was 3 s for everything, the wait for the picks before it included), so quick
   picks and slow ways work.
+- **A pick on the phone does not undo somebody else's change.** It was planned from what the phone
+  had last heard: with a stream on outputs 1 and 2, taken off 1 by somebody while the phone's
+  Wi-Fi was away, taking it off 2 on the phone put it back on 1. Now the phone reads the engine's
+  routes first and changes only the output pressed. Listening asks for the inputs the stream
+  carries now. When the engine does not answer a pick, those waiting behind it are not made
+  later either.
 - **The phone keeps every device a person added.** Only IPv4 addresses that had answered once
   were saved: one typed by its host name, paired by an IPv6 address or never reached did not
   come back after a restart. Each is now saved the moment it is added, as it was typed; a name

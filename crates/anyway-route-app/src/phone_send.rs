@@ -348,9 +348,9 @@ impl<E: Engines> Keeper<E> {
     }
 
     /// Asks engine `engine` for a send of the inputs stream `stream` (its key) carries (`inputs`
-    /// when the engine no longer sends it) to the phone, and waits for its description ([`SEND_WAIT`] at most). None: the engine does
-    /// not make sends to a phone (what it made instead is deleted), so the stream is heard by
-    /// multicast. With the description, the generation it was asked in, for [`Keeper::keep`]:
+    /// when the engine no longer sends it) to the phone, and waits for its description
+    /// ([`SEND_WAIT`] at most). None: the engine does not make sends to a phone (what it made
+    /// instead is deleted), so the stream is heard by multicast. With the description, the generation it was asked in, for [`Keeper::keep`]:
     /// an end of the stream or a [`Keeper::cancel`] after the ask then ends the keeping too.
     pub fn ask(
         &self,

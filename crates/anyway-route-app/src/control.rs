@@ -25,8 +25,8 @@
 //! **A change the phone has given up is not made later by itself.** What was written to a TCP
 //! connection is sent again and again while the way is gone, and would be carried out when it is
 //! back, over what somebody has set since. So a change is sent only to an engine that has just
-//! answered a question (that read, or `answers`): without that answer nothing was sent, and the engine is
-//! unreachable. Where the change itself then has no answer, its connection is ended at once
+//! answered a question (that read, or `answers`): without that answer nothing was sent, and the
+//! engine is unreachable. Where the change itself then has no answer, its connection is ended at once
 //! (`src/line.rs`): what had not arrived never does. What had arrived may be carried out, so
 //! that is said ([`UNANSWERED`]), and what the engine holds is read anew on the next connection.
 //! The one exception is the end of the phone's own send ([`Control::delete_endpoint`]), which is
