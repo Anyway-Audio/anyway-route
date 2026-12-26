@@ -9,7 +9,9 @@ set -eu
 cd "$(dirname "$0")/.."
 bin=${ANYWAY_TEST_BIN:-$(cargo test -p anyway-route-cli --test run_output --no-run --message-format=json |
   sed -n 's/.*"executable":"\([^"]*run_output[^"]*\)".*/\1/p' | tail -n 1)}
-exec unshare -rn sh -eu -c '
+# Root needs no user namespace, in which it could not read what others own.
+if [ "$(id -u)" = 0 ]; then wrap="unshare -n"; else wrap="unshare -rn"; fi
+exec $wrap sh -eu -c '
   unshare -n sleep 120 &
   afar=$!
   trap "kill $afar 2>/dev/null || true" EXIT
