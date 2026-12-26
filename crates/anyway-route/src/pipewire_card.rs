@@ -136,7 +136,7 @@ pub(crate) enum Work {
     /// Renders the mixer into them, through its click guard.
     Render(Box<Mixer>, Box<Guard>),
     /// Writes them to the capture buffer.
-    Capture(CaptureWriter),
+    Capture(Box<CaptureWriter>),
 }
 
 /// The session priority of both nodes: below every ordinary device's (ALSA's are in the
@@ -537,7 +537,12 @@ impl PwSource {
             });
         }
         let (writer, reader) = capture::buffer(channels, RATE, CAPTURE_FRAMES);
-        let node = start(Side::Inputs, name, channels, Work::Capture(writer))?;
+        let node = start(
+            Side::Inputs,
+            name,
+            channels,
+            Work::Capture(Box::new(writer)),
+        )?;
         Ok(PwSource {
             reader: Some(reader),
             channels,
