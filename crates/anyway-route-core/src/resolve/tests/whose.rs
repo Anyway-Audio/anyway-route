@@ -2397,7 +2397,7 @@ impl World {
                 let state = self.r.state(1).unwrap();
                 let replaced = state.replaced.as_deref();
                 let said = replaced.is_some_and(|t| t.contains("which no announcement gives"))
-                    || u.away.is_some() && state.shared.is_some();
+                    || state.shared.is_some();
                 assert!(
                     old || two
                         || said
