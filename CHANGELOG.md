@@ -70,6 +70,8 @@ listed at its end.
   number (SAP's 16-bit hash; an older device may write 0 in all) are both found now.
 - **Fixed:** a send no longer says that its time is traceable (to GPS, say) once the PTP leader it
   had that from is gone and no other took over.
+- Anyway Base's crates are at 0.1.0-beta.15. Who may reach the page, the AES70 port and the metrics is as
+  before.
 
 ### Changed: on Anyway Control 0.1.0-beta.13
 
