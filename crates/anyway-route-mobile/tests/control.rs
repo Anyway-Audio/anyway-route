@@ -505,17 +505,46 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
     // Not "being read again": the pick is planned and made.
     core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
-    let shown = || core.device(id.clone()).unwrap().outputs;
-    let at_once = shown();
-    if at_once[0].current.as_ref() != Some(&option) {
-        // Seen once (12-25), not explained: does it come right, and what does the engine hold?
-        std::thread::sleep(Duration::from_secs(5));
-        let held = lock(&face.core).patch().subscriptions.clone();
-        panic!(
-            "shown: {at_once:?}\n5 s later: {:?}\nthe engine: {held:?}",
-            shown()
-        );
-    }
+    let shown = core.device(id.clone()).unwrap().outputs;
+    assert_eq!(shown[0].current.as_ref(), Some(&option), "{shown:?}");
+}
+
+/// A pick made while the engine still owes the answers to one that ran out of time: it is planned
+/// from what the engine holds then, not from what was read before the first. Else both would add a
+/// subscription in one redundant set, and the second would be the other's second path: made, by the
+/// engine's word, and never heard.
+#[test]
+fn a_pick_right_after_one_that_timed_out_knows_what_that_one_did() {
+    let dir = Folder::new("timeout-next");
+    let face = Face::serve(&dir, "n.toml", "Slow", Mode::Normal);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+    });
+    let option = core.device(id.clone()).unwrap().outputs[0].groups[0].options[0].clone();
+    let held = face.core.clone();
+    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _core = lock(&held);
+        taken_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+    });
+    taken_rx.recv().unwrap();
+    assert_eq!(
+        core.set_feed(id.clone(), 2, Some(option.clone())),
+        Err(CoreError::Unreachable)
+    );
+    core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
+    holder.join().unwrap();
+    let shown = core.device(id.clone()).unwrap().outputs;
+    let current = |k: usize| shown[k].current.as_ref();
+    assert_eq!([current(0), current(1)], [Some(&option); 2], "{shown:?}");
+    let patch = lock(&face.core).patch().clone();
+    let plays = [1, 2].map(|o| patch.plays(o).map(|(name, _)| name.to_string()));
+    assert_eq!(plays, [Some("Slow".to_string()), Some("Slow".to_string())]);
 }
 
 /// A device that answers every command "not implemented", subscriptions included, and answers
