@@ -108,6 +108,30 @@ pub const MESSAGES: &[Message] = &[
             Place { name: "clocks", kind: Kind::Literal, how: How::Plain, list: true },
         ],
     },
+    // alert_still_heard
+    Message {
+        number: 1012,
+        places: &[
+            Place { name: "next", kind: Kind::Name, how: How::Plain, list: false },
+            Place { name: "outputs", kind: Kind::Name, how: How::Plain, list: true },
+            Place { name: "streams", kind: Kind::Name, how: How::Plain, list: true },
+        ],
+    },
+    // alert_still_heard_many
+    Message {
+        number: 1013,
+        places: &[
+            Place { name: "next", kind: Kind::Name, how: How::Plain, list: false },
+            Place { name: "count", kind: Kind::Count, how: How::Plain, list: false },
+            Place { name: "streams", kind: Kind::Name, how: How::Plain, list: true },
+        ],
+    },
+    // alert_clock_another_program
+    Message {
+        number: 1014,
+        places: &[
+        ],
+    },
 ];
 
 pub const ENGLISH: &[(u16, &str)] = &[
@@ -123,6 +147,9 @@ pub const ENGLISH: &[(u16, &str)] = &[
     (1009, "{count, plural, one {PTP traffic beyond what the leader states: {count} management message refused for its rate in {span}} other {PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span}}}"),
     (1010, "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by {by}, domain {domain}"),
     (1011, "PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}"),
+    (1012, "{outputs} still on {streams}: {next} has not come"),
+    (1013, "{count, plural, one {{count} output still on {streams}: {next} has not come} other {{count} outputs still on {streams}: {next} has not come}}"),
+    (1014, "another PTP program runs on this computer: only one of them should serve"),
 ];
 
 pub const EN_X_PIRATE: &[(u16, &str)] = &[
@@ -138,6 +165,9 @@ pub const EN_X_PIRATE: &[(u16, &str)] = &[
     (1009, "{count, plural, one {More PTP traffic in the hold than the leader states: {count} management message refused boardin’ for its rate in {span}} other {More PTP traffic in the hold than the leader states: {count} management messages refused boardin’ for their rate in {span}}}"),
     (1010, "Belay that PTP step! The leader’s time moved by {by}, beyond --ptp-max-step, so we hold fast to the old time (domain {domain})"),
     (1011, "{clocks_count, plural, one {Not on the crew list! PTP leader refused: it be not in the trusted-leader list, so we don’t follow it: {clocks}} other {Not on the crew list! PTP leaders refused: they be not in the trusted-leader list, so we don’t follow ’em: {clocks}}}"),
+    (1012, "Steady as she goes! {outputs} still on {streams}: {next} has not come aboard"),
+    (1013, "{count, plural, one {Steady as she goes! {count} output still on {streams}: {next} has not come aboard} other {Steady as she goes! {count} outputs still on {streams}: {next} has not come aboard}}"),
+    (1014, "Two captains on one ship! Another PTP program runs on this computer: only one of them should serve"),
 ];
 
 /// The languages built in, by tag.

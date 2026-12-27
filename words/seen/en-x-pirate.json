@@ -10,5 +10,8 @@
   "alert_clock_sync_rate": "3a57078f9e553ced 2d9f3f9301fa55d7",
   "alert_clock_management_refused": "1ac442aa22c9bc6d 906c22c43ba327c9",
   "alert_clock_step_held": "5cce977286a876b1 ca09a3746e40d6cb",
-  "alert_clock_leader_refused": "c59362f5c8d2d317 33d89760ad0fb38c"
+  "alert_clock_leader_refused": "c59362f5c8d2d317 33d89760ad0fb38c",
+  "alert_still_heard": "df166e37355659bd d465b809ca7a7fa1",
+  "alert_still_heard_many": "b0b8c7b41b24114f c16235e873ff56fb",
+  "alert_clock_another_program": "2e56b2524f60a4cd 23accab8f2a7536a"
 }

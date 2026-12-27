@@ -10,5 +10,8 @@
   "alert_clock_sync_rate": "PTP traffic beyond what the leader states: Syncs from the leader at {rate} a second, {stated} stated",
   "alert_clock_management_refused": "{count, plural, one {PTP traffic beyond what the leader states: {count} management message refused for its rate in {span}} other {PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span}}}",
   "alert_clock_step_held": "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by {by}, domain {domain}",
-  "alert_clock_leader_refused": "PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}"
+  "alert_clock_leader_refused": "PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}",
+  "alert_still_heard": "{outputs} still on {streams}: {next} has not come",
+  "alert_still_heard_many": "{count, plural, one {{count} output still on {streams}: {next} has not come} other {{count} outputs still on {streams}: {next} has not come}}",
+  "alert_clock_another_program": "another PTP program runs on this computer: only one of them should serve"
 }

@@ -6,7 +6,7 @@
 //! place is ([`MESSAGES`]), the English, and the languages built in. The English is made from the
 //! same number and details that go out, so that the text and its details cannot disagree. A
 //! screen in another language puts the same details in a sentence of its own ([`Said::shown`]).
-//! The clock's alerts are here; the others follow.
+//! The clock's alerts are here, and that a stream is still heard; the others follow.
 //!
 //! **The rule.** From the first release whose engine answers GetAlertDetails, these never change
 //! for a number: what it means, the order of its details, their kind, whether one is a list, the
@@ -251,6 +251,9 @@ const SYNC_RATE: u16 = 1008;
 const MANAGEMENT_REFUSED: u16 = 1009;
 const STEP_HELD: u16 = 1010;
 const LEADER_REFUSED: u16 = 1011;
+const STILL_HEARD: u16 = 1012;
+const STILL_HEARD_MANY: u16 = 1013;
+const ANOTHER_PTP: u16 = 1014;
 
 /// The most details a message has, a list's included: what a controller is given.
 pub const DETAILS_MAX: usize = 12;
@@ -426,6 +429,20 @@ impl Said {
         self
     }
 
+    fn name(mut self, slot: u8, text: &str) -> Said {
+        self.details.push(Detail {
+            slot,
+            kind: Kind::Name as u8,
+            number: 0,
+            text: text.into(),
+        });
+        self
+    }
+
+    fn names(self, slot: u8, all: &[String]) -> Said {
+        all.iter().fold(self, |said, text| said.name(slot, text))
+    }
+
     fn literals(self, slot: u8, all: &[String]) -> Said {
         all.iter().fold(self, |said, text| said.literal(slot, text))
     }
@@ -502,6 +519,22 @@ impl Said {
         Said::new(STEP_HELD)
             .ns(0, by_ns)
             .literal(1, &domain.to_string())
+    }
+
+    pub fn another_ptp() -> Said {
+        Said::new(ANOTHER_PTP)
+    }
+
+    /// `next` is awaited on `outputs`, on which `streams` are still heard: each once, and three named
+    /// at the most.
+    pub fn still_heard(next: &str, outputs: &[String], streams: &[String]) -> Said {
+        let said = match outputs.len() <= 8 {
+            true => Said::new(STILL_HEARD).name(0, next).names(1, outputs),
+            false => Said::new(STILL_HEARD_MANY)
+                .name(0, next)
+                .count(1, outputs.len() as u64),
+        };
+        said.names(2, &streams[..streams.len().min(3)])
     }
 
     /// `None` for none, or for more than fit a message.

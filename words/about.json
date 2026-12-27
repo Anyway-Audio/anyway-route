@@ -110,5 +110,29 @@
     "places": [
       { "name": "clocks", "kind": "literal", "example": ["00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01"] }
     ]
+  },
+  "alert_still_heard": {
+    "number": 1012,
+    "note": "{next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more. One of the same name as {next} has its address after it.",
+    "places": [
+      { "name": "next", "kind": "name", "example": "Stage Left" },
+      { "name": "outputs", "kind": "name", "example": ["Out 1", "Out 2"] },
+      { "name": "streams", "kind": "name", "example": ["Desk Mix"] }
+    ]
+  },
+  "alert_still_heard_many": {
+    "number": 1013,
+    "note": "As alert_still_heard, for more outputs than are named. Nine or more.",
+    "places": [
+      { "name": "next", "kind": "name", "example": "Stage Left" },
+      { "name": "count", "kind": "count", "example": 32 },
+      { "name": "streams", "kind": "name", "example": ["Desk Mix"] }
+    ]
+  },
+  "alert_clock_another_program": {
+    "number": 1014,
+    "note": "To serve: to give the time to other devices. Two programs on one computer may not hear each other, and then both give it.",
+    "keep": ["PTP"],
+    "places": []
   }
 }

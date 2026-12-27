@@ -31,10 +31,12 @@ fn example(m: &Message) -> Said {
         let slot = slot as u8;
         said = match &of["example"] {
             Value::Number(n) => said.number(slot, p.kind, n.as_i64().unwrap()),
+            Value::String(t) if p.kind == Kind::Name => said.name(slot, t),
             Value::String(t) => said.literal(slot, t),
-            Value::Array(all) => all
-                .iter()
-                .fold(said, |s, t| s.literal(slot, t.as_str().unwrap())),
+            Value::Array(all) => all.iter().fold(said, |s, t| match p.kind {
+                Kind::Name => s.name(slot, t.as_str().unwrap()),
+                _ => s.literal(slot, t.as_str().unwrap()),
+            }),
             other => panic!("{other}"),
         };
     }
@@ -118,6 +120,9 @@ fn every_message_is_whole_and_is_made_by_its_constructor() {
         Said::management_refused(2, 1),
         Said::step_held(1, 0),
         Said::leader_refused(&["a".into()]).unwrap(),
+        Said::still_heard("a", &["b".into()], &["c".into()]),
+        Said::still_heard("a", &[const { String::new() }; 9], &["c".into()]),
+        Said::another_ptp(),
     ];
     assert_eq!(made.each_ref().map(|s| s.message).as_slice(), numbers);
     for said in made {
@@ -174,6 +179,9 @@ fn the_english_of_the_examples_is_byte_for_byte_what_it_was() {
         (1009, "PTP traffic beyond what the leader states: 300 management messages refused for their rate in 10 s"),
         (1010, "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by 200.0 ms, domain 0"),
         (1011, "PTP leader refused: not in the trusted-leader list, so it is not followed: 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01"),
+        (1012, "Out 1, Out 2 still on Desk Mix: Stage Left has not come"),
+        (1013, "32 outputs still on Desk Mix: Stage Left has not come"),
+        (1014, "another PTP program runs on this computer: only one of them should serve"),
     ];
     assert_eq!(was.len(), MESSAGES.len());
     for (number, english) in was {
@@ -205,7 +213,7 @@ fn pirate(said: &Said) -> String {
 
 /// Every fact, name and number of the English is in the Pirate.
 #[test]
-fn the_twelve_in_pirate() {
+fn all_of_them_in_pirate() {
     let (a, b) = ("00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01");
     let reads = [
         "Avast! The PTP clock be not locked".to_string(),
@@ -220,6 +228,9 @@ fn the_twelve_in_pirate() {
         "More PTP traffic in the hold than the leader states: 300 management messages refused boardin’ for their rate in 10 s".into(),
         "Belay that PTP step! The leader’s time moved by 200.0 ms, beyond --ptp-max-step, so we hold fast to the old time (domain 0)".into(),
         format!("Not on the crew list! PTP leaders refused: they be not in the trusted-leader list, so we don’t follow ’em: {a}, {b}"),
+        "Steady as she goes! Out 1, Out 2 still on Desk Mix: Stage Left has not come aboard".into(),
+        "Steady as she goes! 32 outputs still on Desk Mix: Stage Left has not come aboard".into(),
+        "Two captains on one ship! Another PTP program runs on this computer: only one of them should serve".into(),
     ];
     assert_eq!(reads.len(), MESSAGES.len());
     for (m, reads) in MESSAGES.iter().zip(reads) {

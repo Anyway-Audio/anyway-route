@@ -1,6 +1,6 @@
 # The sentences, and their languages
 
-Everything a person reads from the engine by number is written here; so far that is the clock's alerts.
+Everything a person reads from the engine by number is written here; so far that is the clock's alerts, and that a stream is still heard.
 
 | File | What it is |
 |---|---|

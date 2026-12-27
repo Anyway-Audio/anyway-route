@@ -273,6 +273,9 @@ impl Sink for Opened {
     fn remove(&mut self, id: anyway_stream_audio::FeedId) {
         self.sink.remove(id)
     }
+    fn remove_unheard(&mut self, id: anyway_stream_audio::FeedId) -> bool {
+        self.sink.remove_unheard(id)
+    }
     fn collect(&mut self) {
         self.sink.collect()
     }

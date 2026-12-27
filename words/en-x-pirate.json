@@ -10,5 +10,8 @@
   "alert_clock_sync_rate": "More PTP traffic in the hold than the leader states: Syncs from the leader at {rate} a second, {stated} stated",
   "alert_clock_management_refused": "{count, plural, one {More PTP traffic in the hold than the leader states: {count} management message refused boardin’ for its rate in {span}} other {More PTP traffic in the hold than the leader states: {count} management messages refused boardin’ for their rate in {span}}}",
   "alert_clock_step_held": "Belay that PTP step! The leader’s time moved by {by}, beyond --ptp-max-step, so we hold fast to the old time (domain {domain})",
-  "alert_clock_leader_refused": "{clocks_count, plural, one {Not on the crew list! PTP leader refused: it be not in the trusted-leader list, so we don’t follow it: {clocks}} other {Not on the crew list! PTP leaders refused: they be not in the trusted-leader list, so we don’t follow ’em: {clocks}}}"
+  "alert_clock_leader_refused": "{clocks_count, plural, one {Not on the crew list! PTP leader refused: it be not in the trusted-leader list, so we don’t follow it: {clocks}} other {Not on the crew list! PTP leaders refused: they be not in the trusted-leader list, so we don’t follow ’em: {clocks}}}",
+  "alert_still_heard": "Steady as she goes! {outputs} still on {streams}: {next} has not come aboard",
+  "alert_still_heard_many": "{count, plural, one {Steady as she goes! {count} output still on {streams}: {next} has not come aboard} other {Steady as she goes! {count} outputs still on {streams}: {next} has not come aboard}}",
+  "alert_clock_another_program": "Two captains on one ship! Another PTP program runs on this computer: only one of them should serve"
 }

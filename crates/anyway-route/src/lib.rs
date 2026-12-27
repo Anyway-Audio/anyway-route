@@ -37,5 +37,7 @@ pub mod ptp_watch;
 mod reread;
 pub mod runner;
 pub mod send_runner;
+#[cfg(test)]
+mod sim;
 pub mod sink;
 pub mod source;

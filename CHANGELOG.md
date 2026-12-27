@@ -9,10 +9,52 @@ listed at its end.
 
 ## 0.1.0-beta.9 (not released)
 
-- **Changed:** the alert about too much PTP traffic says "1 management message refused for its rate" for one message,
+### Changed: what plays goes on until what you chose is there
+
+- **A press no longer silences the output.** The stream before is heard until the new one has come, and the
+  two cross over in 5 ms. Measured on one computer, on a simulated card: 0 ms of silence, where it was 190
+  ms for a stream that was received already, and 199 ms for one that was not. A stream that is received
+  already, or another channel of one, is heard in the next block, 190 ms sooner than before.
+- **If the new one never comes, the old one plays on, however long.** After 2 s that is an alert (49): it
+  names what was chosen, the outputs, and what is still heard there. An output that is switched off is
+  silent at once, and a stream that is left for its sender (another device has its address, say) too.
+- **It plays on only while it is itself.** Once the old one has brought nothing for 2 s, or another name is
+  announced at its address, it is let go of, so that no other device is heard in its place.
+- **An output is silent when the new one is there without the channel you chose.** The alert about its
+  channels says which is missing.
+- Where there is no memory for both (`--profile small`, full), the old one stops first, as before.
+- Known limit: a sound device has room for 64 at a time, the old ones that go on counted with the new ones.
+  While it is full, a change of a stream that plays waits, also one that switches off one of its outputs.
+- After a restart of the engine nothing is known of the old one: the output is silent until the new one
+  comes.
+- Over AES70 and NMOS the same holds for a stream chosen by a controller. The phone's Listen too.
+
+### Fixed
+
+- **Dante lines: a change of source has no gap.** Measured on one computer: 0 ms, where a source that no
+  line had yet cost as long as it took to join it and 20 ms more.
+- **A stream on two unicast paths is not taken over by another sender** in a silence, nor when it is joined
+  again. The alert says who sends there; route it again to play that one. If it is the same device at a new
+  address, it plays by itself once only that address is announced. On one path of two it is said to be there.
+- **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was
+  the first.
+- With more than 1,024 announcements on the network a new device could stay missing until it was announced
+  anew. There is room for all that discovery holds.
+
+### Added
+
+- **PTP by address**, for a network that passes no multicast: `--ptp-unicast-master ADDRESS`,
+  `--ptp-unicast-serve` and `--ptp-unicast-client ADDRESS`. Off by default, and options of the program only:
+  the page does not show them. IPv4. For one PTP domain: with `--ptp-unicast-master` no other is
+  received, and serving by address is left out, and said, where another domain's clock runs first. Not tried with a grandmaster ([docs/aes70.md](docs/aes70.md)).
+- An alert (50) when another PTP program runs on the same computer (Linux).
+
+### Changed: words
+
+- The alert about too much PTP traffic says "1 management message refused for its rate" for one message,
   not "1 management messages".
-- The clock's alerts have their sentences in `words/`, ready for other languages, with Pirate as the first. No screen
-  offers a language yet.
+- The numbered alerts have their sentences in `words/`, ready for other languages, with Pirate as the first. No
+  screen offers a language yet.
 
 ## 0.1.0-beta.8 (2026-12-27)
 
