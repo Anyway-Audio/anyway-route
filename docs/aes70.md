@@ -1236,6 +1236,18 @@ engine's own clock lead.
 - Changing the list can move the time every stream of this engine is timed by, as choosing
   another grandmaster does. Until secure control (F4) every session may administer.
 
+**PTP by address** (off by default), for a network that passes no multicast, as behind a router.
+`anyway-route run --ptp-unicast-master <address>` (up to 8 times, for a choice of clocks) has the clock
+of the engine's domain (`--domain`) ask the clocks at these addresses for their time (IEEE 1588-2019
+16.1, 17.4), and follow the best. They must serve by address, and UDP 319 and 320 must be open both
+ways. The engine then neither hears nor sends PTP multicast in that domain and serves nobody, whatever
+its clock role; the clocks of other domains are as ever. `--ptp-unicast-serve` is the other end: while
+the engine's clock leads, machines on its own subnet that ask by address get its time (up to 64), and
+those named with `--ptp-unicast-client <address>` (up to 32), beside its multicast. IPv4 only. There is
+no page for either: they are options of the program, for `ANYWAY_ROUTE_ARGS` where it runs as a service
+([service.md](service.md)). Tried by Anyway Stream between two subnets against linuxptp on one computer,
+not against a grandmaster of another make.
+
 **The step guard** (`anyway-route run --ptp-max-step <ms>`; GetHeldStep, AcceptHeldStep;
 property 3.10). On, a step of the followed grandmaster's time beyond the limit, while the
 grandmaster stays the same, is **held**: the clock keeps the time it gave before, run on at the

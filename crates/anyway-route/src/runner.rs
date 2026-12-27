@@ -28,6 +28,7 @@ use anyway_stream::playout::{LinkOffset, MAX_OFFSET_MS};
 use anyway_stream::proto::ptp::ClockIdentity;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 use anyway_stream::ptp_service::{PtpConfig, PtpService};
+use anyway_stream::ptp_unicast::UnicastConfig;
 use anyway_stream::receive_session::{
     choose_timing, Health, Leg, LegState, ReceiveClock, ReceiveOptions, ReceiveSession,
     RedundancyOptions, StreamDescription, Timing, Why, NETWORK_ALLOWANCE_MS, STREAM_ALLOWANCE_MS,
@@ -394,6 +395,8 @@ pub struct Runner {
     ptp_policy: PtpPolicy,
     /// The step guard given to every clock started (see set_ptp_max_step).
     ptp_max_step_ns: Option<i64>,
+    /// PTP by address, for the clock of the engine's domain (see set_ptp_unicast).
+    ptp_unicast: UnicastConfig,
     /// The trusted-leader list given to every clock (see set_trusted_leaders); None: off.
     trusted: Option<Vec<ClockIdentity>>,
     #[cfg(feature = "ptp")]
@@ -1796,6 +1799,7 @@ impl Runner {
             domain: 0,
             ptp_policy: PtpPolicy::default(),
             ptp_max_step_ns: None,
+            ptp_unicast: UnicastConfig::default(),
             trusted: None,
             #[cfg(feature = "ptp")]
             ptp_start: Box::new(PtpService::start_with),
@@ -2015,6 +2019,9 @@ impl Runner {
         let started = self.start_role(domain);
         let mut config = ptp_config(domain, started);
         config.max_step_ns = self.ptp_max_step_ns;
+        if domain == self.domain {
+            config.unicast = self.ptp_unicast;
+        }
         config.allowed_grandmasters = self.trusted.as_deref().map(allow_list);
         let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
@@ -2034,7 +2041,9 @@ impl Runner {
     /// The role a clock of `domain` is started in now: None (following only) unless it is the
     /// serving domain; automatic where the role can be taken later, else the pinned role.
     fn start_role(&self, domain: u8) -> Option<ClockPin> {
-        (self.serve == Some(domain)).then_some(if self.set_priority1.is_some() {
+        // One that follows a clock by its address follows only.
+        let follows = domain == self.domain && !self.ptp_unicast.masters.is_empty();
+        (self.serve == Some(domain) && !follows).then_some(if self.set_priority1.is_some() {
             ClockPin::Auto
         } else {
             self.pin
@@ -2186,6 +2195,14 @@ impl Runner {
     /// starts: a policy of `Never` set later starts no new clock, but stops none already running.
     pub fn set_ptp_policy(&mut self, policy: PtpPolicy) {
         self.ptp_policy = policy;
+    }
+
+    /// PTP by address, for a network that passes no multicast (`--ptp-unicast-master`,
+    /// `--ptp-unicast-serve`): the clock of the engine's domain follows the clocks at these addresses,
+    /// and serves nobody, or serves by address too while it leads. Off by default. Set before the engine
+    /// starts, after `set_domain`.
+    pub fn set_ptp_unicast(&mut self, unicast: UnicastConfig) {
+        self.ptp_unicast = unicast;
     }
 
     /// The opt-in step guard (`--ptp-max-step`, ER 1009 5.12): a step of the time of the

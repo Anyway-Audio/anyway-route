@@ -12,7 +12,7 @@ anyway-route pair [--interface <...>] [--port <port>] [--name <name>] [--invert]
 anyway-route status                              # which version runs, and whether a newer one is ready
 anyway-route report [--names] [--out <file>]     # one text file about a fault, names left out; before you stop the engine (docs/patch-file.md)
 anyway-route                                     # with no command: `run`, every option at its default
-anyway-route run [--interface <interface address or name>] [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--ptp auto|never] [--second-interface <interface address>] [--patch <file>]
+anyway-route run [--interface <interface address or name>] [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--ptp auto|never] [--ptp-unicast-master <address> | --ptp-unicast-serve [--ptp-unicast-client <address>]] [--second-interface <interface address>] [--patch <file>]
 ```
 
 Where the `anyway` command is installed, `anyway route devices` and `anyway route run ...` run the same program (`anyway` hands any command it does not know to the program `anyway-<command>`).
