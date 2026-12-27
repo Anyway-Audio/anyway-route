@@ -9,6 +9,39 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: what plays goes on until what you chose is there
+
+- **A press no longer silences the output.** The stream before is heard until the new one has come, and the
+  two cross over in 5 ms. Measured on one computer, on a simulated card: 0 ms of silence, where it was 190
+  ms for a stream that was received already, and 199 ms for one that was not. A stream that is received
+  already, or another channel of one, is heard in the next block, 190 ms sooner than before.
+- **If the new one never comes, the old one plays on, however long.** After 2 s that is an alert (49): it
+  names what was chosen, the outputs, and what is still heard there. An output that is switched off is
+  silent at once, and a stream that is left for its sender (another device has its address, say) too.
+- Where there is no memory for both (`--profile small`, full), the old one stops first, as before.
+- After a restart of the engine nothing is known of the old one: the output is silent until the new one
+  comes.
+- Over AES70 and NMOS the same holds for a stream chosen by a controller. The phone's Listen too.
+
+### Fixed
+
+- **Dante lines: a change of source has no gap.** Measured on one computer: 0 ms, where a source that no
+  line had yet cost as long as it took to join it and 20 ms more.
+- **A stream on two unicast paths is not taken over by another sender** in a silence, nor when it is joined
+  again. The alert says who sends there; route it again to play that one. On one path of two it is said
+  to be there.
+- **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was
+  the first.
+- With more than 1,024 announcements on the network a new device could stay missing until it was announced
+  anew. There is room for all that discovery holds.
+
+### Added
+
+- **PTP by address**, for a network that passes no multicast: `--ptp-unicast-master ADDRESS`,
+  `--ptp-unicast-serve` and `--ptp-unicast-client ADDRESS`. Off by default, and options of the program only:
+  the page does not show them. IPv4. Not tried with a grandmaster ([docs/aes70.md](docs/aes70.md)).
+- An alert (50) when another PTP program runs on the same computer (Linux).
+
 ### New: Dante lines
 
 - **A Dante device in AES67 mode can be a destination.** Under the matrix, **Dante lines**: choose the

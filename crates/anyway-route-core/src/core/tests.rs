@@ -132,6 +132,7 @@ fn heard(age: u64) -> Report {
         second_path: SecondPath::None,
         look: Default::default(),
         beside: None,
+        not_its_sender: None,
     }
 }
 

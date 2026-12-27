@@ -202,6 +202,10 @@
 //!   to the clock it names. Every other rule holds as it is: what may be played may be sent on, and
 //!   nothing else. "Receiving" then says that its audio came to a line. Rule 26 counts from when a
 //!   source is first held for a line, as a start of the engine adds them all.
+//! - **Rule 28, two unicast paths.** They take any sender (rule 21), and whoever brings the stream first
+//!   is the one. While that one is silent, another that sends there is not played, also when the
+//!   subscription is joined again: it is said who sends ([`Stranger::NotIts`]), and a person who routes
+//!   it again plays that one. On one path of two it is said to be there ([`PathState::Another`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -451,6 +455,9 @@ pub enum Stranger {
     /// It sends from the address that the subscription's device had, and DNS-SD finds only another
     /// device there (rule 22).
     Another(Ipv4Addr),
+    /// It sends to the two unicast addresses of the subscription, and is not the one that played from
+    /// there (rule 28).
+    NotIts(Ipv4Addr),
     /// Both its name and this one are announced there, and neither tells whose the sender is.
     Contested(String),
     /// Its announcer gave the address this name before, and nothing tells whose the sender is: a
@@ -532,6 +539,9 @@ pub struct Report {
     pub look: Look,
     /// Rule 26: the newest window at the address asked for with [`Action::Beside`].
     pub beside: Option<Window>,
+    /// Rule 28: on two unicast paths, nobody brings the stream but another sender than the one that
+    /// has: this one, which is not played.
+    pub not_its_sender: Option<Ipv4Addr>,
 }
 
 /// Rule 26: who sent to one address in a window of [`LISTEN_MS`].
@@ -573,6 +583,8 @@ pub enum PathState {
     /// It brings packets the merge leaves out: another stream, or copies whose bytes disagree
     /// with the other path's.
     Disagrees,
+    /// Rule 28: another sender is on it, and not played.
+    Another(Ipv4Addr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1524,6 +1536,13 @@ impl Sub {
                                 "path {} down: what it brings disagrees with path {}",
                                 path + 1,
                                 2 - path
+                            ),
+                            PathState::Another(a) => entry!(
+                                Warn,
+                                Stream,
+                                "path {} down: another sender, {}, is on it",
+                                path + 1,
+                                a
                             ),
                             _ => entry!(Warn, Stream, "path {} down", path + 1),
                         };
@@ -4682,6 +4701,10 @@ impl Resolver {
                     Some(Stranger::Moved(a)) => Some(a),
                     _ => None,
                 };
+                if let Some(Stranger::NotIts(_)) = sub.state.stranger {
+                    // Rule 28: whoever sends there now is the right one, in a session that knows nobody.
+                    sub.leave(&mut acts);
+                }
                 sub.forget_unit();
                 sub.person_moved = shown;
                 // Rule 25: whoever announces it now, for whomever.
@@ -4925,6 +4948,21 @@ impl Resolver {
             );
         }
         sub.check_missing(now_ms);
+        // Rule 28.
+        let not_its = report.not_its_sender.map(Stranger::NotIts);
+        if not_its.is_some() && sub.state.fine == Fine::Missing && sub.state.stranger != not_its {
+            sub.state.stranger = not_its;
+            if let Some(a) = report.not_its_sender {
+                let name = line::name(&sub.name);
+                sub.say(entry!(
+                    Warn,
+                    Stream,
+                    "not played: {} sends to its addresses, and is not the one that sent {}",
+                    a,
+                    name
+                ));
+            }
+        }
         // Rule 7: fallen silent, it may follow a stream that moved while it played.
         let went_missing = !was_missing && sub.state.fine == Fine::Missing;
         if went_missing {

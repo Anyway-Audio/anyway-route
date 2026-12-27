@@ -289,6 +289,9 @@ struct Held {
     /// The sender each path's packets are taken from, as the resolver says (its rule 21). None:
     /// the path is closed, or, a unicast one, takes any.
     from: [Option<Ipv4Addr>; 2],
+    /// On two unicast paths: who sends there though the stream's own senders are silent, and those: for as
+    /// long as they are, nobody else is let in, by a session made anew either (the resolver's rule 28).
+    not_its: Option<(Ipv4Addr, [Option<Ipv4Addr>; 2])>,
     /// No session yet: it says who sends, until the resolver says whom to take.
     listening: bool,
     /// Who sends is looked at now and then, though every path plays.
@@ -452,8 +455,8 @@ fn open_both(
         None => Leg::new(interface, stream),
     };
     let legs = [
-        leg(interfaces.first, &held.stream, held.from[0]),
-        leg(interfaces.second, second, held.from[1]),
+        leg(interfaces.first, &held.stream, held.takes(0)),
+        leg(interfaces.second, second, held.takes(1)),
     ];
     ReceiveSession::start_redundant(
         &legs,
@@ -791,7 +794,7 @@ fn open(
     options.used = used;
     let first = interfaces.first;
     let Some(second) = held.second.clone() else {
-        return open_one(first, &held.stream, held.from[0], ptp, options);
+        return open_one(first, &held.stream, held.takes(0), ptp, options);
     };
     match held.alone {
         Some(1) if !plays_as(&second, &held.stream) => {
@@ -799,8 +802,8 @@ fn open(
                 "its second path is not like its first",
             ));
         }
-        Some(1) => return open_one(interfaces.second, &second, held.from[1], ptp, options),
-        Some(_) => return open_one(first, &held.stream, held.from[0], ptp, options),
+        Some(1) => return open_one(interfaces.second, &second, held.takes(1), ptp, options),
+        Some(_) => return open_one(first, &held.stream, held.takes(0), ptp, options),
         None => {}
     }
     let both = match open_both(interfaces, held, &second, ptp.clone(), options) {
@@ -810,13 +813,13 @@ fn open(
     held.second_refused = Some(both.to_string());
     held.retry_wait_ns = retry_ns.0;
     held.retry_at_ns = Some(now_ns.saturating_add(retry_ns.0));
-    match open_one(first, &held.stream, held.from[0], ptp.clone(), options) {
+    match open_one(first, &held.stream, held.takes(0), ptp.clone(), options) {
         Ok(session) => {
             held.alone = Some(0);
             Ok(session)
         }
         Err(first) if plays_as(&second, &held.stream) => {
-            let alone = open_one(interfaces.second, &second, held.from[1], ptp, options);
+            let alone = open_one(interfaces.second, &second, held.takes(1), ptp, options);
             held.alone = alone.is_ok().then_some(1);
             alone.map_err(|_| first)
         }
@@ -1152,6 +1155,10 @@ fn mind_idle(
     combine([put, mind_wait(held, now_ns)])
 }
 
+/// How long another sender is on a path before it counts: a device that gets another address without a
+/// pause is one for some 50 ms.
+const STRANGER_NS: i64 = 1_000_000_000;
+
 /// How many channels a set has.
 fn how_many(set: ChannelSet) -> u16 {
     (0..=255).filter(|c| set.has(*c)).count() as u16
@@ -1481,9 +1488,15 @@ fn report(
             SecondPath::Played { paths }
         }
         (Some(s), Some(_)) if s.leg_count() > 1 => {
-            let state = |leg| match s.leg_state(leg) {
-                Some(LegState::Active) => PathState::Active,
-                Some(LegState::Disagrees) => PathState::Disagrees,
+            let other = |leg| {
+                let refused = s.leg_senders(leg).and_then(|l| l.refused);
+                let refused = refused.filter(|_| held.from[leg].is_none());
+                refused.filter(|r| now_ns.saturating_sub(r.since_ns) >= STRANGER_NS)
+            };
+            let state = |leg| match (s.leg_state(leg), other(leg)) {
+                (Some(LegState::Active), _) => PathState::Active,
+                (_, Some(r)) => PathState::Another(r.address),
+                (Some(LegState::Disagrees), _) => PathState::Disagrees,
                 // Absent, Silent, and a state this program does not know (`#[non_exhaustive]`).
                 _ => PathState::Silent,
             };
@@ -1569,6 +1582,7 @@ fn report(
         second_path,
         look: held.ear.look.clone(),
         beside: None,
+        not_its_sender: held.not_its.map(|(a, _)| a),
     };
     (report, sample)
 }
@@ -1622,6 +1636,7 @@ impl Held {
             stream: stream.clone(),
             second: None,
             from: [None; 2],
+            not_its: None,
             listening: false,
             watch: false,
             replaced: Vec::new(),
@@ -1674,6 +1689,37 @@ impl Held {
     /// Its part on the device of `block`.
     fn play(&mut self, block: usize) -> &mut Play {
         self.plays.entry(block).or_default()
+    }
+
+    /// The one sender to take path `p`'s packets from; None: any.
+    fn takes(&self, p: usize) -> Option<Ipv4Addr> {
+        self.from[p].or_else(|| self.not_its.and_then(|(_, own)| own[p]))
+    }
+
+    /// Looks at who sends on two unicast paths ([`Held::not_its`]).
+    fn look_at_senders(&mut self, now_ns: i64) {
+        let Some(session) = self.session.as_ref().filter(|s| s.leg_count() > 1) else {
+            return;
+        };
+        if [0, 1]
+            .iter()
+            .any(|l| session.leg_state(*l) == Some(LegState::Active))
+        {
+            self.not_its = None;
+        } else if self.not_its.is_none() && self.from == [None; 2] {
+            let on = [0, 1].map(|l| session.leg_senders(l).unwrap_or_default());
+            let known = on[0].playing.or(on[1].playing);
+            let mut others = on.iter().filter_map(|l| l.refused);
+            let other = others.find(|r| now_ns.saturating_sub(r.since_ns) >= STRANGER_NS);
+            let own = on.map(|l| l.playing.or(known));
+            self.not_its = other.filter(|_| known.is_some()).map(|r| (r.address, own));
+        }
+    }
+
+    /// Whether it receives from the addresses of these.
+    fn is_at(&self, stream: &StreamInfo, second: Option<&StreamInfo>) -> bool {
+        let at = |s: &StreamInfo| (s.destination, s.port);
+        at(&self.stream) == at(stream) && self.second.as_ref().map(at) == second.map(at)
     }
 
     /// The audio of its session, for a feed.
@@ -2363,6 +2409,9 @@ impl Runner {
             Some(h) if goes_on && playing(h) => self.held.remove(&id),
             _ => None,
         };
+        let known = old.as_ref().or(self.held.get(&id));
+        let known = known.filter(|h| h.is_at(stream, second.as_ref()));
+        let not_its = known.and_then(|h| h.not_its);
         self.leave_minding(id);
         // What it played goes on first where there is no room for all it is to play now: only
         // of the same stream, and only as far as it is still asked for (see `decide`).
@@ -2390,6 +2439,7 @@ impl Runner {
         held.go_on(left);
         held.second = second.clone();
         (held.listening, held.watch, held.from) = take;
+        held.not_its = not_its;
         let listen = held.listening;
         let waited = old.as_ref().and_then(|h| h.waiting.as_ref());
         let waited = waited.map(|w| w.wait_ns);
@@ -2610,6 +2660,7 @@ impl Runner {
                 let retried = retry_both(interfaces, cards, ptp.clone(), held, now_ns, retry);
                 note(&mut self.notes, *id, held, retried);
             }
+            held.look_at_senders(now_ns);
             settle_feeds(cards, held, now_ns);
             if held.session.is_some() {
                 let driven = drive_all(cards, held, &others_first, false, now_ns);
@@ -5312,6 +5363,117 @@ pub(crate) mod tests {
         }
     }
 
+    /// The resolver's rule 28 on real sockets: a sender on the two unicast paths of a stream falls silent,
+    /// and another, from its own address and with a stream of its own, sends there: not played, neither
+    /// by a session made anew, and it is told who that is. The first plays at once when it is back; once a
+    /// person has said yes (the subscription is left, and joined), the other does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_sender_on_two_unicast_paths_is_told_and_not_played() {
+        let Some(interface) = interface() else { return };
+        let of = |port| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            ..unsent(interface, "anyway-route pair stranger", 90, port)
+        };
+        let (first, second) = (of(5191), of(5193));
+        // Per path: 0 nobody, else the last number of the address that sends.
+        let sends = Arc::new([AtomicUsize::new(1), AtomicUsize::new(1)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let sending = {
+            let (sends, stop) = (sends.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let from =
+                    [1, 2].map(|n| UdpSocket::bind((Ipv4Addr::new(127, 0, 0, n), 0)).unwrap());
+                let (began, mut n) = (Instant::now(), 0u32);
+                while !stop.load(Ordering::Relaxed) {
+                    while u128::from(n) <= began.elapsed().as_millis() {
+                        for (who, port) in sends.iter().zip([5191, 5193]) {
+                            let who = who.load(Ordering::Relaxed);
+                            if who == 0 {
+                                continue;
+                            }
+                            let mut out = vec![0u8; 12 + 48 * 6];
+                            anyway_stream::proto::rtp::RtpHeader {
+                                marker: false,
+                                payload_type: 97,
+                                sequence: (n as u16).wrapping_add(1_000 * who as u16),
+                                timestamp: n.wrapping_mul(48),
+                                ssrc: 70 + who as u32,
+                            }
+                            .write(&mut out);
+                            // The first is at an eighth of full scale, the second at a quarter.
+                            for sample in out[12..].as_chunks_mut::<3>().0 {
+                                *sample = [0x10 * who as u8, 0, 0];
+                            }
+                            let _ = from[who - 1].send_to(&out, (Ipv4Addr::LOCALHOST, port));
+                        }
+                        n += 1;
+                    }
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+            })
+        };
+        let set = |a: usize, b: usize| {
+            sends[0].store(a, Ordering::Relaxed);
+            sends[1].store(b, Ordering::Relaxed);
+        };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let mut card = Card::new(&sink, 2);
+        let map = Some(vec![Some(0), None]);
+        let mut any = join_both(&first, &second);
+        if let Action::Join { from, .. } = &mut any {
+            *from = [None; 2];
+        }
+        runner.apply(&any, map.clone()).unwrap();
+        until_playing(&mut runner, &mut card);
+        let run = |runner: &mut Runner, card: &mut Card, blocks: usize| {
+            let mut last = None;
+            for _ in 0..blocks {
+                card.run_blocks(1);
+                last = Some(report(runner));
+            }
+            last.unwrap()
+        };
+        let is = |card: &Card, level: f32| {
+            let last = Card::channel(&card.out[card.out.len() - 20 * BLOCK * 2..], 0, 2);
+            last.iter().all(|s| (s - level).abs() < 0.01)
+        };
+        let other = Ipv4Addr::new(127, 0, 0, 2);
+        run(&mut runner, &mut card, 60);
+        assert!(is(&card, 0.125));
+        // On one path: the stream plays on by the other, and it is told who is there.
+        set(1, 2);
+        let r = run(&mut runner, &mut card, 200);
+        let paths = [PathState::Active, PathState::Another(other)];
+        assert_eq!(r.second_path, SecondPath::Played { paths });
+        assert_eq!(r.not_its_sender, None);
+        assert!(is(&card, 0.125));
+        // On both: silence, also after the subscription was joined again, twice.
+        set(2, 2);
+        for _ in 0..3 {
+            let r = run(&mut runner, &mut card, 250);
+            assert_eq!(r.not_its_sender, Some(other), "{r:?}");
+            assert!(is(&card, 0.0));
+            runner.apply(&any, map.clone()).unwrap();
+        }
+        set(1, 1);
+        run(&mut runner, &mut card, 60);
+        assert_eq!(run(&mut runner, &mut card, 20).not_its_sender, None);
+        assert!(is(&card, 0.125));
+        // A person says that the other is the right one.
+        set(2, 2);
+        run(&mut runner, &mut card, 250);
+        runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+        runner.apply(&any, map).unwrap();
+        let r = run(&mut runner, &mut card, 80);
+        assert!(is(&card, 0.25), "{r:?}");
+        assert_eq!(r.not_its_sender, None);
+        stop.store(true, Ordering::Relaxed);
+        sending.join().unwrap();
+        runner.stop_all();
+    }
+
     /// Two senders, a card with four outputs, and subscription 1 heard on the first three.
     struct Given {
         runner: Runner,
@@ -6418,6 +6580,36 @@ pub(crate) mod tests {
     }
 
     // F61: the trusted-leader list reaches every clock started, and every clock running.
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn ptp_by_address_is_for_the_engines_domain_alone_and_a_follower_by_address_never_serves() {
+        use anyway_stream::ptp_unicast::UnicastTable;
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        for follows in [false, true] {
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut runner = Runner::new(interface, opener(&sink));
+            runner.set_ptp_start(keeping_ptp(asked.clone()));
+            runner.set_domain(7);
+            let mut by_address = UnicastConfig::default();
+            if follows {
+                let at = [Ipv4Addr::new(192, 0, 2, 7).into()];
+                by_address.masters = UnicastTable::new(&at).unwrap();
+            } else {
+                by_address.serve = true;
+            }
+            runner.set_ptp_unicast(by_address);
+            runner.set_clock_pin(ClockPin::Primary);
+            runner.keep_serving(Some(7));
+            let _ = (runner.ptp_service(7), runner.ptp_service(8));
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 2);
+            assert_eq!(asked[0].unicast, by_address);
+            assert_eq!(asked[1].unicast, UnicastConfig::default());
+            assert_eq!(asked[0].serve == Serve::Never, follows);
+        }
+    }
+
     #[test]
     #[cfg(feature = "ptp")]
     fn the_trusted_leaders_are_off_by_default_and_given_to_every_clock_started() {

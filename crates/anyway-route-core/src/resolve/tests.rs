@@ -99,6 +99,7 @@ fn playing() -> Report {
         second_path: SecondPath::None,
         look: Default::default(),
         beside: None,
+        not_its_sender: None,
     }
 }
 
@@ -3070,6 +3071,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         second_path: SecondPath::None,
         look: Default::default(),
         beside: None,
+        not_its_sender: None,
     };
     for ms in (0..=PTP_WAIT_MS).step_by(500) {
         sim.now = ms;
@@ -3559,4 +3561,34 @@ fn a_subscription_only_a_line_uses_is_received_with_no_output_and_no_sound_devic
     two.enabled = false;
     r.upsert(600, &two);
     assert_eq!(r.state(2).unwrap().fine, Fine::Disabled);
+}
+
+// Rule 28
+
+/// Another sender on the two unicast paths of a stream that fell silent is said, once; a person who
+/// routes the subscription again means that one, and it is joined anew.
+#[test]
+fn another_sender_on_two_unicast_paths_is_said_until_a_person_takes_it() {
+    let s = stream("Desk Mix", "192.0.2.77", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.report(1, playing());
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    let other = Ipv4Addr::new(192, 0, 2, 99);
+    let silent = |ms| Report {
+        not_its_sender: Some(other),
+        ..silent_for(ms)
+    };
+    sim.now += 2_500;
+    let acts = sim.report(1, silent(2_500));
+    assert_eq!(sim.fine(1), Fine::Missing);
+    let line = said(&acts, 1).expect("said").to_string();
+    assert!(line.contains("192.0.2.99 sends to its addresses"), "{line}");
+    let stranger = |sim: &Sim| sim.r.state(1).unwrap().stranger.clone();
+    assert_eq!(stranger(&sim), Some(Stranger::NotIts(other)));
+    sim.now += 100;
+    assert_eq!(said(&sim.report(1, silent(2_600)), 1), None);
+    let acts = sim.r.accept(sim.now, 1);
+    assert_eq!((leaves(&acts), joins(&acts).len()), (1, 1), "{acts:?}");
+    sim.report(1, playing());
+    assert_eq!(stranger(&sim), None);
 }

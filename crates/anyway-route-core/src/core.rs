@@ -3362,8 +3362,11 @@ impl Core {
                     fine: state.map_or(Fine::Missing, |st| st.fine),
                     flags: state.map(|st| st.flags).unwrap_or_default(),
                     explained: state.is_some_and(|st| {
-                        use crate::resolve::Stranger::{Another, Left, Moved};
-                        matches!(st.stranger, Some(Moved(_) | Left(_) | Another(_)))
+                        use crate::resolve::Stranger::{Another, Left, Moved, NotIts};
+                        matches!(
+                            st.stranger,
+                            Some(Moved(_) | Left(_) | Another(_) | NotIts(_))
+                        )
                     }),
                     since_start: self
                         .dropouts
@@ -4517,6 +4520,7 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
         Stranger::NotYet(a) => entry!(Error, Stream, "{} sends to {}'s address, and nothing says yet that it is {}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. {}", a, name, name, crate::resolve::NEWCOMER_MS / 1000, ROUTE_AGAIN),
         Stranger::Moved(a) => entry!(Error, Stream, "{} is announced from another address, {}, which sends, and nothing tells whether it is the same device (its address may have changed): not played. {}", name, a, ROUTE_AGAIN),
         Stranger::Left(a) => entry!(Error, Stream, "{} sends to {}'s address, but the device that sent {} is found at another address: not played. {}", a, name, name, ROUTE_AGAIN),
+        Stranger::NotIts(a) => entry!(Error, Stream, "{} sends to {}'s addresses, but it is not the one that sent {}: not played. {}", a, name, name, ROUTE_AGAIN),
         Stranger::Another(a) => entry!(Error, Stream, "{} sends to {}'s address, but it is another device than the one that sent {}: not played. {}", a, name, name, ROUTE_AGAIN),
         Stranger::Elsewhere(a) => entry!(Error, Stream, "{} sends to {}'s address, and nothing says that it is {}: not played", a, name, name),
         Stranger::Several(a) => entry!(Error, Stream, "{} and others send to {}'s address, and nothing tells which of them is {}: none is played", a, name, name),
