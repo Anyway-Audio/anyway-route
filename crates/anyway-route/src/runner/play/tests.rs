@@ -475,3 +475,80 @@ fn a_poor_stream_soon_takes_the_place_of_one_that_died() {
         }
     });
 }
+
+/// What goes on in the place of another is taken back before it has begun, on an output where a third began
+/// meanwhile: that one is heard there, and is silent once the output is switched off, though it stays on
+/// another.
+#[test]
+fn an_output_switched_off_is_silent_though_another_was_to_go_on_there() {
+    for guarded in [false, true] {
+        let sink = match guarded {
+            true => TestSink::guarded(3, RATE),
+            false => TestSink::new(3, RATE),
+        };
+        let mut sim = Sim::new(sink.clone(), 3, 480, 1);
+        for n in 0..3 {
+            sim.stream(&[level(n, 0)]);
+        }
+        sim.streams[2].sends = false;
+        let mut sink = sink;
+        let mut table = [Output::default(); 3];
+        let [mut a, mut b, mut c] = [0; 3].map(|_| Play::default());
+        let source = |sim: &Sim, n: usize| Source {
+            session: n as u64,
+            reader: sim.streams[n].reader.clone(),
+            clock: sim.clock(),
+            media: sim.media(),
+            offset: LinkOffset::automatic(RATE, 480),
+            channels: 1,
+            has: Some(ChannelSet::of([0])),
+            running_late: sim.running_late(),
+        };
+        let (none, on) = (Sessions::default(), Some(0));
+        let wants = |table: &mut [Output; 3], by: [Option<u32>; 3]| {
+            table.iter_mut().zip(by).for_each(|(o, by)| o.wanted = by);
+        };
+        (0..30).for_each(|_| sim.block());
+
+        // A is heard on 0 and 2, and B, which is on 0 and 1, begins. Nobody has looked yet.
+        wants(&mut table, [Some(1), Some(1), Some(0)]);
+        let of_a = [on, None, on];
+        let now = sim.now_ns();
+        let driven = a.drive(&mut sink, &mut table, &source(&sim, 0), &of_a, false, now);
+        driven.unwrap();
+        (0..100).for_each(|_| sim.block());
+        a.look(&mut table);
+        assert_eq!(a.feed.as_ref().unwrap().heard_on(&table).count(), 2);
+        let (of_b, now) = ([on, on, None], sim.now_ns());
+        let driven = b.drive(&mut sink, &mut table, &source(&sim, 1), &of_b, false, now);
+        driven.unwrap();
+        (0..100).for_each(|_| sim.block());
+        assert_eq!(b.feed.as_ref().unwrap().stats.start(), FeedStart::Began);
+
+        // 2 is switched off: A is to go on for 0 alone, and before a block has passed on none.
+        wants(&mut table, [Some(1), Some(1), None]);
+        a.silence(&mut sink, &mut table, now);
+        assert_eq!(a.feeds().count(), 1, "one that is to go on for 0");
+        b.look(&mut table);
+        a.look(&mut table);
+        a.trim(&mut sink, &mut table, &[], &none, now);
+        wants(&mut table, [None, Some(1), None]);
+        a.trim(&mut sink, &mut table, &[], &none, now);
+        assert_eq!(a.feeds().count(), 0);
+        let heard = b.feed.as_ref().unwrap().heard_on(&table).collect::<Vec<_>>();
+        assert_eq!(heard, [0, 1], "guarded {guarded}");
+
+        // B gives both to C, which never comes, and then 0 is switched off.
+        wants(&mut table, [Some(2), Some(2), None]);
+        b.silence(&mut sink, &mut table, now);
+        let driven = c.drive(&mut sink, &mut table, &source(&sim, 2), &of_b, false, now);
+        driven.unwrap();
+        (0..10).for_each(|_| sim.block());
+        wants(&mut table, [None, Some(2), None]);
+        b.look(&mut table);
+        b.trim(&mut sink, &mut table, &[], &none, sim.now_ns());
+        (0..10).for_each(|_| sim.block());
+        let plays = [0, 1, 2].map(|o| sim.plays(o));
+        assert_eq!(plays, [0.0, level(1, 0), 0.0], "guarded {guarded}");
+    }
+}
