@@ -2619,7 +2619,13 @@ async function replacedUnit(browser) {
   const press = await until("the offer", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, says: b.nextElementSibling?.textContent ?? '', line: b.parentElement.textContent } : null; })()`), 90000);
   ok(press.words === "It's the same device: play it" && press.says === "Vox 3 now uses this address." && state().fine !== 3, `unit: a stream renamed at its address is silent, with the button and the new name beside it (${JSON.stringify(press)})`);
   await pressOn(browser, "#view-alerts button[data-accept]");
-  await until("Vox 3 plays", () => (ca.states ?? []).some((x) => x.name === "Vox 3" && x.fine === 3), 30000);
+  // An alert that came in above the button as it was pressed: the page says so, and a person presses again.
+  let again = 0;
+  await until("Vox 3 plays", async () => {
+    const moved = await browser.evaluate(`document.body.innerText.includes('The page moved as you pressed') && Boolean(document.querySelector('#view-alerts button[data-accept]'))`);
+    if (moved && again++ < 3) await sleep(1500).then(() => pressOn(browser, "#view-alerts button[data-accept]"));
+    return (ca.states ?? []).some((x) => x.name === "Vox 3" && x.fine === 3);
+  }, 30000);
   ok(same(subs(), [[id, "Vox 3", map]]), `unit: one press takes the new name: the same subscription on the same outputs plays (${JSON.stringify(subs())})`);
   await stop(two);
   ca.close();
