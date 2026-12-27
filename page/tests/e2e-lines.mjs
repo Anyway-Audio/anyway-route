@@ -45,6 +45,8 @@ export async function onDemand(browser, t) {
   await until("the tree says Loading", async () => (await tree()).text === "Loading");
   ok(true, "on demand: on a slow connection the Signal tree says Loading");
   await until("and is drawn", async () => (await tree()).roots > 0, 30000);
+  const none = await browser.evaluate(`getComputedStyle(document.getElementById('lines')).display`);
+  ok(none === "none", `on demand: with no Dante device there is no section Dante lines on the screen (${none})`);
   const once = await browser.evaluate(`window.__part.asked`);
   ok(once === 1, `on demand: then it is drawn, with nothing pressed; the part was fetched once (${once})`);
   await stop();
@@ -225,21 +227,40 @@ export async function danteLines(browser, t) {
   }
 }
 
-/** Of two computers: the one that carried the lines is gone, and the page of the other brings them back; it returns, and is told to stop. */
+/** Two computers, one with a copy of the lines: the page of it is open when the one that carries them dies, and brings them back; the first returns, and is told to give them up, not to send its old copy. */
 async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
-  const { ok, until, startEngine, checker, freePort, viewport, lockTo, screenshot, PAGE, SHOTS, temp } = t;
-  const stop = async (e) => {
+  const { ok, until, startEngine, checker, freePort, firstSend, viewport, lockTo, screenshot, PAGE, SHOTS, temp } = t;
+  const stop = async (e, how) => {
     e.child.stoppedByTest = true;
-    e.child.kill("SIGINT");
+    e.child.kill(how);
     await until("the engine's end", () => e.child.exitCode !== null || e.child.signalCode !== null, 20000);
   };
   const said = (words) => until(words, async () => (await panel()).includes(words), 60000);
   const say = (words) => browser.evaluate(`[...document.querySelectorAll('#lines-body button')].some((b) => b.textContent === ${JSON.stringify(words)} && !b.disabled)`);
-  await stop(A);
+  const open = async (at, port) => {
+    await viewport(browser, false);
+    await browser.navigate("about:blank");
+    await browser.navigate(`http://${at}:${port}/`);
+    await until("the page", () => browser.evaluate(`Boolean(document.getElementById('lines')) && !document.getElementById('lines').hidden`), 30000);
+    await browser.evaluate(`document.getElementById('lines').open = true`);
+    await lockTo(browser, "direct");
+  };
+  /** Presses the button, reads the question, and goes on. */
+  const carry = async (words) => {
+    await browser.evaluate(`[...document.querySelectorAll('#lines-body button')].find((b) => b.textContent === ${JSON.stringify(words)}).focus()`);
+    await press(words);
+    const asked = await browser.evaluate(`document.getElementById('confirm-text')?.textContent ?? document.querySelector('dialog[open]')?.textContent ?? ''`);
+    await browser.evaluate(`document.getElementById('confirm-yes')?.click()`);
+    return asked;
+  };
+  const HERE_TOO = "Carry them on this computer";
+  await stop(A, "SIGINT");
   await until("the panel says that the engine is gone", async () => /not known: .* is not reachable/.test(await panel()), 60000);
   ok(!(await say("Remove")), "lines: of an engine that is gone no state is given, and nothing can be pressed");
   peer.stop?.();
-  // Its folder's lines on another computer, which has an ID of its own.
+  const back = await startEngine("DL", ["--page", PAGE, "--domain", "42"], web, { name: "Booth", at: HERE });
+  await checker(back).then((x) => until("Booth sends again", () => x.danteLines?.lines[0]?.state === 1, 60000));
+  // A copy of its lines on another computer, which has an ID of its own.
   const RACK = "10.0.0.2";
   execFileSync("ip", ["addr", "add", `${RACK}/24`, "dev", "eth0"]);
   mkdirSync(join(temp, "DLB"), { recursive: true });
@@ -247,32 +268,47 @@ async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
   copyFileSync(join(temp, "DL", "dante.toml"), join(temp, "DLB", "dante.toml"));
   const B = await startEngine("DLB", ["--page", PAGE, "--domain", "42"], await freePort(RACK), { name: "Rack", at: RACK });
   const b = await checker(B);
-  await viewport(browser, false);
-  await browser.navigate(`http://${RACK}:${B.web}/`);
-  await until("the page of Rack", () => browser.evaluate(`Boolean(document.getElementById('lines')) && !document.getElementById('lines').hidden`), 30000);
-  await browser.evaluate(`document.getElementById('lines').open = true`);
-  await said("Booth carries the Dante lines");
-  await lockTo(browser, "direct");
-  await until("the way back", () => say("Carry them on this computer"), 60000);
+  await firstSend(b, "Rack mix");
+  await open(RACK, B.web);
+  await said("Carried by Booth");
+  ok(!(await say(HERE_TOO)), "lines: while Booth sends them, Rack is not offered to");
+  await sleep(6000);
+  // It dies, with that page open.
+  await stop(back, "SIGKILL");
+  await until("the way back, on the page that was open", () => say(HERE_TOO), 90000);
+  ok(true, "lines: a page that was open when the computer died offers the way back");
   if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
   if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-carry.png"));
-  const carry = async () => {
-    await press("Carry them on this computer");
-    await browser.evaluate(`document.getElementById('confirm-yes')?.click()`);
-  };
-  await sleep(12000);
-  await carry();
+  const named = await until("the alert that names it", () => (b.alerts ?? []).map((x) => x.text).find((x) => x?.includes(HERE_TOO)), 90000).catch(() => "");
+  ok(named === "" || (await say(HERE_TOO)), `lines: the button that the alert names is there ("${named}")`);
+  const asked = await carry(HERE_TOO);
+  ok(asked.includes("what its copy of them has") && asked.includes(`Anyway Out ${line.number} (`), `lines: the question says what the copy has ("${asked}")`);
   await until("Rack sends the line", () => b.danteLines?.lines[0]?.state === 1, 60000);
   const now = b.danteLines.lines[0];
   ok(now.uid === line.uid && now.group === line.group, `lines: carried on this computer, at the same address (${now.group})`);
-  // The first one is switched on again: it still has them.
+  await until("the panel after it", async () => !(await say(HERE_TOO)), 30000);
+  const place = await browser.evaluate(`document.activeElement?.tagName`);
+  ok(place !== "BODY", `lines: the keyboard has a place once the button is gone (${place})`);
+  // Changed on Rack since: another source, and a line more.
+  const mix = await until("Rack's own send", () => (b.streamsSeen ?? []).find((x) => x.name === "Rack mix"), 60000);
+  await b.changeLines("setDanteRoute", ["a", now.uid], ["h", 1], ["s", mix.name], ["s", mix.origin], ["Q", String(mix.sessionId)], ["h", 1]);
+  await b.changeLines("addDanteLine", ["a", "020000fffe000003".padEnd(32, "0")], ["s", "Truck amp"], ["s", ""], ["h", 1]);
+  await until("the new line is sent", () => b.danteLines?.lines.length === 2 && b.danteLines.lines.every((l) => l.state === 1), 60000);
+  // The first one is switched on again: it still has them, by its old copy.
   const again = await startEngine("DL", ["--page", PAGE, "--domain", "42"], web, { name: "Booth", at: HERE });
   const a = await checker(again);
   await until("Booth stands by", () => a.danteLines?.lines[0]?.state === 5, 60000);
   ok(b.danteLines.lines[0].state === 1, "lines: the one before, back again, does not send beside it");
-  await said("Booth sends the same lines as Rack");
-  await until("the button for both", () => say("Carry them on this computer"), 30000);
-  await carry();
+  await said("Booth has the same lines too and stands by");
+  // On its own page too, only the one that sends is offered.
+  await open(HERE, web);
+  await said("Booth has the same lines too and stands by");
+  await until("the button for the one that sends", () => say("Carry them on Rack"), 30000);
+  ok(!(await say(HERE_TOO)), "lines: the computer that is back is not offered to send its old copy");
+  const told = await carry("Carry them on Rack");
+  ok(told.includes("Rack goes on sending") && told.includes("channel 1: nothing, not Rack mix 1"), `lines: what Booth has otherwise is said ("${told}")`);
   await until("Booth has given them away", () => a.danteLines?.text.includes("Rack carries the Dante lines"), 60000);
-  ok(true, "lines: the other computer is told to stop, and says who carries them");
+  await sleep(5000);
+  const kept = b.danteLines.lines;
+  ok(kept.length === 2 && kept.every((l) => l.state === 1) && kept[0].channels[0].source.stream === "Rack mix", "lines: Booth is told to give them up; Rack sends both lines on, with its routes");
 }
