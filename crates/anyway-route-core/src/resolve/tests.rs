@@ -2001,11 +2001,43 @@ fn sources_past_the_most_held_are_not_looked_at_and_said_once() {
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let acts = sim.found(&s, 10);
     assert!(joins(&acts).is_empty(), "{acts:?}");
-    assert!(matches!(&acts[..], [Action::Say { id: 0, line }] if line.contains("1024")));
+    assert!(matches!(&acts[..], [Action::Say { id: 0, line }] if line.contains("2304")));
     assert!(sim.found(&s, 11).is_empty(), "said once");
     // A source already held is still taken; one that goes makes room.
     sim.lost_as("flood 3");
     assert_eq!(joins(&sim.found(&s, 10)), vec![&s]);
+    // One that goes and comes at the edge is not said each time; full again after many went, it is.
+    let says = |acts: &[Action]| acts.iter().any(|a| matches!(a, Action::Say { id: 0, .. }));
+    sim.lost_as("flood 4");
+    let (a, b) = (
+        stream("A", "239.10.0.6", 5004),
+        stream("B", "239.10.0.7", 5004),
+    );
+    assert!(!says(&sim.found_as(&a, "a")) && !says(&sim.found_as(&b, "b")));
+    for n in 10..10 + MAX_SOURCES / 10 + 1 {
+        sim.lost_as(&format!("flood {n}"));
+    }
+    for n in 0..MAX_SOURCES / 10 + 1 {
+        assert!(!says(&sim.found_as(&a, &format!("again {n}"))));
+    }
+    assert!(says(&sim.found_as(&b, "b")));
+}
+
+/// As many as discovery tells of have room here, on every device: one turned away would not be told
+/// again. (The two constants of discovery are held against its own in the engine's tests.)
+#[test]
+fn whoever_discovery_holds_is_looked_at() {
+    use crate::profile::{Profile, RAVENNA_SESSIONS};
+    for profile in [Profile::Ordinary, Profile::Small] {
+        let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+        sim.r.set_most(profile.heard());
+        for n in 0..profile.announced() * 5 / 4 + RAVENNA_SESSIONS - 1 {
+            let other = stream(&format!("Flood {n}"), "239.10.0.5", 5004);
+            sim.found_as(&other, &format!("flood {n}"));
+        }
+        let s = stream("Desk Mix", "239.10.0.1", 5004);
+        assert_eq!(joins(&sim.found(&s, 10)), vec![&s], "{profile:?}");
+    }
 }
 
 // Rule 8

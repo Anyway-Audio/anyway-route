@@ -262,8 +262,10 @@ pub const RESYNCING_WINDOW_MS: u64 = 10_000;
 /// Rule 20: how long after its announcement the sender of a name that took another's place at one
 /// announcer's address must be there to be told from the older one's, which may send again.
 pub const RENAMED_MS: u64 = 3_000;
-/// Rule 16: the most sources held; a new one past this is not looked at.
-pub const MAX_SOURCES: usize = 1024;
+/// Rule 16: the most sources held; a new one past this is not looked at. Discovery tells each
+/// announcement once: one left out here would be missing for as long as it is announced. So there is
+/// room for all it can hold ([`crate::profile::Profile::heard`]).
+pub const MAX_SOURCES: usize = crate::profile::Profile::Ordinary.heard();
 /// Rule 14: how long one path of two brings nothing while the other brings the stream before
 /// it is said to be down.
 pub const PATH_DOWN_MS: u64 = 1_000;
@@ -4279,8 +4281,7 @@ impl Resolver {
             devices: self.devices.clone(),
             devices_new: false,
             sightings: self.sightings,
-            // Said by the other one.
-            full_said: true,
+            full_said: self.full_said,
             most: self.most,
         };
         r.derive();
@@ -4355,7 +4356,7 @@ impl Resolver {
             i = self.held.iter().position(by_another);
         }
         if i.is_none() && self.held.len() >= self.most {
-            if self.full_said {
+            if self.full_said || self.for_lines {
                 return Vec::new();
             }
             self.full_said = true;
@@ -4647,6 +4648,8 @@ impl Resolver {
         if self.held.len() == before {
             return Vec::new();
         }
+        // Full again after a tenth has gone, it is said again; not at each one that comes and goes.
+        self.full_said &= self.held.len() >= self.most - self.most / 10;
         self.derive();
         self.evaluate_all(now_ms, Vec::new())
     }

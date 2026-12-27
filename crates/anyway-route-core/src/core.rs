@@ -823,9 +823,9 @@ impl Core {
         let held = running.sends_held.clone();
         let (mut sends, send_acts) = SendMachine::new_holding(&patch.sends, held, rules, now_ms);
         let mut seen = StreamsSeen::default();
-        resolver.set_most(patch.profile.announced());
+        resolver.set_most(patch.profile.heard());
         sends.set_most_announced(patch.profile.announced());
-        seen.set_most(patch.profile.announced());
+        seen.set_most(patch.profile.announced(), patch.profile.heard());
         let labels_path = labels::path_beside(store.path());
         let (labels, labels_unread) = labels::load(&labels_path);
         if let Some(line) = labels_unread {
