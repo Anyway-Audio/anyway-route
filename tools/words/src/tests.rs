@@ -449,8 +449,11 @@ fn canonical_is_one_way() {
 fn made_up(files: &Files) -> Vec<(String, String)> {
     let source = Source::read(files).map_err(|f| f.join("\n")).unwrap();
     let all = source.english.0.iter();
-    all.map(|(key, english)| (key.clone(), english.replace("PTP ", "PTP-Ü & it’s ")))
-        .collect()
+    all.map(|(key, english)| {
+        let made = english.replace("PTP ", "PTP-Ü & it’s ");
+        (key.clone(), made.replace(" still on ", " immer noch auf "))
+    })
+    .collect()
 }
 
 /// The file as Lokalise's documentation describes its JSON: other order, other escapes, `#`, two
@@ -484,7 +487,7 @@ fn json_comes_back_from_a_platform() {
     assert_eq!(done.faults, ["alert_not_ours: no such key"]);
     assert_eq!(done.notes.len(), 1, "{:?}", done.notes);
     assert!(done.notes[0].contains("the English came back"));
-    assert_eq!(done.taken, 9);
+    assert_eq!(done.taken, words.len() - 3);
     // Byte for byte what went out, in the English's order.
     let back = Object::<String>::read("de", &done.files["words/de.json"]).unwrap();
     let went: Vec<&(String, String)> = words
@@ -508,7 +511,7 @@ fn xliff_goes_out_and_comes_back() {
     let out = write_xliff(&files, "de").unwrap();
     let (tag, units) = read_xliff(&out).unwrap();
     assert_eq!(tag.as_deref(), Some("de"));
-    assert_eq!(units.len(), 12);
+    assert_eq!(units.len(), words.len());
     assert!(units.iter().all(|u| u.text.is_empty()));
     assert_eq!(import(&files, "de", &units, None).unwrap().taken, 0);
     let en = Object::<String>::read(EN, &files[EN]).unwrap();
