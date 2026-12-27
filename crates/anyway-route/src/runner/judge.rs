@@ -914,7 +914,7 @@ type Subs = Vec<Option<(usize, [Option<u16>; OUTPUTS])>>;
 fn random(seed: u64, steps: usize, kinds: u64) -> Judge {
     let blocks = [64u64, 128, 480, 1024, 256];
     let mut j = Judge::new(
-        seed % 2 == 0,
+        seed.is_multiple_of(2),
         [blocks[seed as usize % 5], blocks[(seed / 5) as usize % 5]],
         seed + 1,
     );
