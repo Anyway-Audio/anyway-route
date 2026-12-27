@@ -23,9 +23,10 @@ use super::matrix::{col_key, BlockKind, ColBlock, ColChannel, ColTarget, Receive
 use super::status::{Status, StatusKind};
 use super::take::Of;
 use super::{display_name, readable, Call, Device, Port};
+use crate::words::{fill, screen as words};
 
 /// The section's name and key.
-pub const SECTION: &str = "Dante lines";
+pub const SECTION: &str = "Dante";
 pub const SECTION_KEY: &str = "lines";
 /// The first number of a line's output, past every sound device's (256 each, from 1).
 const FROM: u16 = 40_000;
@@ -146,14 +147,7 @@ pub(super) fn call(d: &Device, output: u16, to: Option<&Of>) -> Result<Option<Ca
 pub(super) fn status(d: &Device, line: &DanteLineEntry, channel: u16) -> Status {
     let c = &line.channels[usize::from(channel) - 1];
     let to = display_name(&line.receiver.name);
-    let not_known = [
-        "sent on ",
-        &line.name,
-        "; what ",
-        &to,
-        " plays is not reported",
-    ]
-    .concat();
+    let not_known = ["whether ", &to, " plays it is not reported"].concat();
     let (kind, words, reason) = match (d.reachable, c.state) {
         (false, _) => (
             StatusKind::Unknown,
@@ -184,7 +178,10 @@ pub(super) fn status(d: &Device, line: &DanteLineEntry, channel: u16) -> Status 
 }
 
 /// The Receive devices the lines of `d` are.
-pub(super) fn devices(d: &Device) -> Vec<ReceiveDevice> {
+///
+/// The device is named by its own name alone. Under it stands nothing where its section says that it is
+/// a Dante device (`in_section`); the name that Dante Controller shows is in the block's title.
+pub(super) fn devices(d: &Device, in_section: bool) -> Vec<ReceiveDevice> {
     let of = |line: &DanteLineEntry| {
         let number = line.number.to_string();
         let key = [&d.id, "\u{1}line ", &number].concat();
@@ -213,10 +210,10 @@ pub(super) fn devices(d: &Device) -> Vec<ReceiveDevice> {
             blocks: vec![ColBlock {
                 key: [&key, "\u{1}outputs"].concat(),
                 kind: BlockKind::Line,
-                name: ["Out ", &number].concat(),
+                name: if in_section { "" } else { SECTION }.to_string(),
                 // Its state is in the panel, and each route's in its crossing.
                 words: match line.text.as_str() {
-                    "" => line.name.clone(),
+                    "" => [words::DANTE_HEAD_NAME, ": ", &line.name].concat(),
                     why => why.to_string(),
                 },
                 gone: !line.text.is_empty(),
@@ -255,19 +252,22 @@ fn state_words(d: &Device, line: &DanteLineEntry) -> (String, bool) {
         let sent = c.state == dante_source::SENT;
         let fault = c.state > dante_source::SENT || sent && !c.text.is_empty();
         if fault {
-            return (format!("channel {n}: {}", c.text), true);
+            return (format!("channel {n} · {}", c.text), true);
         }
     }
     match line.receiver_state {
         dante_receiver::OTHER_UNIT => {
             let name = display_name(&line.receiver.name);
-            return (format!("another device answers to {name}"), true);
+            return (format!("another device is called {name} now"), true);
         }
-        dante_receiver::GONE => return ("sent; its receiver is not here".to_string(), false),
+        dante_receiver::GONE => return ("sent; the device is not found".to_string(), false),
         _ => {}
     }
     let words = match line.state {
-        dante_line::SENDING => "sent",
+        dante_line::SENDING if line.channels.iter().all(|c| c.source.channel == 0) => {
+            words::DANTE_SOUND_NONE
+        }
+        dante_line::SENDING => words::DANTE_SOUND_SENT,
         dante_line::NOT_OUR_TURN => "sent by another computer",
         dante_line::NO_CLOCK => return ("no PTP clock".to_string(), true),
         dante_line::UNKNOWN => "—",
@@ -287,12 +287,13 @@ pub struct LineRow {
     pub receiver: String,
     pub name: String,
     pub address: String,
-    /// "1, 2".
-    pub channels: String,
     pub state: String,
     pub bad: bool,
-    /// What to do in Dante Controller, once.
+    /// What to do in Dante Controller, once; and after that.
     pub steps: Vec<String>,
+    pub then: String,
+    /// Asked before it is removed.
+    pub remove_ask: String,
     /// The engine that has it, by its key; and whether that can be asked now.
     pub engine: String,
     pub reachable: bool,
@@ -327,6 +328,8 @@ pub struct Carry {
     pub engine: String,
     pub device_id: String,
     pub name: String,
+    /// The button.
+    pub press: String,
     /// Those that have the same lines and are told first to give them up.
     pub stop: Vec<String>,
     /// What becomes of it, each line and route that is lost by it among it: asked before.
@@ -341,7 +344,21 @@ pub struct Receiver {
     pub device_id: String,
 }
 
-/// The panel "Dante lines".
+/// The panel's own words, the same whatever is in it, in the order of page.mjs's drawLines.
+const WORDS: [&str; 10] = [
+    words::DANTE_HEAD_DEVICE,
+    words::DANTE_HEAD_NAME,
+    words::DANTE_HEAD_SOUND,
+    words::DANTE_ONCE,
+    words::DANTE_HELP,
+    words::DANTE_REMOVE,
+    words::DANTE_ADD,
+    words::DANTE_CHANNELS,
+    words::DANTE_ADD_PRESS,
+    words::DANTE_DELAY,
+];
+
+/// The panel "Dante".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
@@ -351,43 +368,53 @@ pub struct Panel {
     pub receivers: Vec<Receiver>,
     /// Why none can be added now ("" when one can).
     pub why_not: String,
-    /// The computer that carries them, or will.
+    /// Which computer carries them, or will.
     pub carrier: String,
+    pub words: [&'static str; 10],
     pub reachable: bool,
     pub carry: Carry,
     /// That another computer carries lines too ("" when none does).
     pub note: String,
     pub delay_ms: u16,
     pub delays_ms: [u16; 2],
+    /// Asked before another is taken; `{ms}` is that one.
+    pub delay_ask: &'static str,
 }
 
 fn hex(id: &[u8; 16]) -> String {
     crate::ident::hex(id)
 }
 
-/// What a person does in Dante Controller, once, for a line. By Audinate's public user guide
-/// (webhelp, "AES67 Config" and "RTP Config", read 2026-12-26): a device has one of the two tabs, the
-/// second with a mode in place of AES67 Mode and with an RTP Latency, which our delays count as 2 ms; the
-/// prefix has to match, or the subscription only seems to succeed; and a device without AES67, or one that a
-/// Dante domain manages, has neither. How the line reads in the Routing view, and which RTP Latency a
-/// device starts with, are UNVERIFIED.
-fn steps(line: &DanteLineEntry, channels: &str) -> Vec<String> {
-    let to = display_name(&line.receiver.name);
-    let name = display_name(&line.name);
+/// What a person does in Dante Controller, once, for a line: what to open, to press and to pick, by the
+/// names it uses. By Audinate's public user guide (webhelp, "AES67 Config" and "RTP Config", read
+/// 2026-12-26): the prefix has to match, or the subscription only seems to succeed. Some devices have a
+/// tab RTP Config instead (mode AES67, RTP Latency 2 ms, which our delays count), and one without AES67, or
+/// that a Dante domain manages, has neither: that is behind the panel's Help, in the wiki. How the line
+/// reads in the Routing view is UNVERIFIED.
+fn steps(line: &DanteLineEntry) -> Vec<String> {
     let mut group = line.group.split('.');
     let prefix = [group.next().unwrap_or(""), group.next().unwrap_or("")].join(".");
-    let s = if line.channels.len() > 1 { "s" } else { "" };
-    vec![
-        format!("Device View of {to}, tab AES67 Config: AES67 Mode Enabled. Or tab RTP Config: mode AES67, RTP Latency 2 ms. Neither tab: this device cannot take a line (it has no AES67, or a Dante domain manages it)."),
-        format!("On the same tab: RTP Multicast Address Prefix {prefix}. With another one it looks subscribed and stays silent. Restart the device if it asks for that."),
-        format!("Routing: find the transmitter {name} ({}).", line.group),
-        format!("Connect its channel{s} {channels} to channel{s} {channels} of {to}."),
-    ]
+    let last = line.channels.len().to_string();
+    let of = &[
+        ("device", display_name(&line.receiver.name)),
+        ("name", display_name(&line.name)),
+        ("prefix", prefix),
+        ("last", last),
+    ];
+    let of = of.each_ref().map(|(place, value)| (*place, value.as_str()));
+    let link = match line.channels.len() {
+        1 => words::DANTE_STEP_LINK_ONE,
+        2 => words::DANTE_STEP_LINK_TWO,
+        _ => words::DANTE_STEP_LINK,
+    };
+    [words::DANTE_STEP_MODE, words::DANTE_STEP_PREFIX, link]
+        .map(|s| fill(s, &of))
+        .to_vec()
 }
 
 fn row(d: &Device, line: &DanteLineEntry) -> LineRow {
-    let all: Vec<String> = (1..=line.channels.len()).map(|n| n.to_string()).collect();
-    let channels = all.join(", ");
+    let receiver = display_name(&line.receiver.name);
+    let to = &[("device", receiver.as_str())][..];
     let (state, bad) = state_words(d, line);
     let mut right: Vec<Right> = Vec::new();
     for (channel, c) in (1..).zip(&line.channels) {
@@ -406,15 +433,22 @@ fn row(d: &Device, line: &DanteLineEntry) -> LineRow {
     LineRow {
         uid: hex(&line.uid),
         number: line.number,
-        receiver: display_name(&line.receiver.name),
+        receiver: receiver.clone(),
         name: display_name(&line.name),
         address: line.group.clone(),
-        steps: steps(line, &channels),
+        steps: steps(line),
+        then: fill(words::DANTE_THEN, to),
+        remove_ask: fill(
+            match line.state == dante_line::NOT_OUR_TURN {
+                true => words::DANTE_REMOVE_SPARE_ASK,
+                false => words::DANTE_REMOVE_ASK,
+            },
+            to,
+        ),
         engine: d.id.clone(),
         reachable: d.reachable,
         standby: line.state == dante_line::NOT_OUR_TURN,
         right,
-        channels,
         state,
         bad,
         accept: match line.receiver_state {
@@ -523,7 +557,7 @@ fn carry(devices: &[Device], d: &Device, l: &DanteLinesEntry, home: &str) -> Car
         let to = here.unwrap_or(d);
         let its = to.dante.as_ref().unwrap_or(l);
         let first = first.map_or(String::new(), |c| display_name(&c.name));
-        question = format!("{} sends the Dante lines from here on, at the same addresses: nothing changes in Dante Controller. It sends what its copy of them has, and nothing that was changed since the copy was made: {}.", to.name, all_of(its));
+        question = format!("{} sends to the Dante devices from now on. Nothing changes in Dante Controller. It sends what its copy has, and nothing that was changed since: {}.", to.name, all_of(its));
         // What the page has read of the one that is gone.
         let gone = devices
             .iter()
@@ -539,7 +573,8 @@ fn carry(devices: &[Device], d: &Device, l: &DanteLinesEntry, home: &str) -> Car
             }
         }
         if !first.is_empty() && first != to.name {
-            question += &format!(" When {first} is back, have it give them up here.");
+            question +=
+                &format!(" When {first} is back, press the button here again, so that it stops.");
         }
         to
     } else {
@@ -554,7 +589,7 @@ fn carry(devices: &[Device], d: &Device, l: &DanteLinesEntry, home: &str) -> Car
     if !others.is_empty() {
         let names: Vec<&str> = others.iter().map(|x| x.name.as_str()).collect();
         question = format!(
-            "{} goes on sending the Dante lines. Gives them up: {}.",
+            "{} goes on sending to the Dante devices. No longer sends to them: {}.",
             d.name,
             names.join(", ")
         );
@@ -573,6 +608,10 @@ fn carry(devices: &[Device], d: &Device, l: &DanteLinesEntry, home: &str) -> Car
         engine: to.id.clone(),
         device_id: hex(&device_id),
         name: to.name.clone(),
+        press: match to.id == home {
+            true => words::DANTE_CARRY_HERE.to_string(),
+            false => fill(words::DANTE_CARRY_ON, &[("computer", &to.name)]),
+        },
         stop: others.iter().map(|x| x.id.clone()).collect(),
         question,
     }
@@ -620,10 +659,10 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
             continue;
         }
         note = match same {
-            true if sending(x) > 0 && sending(d) > 0 => format!("{} sends lines of the same system beside {}, and one computer is to", x.name, d.name),
-            true if sending(d) > 0 => format!("{} has the same lines too and stands by: after a power cut it may be the one that sends them. Switch it off, or have it give them up", x.name),
-            true => format!("{} and {} have the same lines, and one computer is to: switch the other one off", d.name, x.name),
-            false => format!("{} and {} each carry Dante lines of their own, and one computer is to: remove those of one, then add them on the other", d.name, x.name),
+            true if sending(x) > 0 && sending(d) > 0 => format!("{} and {} both send to these devices, and only one computer should", x.name, d.name),
+            true if sending(d) > 0 => format!("{} has these devices too, and stands by. After a power cut it may be the one that sends, with its old routes: switch it off, or press the button below", x.name),
+            true => format!("{} and {} both have these devices, and only one computer should send: switch the other one off", d.name, x.name),
+            false => format!("{} and {} each send to Dante devices, and only one computer should: remove the devices of one, then add them on the other", d.name, x.name),
         };
         if !same {
             rows.extend(carried(x).iter().map(|line| row(x, line)));
@@ -646,13 +685,13 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
     } else if !l.text.is_empty() {
         l.text.clone()
     } else if l.lines.len() >= usize::from(l.max_lines) {
-        format!("{0} of {0} Dante lines in use", l.max_lines)
+        fill(words::DANTE_FULL, &[("most", &l.max_lines.to_string())])
     } else if l.wait > 0 {
-        "Looking for other lines first, for 35 s at most".to_string()
+        words::DANTE_LOOKING.to_string()
     } else if receivers.is_empty() && rows.is_empty() {
-        "No Dante device is found".to_string()
+        words::DANTE_NO_DEVICE.to_string()
     } else if receivers.is_empty() {
-        "No other Dante device is found".to_string()
+        words::DANTE_NO_OTHER.to_string()
     } else {
         String::new()
     };
@@ -660,9 +699,9 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
     let theirs = d.streams_seen.iter().filter(|_| rows.is_empty());
     let mut theirs = theirs.filter(|s| crate::dante::document::is_line_name(&s.name));
     let why_not = match theirs.next().filter(|_| why_not.is_empty()) {
-        Some(s) => format!(
-            "{} carries the Dante lines ({}): add it there. When that computer is off for good, lines can be added here five minutes later, each at a new address",
-            s.origin, s.name
+        Some(s) => fill(
+            words::DANTE_ELSEWHERE,
+            &[("computer", &s.origin), ("name", &s.name)],
         ),
         None => why_not,
     };
@@ -673,12 +712,21 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
         rows,
         receivers,
         why_not,
-        carrier: display_name(&named.unwrap_or_else(|| d.name.clone())),
+        carrier: {
+            let sentence = match l.lines.is_empty() {
+                true => words::DANTE_WILL_SEND,
+                false => words::DANTE_SENT_FROM,
+            };
+            let computer = display_name(&named.unwrap_or_else(|| d.name.clone()));
+            fill(sentence, &[("computer", &computer)])
+        },
+        words: WORDS,
         reachable: d.reachable,
         carry: carry(devices, d, l, home),
         note,
         delay_ms: l.delay_ms,
         delays_ms: crate::dante::document::DELAYS_MS,
+        delay_ask: words::DANTE_DELAY_ASK,
     }
 }
 

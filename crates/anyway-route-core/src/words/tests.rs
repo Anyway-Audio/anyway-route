@@ -511,3 +511,34 @@ fn a_sentence_as_a_line_marks_the_clocks_and_not_the_numbers() {
     assert_eq!(marked(Said::leader_changed(clock, "x")), [clock, "x"]);
     assert!(marked(Said::step_held(1_500_000, 0)).is_empty());
 }
+
+/// The sentences that a screen alone shows.
+#[test]
+fn a_screens_own_sentence_takes_its_values_and_looks_at_none_again() {
+    let two = "Routing: {a} to {b}";
+    assert_eq!(fill(two, &[("b", "y"), ("a", "x")]), "Routing: x to y");
+    assert_eq!(
+        fill(two, &[("a", "{b}"), ("b", "}{a}")]),
+        "Routing: {b} to }{a}"
+    );
+    assert_eq!(fill(two, &[("a", "x")]), "Routing: x to {b}");
+    assert_eq!(fill("{a", &[("a", "x")]), "{a");
+    assert_eq!(fill("", &[]), "");
+}
+
+/// Pirate has them all, and what Dante Controller calls its fields stays as it is there.
+#[test]
+fn the_steps_in_pirate_name_the_same_fields() {
+    let (tag, all) = screen::LANGUAGES[0];
+    assert_eq!(tag, "en-x-pirate");
+    let of = |key: &str| all.iter().find(|x| x.0 == key).unwrap().1;
+    let device = &[("device", "Lobby"), ("prefix", "239.69")];
+    assert_eq!(
+        fill(of("dante_step_mode"), device),
+        "Spy the Device View of Lobby, tab AES67 Config: hoist AES67 Mode to Enabled"
+    );
+    assert_eq!(
+        fill(of("dante_step_prefix"), device),
+        "Same tab, matey: set RTP Multicast Address Prefix to 239.69"
+    );
+}

@@ -24,6 +24,8 @@ pub type Files = BTreeMap<String, String>;
 pub const EN: &str = "words/en.json";
 pub const ABOUT: &str = "words/about.json";
 pub const TABLE: &str = "crates/anyway-route-core/src/words/table.rs";
+/// The sentences that a screen alone shows.
+pub const OF_SCREEN: &str = "crates/anyway-route-core/src/words/screen.rs";
 /// Ours alone: it neither goes to a translator nor comes from one.
 pub const PIRATE: &str = "en-x-pirate";
 
@@ -202,6 +204,8 @@ pub fn make(files: &Files) -> Made {
         languages.push((l.tag, all));
     }
     made.files.insert(TABLE.into(), table(&source, &languages));
+    made.files
+        .insert(OF_SCREEN.into(), of_screen(&source, &languages));
     if !made.faults.is_empty() {
         made.files.clear();
     }
@@ -225,15 +229,9 @@ fn quoted(text: &str) -> String {
 }
 
 fn table(source: &Source, languages: &[(&str, BTreeMap<String, String>)]) -> String {
-    let mut numbered: Vec<(&str, &About)> = Vec::new();
-    numbered.extend(
-        source
-            .about
-            .0
-            .iter()
-            .map(|(key, about)| (key.as_str(), about)),
-    );
-    numbered.sort_by_key(|(_, about)| about.number);
+    let of = |(key, about): &'_ (String, About)| Some((key.clone(), about.clone(), about.number?));
+    let mut numbered: Vec<(String, About, u16)> = source.about.0.iter().filter_map(of).collect();
+    numbered.sort_by_key(|(_, _, number)| *number);
     let mut out = String::from(
         "// SPDX-License-Identifier: AGPL-3.0-or-later\n\
          // Copyright (C) 2026 Chase Fiore\n\n\
@@ -242,10 +240,9 @@ fn table(source: &Source, languages: &[(&str, BTreeMap<String, String>)]) -> Str
          /// Every message, in the order of the numbers.\n\
          pub const MESSAGES: &[Message] = &[\n",
     );
-    for (key, about) in &numbered {
+    for (key, about, number) in &numbered {
         out.push_str(&format!(
-            "    // {key}\n    Message {{\n        number: {},\n",
-            about.number
+            "    // {key}\n    Message {{\n        number: {number},\n"
         ));
         out.push_str("        places: &[\n");
         for p in &about.places {
@@ -261,9 +258,9 @@ fn table(source: &Source, languages: &[(&str, BTreeMap<String, String>)]) -> Str
     out.push_str("];\n");
     let mut sentences = |name: &str, get: &dyn Fn(&str) -> Option<String>| {
         out.push_str(&format!("\npub const {name}: &[(u16, &str)] = &[\n"));
-        for (key, about) in &numbered {
+        for (key, _, number) in &numbered {
             if let Some(text) = get(key) {
-                out.push_str(&format!("    ({}, {}),\n", about.number, quoted(&text)));
+                out.push_str(&format!("    ({number}, {}),\n", quoted(&text)));
             }
         }
         out.push_str("];\n");
@@ -277,6 +274,38 @@ fn table(source: &Source, languages: &[(&str, BTreeMap<String, String>)]) -> Str
     out.push_str("pub const LANGUAGES: &[(&str, &[(u16, &str)])] = &[\n");
     for (tag, _) in languages {
         out.push_str(&format!("    ({tag:?}, {}),\n", name(tag)));
+    }
+    out.push_str("];\n");
+    out
+}
+
+/// Each a constant of its own, so that a program holds only those it shows; the other languages in a
+/// list, by key, until a screen has a choice of language.
+fn of_screen(source: &Source, languages: &[(&str, BTreeMap<String, String>)]) -> String {
+    let mut out = String::from(
+        "// SPDX-License-Identifier: AGPL-3.0-or-later\n\
+         // Copyright (C) 2026 Chase Fiore\n\n\
+         //! Made from words/*.json by scripts/words.sh: change those, not this.\n\n",
+    );
+    let about = |key: &str| source.about.get(key);
+    let mut keys = Vec::new();
+    for (key, text) in &source.english.0 {
+        if about(key).is_some_and(|a| a.number.is_none()) {
+            keys.push(key);
+            let name = key.to_uppercase();
+            out.push_str(&format!("pub const {name}: &str = {};\n", quoted(text)));
+        }
+    }
+    out.push_str("\n/// By tag, then by key.\n");
+    out.push_str("pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[\n");
+    for (tag, all) in languages {
+        out.push_str(&format!("    ({tag:?}, &[\n"));
+        for key in &keys {
+            if let Some(text) = all.get(*key) {
+                out.push_str(&format!("        ({key:?}, {}),\n", quoted(text)));
+            }
+        }
+        out.push_str("    ]),\n");
     }
     out.push_str("];\n");
     out

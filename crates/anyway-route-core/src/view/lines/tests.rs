@@ -124,17 +124,18 @@ fn the_lines_are_receive_devices_in_a_section_of_their_own_after_all_others() {
     let d = booth();
     let m = drawn(&d);
     let last = m.receives.last().unwrap();
-    assert_eq!(
-        (last.key.as_str(), last.name.as_str()),
-        ("lines", "Dante lines")
-    );
+    assert_eq!((last.key.as_str(), last.name.as_str()), ("lines", "Dante"));
     let names: Vec<&str> = last.devices.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["Stage left amp", "Lobby"]);
     let block = &last.devices[0].blocks[0];
     assert_eq!(
         (block.name.as_str(), block.kind),
-        ("Out 1", BlockKind::Line)
+        ("", BlockKind::Line),
+        "the device's own name is over it, and no other"
     );
+    assert_eq!(block.words, "In Dante Controller: Anyway Out 1");
+    let labels: Vec<&str> = block.channels.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Stage left amp 1", "Stage left amp 2"]);
     let shorts: Vec<&str> = block.channels.iter().map(|c| c.short.as_str()).collect();
     assert_eq!(shorts, ["1", "2"]);
     // The engine's own outputs are as they were, and a line is no source.
@@ -207,7 +208,7 @@ fn a_press_in_direct_routes_a_channel_and_again_takes_it_off() {
     assert_eq!((s.kind, s.words.as_str()), (StatusKind::Unknown, "Sent"));
     assert!(s
         .reason
-        .contains("what Stage left amp plays is not reported"));
+        .contains("whether Stage left amp plays it is not reported"));
     // Another source in its place is one call; off is one, too.
     let calls = press(&d, &row(1), &col(1, 1)).unwrap();
     assert_eq!(calls.len(), 1);
@@ -225,7 +226,7 @@ fn a_take_carries_out_what_is_planned_for_lines_beside_the_rest() {
     let m = drawn(&d);
     let ds = std::slice::from_ref(&d);
     let said = t.edit(&m, ds, &row(1), &col(1, 2));
-    assert!(said.ends_with("→ Booth Stage left amp 2"), "{said}");
+    assert!(said.ends_with("→ Stage left amp 2"), "{said}");
     t.edit(&m, ds, &row(2), &col(2, 1));
     t.edit(&m, ds, &row(2), &col_key("booth:1", 1));
     assert_eq!(t.word(), "Take 3");
@@ -272,7 +273,7 @@ fn an_edit_never_goes_to_another_line_of_its_number() {
         let mut t = Take::default();
         t.press("Locked", 1_000, 1_000, true);
         let said = t.edit(&drawn(d), std::slice::from_ref(d), &row(1), &col(2, 1));
-        assert!(said.ends_with("→ Booth Lobby 1"), "{said}");
+        assert!(said.ends_with("→ Lobby 1"), "{said}");
         t
     };
     // Seen before TAKE; the line gone for a while between.
@@ -371,7 +372,7 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
     let p = of(&d);
     assert_eq!(
         (p.engine.as_str(), p.carrier.as_str()),
-        ("booth:1", "Booth")
+        ("booth:1", "Sent from Booth: keep it on")
     );
     assert_eq!((p.delay_ms, p.why_not.as_str()), (5, ""));
     let free: Vec<&str> = p.receivers.iter().map(|r| r.name.as_str()).collect();
@@ -381,36 +382,47 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
         (r.receiver.as_str(), r.name.as_str()),
         ("Stage left amp", "Anyway Out 1")
     );
+    assert_eq!(r.address, "239.69.12.1");
+    assert_eq!((r.state.as_str(), r.bad), ("nothing routed", false));
+    // One short line each, with what to press and what to pick.
     assert_eq!(
-        (r.address.as_str(), r.channels.as_str()),
-        ("239.69.12.1", "1, 2")
+        r.steps,
+        [
+            "Device View of Stage left amp, tab AES67 Config: set AES67 Mode to Enabled",
+            "Same tab: set RTP Multicast Address Prefix to 239.69",
+            "Routing: subscribe channels 1 and 2 of Stage left amp to Anyway Out 1",
+        ]
     );
-    assert_eq!((r.state.as_str(), r.bad), ("sent", false));
-    for case in [
-        "AES67 Mode Enabled",
-        "mode AES67, RTP Latency 2 ms",
-        "cannot take a line",
-    ] {
-        assert!(r.steps[0].contains(case), "{}", r.steps[0]);
-    }
-    assert!(r.steps[1].contains("RTP Multicast Address Prefix 239.69"));
-    assert!(r.steps[2].contains("Anyway Out 1 (239.69.12.1)"));
+    let last_step = |n: usize| {
+        let mut d = d.clone();
+        let line = &mut d.dante.as_mut().unwrap().lines[0];
+        line.channels.resize(n, line.channels[0].clone());
+        of(&d).rows[0].steps[2].clone()
+    };
     assert_eq!(
-        r.steps[3],
-        "Connect its channels 1, 2 to channels 1, 2 of Stage left amp."
+        last_step(1),
+        "Routing: subscribe channel 1 of Stage left amp to Anyway Out 1"
     );
+    assert_eq!(
+        last_step(8),
+        "Routing: subscribe channels 1 to 8 of Stage left amp to Anyway Out 1"
+    );
+    // Sent once something is routed; never more than that.
+    d.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+    d.dante.as_mut().unwrap().lines[0].channels[0].state = dante_source::SENT;
+    assert_eq!(of(&d).rows[0].state, "sent");
     // Faults, in the engine's words.
     let line = &mut d.dante.as_mut().unwrap().lines[0];
     line.channels[1].state = dante_source::SILENT;
     line.channels[1].text = "Stage box : 1: no packets".into();
     let r = &of(&d).rows[0];
     let said = (r.state.as_str(), r.bad);
-    assert_eq!(said, ("channel 2: Stage box : 1: no packets", true));
+    assert_eq!(said, ("channel 2 · Stage box : 1: no packets", true));
     let line = &mut d.dante.as_mut().unwrap().lines[1];
     line.receiver_state = dante_receiver::OTHER_UNIT;
     line.heard = dante_id(9);
     let r = &of(&d).rows[1];
-    assert_eq!(r.state, "another device answers to Lobby");
+    assert_eq!(r.state, "another device is called Lobby now");
     assert_eq!(r.accept, "020000fffe0000090000000000000000");
     // Why none can be added.
     for (does, want) in [
@@ -420,16 +432,13 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
         ),
         (
             |d| d.dante.as_mut().unwrap().max_lines = 2,
-            "2 of 2 Dante lines in use",
+            "All 2 places are in use",
         ),
         (
             |d| d.dante.as_mut().unwrap().wait = 12,
-            "Looking for other lines first, for 35 s at most",
+            "Checking the network, up to 35 s",
         ),
-        (
-            |d| d.devices_found.clear(),
-            "No other Dante device is found",
-        ),
+        (|d| d.devices_found.clear(), "No other Dante device found"),
     ] {
         let mut d = d.clone();
         does(&mut d);
@@ -494,11 +503,14 @@ fn no_line_is_offered_beside_another_computers() {
     let p = panel(std::slice::from_ref(&d), "booth:1");
     assert_eq!(
         p.why_not,
-        "192.0.2.10 carries the Dante lines (Anyway Out 1): add it there. When that computer is off for good, lines can be added here five minutes later, each at a new address"
+        "192.0.2.10 already sends to Dante devices (Anyway Out 1): add it there. If that computer is gone for good, wait five minutes."
     );
     d.streams_seen.pop();
     let p = panel(std::slice::from_ref(&d), "booth:1");
-    assert_eq!((p.why_not.as_str(), p.carrier.as_str()), ("", "Booth"));
+    assert_eq!(
+        (p.why_not.as_str(), p.carrier.as_str()),
+        ("", "Booth will send: keep it on")
+    );
 }
 
 /// "Rack", which has a copy of the lines by which `carrier` carries them.
@@ -545,12 +557,12 @@ fn the_lines_can_be_carried_here_when_their_computer_is_gone() {
     assert_eq!(p.carry.engine, "rack:1");
     assert_eq!(
         p.carry.question,
-        "Rack goes on sending the Dante lines. Gives them up: Booth."
+        "Rack goes on sending to the Dante devices. No longer sends to them: Booth."
     );
     assert_eq!(p.carry.stop, ["booth:1"]);
     assert_eq!(
         p.note,
-        "Booth sends lines of the same system beside Rack, and one computer is to"
+        "Booth and Rack both send to these devices, and only one computer should"
     );
     // Two computers with lines of their own: all are listed, each asked of its own engine.
     b.dante.as_mut().unwrap().system = [2; 16];
@@ -558,11 +570,7 @@ fn the_lines_can_be_carried_here_when_their_computer_is_gone() {
     assert_eq!(p.carry, Carry::default());
     let engines: Vec<&str> = p.rows.iter().map(|r| r.engine.as_str()).collect();
     assert_eq!(engines, ["rack:1", "rack:1", "booth:1", "booth:1"]);
-    assert!(
-        p.note.contains("each carry Dante lines of their own"),
-        "{}",
-        p.note
-    );
+    assert!(p.note.contains("each send to Dante devices"), "{}", p.note);
 }
 
 /// "Booth" and "Rack" of one system, each carrying the lines by its own copy.
@@ -601,10 +609,10 @@ fn a_computer_that_comes_back_is_not_offered_its_old_copy() {
         assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2), "{home}");
         assert_eq!(p.carry.engine, "rack:1", "{home}");
         assert_eq!(p.carry.stop, ["booth:1"], "{home}");
-        assert_eq!(p.carry.question, "Rack goes on sending the Dante lines. Gives them up: Booth. Booth has this otherwise, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 1, not Stage box : 1 2; Anyway Out 7 (Truck).");
+        assert_eq!(p.carry.question, "Rack goes on sending to the Dante devices. No longer sends to them: Booth. Booth has this otherwise, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 1, not Stage box : 1 2; Anyway Out 7 (Truck).");
         assert!(
             p.note
-                .starts_with("Booth has the same lines too and stands by"),
+                .starts_with("Booth has these devices too, and stands by"),
             "{}",
             p.note
         );
@@ -631,7 +639,7 @@ fn a_page_that_was_open_offers_the_way_back() {
     assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2));
     assert_eq!((p.carry.engine.as_str(), p.note.as_str()), ("rack:1", ""));
     assert!(p.carry.stop.is_empty());
-    assert_eq!(p.carry.question, "Rack sends the Dante lines from here on, at the same addresses: nothing changes in Dante Controller. It sends what its copy of them has, and nothing that was changed since the copy was made: Anyway Out 1 (Stage left amp): Stage box : 1 1, nothing; Anyway Out 2 (Lobby): nothing, nothing. Booth had this when it was last seen, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 2, not Stage box : 1 1; Anyway Out 3 (Truck). When Booth is back, have it give them up here.");
+    assert_eq!(p.carry.question, "Rack sends to the Dante devices from now on. Nothing changes in Dante Controller. It sends what its copy has, and nothing that was changed since: Anyway Out 1 (Stage left amp): Stage box : 1 1, nothing; Anyway Out 2 (Lobby): nothing, nothing. Booth had this when it was last seen, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 2, not Stage box : 1 1; Anyway Out 3 (Truck). When Booth is back, press the button here again, so that it stops.");
     // Heard all the same: only the page does not reach it.
     let r = rack(BOOTH, dante_carrier::SENDS);
     let p = panel(&[b.clone(), r], "rack:1");

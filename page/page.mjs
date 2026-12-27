@@ -165,8 +165,8 @@ export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.dante
  * What a Dante device that sends no AES67 stream says: `DANTE_ONLY_SHORT` on the Send side (a
  * link to its view, the whole hint in its title), the whole hint `DANTE_ONLY` in its view.
  */
-export const DANTE_ONLY = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
-export const DANTE_ONLY_SHORT = "Dante only";
+export const DANTE_ONLY = "To hear it here, turn on AES67 and create a multicast flow in Dante Controller";
+export const DANTE_ONLY_SHORT = "no AES67 flow";
 
 /**
  * A Dante device's clock identity, as the engines write one (`00-1D-C1-FF-FE-12-34-56`), from its
@@ -4549,13 +4549,13 @@ function start() {
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
           th2.classList.toggle("gone", blk.gone);
-          if (blk.words) th2.title = blk.gone ? blk.words : `${blk.name}: ${blk.words}`;
+          if (blk.words) th2.title = blk.gone || !blk.name ? blk.words : `${blk.name}: ${blk.words}`;
           h2.append(th2);
           for (const c of inBlock) {
             const th3 = withEdge(el("th", "ch"), c);
             th3.scope = "col";
             th3.dataset.col = c.ch.key;
-            th3.title = `${d.name} · ${c.ch.label}`;
+            th3.title = d.line ? c.ch.label : `${d.name} · ${c.ch.label}`;
             const nm = el("button", "name v", c.ch.short);
             nm.setAttribute("aria-label", c.ch.label);
             nm.type = "button";
@@ -6070,6 +6070,9 @@ function start() {
     );
   });
 
+  /** What the steps leave out: another tab, no sound, a computer that is gone. */
+  const DANTE_HELP = "https://github.com/Anyway-Audio/anyway-route/wiki/Dante-lines";
+
   // --- the Dante lines: a list under the matrix, and what to do in Dante Controller once
 
   /** The line whose steps are shown (its UID), and what is being filled in. */
@@ -6122,6 +6125,8 @@ function start() {
     linesShown = sig;
     const change = (what, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs));
     const parts = [];
+    const w = {};
+    [w.device, w.name, w.sound, w.once, w.help, w.remove, w.add, w.channels, w.press, w.delay] = p.words;
     // `focus` tells it from the others when all is drawn again.
     const button = (words, focus, reachable, press, cls = "small") => {
       const b = el("button", cls, words);
@@ -6135,9 +6140,9 @@ function start() {
     if (p.rows.length) {
       const list = el("div", "lines");
       const role = (x, r) => (x.setAttribute("role", r), x);
-      role(list, "table").setAttribute("aria-label", "Dante lines");
+      role(list, "table").setAttribute("aria-label", "Dante");
       const head = role(el("div", "ln head"), "row");
-      head.append(...["", "Receiver", "Name in Dante", "Address", "Channels", "State", ""].map((x) => role(el("span", "", x), "columnheader")));
+      head.append(...[w.device, w.name, w.sound, ""].map((x) => role(el("span", "", x), "columnheader")));
       list.append(head);
       for (const r of p.rows) {
         const row = role(el("div", "ln"), "row");
@@ -6146,7 +6151,7 @@ function start() {
         name.dataset.focus = `name ${r.uid}`;
         name.textContent = r.receiver;
         name.setAttribute("aria-expanded", String(lineOpen === r.uid));
-        name.title = `What to do in Dante Controller for ${r.receiver}`;
+        name.title = w.once;
         name.addEventListener("click", () => {
           lineOpen = lineOpen === r.uid ? "" : r.uid;
           queueDraw();
@@ -6161,11 +6166,13 @@ function start() {
           b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
           state.append(" ", b);
         }
-        const gone = button("Remove", `remove ${r.uid}`, r.reachable, () => ask(r.standby ? `Remove ${r.name} from this computer? The one that sends it goes on: nothing changes for ${r.receiver}.` : `Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
-        gone.setAttribute("aria-label", `Remove ${r.name}, ${r.receiver}`);
-        const cells = [el("span", "quiet", String(r.number)), el("span"), el("span", "", r.name), el("span", "", r.address), el("span", "", r.channels), state, el("span")];
-        cells[1].append(name);
-        cells[6].append(gone);
+        const gone = button(w.remove, `remove ${r.uid}`, r.reachable, () => ask(r.removeAsk, () => change(`${r.receiver}: ${w.remove}`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
+        gone.setAttribute("aria-label", `${w.remove} ${r.receiver}`);
+        const cells = [el("span"), el("span", "", r.name), state, el("span")];
+        cells[0].append(name);
+        // For a fault alone: the address its sound goes to.
+        cells[1].title = r.address;
+        cells[3].append(gone);
         row.append(...cells.map((x) => role(x, "cell")));
         list.append(row);
         if (lineOpen === r.uid) {
@@ -6173,7 +6180,11 @@ function start() {
           const all = role(el("div"), "cell");
           const ol = el("ol");
           for (const s of r.steps) ol.append(el("li", "", s));
-          all.append(el("p", "cap", `Once, in Dante Controller, for ${r.receiver}`), ol, el("p", "quiet", "From then on choose what it plays here, in the matrix. The address never changes."));
+          const help = el("a", "", w.help);
+          Object.assign(help, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
+          const foot = el("p", "quiet", `${r.then} `);
+          foot.append(help);
+          all.append(el("p", "cap", w.once), ol, foot);
           box.append(all);
           list.append(box);
         }
@@ -6183,9 +6194,8 @@ function start() {
     if (p.note) parts.push(el("p", "bad", p.note));
     if (p.carry.engine) {
       const c = p.carry;
-      const here = c.engine === network.homeKey;
       const ends = el("p");
-      ends.append(button(here ? "Carry them on this computer" : `Carry them on ${c.name}`, "carry", true, () => ask(c.question, () => act(`Dante lines carried by ${c.name}`, network.carryLines(c)), "Carry")));
+      ends.append(button(c.press, "carry", true, () => ask(c.question, () => act(c.press, network.carryLines(c)), c.press)));
       parts.push(ends);
     }
     const add = el("div", "add");
@@ -6193,27 +6203,27 @@ function start() {
     else {
       const to = p.receivers.map((r) => [r.deviceId, r.name]);
       add.append(
-        picker("Add a receiver", to, lineForm.receiver, (x) => (lineForm.receiver = x)),
-        picker("Channels", [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n]), lineForm.channels, (x) => (lineForm.channels = Number(x))),
-        button("Add", "add", true, () => {
+        picker(w.add, to, lineForm.receiver, (x) => (lineForm.receiver = x)),
+        picker(w.channels, [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n]), lineForm.channels, (x) => (lineForm.channels = Number(x))),
+        button(w.press, "add", true, () => {
           const r = p.receivers.find((x) => x.deviceId === lineForm.receiver);
           if (!r) return;
           linesBefore = new Set(p.rows.map((x) => x.uid));
-          change(`Dante line for ${r.name}`, p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
+          change(`${r.name}: ${w.press}`, p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
         }),
       );
     }
     parts.push(add);
     if (p.rows.length) {
-      const foot = el("p", "quiet", `Carried by ${p.carrier}. Delay to Dante: `);
+      const foot = el("p", "quiet", `${p.carrier} · ${w.delay} `);
       p.delaysMs.forEach((ms, i) => {
         if (i) foot.append(" · ");
         if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));
-        else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(`Every Dante line gets a delay of ${ms} ms, with a short gap.`, () => change(`delay to Dante ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
+        else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(p.delayAsk.replace("{ms}", ms), () => change(`${w.delay} ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
       });
-      parts.push(foot, el("p", "quiet", `Should ${p.carrier} fail, another computer can send them at the same addresses, by a copy of its dante.toml made before; without one they are made anew and subscribed again.`));
+      parts.push(foot);
     } else if (!p.whyNot) {
-      parts.push(el("p", "quiet", `${p.carrier} will carry them: it has to stay on.`));
+      parts.push(el("p", "quiet", p.carrier));
     }
     // Drawn again, what had the keyboard has it still; where that is gone, its line, else the panel.
     const had = ui.linesBody.contains(document.activeElement) ? document.activeElement.dataset.focus : "";

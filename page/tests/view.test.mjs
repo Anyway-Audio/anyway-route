@@ -499,13 +499,13 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
       ["Kitchen", []],
       ["Studio Mac", ["Studio Mac:1,2"]],
       ["192.0.2.20", ["Mono mic:1"]],
-      ["Amp", []],
       ["Not seen", ["Gone away:1"]],
+      ["Amp", []], // "Not sending"
     ],
   );
   assert.deepEqual(
     v.sends.map((d) => d.note),
-    ["", "no sends", "", "", "no streams", ""], // D3
+    ["", "no sends", "", "", "", "no streams"], // D3
   );
   const studio = v.sends[2].groups[0]; // D3
   assert.equal(studio.detail, "2 ch"); // the format is in the title

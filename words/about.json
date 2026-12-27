@@ -134,5 +134,168 @@
     "note": "To serve: to give the time to other devices. Two programs on one computer may not hear each other, and then both give it.",
     "keep": ["PTP"],
     "places": []
+  },
+  "dante_head_device": {
+    "note": "The head of a column: the Dante device that sound is sent to.",
+    "places": []
+  },
+  "dante_head_name": {
+    "note": "The head of a column: the name under which Dante Controller lists what we send to that device.",
+    "keep": ["Dante Controller"],
+    "places": []
+  },
+  "dante_head_sound": {
+    "note": "The head of a column: whether sound is sent to that device.",
+    "places": []
+  },
+  "dante_sound_sent": {
+    "note": "Under dante_head_sound: sent to the device. Whether it plays it nobody can tell; never say that it plays.",
+    "places": []
+  },
+  "dante_sound_none": {
+    "note": "Under dante_head_sound: nobody has routed anything to the device yet, so it gets silence.",
+    "places": []
+  },
+  "dante_once": {
+    "note": "Over the three steps that a person does one time in the program Dante Controller.",
+    "keep": ["Dante Controller"],
+    "places": []
+  },
+  "dante_step_mode": {
+    "note": "Step 1. What stands in Dante Controller, letter for letter: Device View, the tab AES67 Config, AES67 Mode, Enabled.",
+    "keep": ["Device View", "AES67 Config", "AES67 Mode", "Enabled"],
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage left amp" }
+    ]
+  },
+  "dante_step_prefix": {
+    "note": "Step 2, on the tab of step 1. RTP Multicast Address Prefix is a field in Dante Controller.",
+    "keep": ["RTP Multicast Address Prefix"],
+    "places": [
+      { "name": "prefix", "kind": "literal", "example": "239.69" }
+    ]
+  },
+  "dante_step_link_one": {
+    "note": "Step 3. Routing is a tab of Dante Controller; to subscribe is its word for connecting a receiver to a transmitter.",
+    "keep": ["Routing"],
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage left amp" },
+      { "name": "name", "kind": "name", "example": "Anyway Out 1" }
+    ]
+  },
+  "dante_step_link": {
+    "note": "As dante_step_link_one, for three channels or more; {last} is how many.",
+    "keep": ["Routing"],
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage left amp" },
+      { "name": "name", "kind": "name", "example": "Anyway Out 1" },
+      { "name": "last", "kind": "count", "example": 8 }
+    ]
+  },
+  "dante_step_link_two": {
+    "note": "As dante_step_link_one, for two channels.",
+    "keep": ["Routing"],
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage left amp" },
+      { "name": "name", "kind": "name", "example": "Anyway Out 1" }
+    ]
+  },
+  "dante_then": {
+    "note": "Under the steps: from then on all is done on this page.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage left amp" }
+    ]
+  },
+  "dante_help": {
+    "note": "A link under the steps, to the guide.",
+    "keep": ["AES67 Config"],
+    "places": []
+  },
+  "dante_add": {
+    "note": "The label over a list of the Dante devices found; the button beside it is dante_add_press.",
+    "places": []
+  },
+  "dante_channels": {
+    "note": "The label over the choice of how many channels are sent.",
+    "places": []
+  },
+  "dante_add_press": {
+    "note": "A button.",
+    "places": []
+  },
+  "dante_remove": {
+    "note": "A button, at the end of a device’s row.",
+    "places": []
+  },
+  "dante_sent_from": {
+    "note": "The one computer that sends to all the Dante devices. Switched off, they are silent.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Booth" }
+    ]
+  },
+  "dante_will_send": {
+    "note": "As dante_sent_from, before the first device is added.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Booth" }
+    ]
+  },
+  "dante_delay": {
+    "note": "Before two times in ms, of which one is chosen.",
+    "places": []
+  },
+  "dante_delay_ask": {
+    "note": "A question.",
+    "places": [
+      { "name": "ms", "kind": "count", "example": 10 }
+    ]
+  },
+  "dante_remove_ask": {
+    "note": "A question.",
+    "keep": ["Dante Controller"],
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage left amp" }
+    ]
+  },
+  "dante_remove_spare_ask": {
+    "note": "A question; this computer only stands by.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage left amp" }
+    ]
+  },
+  "dante_carry_here": {
+    "note": "A button: this computer sends to the Dante devices from now on. The engine’s alerts name it in English, so it stays.",
+    "keep": ["Send from this computer"],
+    "places": []
+  },
+  "dante_carry_on": {
+    "note": "As dante_carry_here, for another computer.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack" }
+    ]
+  },
+  "dante_no_device": {
+    "note": "In place of the list of devices.",
+    "places": []
+  },
+  "dante_no_other": {
+    "note": "As dante_no_device, where all that were found are in the list above.",
+    "places": []
+  },
+  "dante_full": {
+    "note": "No more Dante devices can be added.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 16 }
+    ]
+  },
+  "dante_looking": {
+    "note": "After a start: whether another computer sends to Dante devices already.",
+    "places": []
+  },
+  "dante_elsewhere": {
+    "note": "Another computer does this already, and one alone may.",
+    "places": [
+      { "name": "computer", "kind": "literal", "example": "192.0.2.10" },
+      { "name": "name", "kind": "name", "example": "Anyway Out 1" }
+    ]
   }
 }

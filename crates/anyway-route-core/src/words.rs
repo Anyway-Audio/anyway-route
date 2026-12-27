@@ -29,6 +29,9 @@
 //! nothing there cleans them, so it is set as text on a screen, never as HTML.
 
 pub mod reader;
+/// The sentences that a screen alone shows (`dante_`): they have no number, and no engine sends them.
+#[rustfmt::skip]
+pub mod screen;
 // Made by scripts/words.sh.
 #[rustfmt::skip]
 mod table;
@@ -181,6 +184,22 @@ fn clean(text: &str) -> String {
         c => c,
     };
     text.chars().filter(|c| !dropped(c)).map(safe).collect()
+}
+
+/// A sentence of [`screen`] with `values` in its places: a name is never looked at again. A place
+/// that none is given for stays as it is.
+pub fn fill(sentence: &str, values: &[(&str, &str)]) -> String {
+    let mut parts = sentence.split('{');
+    let mut out = String::from(parts.next().unwrap_or_default());
+    for part in parts {
+        let place = part.split_once('}');
+        let value = place.and_then(|(name, _)| values.iter().find(|v| v.0 == name));
+        match place.zip(value) {
+            Some(((_, rest), value)) => out.extend([value.1, rest]),
+            None => out.extend(["{", part]),
+        }
+    }
+    out
 }
 
 /// How a number is written, the unit included.
