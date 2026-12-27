@@ -208,3 +208,18 @@ fn an_exact_half_goes_to_the_even_digit_except_in_us0() {
     assert_eq!(at(How::Us0, 2_500), "3 µs");
     assert_eq!(at(How::Us0, 3_500), "4 µs");
 }
+
+/// What the log keeps of a sentence: who is in it is marked, and nothing else.
+#[test]
+fn a_sentence_as_a_line_marks_the_clocks_and_not_the_numbers() {
+    let clock = "00-1D-C1-FF-FE-12-34-56";
+    let marked = |s: Said| -> Vec<String> {
+        let line = s.line().unwrap();
+        assert_eq!(line, s.english().unwrap());
+        let marks = line.marks().iter();
+        marks.map(|m| line[m.start..m.end].to_string()).collect()
+    };
+    assert_eq!(marked(Said::leader_stepped(1_500_000, clock)), [clock]);
+    assert_eq!(marked(Said::leader_changed(clock, "x")), [clock, "x"]);
+    assert!(marked(Said::step_held(1_500_000, 0)).is_empty());
+}

@@ -39,6 +39,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anyway_route_core::entry;
+use anyway_route_core::line::{self, Area, Line};
 use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec, LEFT_LATE_NS};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net::{local_now_ns, system_tai_ns};
@@ -115,7 +117,7 @@ pub trait SendPath: Send {
         Vec::new()
     }
     /// Lines for the engine's history since the last call (the RAVENNA listing's).
-    fn take_lines(&mut self) -> Vec<String> {
+    fn take_lines(&mut self) -> Vec<Line> {
         Vec::new()
     }
 }
@@ -290,7 +292,7 @@ pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
 /// The send thread: paces packets until told to stop, or until a packet panics (said in
 /// `died`); then hands the session back.
 fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared>) -> Ended {
-    promote_current_thread(1_000_000, 100_000);
+    crate::log::granted::SEND.is(promote_current_thread(1_000_000, 100_000));
     // The announced text changed and is not copied yet.
     let mut text_owed = false;
     while !shared.stop.load(Ordering::Relaxed) {
@@ -363,7 +365,7 @@ pub struct SessionSends {
     /// Threads that did not end when told to.
     left: Vec<Left>,
     /// Lines for the history.
-    lines: Vec<String>,
+    lines: Vec<Line>,
     /// The engine's PTP domain, which a send on the engine's own clock names (0 unless set).
     domain: u8,
     /// The sends listed the RAVENNA way too (see `listing`), when one was given.
@@ -445,10 +447,11 @@ impl SessionSends {
                 if shared.announced.load(Ordering::Acquire) {
                     self.let_go_left(id);
                 }
-                self.lines.push(format!(
+                self.lines.push(entry!(
+                    Error, Stream,
                     "{}: its thread did not end within {} ms and was left behind; the send can go on without it",
-                    stream.name,
-                    STOP_WAIT.as_millis()
+                    line::name(&stream.name),
+                    STOP_WAIT.as_millis() as u64
                 ));
                 self.left.push(Left {
                     id,
@@ -491,9 +494,11 @@ impl SessionSends {
         while let Some(at) = self.left.iter().position(|l| l.thread.is_finished()) {
             // The oldest first: a later one of the same send stands for it.
             let l = self.left.remove(at);
-            self.lines.push(format!(
+            self.lines.push(entry!(
+                Info,
+                Stream,
                 "{}: the thread left behind has ended, after {:.1} s",
-                l.name,
+                line::name(&l.name),
                 l.since.elapsed().as_secs_f64()
             ));
             let Ok(mut session) = l.thread.join() else {
@@ -848,10 +853,12 @@ impl SendPath for SessionSends {
             .collect();
     }
 
-    fn take_lines(&mut self) -> Vec<String> {
+    fn take_lines(&mut self) -> Vec<Line> {
         let mut lines = std::mem::take(&mut self.lines);
-        lines.extend(self.gap_line.take());
-        lines.extend(self.listing.iter_mut().flat_map(Listing::take_lines));
+        let gap = self.gap_line.take();
+        lines.extend(gap.map(|l| entry!(Warn, Sound, "{}", line::Built(l))));
+        let listed = self.listing.iter_mut().flat_map(Listing::take_lines);
+        lines.extend(listed.map(|l| Line::from(l).of(Area::Discovery)));
         lines
     }
 

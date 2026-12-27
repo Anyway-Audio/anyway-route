@@ -13,6 +13,8 @@
 
 use std::collections::BTreeMap;
 
+use anyway_route_core::entry;
+use anyway_route_core::line::{self, Line as Words};
 use anyway_route_core::send_state::{Carried, Feed, LineRoutes, SendSpec};
 use anyway_stream::relay::Tap;
 
@@ -37,7 +39,7 @@ struct Channel {
     next: Option<(Key, Tap, i64)>,
     /// Since when it is to have another than it has.
     changing_ns: Option<i64>,
-    no_tap: Option<String>,
+    no_tap: Option<Words>,
 }
 
 struct Line {
@@ -102,6 +104,7 @@ impl Relays {
             let taps = taps.map(|c| c.on.as_ref().map(|(_, tap)| tap.clone()));
             if let Err(why) = sends.set_taps(*id, taps.collect()) {
                 // Tried again whole at the next pass.
+                let why = entry!(Error, Stream, "{}", line::other(why));
                 for c in &mut line.channels {
                     (c.on, c.next, c.no_tap) = (None, None, Some(why.clone()));
                 }
@@ -151,7 +154,7 @@ impl Channel {
         }
         let since = *self.changing_ns.get_or_insert(now_ns);
         match want {
-            None => (self.next, self.no_tap) = (None, Some("it has no session yet".to_string())),
+            None => (self.next, self.no_tap) = (None, Some("it has no session yet".into())),
             Some(key) if self.next.as_ref().is_some_and(|(k, ..)| *k == key) => {}
             Some(key) => match runner.line_tap(from.0, key.1, from.1) {
                 Ok(tap) => {

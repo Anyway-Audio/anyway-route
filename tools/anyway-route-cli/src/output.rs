@@ -322,15 +322,17 @@ const ABORTS: Duration = Duration::from_millis(50);
 /// one whose panic cannot be caught: the program ends as soon as the hook is done.
 pub fn catch_panics() {
     std::panic::set_hook(Box::new(|info| {
-        let thread = std::thread::current();
-        let name = thread.name().unwrap_or("<unnamed>");
-        let trace = std::backtrace::Backtrace::capture();
-        let trace = match trace.status() {
-            std::backtrace::BacktraceStatus::Captured => format!("\n{trace}"),
-            _ => String::new(),
-        };
-        let line = format!("thread '{name}' {info}{trace}");
-        output().line(To::Err, Class::Last, line);
+        if let Some(log) = crate::journal::log() {
+            // The log's thread prints it: this one may be one that plays.
+            log.panicked(info);
+            if aborts(info) {
+                log.flush(ABORTS);
+                finish(ABORTS);
+            }
+            return;
+        }
+        let name = std::thread::current().name().unwrap_or("?").to_string();
+        last(format!("thread '{name}' {info}"));
         if aborts(info) {
             finish(ABORTS);
         }

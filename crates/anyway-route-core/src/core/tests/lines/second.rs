@@ -63,7 +63,8 @@ impl Rig {
     pub(super) fn word(&self, uid: Id, channel: usize) -> (SourceState, Option<String>) {
         let now = self.c.lines().unwrap();
         let line = now.lines.iter().find(|l| l.line.uid == uid).unwrap();
-        line.channels[channel - 1].clone()
+        let (state, why) = line.channels[channel - 1].clone();
+        (state, why.map(String::from))
     }
 }
 

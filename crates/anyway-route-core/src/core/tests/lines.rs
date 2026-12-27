@@ -161,10 +161,44 @@ struct Rig {
     failed: Option<String>,
 }
 
+/// The log, as every test here has it: whatever is said names a device, a stream or an address in a
+/// marked part alone, and knows where it is filed.
+struct Marks;
+
+impl Sink for Marks {
+    fn line(&self, _id: u32, l: crate::line::Line) {
+        let (mut open, mut at) = (String::new(), 0);
+        for m in l.marks() {
+            open += &l[at..m.start];
+            // What stood on both sides of it is no word.
+            open.push('|');
+            at = m.end;
+        }
+        open += &l[at..];
+        let words: Vec<&str> = open
+            .split(|c: char| !(c.is_alphanumeric() || "-.".contains(c)))
+            .map(|w| w.trim_matches('.'))
+            .collect();
+        for w in &words {
+            let named = [
+                "X", "Y", "Z", "Mic", "Stage", "Desk", "Box", "Amp", "Studio", "Booth", "Out",
+            ];
+            let address = w.parse::<Ipv4Addr>().is_ok_and(|a| !a.is_multicast());
+            let id = w.len() == 32 || w.matches('-').count() == 7;
+            assert!(!named.contains(w) && !address && !id, "{w:?} in {l:?}");
+        }
+        let whole = |m: &crate::line::Mark| {
+            m.kind == crate::line::Kind::Other && m.end - m.start == l.len()
+        };
+        assert!(!l.marks().iter().any(whole), "nobody marked {l:?}");
+        assert!(l.area != Area::Engine || l.starts_with("engine "), "{l:?}");
+    }
+}
+
 fn start(d: &Dir, now: u64, device: bool, aid: Id) -> Core {
     let mut c = Core::open(
         Store::at(d.file()),
-        None,
+        Some(Arc::new(Marks)),
         "Studio A",
         None,
         (1..=4).map(|n| format!("Out {n}")).collect(),

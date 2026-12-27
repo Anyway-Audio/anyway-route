@@ -23,6 +23,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::history::rfc3339;
+use anyway_route::core::line;
 use anyway_route::core::patch::Follow as GoesBy;
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::resolve::Fine;
@@ -49,6 +51,25 @@ use crate::listen_timing::{
 
 /// The file names in `state_dir`.
 pub const HISTORY_FILE: &str = "listen-history.log";
+
+/// That file, a line an event. (The program's own log, `anyway_route::log`, is not the phone's
+/// yet.)
+struct HistoryFile(Mutex<File>);
+
+impl HistoryFile {
+    fn open(path: &Path) -> Option<Arc<dyn line::Sink>> {
+        let file = File::options().create(true).append(true).open(path);
+        Some(Arc::new(HistoryFile(Mutex::new(file.ok()?))))
+    }
+}
+
+impl line::Sink for HistoryFile {
+    fn line(&self, id: u32, line: line::Line) {
+        let time = rfc3339(Clock::new().now().1);
+        let mut file = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = file.write_all(format!("{time} [{id}] {line}\n").as_bytes());
+    }
+}
 pub const STATS_FILE: &str = "listen-stats.csv";
 const STORE_FILE: &str = "listen-patch.toml";
 
@@ -928,7 +949,7 @@ impl Listener {
         let rules = ptp_never(&mut runner);
         let core = Core::open_with(
             Store::at(self.state_dir.join(STORE_FILE)).with_mode(Mode::ReadOnly),
-            Some(&self.state_dir.join(HISTORY_FILE)),
+            HistoryFile::open(&self.state_dir.join(HISTORY_FILE)),
             NewPatch {
                 card: None,
                 name: "Phone".to_string(),

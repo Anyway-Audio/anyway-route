@@ -209,6 +209,8 @@ use std::sync::Arc;
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
+use crate::entry;
+use crate::line::{self, Area, Level, Line};
 use crate::network::Devices;
 use crate::patch::{Follow, MapEntry, Subscription, MAX_CHANNELS};
 use crate::unit::{By, Last, Likeness, Unit};
@@ -409,7 +411,7 @@ pub struct State {
     /// Rule 20: the other name announced at the address it plays from.
     pub shared: Option<String>,
     /// Rule 22: what changed, while `flags.unit_replaced` is set.
-    pub replaced: Option<String>,
+    pub replaced: Option<Line>,
     /// Rule 24: it plays from the first address under another session than its device had there,
     /// and DNS-SD finds the device at the second: it may be another device.
     pub elsewhere: Option<(Ipv4Addr, Ipv4Addr)>,
@@ -640,7 +642,7 @@ pub enum Action {
     /// A history line.
     Say {
         id: u32,
-        line: String,
+        line: Line,
     },
 }
 
@@ -944,12 +946,12 @@ struct Sub {
     streak: Option<Streak>,
     clock_changed_until_ms: Option<u64>,
     /// Rule 8: the last sighting did not fit, so the stored description is known to be out of date.
-    misfit_seen: Option<String>,
+    misfit_seen: Option<Line>,
     state: State,
     /// The fine state and flags last announced with Changed; None = never announced.
     shown: Option<(Fine, Flags)>,
     /// Lines to say at the end of this call.
-    lines: Vec<String>,
+    lines: Vec<Line>,
     /// Rule 18: the session's resync count, sampled at most once a second while receiving:
     /// (time, count), oldest first, the first at or before the window's start.
     resync_samples: VecDeque<(u64, u64)>,
@@ -974,18 +976,26 @@ fn parse_stored(sdp: Option<&str>, name: &str) -> (Option<String>, Option<Stream
 }
 
 /// Why a stream is held that finds no room for its audio, as the history says it.
-fn held_no_room(used: u16) -> String {
-    format!("held: {}", no_room(used))
+fn held_no_room(used: u16) -> Line {
+    let (used, are) = no_room_of(used);
+    entry!(
+        Warn,
+        Stream,
+        "held: no room for its audio: {} {} used here",
+        used,
+        are
+    )
 }
 
 /// The reason alone.
 pub fn no_room(used: u16) -> String {
-    let are = if used == 1 {
-        "channel is"
-    } else {
-        "channels are"
-    };
+    let (used, are) = no_room_of(used);
     format!("no room for its audio: {used} {are} used here")
+}
+
+fn no_room_of(used: u16) -> (u16, &'static str) {
+    let one = "channel is";
+    (used, if used == 1 { one } else { "channels are" })
 }
 
 impl Sub {
@@ -1152,7 +1162,13 @@ impl Sub {
             self.set = [false; 2];
             self.filter_set = [false; 2];
             self.state.flags.renamed = false;
-            self.say(format!("now subscribed to {} (was {old})", s.name));
+            self.say(entry!(
+                Info,
+                Stream,
+                "now subscribed to {} (was {})",
+                line::name(&s.name),
+                line::name(&old)
+            ));
         } else {
             self.name = s.name.clone();
             self.unit = s.identity.as_deref().and_then(Unit::parse);
@@ -1228,18 +1244,23 @@ impl Sub {
         renamed || chosen
     }
 
-    fn say(&mut self, line: impl Into<String>) {
-        self.lines.push(line.into());
+    fn say(&mut self, line: impl Into<Line>) {
+        self.lines.push(line.into().of(Area::Stream));
     }
 
-    fn set_fine(&mut self, fine: Fine, line: impl Into<String>) {
+    fn set_fine(&mut self, fine: Fine, line: impl Into<Line>) {
         if self.state.fine != fine || self.shown.is_none() {
             if self.state.fine == Fine::Receiving {
                 // Rule 22: a person's word is for what played then, not for whoever is next.
                 self.accept_next = false;
             }
             self.state.fine = fine;
-            self.say(line);
+            let heard = matches!(
+                fine,
+                Fine::Found | Fine::Receiving | Fine::Disabled | Fine::NoOutputs
+            );
+            let level = if heard { Level::Info } else { Level::Warn };
+            self.say(line.into().at(level));
         }
         if fine != Fine::Receiving {
             // Rule 18: the new state says why; the count starts again when it receives.
@@ -1262,11 +1283,16 @@ impl Sub {
         if same_device || self.vouched || (open && (own || given)) {
             return self.confirm("nothing speaks against what plays");
         }
-        let was = was.map(|w| format!(", was {w}")).unwrap_or_default();
-        let text = format!(
-            "{from} sends, and nothing says that it is {}{was}",
-            self.name
+        let was = was.map(|w| entry!(Info, Stream, ", was {}", w));
+        let line = entry!(
+            Warn,
+            Stream,
+            "{} sends, and nothing says that it is {}{}",
+            from,
+            line::name(&self.name),
+            was
         );
+        let text = line.clone();
         if !open {
             // In the place of another: its name announced there does not make it that one.
             self.strange = Some(from);
@@ -1276,7 +1302,7 @@ impl Sub {
             self.set_flag(
                 |f| &mut f.unit_replaced,
                 true,
-                &format!("not told to be its own: {text}"),
+                entry!(Warn, Stream, "not told to be its own: {}", line),
             );
             self.state.replaced = Some(text);
         }
@@ -1290,7 +1316,7 @@ impl Sub {
     }
 
     /// Ends what `doubted` said.
-    fn confirm(&mut self, line: &str) {
+    fn confirm(&mut self, line: &'static str) {
         if std::mem::take(&mut self.unconfirmed) {
             self.state.replaced = None;
             self.set_flag(|f| &mut f.unit_replaced, false, line);
@@ -1314,8 +1340,14 @@ impl Sub {
         if self.state.not_sent != gone {
             if !gone.is_empty() {
                 let are = if gone.len() == 1 { "is" } else { "are" };
-                let gone = channels_words(&gone);
-                self.say(format!("{gone} {are} not sent now: playing the others"));
+                let gone = channels_line(&gone);
+                self.say(entry!(
+                    Warn,
+                    Stream,
+                    "{} {} not sent now: playing the others",
+                    gone,
+                    are
+                ));
             } else if receives {
                 self.say("all its channels are sent");
             }
@@ -1369,9 +1401,14 @@ impl Sub {
         if on != self.state.flags.resyncing {
             self.state.flags.resyncing = on;
             self.say(if on {
-                format!("resyncing: {jumps} resyncs in the last 10 s")
+                entry!(
+                    Warn,
+                    Stream,
+                    "resyncing: {} resyncs in the last 10 s",
+                    jumps
+                )
             } else {
-                "no longer resyncing: no resyncs in the last 10 s".to_string()
+                "no longer resyncing: no resyncs in the last 10 s".into()
             });
         }
     }
@@ -1389,11 +1426,12 @@ impl Sub {
         );
     }
 
-    fn set_flag(&mut self, pick: fn(&mut Flags) -> &mut bool, on: bool, line: &str) {
+    fn set_flag(&mut self, pick: fn(&mut Flags) -> &mut bool, on: bool, line: impl Into<Line>) {
         let flag = pick(&mut self.state.flags);
         if *flag != on {
             *flag = on;
-            self.say(line);
+            let level = if on { Level::Warn } else { Level::Info };
+            self.say(line.into().at(level));
         }
     }
 
@@ -1437,7 +1475,8 @@ impl Sub {
             SecondPath::NotPlayed(why) => {
                 if !self.state.flags.second_path_not_played {
                     self.state.flags.second_path_not_played = true;
-                    self.say(format!("second path not played: {why}"));
+                    let why = line::other(why);
+                    self.say(entry!(Warn, Stream, "second path not played: {}", why));
                 }
             }
             SecondPath::Played { paths } => {
@@ -1477,16 +1516,19 @@ impl Sub {
                     let is_down = down == Some(path);
                     if is_down && long && !flag {
                         let line = match paths[path] {
-                            PathState::Disagrees => format!(
+                            PathState::Disagrees => entry!(
+                                Warn,
+                                Stream,
                                 "path {} down: what it brings disagrees with path {}",
                                 path + 1,
                                 2 - path
                             ),
-                            _ => format!("path {} down", path + 1),
+                            _ => entry!(Warn, Stream, "path {} down", path + 1),
                         };
-                        self.set_flag(pick, true, &line);
+                        self.set_flag(pick, true, line);
                     } else if !is_down && flag {
-                        self.set_flag(pick, false, &format!("path {} back", path + 1));
+                        let line = entry!(Info, Stream, "path {} back", path + 1);
+                        self.set_flag(pick, false, line);
                     }
                 }
             }
@@ -1810,7 +1852,9 @@ impl Sub {
             }
             if !self.rejoin_said {
                 self.rejoin_said = true;
-                self.say(format!(
+                self.say(entry!(
+                    Warn,
+                    Stream,
                     "missing for {} s: joining again, and every {} s while it stays missing",
                     REJOIN_MISSING_MS / 1000,
                     REJOIN_MISSING_MS / 1000
@@ -1821,22 +1865,29 @@ impl Sub {
 }
 
 /// Rule 8: why a stream cannot be played through this subscription's map.
-fn misfit(map: &[MapEntry], stream: &StreamInfo) -> Option<String> {
+fn misfit(map: &[MapEntry], stream: &StreamInfo) -> Option<Line> {
     if stream.channels > MAX_CHANNELS {
-        return Some(format!(
-            "format mismatch: {} channels, at most {MAX_CHANNELS} are received",
-            stream.channels
+        return Some(entry!(
+            Warn,
+            Stream,
+            "format mismatch: {} channels, at most {} are received",
+            stream.channels,
+            MAX_CHANNELS
         ));
     }
     if stream.sample_rate != ENGINE_RATE {
-        return Some(format!("format mismatch: {} Hz", stream.sample_rate));
+        let rate = stream.sample_rate;
+        return Some(entry!(Warn, Stream, "format mismatch: {} Hz", rate));
     }
     // What is left of the channels it uses is played; with none left, nothing can be.
     let highest = map.iter().map(|m| m.channel).max().unwrap_or(0);
     let gone = not_sent(map, stream);
     if !gone.is_empty() && map.iter().all(|m| gone.contains(&m.channel)) {
-        return Some(format!(
-            "format mismatch: channel {highest} of {}",
+        return Some(entry!(
+            Warn,
+            Stream,
+            "format mismatch: channel {} of {}",
+            highest,
             stream.channels
         ));
     }
@@ -1852,12 +1903,16 @@ fn not_sent(map: &[MapEntry], stream: &StreamInfo) -> Vec<u16> {
 
 /// "channel 3", "channels 3 and 4", "channels 3, 4 and 7".
 pub fn channels_words(channels: &[u16]) -> String {
+    channels_line(channels).into()
+}
+
+fn channels_line(channels: &[u16]) -> Line {
     match channels {
-        [] => "no channel".to_string(),
-        [one] => format!("channel {one}"),
+        [] => "no channel".into(),
+        [one] => entry!(Info, Stream, "channel {}", one),
         [most @ .., last] => {
-            let most: Vec<String> = most.iter().map(u16::to_string).collect();
-            format!("channels {} and {last}", most.join(", "))
+            let most = line::joined(most, ", ");
+            entry!(Info, Stream, "channels {} and {}", most, last)
         }
     }
 }
@@ -2163,7 +2218,13 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
             before.waits = false;
         }
         if sub.state.taken.as_ref() != Some(&other) {
-            let line = format!("{} is gone; its address is now used by {other}", sub.name);
+            let line = entry!(
+                Warn,
+                Stream,
+                "{} is gone; its address is now used by {}",
+                line::name(&sub.name),
+                line::name(&other)
+            );
             sub.drop_out(acts);
             sub.set_conflict(false);
             // Rule 19: what the controller asked for is not there: the name is followed again.
@@ -2361,7 +2422,9 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
             let to = address(&stream);
             // Rule 7: back where the streak began (the first return is made at once).
             let back = sub.streak.as_ref().is_some_and(|s| s.first == to);
-            let line = format!(
+            let line = entry!(
+                Info,
+                Stream,
                 "{} {}:{}",
                 if back { "back to" } else { "moved to" },
                 stream.destination,
@@ -2379,7 +2442,9 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
                     }
                     if !streak.turns_said {
                         streak.turns_said = true;
-                        sub.lines.push(format!(
+                        sub.say(entry!(
+                            Warn,
+                            Stream,
                             "silent at every address with this name: trying each in turn, at most every {} s",
                             REJOIN_MISSING_MS / 1000
                         ));
@@ -2402,8 +2467,13 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
             // Routes go by the channels' numbers, which say nothing of what is on them now.
             let (had, has) = (j.stream.channels, stream.channels);
             if had != has {
-                let line = format!("its sender sends {has} channels now, before {had}: check what plays, they may have moved");
-                sub.lines.push(line);
+                sub.lines.push(entry!(
+                    Warn,
+                    Stream,
+                    "its sender sends {} channels now, before {}: check what plays, they may have moved",
+                    has,
+                    had
+                ));
             }
             j.stream = stream;
             j.announced_second = source.second.clone();
@@ -2599,10 +2669,16 @@ fn view<'a>(views: &'a BTreeMap<u32, Vec<Source>>, sources: &'a [Source], id: u3
 }
 
 /// Rule 25: who announced it, for whom, as the history says it.
-fn by_words(s: &Source, end: &str) -> String {
-    let by = announced_by_another(&s.key).unwrap_or_default();
-    let of = s.stream.origin;
-    format!("{} is announced by {by}, for {of}{end}", s.stream.name)
+fn by_words(s: &Source, end: &'static str) -> Line {
+    entry!(
+        Info,
+        Stream,
+        "{} is announced by {}, for {}{}",
+        line::name(&s.stream.name),
+        line::Marked::address(announced_by_another(&s.key).unwrap_or_default()),
+        s.stream.origin,
+        end
+    )
 }
 
 /// The addresses that could be the sender of the stream this announcement describes: its origin,
@@ -3090,9 +3166,11 @@ impl Sub {
                 // Another stream of this name.
                 if !self.namesake_said {
                     self.namesake_said = true;
-                    self.lines.push(format!(
+                    self.lines.push(entry!(
+                        Warn,
+                        Stream,
                         "another {} is announced, at {}:{} by {}; staying at the address of its description",
-                        self.name, s.stream.destination, s.stream.port, s.stream.origin
+                        line::name(&self.name), s.stream.destination, s.stream.port, s.stream.origin
                     ));
                 }
                 continue;
@@ -3615,45 +3693,50 @@ impl Sub {
         {
             who = Who::Nobody;
         }
-        let name = &self.name;
-        let to = format!("sends to its address ({}:{})", at.0, at.1);
+        let name = line::name(&self.name);
+        let to = entry!(Warn, Stream, "sends to its address ({}:{})", at.0, at.1);
         let (stranger, line) = match who {
             Who::Play(_) => return,
-            Who::Nobody => (None, String::new()),
+            Who::Nobody => (None, "".into()),
             Who::NotYet(a) => (
                 Some(Stranger::NotYet(a)),
-                format!(
-                    "not played yet: {a} {to}, and nothing says yet that it is {name}; played once it has sent for {} s, if no other name is announced there",
+                entry!(
+                    Warn,
+                    Stream,
+                    "not played yet: {} {}, and nothing says yet that it is {}; played once it has sent for {} s, if no other name is announced there",
+                    a,
+                    to,
+                    name,
                     NEWCOMER_MS / 1000
                 ),
             ),
             Who::Elsewhere(a) => (
                 Some(Stranger::Elsewhere(a)),
-                format!("not played: {a} {to}, and nothing says that it is {name}"),
+                entry!(Warn, Stream, "not played: {} {}, and nothing says that it is {}", a, to, name),
             ),
             Who::Moved(a) => (
                 Some(Stranger::Moved(a)),
-                format!("not played: {name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device"),
+                entry!(Warn, Stream, "not played: {} is announced from another address, {}, which sends, and nothing tells whether it is the same device", name, a),
             ),
             Who::Left(a) if another(a) => (
                 Some(Stranger::Another(a)),
-                format!("not played: {a} {to}, and it is another device than the one that sent {name}"),
+                entry!(Warn, Stream, "not played: {} {}, and it is another device than the one that sent {}", a, to, name),
             ),
             Who::Left(a) => (
                 Some(Stranger::Left(a)),
-                format!("not played: {a} {to}, and the device that sent {name} is found at another address"),
+                entry!(Warn, Stream, "not played: {} {}, and the device that sent {} is found at another address", a, to, name),
             ),
             Who::Several(a) => (
                 Some(Stranger::Several(a)),
-                format!("not played: {a} is one of several that {to}, and nothing tells which is {name}"),
+                entry!(Warn, Stream, "not played: {} is one of several that {}, and nothing tells which is {}", a, to, name),
             ),
             Who::Anothers(other) if before => (
                 Some(Stranger::Before(other.clone())),
-                format!("not played: its address was {other}'s before, and nothing tells which of them sends"),
+                entry!(Warn, Stream, "not played: its address was {}'s before, and nothing tells which of them sends", line::name(&other)),
             ),
             Who::Anothers(other) => (
                 Some(Stranger::Contested(other.clone())),
-                format!("not played: {other} is announced at its address too, and nothing tells which of them sends"),
+                entry!(Warn, Stream, "not played: {} is announced at its address too, and nothing tells which of them sends", line::name(&other)),
             ),
         };
         if self.state.stranger != stranger {
@@ -3788,8 +3871,11 @@ impl Sub {
         let other = other.filter(|_| !self.is_bare());
         if self.state.shared != other {
             if let Some(other) = &other {
-                self.say(format!(
-                    "{other} is announced at its address too; playing on"
+                self.say(entry!(
+                    Warn,
+                    Stream,
+                    "{} is announced at its address too; playing on",
+                    line::name(other)
                 ));
             }
             self.state.shared = other;
@@ -3830,7 +3916,12 @@ fn weigh_unit(
         if heard.is_some() && heard != sub.heard_name {
             let name = heard.as_deref().unwrap_or_default();
             if name != sub.name {
-                sub.say(format!("played by its address: {name} is announced there"));
+                sub.say(entry!(
+                    Info,
+                    Stream,
+                    "played by its address: {} is announced there",
+                    line::name(name)
+                ));
             }
             sub.heard_name = heard;
         }
@@ -3864,13 +3955,18 @@ fn weigh_unit(
     }
     if let (Some(a), Some(b)) = (from, sub.rival.filter(|b| sub.not_rival != Some(*b))) {
         // It may be the other announcement's; or a unit renamed or replaced, whose old one stands.
-        let name = &sub.name;
-        let text = format!(
-            "{a} plays, which no announcement gives, and {b} sends too, which {name} is announced from"
+        let line = entry!(
+            Warn,
+            Stream,
+            "{} plays, which no announcement gives, and {} sends too, which {} is announced from",
+            a,
+            b,
+            line::name(&sub.name)
         );
+        let text = line.clone();
         if sub.state.replaced.as_ref() != Some(&text) {
             sub.unconfirmed = true;
-            sub.set_flag(|f| &mut f.unit_replaced, true, &text);
+            sub.set_flag(|f| &mut f.unit_replaced, true, line);
             sub.state.replaced = Some(text);
         }
         return;
@@ -4035,14 +4131,15 @@ fn weigh_unit(
             return;
         }
         Some((other, _)) => {
-            let was = sub.unit.as_ref().map(Unit::words).unwrap_or_default();
+            let was = sub.unit.as_ref().map(Unit::words);
             let what = match other {
                 Likeness::Other => "another unit has the name",
                 _ => "a unit that cannot be told to be the same has the name",
             };
-            let line = format!("unit replaced: {what}: {}, was {was}", now.words());
-            sub.set_flag(|f| &mut f.unit_replaced, true, &line);
-            sub.state.replaced = Some(format!("{}, was {was}", now.words()));
+            let units = entry!(Warn, Stream, "{}, was {}", now.words(), was);
+            let line = entry!(Warn, Stream, "unit replaced: {}: {}", what, units);
+            sub.set_flag(|f| &mut f.unit_replaced, true, line);
+            sub.state.replaced = Some(units);
             // The unit it is known by stays, until this one is accepted; whom it played goes on.
             let known = sub.unit.clone().unwrap_or_default();
             remember_unit(sub, Unit { last, ..known }, acts);
@@ -4267,7 +4364,9 @@ impl Resolver {
             self.full_said = true;
             return vec![Action::Say {
                 id: 0,
-                line: format!(
+                line: entry!(
+                    Warn,
+                    Discovery,
                     "{} announcements are held: new ones are not looked at until some go",
                     self.most
                 ),
@@ -4646,7 +4745,12 @@ impl Resolver {
         (sub.confirmed, sub.doubt) = ([None; 2], None);
         (sub.silence, sub.begun, sub.start) = (None, None, None);
         sub.before = None;
-        sub.say(format!("changing over to its device at {to}"));
+        sub.say(entry!(
+            Info,
+            Stream,
+            "changing over to its device at {}",
+            to
+        ));
         evaluate(
             sub,
             view(&self.views, &self.sources, sub.id),
@@ -4741,7 +4845,7 @@ impl Resolver {
         match &report.failed {
             Some(e) if j.retry_at_ms.is_none() => {
                 j.retry_at_ms = Some(now_ms + RETRY_MS);
-                sub.say(format!("failed: {e}"));
+                sub.say(entry!(Error, Stream, "failed: {}", line::other(e)));
             }
             Some(_) => {}
             None => j.retry_at_ms = None,
@@ -4787,7 +4891,10 @@ impl Resolver {
                 Fine::Found => sub.set_fine(Fine::Receiving, "receiving"),
                 Fine::Missing => {
                     let secs = (now_ms.saturating_sub(missing_since) + 500) / 1000;
-                    sub.set_fine(Fine::Receiving, format!("receiving again after {secs} s"));
+                    sub.set_fine(
+                        Fine::Receiving,
+                        entry!(Info, Stream, "receiving again after {} s", secs),
+                    );
                 }
                 _ => {}
             }
@@ -5313,7 +5420,7 @@ impl Resolver {
             if !sub.lines.is_empty() {
                 acts.push(Action::Say {
                     id: sub.id,
-                    line: std::mem::take(&mut sub.lines).join("; "),
+                    line: Line::joined(std::mem::take(&mut sub.lines)),
                 });
             }
         }

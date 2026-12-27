@@ -24,6 +24,7 @@ mod input_gaps;
 pub mod levels;
 mod line_relays;
 pub mod listing;
+pub mod log;
 #[cfg(target_os = "macos")]
 pub mod mac_card;
 pub mod mixer_front;

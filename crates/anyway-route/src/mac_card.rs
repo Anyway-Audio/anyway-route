@@ -511,7 +511,8 @@ fn card_thread<H: CardHost>(
     // Made before the thread is real time.
     let mut pass = Pass::new();
     let pass_ns = PASS.as_nanos() as u64;
-    anyway_stream::realtime::promote_current_thread(pass_ns, pass_ns / 4);
+    let granted = anyway_stream::realtime::promote_current_thread(pass_ns, pass_ns / 4);
+    crate::log::granted::CARD.is(granted);
     let mut io = Some(io);
     let mut render: Option<Box<Render>> = None;
     let mut capture: Option<Box<Capture>> = None;

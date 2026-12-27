@@ -191,3 +191,17 @@ match engine.local fuzz/corpus/*_head/* 2 -- an invented host name: the listener
 match fe80::50%7 fuzz/corpus/pairing/zone 1 -- an invented link-local address with a zone: a seed of the pairing fuzz target
 match fe80::50%31 fuzz/corpus/pairing/zone-other 1 -- an invented link-local address with another zone: a seed of the pairing fuzz target
 match o.home crates/anyway-route-core/src/view/matrix.rs 1 -- a field of the matrix options (the device the page is on), not a host name
+
+# The log and the report: what the tests plant for the blanking to find.
+match /home/anna crates/anyway-route/src/log/blank.rs 2 -- a made-up home folder, which a report must not show
+match /home/person-1 crates/anyway-route/src/log/blank.rs 1 -- the same with its code
+match C:\\Users\\Anna crates/anyway-route/src/log/blank.rs 1 -- a made-up home folder, which a report must not show
+match C:\\Users\\person-2 crates/anyway-route/src/log/blank.rs 1 -- the same with its code
+match stage-pi.local crates/anyway-route/src/log/blank.rs 1 -- a made-up computer's name, which a report must not show
+match clock.local crates/anyway-route/src/log/blank.rs 1 -- a computer named as a word of ours
+match host.wandas-rack.local crates/anyway-route/src/log/blank.rs 1 -- a made-up computer's name, which a report must not show
+match wandas-rack.local crates/anyway-route/src/log/blank.rs 1 -- the same
+match /home/somebody crates/anyway-route/src/log/crash.rs 1 -- a made-up home folder, left out of a crash note
+match /home/anna tools/anyway-route-cli/src/journal.rs 1 -- a made-up home folder, left out of the options kept
+match desk.local tools/anyway-route-cli/src/journal.rs 1 -- a made-up host name, left out of the options kept
+match /home/wanda tools/anyway-route-cli/src/report.rs 1 -- a made-up home folder, which a report must not show

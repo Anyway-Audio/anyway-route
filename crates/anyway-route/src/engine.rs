@@ -24,6 +24,8 @@ use crate::line_relays::Relays;
 use crate::outputs::Outputs;
 use anyway_route_core::core::{lock, Core, Shared};
 use anyway_route_core::dropouts::Sample;
+use anyway_route_core::entry;
+use anyway_route_core::line::{self, Area, Level, Line};
 use anyway_route_core::metrics::CardCounts;
 use anyway_route_core::network::{
     ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
@@ -605,7 +607,7 @@ struct Pass {
     /// The last grandmaster the sends followed, to tell a change.
     grandmaster: Option<ClockIdentity>,
     /// The last line said about the input device, and about the send domain's clock service.
-    source_said: Option<String>,
+    source_said: Option<Line>,
     output_errors: OutputErrors,
     /// What the core was last told of the sound devices.
     card_counts: CardCounts,
@@ -626,12 +628,12 @@ struct Pass {
     #[cfg(test)]
     fault_each_pass: bool,
     /// The last discovery error said, so that each is said once.
-    browse_said: Option<String>,
+    browse_said: Option<Line>,
     /// When to look at the sound device next, and how long to wait after the next miss.
     device_at_ms: u64,
     device_backoff: Backoff,
     /// The last device error said.
-    device_said: Option<String>,
+    device_said: Option<Line>,
     /// The sink's last notice said (not fatal: a virtual card that refused a resize).
     notice_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
@@ -639,7 +641,7 @@ struct Pass {
     /// The computer's other sound outputs, where the engine plays on them.
     outputs: Option<Outputs>,
     /// The last error said for each subscription's join.
-    join_said: BTreeMap<u32, String>,
+    join_said: BTreeMap<u32, Line>,
     events: Vec<StreamEvent>,
     /// The grandmasters streams announced from elsewhere are timed by.
     timed_by: TimedBy,
@@ -670,13 +672,13 @@ impl Pass {
     }
 
     /// An engine history line (subscription 0).
-    fn say(&self, line: String) {
+    fn say(&self, line: impl Into<Line>) {
         lock(&self.core).say(unix_ms(), 0, line);
     }
 
     /// Says a line from the runner about a subscription, unless it is the last one said for it
     /// since an action for it last went through cleanly.
-    fn say_for(&mut self, id: u32, line: String) {
+    fn say_for(&mut self, id: u32, line: Line) {
         if self.join_said.get(&id) != Some(&line) {
             lock(&self.core).say(unix_ms(), id, line.clone());
             self.join_said.insert(id, line);
@@ -684,8 +686,8 @@ impl Pass {
     }
 
     /// Says a discovery error unless it was the last one said.
-    fn say_browse(&mut self, line: String) {
-        if self.browse_said.as_deref() != Some(line.as_str()) {
+    fn say_browse(&mut self, line: Line) {
+        if self.browse_said.as_ref() != Some(&line) {
             self.say(line.clone());
             self.browse_said = Some(line);
         }
@@ -713,13 +715,24 @@ impl Pass {
             match started {
                 Ok(browser) => {
                     if let Some(why) = browser.ravenna_unavailable() {
-                        let line = format!("RAVENNA sessions are not looked for: {why}");
+                        let why = line::other(why);
+                        let line = entry!(
+                            Info,
+                            Discovery,
+                            "RAVENNA sessions are not looked for: {}",
+                            why
+                        );
                         self.say_browse(line);
                     }
                     self.browser = Some(browser);
                 }
                 Err(e) => {
-                    self.say_browse(format!("discovery could not start: {e}"));
+                    self.say_browse(entry!(
+                        Error,
+                        Discovery,
+                        "discovery could not start: {}",
+                        line::other(e)
+                    ));
                     self.browse_at_ms = self.now_ms() + RETRY_MS;
                 }
             }
@@ -737,7 +750,7 @@ impl Pass {
                 }
             });
         if let Err(e) = polled {
-            self.say_browse(format!("discovery: {e}"));
+            self.say_browse(entry!(Warn, Discovery, "discovery: {}", line::other(e)));
         }
         // The SAP directory's drops: the streams-seen alert stands while they are outstanding
         // (its raising and clearing are history lines).
@@ -777,10 +790,16 @@ impl Pass {
             if let Some(opened) = remade {
                 let line = if opened {
                     let n = self.runner.outputs().unwrap_or(want);
-                    format!("virtual card made again: {n} outputs")
+                    entry!(Info, Sound, "virtual card made again: {} outputs", n)
                 } else {
                     let why = self.runner.device_error().unwrap_or("").to_string();
-                    format!("virtual card made again with {want} outputs: {why}")
+                    entry!(
+                        Error,
+                        Sound,
+                        "virtual card made again with {} outputs: {}",
+                        want,
+                        line::other(why)
+                    )
                 };
                 self.device_said = Some(line.clone());
                 let now = self.now_ms();
@@ -794,7 +813,8 @@ impl Pass {
         let notice = self.runner.notice();
         if notice != self.notice_said {
             if let Some(line) = &notice {
-                lock(&self.core).say(unix_ms(), 0, line.clone());
+                let line = Line::from(line.clone()).of(Area::Sound).at(Level::Warn);
+                lock(&self.core).say(unix_ms(), 0, line);
             }
             self.notice_said = notice;
         }
@@ -803,7 +823,7 @@ impl Pass {
             // A device that was there is asked for soon.
             self.device_backoff.reset();
             self.device_at_ms = now + RETRY_MS;
-            let line = format!("output device lost: {why}");
+            let line = entry!(Error, Sound, "output device lost: {}", line::other(why));
             self.device_said = Some(line.clone());
             let mut core = lock(&self.core);
             core.say(unix_ms(), 0, line);
@@ -823,15 +843,20 @@ impl Pass {
             let again = if self.device_lost { " again" } else { "" };
             self.device_lost = false;
             line = Some(match self.runner.outputs() {
-                Some(n) => format!("output device opened{again}: {n} outputs"),
-                None => format!("output device opened{again}"),
+                Some(n) => entry!(Info, Sound, "output device opened{}: {} outputs", again, n),
+                None => entry!(Info, Sound, "output device opened{}", again),
             });
         } else if let Some(why) = self
             .runner
             .device_error()
             .filter(|_| !self.runner.device_present())
         {
-            line = Some(format!("no output device: {why}"));
+            line = Some(entry!(
+                Error,
+                Sound,
+                "no output device: {}",
+                line::other(why)
+            ));
             if was_missing {
                 self.device_at_ms = now + self.device_backoff.wait_ms();
             }
@@ -853,7 +878,13 @@ impl Pass {
                         // A pinned patch is the file's alone: nothing is said at each open.
                         Ok(()) | Err(anyway_route_core::core::Refused::Pinned) => {}
                         Err(e) => {
-                            core.say(unix_ms(), 0, format!("the outputs could not be saved: {e}"))
+                            let line = entry!(
+                                Error,
+                                File,
+                                "the outputs could not be saved: {}",
+                                line::other(e)
+                            );
+                            core.say(unix_ms(), 0, line)
                         }
                     }
                 }
@@ -1006,19 +1037,33 @@ impl Pass {
     /// a Close is tried again as a withdrawal, the safe way down whatever the path holds now,
     /// and said. The machine already holds it closed, so nothing of it is left running unsaid.
     fn mend(&mut self, action: &SendAction, fault: String) {
-        let why = format!("the engine recovered from a fault: {fault}");
+        let fault = line::other(fault);
+        let why = entry!(
+            Error,
+            Engine,
+            "the engine recovered from a fault: {}",
+            fault
+        );
         match action {
             SendAction::Open { spec } => {
-                let _ = catch_unwind(AssertUnwindSafe(|| self.send_died(spec, why)));
+                let _ = catch_unwind(AssertUnwindSafe(|| self.send_died(spec, why.into())));
             }
             SendAction::Close { id, .. } => {
                 let sends = &mut self.sends;
                 let again = catch_unwind(AssertUnwindSafe(|| sends.close(*id, Close::Withdraw)));
                 let line = match again {
-                    Ok(()) => format!("{why}, while closing the send; it was withdrawn"),
-                    Err(panic) => format!(
-                        "{why}, while closing the send, and again withdrawing it: {}",
-                        panic_text(panic.as_ref())
+                    Ok(()) => entry!(
+                        Error,
+                        Engine,
+                        "{}, while closing the send; it was withdrawn",
+                        why
+                    ),
+                    Err(panic) => entry!(
+                        Error,
+                        Engine,
+                        "{}, while closing the send, and again withdrawing it: {}",
+                        why,
+                        line::other(panic_text(panic.as_ref()))
                     ),
                 };
                 lock(&self.core).say(unix_ms(), *id, line);
@@ -1028,8 +1073,8 @@ impl Pass {
     }
 
     /// Says a line about the input device unless it was the last one said.
-    fn say_source(&mut self, line: String) {
-        if self.source_said.as_deref() != Some(line.as_str()) {
+    fn say_source(&mut self, line: Line) {
+        if self.source_said.as_ref() != Some(&line) {
             self.say(line.clone());
             self.source_said = Some(line);
         }
@@ -1097,25 +1142,42 @@ impl Pass {
             }
             if let Some(why) = &check.lost {
                 self.source_lost = true;
-                self.say_source(format!("input device lost: {why}"));
+                self.say_source(entry!(
+                    Error,
+                    Sound,
+                    "input device lost: {}",
+                    line::other(why)
+                ));
                 lock(&self.core).send_source(now, unix_ms(), None);
                 self.source_told = Some(None);
             }
             if check.opened && remade {
                 let n = check.channels.unwrap_or(0);
-                self.say_source(format!("virtual card made again: {n} inputs"));
+                self.say_source(entry!(Info, Sound, "virtual card made again: {} inputs", n));
             } else if check.opened {
                 let again = if self.source_lost { " again" } else { "" };
                 self.source_lost = false;
                 let n = check.channels.unwrap_or(0);
                 if card_inputs.is_some() {
-                    self.say_source(format!("virtual card opened{again}: {n} inputs"));
+                    self.say_source(entry!(
+                        Info,
+                        Sound,
+                        "virtual card opened{}: {} inputs",
+                        again,
+                        n
+                    ));
                 } else {
-                    self.say_source(format!("input device opened{again}: {n} inputs"));
+                    self.say_source(entry!(
+                        Info,
+                        Sound,
+                        "input device opened{}: {} inputs",
+                        again,
+                        n
+                    ));
                 }
                 self.fill_empty_inputs(now, n);
             } else if let Some(why) = &check.error {
-                self.say_source(format!("no input device: {why}"));
+                self.say_source(entry!(Warn, Sound, "no input device: {}", line::other(why)));
             }
             if self.source_told != Some(check.channels) {
                 lock(&self.core).send_source(now, unix_ms(), check.channels);
@@ -1140,7 +1202,13 @@ impl Pass {
         if core.patch().inputs.is_empty() && n > 0 {
             let names = (1..=n).map(|k| format!("In {k}")).collect();
             if let Err(e) = core.set_inputs(now, unix_ms(), names) {
-                core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
+                let line = entry!(
+                    Error,
+                    File,
+                    "the inputs could not be saved: {}",
+                    line::other(e)
+                );
+                core.say(unix_ms(), 0, line);
             }
         }
     }
@@ -1190,7 +1258,7 @@ impl Pass {
         let lead = serves && !self.guard.kept();
         self.runner.keep_serving(lead.then_some(domain));
         if let Some(line) = self.runner.take_roles() {
-            self.say(line);
+            self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
         }
         if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
@@ -1209,7 +1277,13 @@ impl Pass {
                 }
                 Err(why) => {
                     if self.send_ptp_said.as_deref() != Some(why.as_str()) {
-                        self.say(format!("{why}; sends timed by PTP wait for it"));
+                        let line = entry!(
+                            Error,
+                            Clock,
+                            "{}; sends timed by PTP wait for it",
+                            line::other(&why)
+                        );
+                        self.say(line);
                         self.send_ptp_said = Some(why);
                     }
                 }
@@ -1272,7 +1346,7 @@ impl Pass {
         ) else {
             return;
         };
-        self.say(line);
+        self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
         // Started again at the next pass, in the role keep_serving gives then; the joins of its
         // domain are joined again on the new one. The sends timed by the old clock are told at
         // once that there is no lock (no hold), so that they close and let it go: it serves no
@@ -1296,7 +1370,7 @@ impl Pass {
     fn say_output_errors(&mut self) {
         let (now, count) = (self.now_ms(), self.runner.output_errors());
         if let Some(line) = self.output_errors.look(now, count) {
-            self.say(line);
+            self.say(entry!(Warn, Sound, "{}", line::Built(line)));
         }
         let (stops, ms) = self.sends.input_gaps();
         let counts = CardCounts {
@@ -1352,7 +1426,7 @@ impl Pass {
                     .collect()
             });
             if let Some(line) = self.runner.set_trusted_leaders(ids) {
-                self.say(line);
+                self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
             }
             self.guards_given = Some(generation);
         }
@@ -1376,7 +1450,7 @@ impl Pass {
             Ok(()) => {
                 self.join_said.remove(&id);
             }
-            Err(e) => self.say_for(id, e),
+            Err(e) => self.say_for(id, Line::from(e).of(Area::Stream).at(Level::Error)),
         }
     }
 
@@ -1496,7 +1570,7 @@ impl Pass {
                 Ok(()) => {
                     self.join_said.remove(&id);
                 }
-                Err(e) => self.say_for(id, e),
+                Err(e) => self.say_for(id, Line::from(e).of(Area::Stream).at(Level::Error)),
             }
         }
 
@@ -1508,6 +1582,9 @@ impl Pass {
         self.follow_lines();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
+            self.say_for(id, line.into());
+        }
+        for (id, line) in self.runner.take_line_notes() {
             self.say_for(id, line);
         }
         self.at(Part::Feeds);
@@ -1606,7 +1683,7 @@ impl Pass {
         let (now, present) = (self.now_ms(), self.runner.device_present());
         lock(&self.core).device(now, unix_ms(), present);
         if let Some(why) = self.runner.device_error().filter(|_| !present) {
-            let line = format!("no output device: {why}");
+            let line = entry!(Error, Sound, "no output device: {}", line::other(why));
             self.say(line.clone());
             self.device_said = Some(line);
         }
@@ -1616,9 +1693,11 @@ impl Pass {
             match catch_unwind(AssertUnwindSafe(|| self.once())) {
                 Ok(()) => beat.store(self.now_ms(), Ordering::Relaxed),
                 Err(panic) => {
-                    self.say(format!(
+                    self.say(entry!(
+                        Error,
+                        Engine,
                         "the engine recovered from a fault: {}",
-                        panic_text(panic.as_ref())
+                        line::other(panic_text(panic.as_ref()))
                     ));
                     std::thread::sleep(Duration::from_millis(self.options.tick_ms));
                 }
@@ -1626,9 +1705,11 @@ impl Pass {
         }
         // Every send is withdrawn, then the sound fades out.
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.sends.stop_all())) {
-            self.say(format!(
+            self.say(entry!(
+                Error,
+                Engine,
                 "the engine recovered from a fault while withdrawing the sends: {}",
-                panic_text(panic.as_ref())
+                line::other(panic_text(panic.as_ref()))
             ));
         }
         // The last counts, read without starting anything, then the final ones said, before
@@ -1645,9 +1726,11 @@ impl Pass {
             core.stopping(now, unix);
         }));
         if let Err(panic) = last {
-            self.say(format!(
+            self.say(entry!(
+                Error,
+                Engine,
                 "the engine recovered from a fault: {}",
-                panic_text(panic.as_ref())
+                line::other(panic_text(panic.as_ref()))
             ));
         }
         self.runner.stop_all();
@@ -1779,7 +1862,8 @@ impl Engine {
             }
         };
         if let Some(said) = claim_said {
-            lock(&core).say(unix_ms(), 0, said);
+            let line = Line::from(said).of(Area::File).at(Level::Warn);
+            lock(&core).say(unix_ms(), 0, line);
         }
         // What the received audio of the whole program may take.
         let profile = lock(&core).patch().profile;
@@ -1849,16 +1933,27 @@ fn ravenna_room() -> usize {
 /// What is said when the RAVENNA browse, which holds `sessions` now, becomes full, or has room
 /// again (a tenth of it, so that one session that comes and goes at the edge is not a line each
 /// time); `full` is what was last said.
-fn ravenna_line(full: &mut bool, sessions: usize) -> Option<String> {
+fn ravenna_line(full: &mut bool, sessions: usize) -> Option<Line> {
     let room = ravenna_room();
     let now = sessions >= if *full { room - room / 10 } else { room };
     if now == std::mem::replace(full, now) {
         return None;
     }
     Some(if now {
-        format!("RAVENNA: {sessions} sessions found, the most this engine holds: any more are not listed")
+        entry!(
+            Warn,
+            Discovery,
+            "RAVENNA: {} sessions found, the most this engine holds: any more are not listed",
+            sessions
+        )
     } else {
-        format!("RAVENNA: {sessions} sessions found, fewer than the {room} this engine holds again")
+        entry!(
+            Info,
+            Discovery,
+            "RAVENNA: {} sessions found, fewer than the {} this engine holds again",
+            sessions,
+            room
+        )
     })
 }
 

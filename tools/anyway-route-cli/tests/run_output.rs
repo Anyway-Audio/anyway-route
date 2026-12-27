@@ -70,7 +70,7 @@ fn start_on(dir: PathBuf, out: Stdio, err: Stdio, more: &[&str]) -> Engine {
 impl Engine {
     /// What its history says, in the log beside the patch.
     fn history(&self) -> String {
-        std::fs::read_to_string(self.dir.join("patch.log")).unwrap_or_default()
+        std::fs::read_to_string(self.dir.join("patch.engine.log")).unwrap_or_default()
     }
 
     /// Waits until it runs: it has said its last line of the start, and is reached.
@@ -96,22 +96,21 @@ impl Engine {
         std::thread::sleep(Duration::from_secs(6));
         let ended = self.child.try_wait().unwrap();
         assert!(ended.is_none(), "it ended: {ended:?}\n{}", self.history());
-        assert!(!self.history().contains("watchdog"), "{}", self.history());
+        assert!(!self.history().contains("watchdog:"), "{}", self.history());
     }
 
-    /// Holds the engine's thread for good, as a tracer does (ptrace(2) on this test's own
-    /// child), and waits for the program to end: how, and how long after.
+    /// Holds a thread of the engine, as a tracer does (ptrace(2) on this test's own child).
     #[cfg(target_os = "linux")]
-    fn hang(&mut self) -> (std::process::ExitStatus, Duration) {
+    fn hold(&self, name: &str) -> libc::pid_t {
         let tasks = std::fs::read_dir(format!("/proc/{}/task", self.child.id())).unwrap();
         let id: libc::pid_t = tasks
             .filter_map(|t| {
                 let t = t.ok()?;
-                let name = std::fs::read_to_string(t.path().join("comm")).ok()?;
-                (name.trim() == "route-engine").then(|| t.file_name().to_str()?.parse().ok())?
+                let comm = std::fs::read_to_string(t.path().join("comm")).ok()?;
+                (comm.trim() == name).then(|| t.file_name().to_str()?.parse().ok())?
             })
             .next()
-            .expect("the engine's thread");
+            .expect("the thread");
         let none = std::ptr::null_mut::<libc::c_void>();
         // SAFETY: ptrace(2) and waitpid(2) on a thread of this process's own child; nothing of
         // its memory is touched.
@@ -120,6 +119,14 @@ impl Engine {
             assert_eq!(libc::ptrace(libc::PTRACE_INTERRUPT, id, none, none), 0);
             assert_eq!(libc::waitpid(id, std::ptr::null_mut(), libc::__WALL), id);
         }
+        id
+    }
+
+    /// Holds the engine's thread for good, and waits for the program to end: how, and how long
+    /// after.
+    #[cfg(target_os = "linux")]
+    fn hang(&mut self) -> (std::process::ExitStatus, Duration) {
+        let id = self.hold("route-engine");
         let began = Instant::now();
         let mut thread_gone = false;
         loop {
@@ -150,6 +157,10 @@ impl Engine {
     fn is_ended_when_it_hangs(&mut self) {
         let (status, after) = self.hang();
         assert_eq!(status.code(), Some(70), "{}", self.history());
+        // The log has why, once, and so has the mark, for the next start.
+        assert_eq!(self.history().matches("watchdog: the engine").count(), 1);
+        let mark = std::fs::read_to_string(self.dir.join("patch.mark")).unwrap();
+        assert!(mark.contains("\nended watchdog \twatchdog: "), "{mark}");
         assert!(after < Duration::from_millis(4_100), "after {after:?}");
     }
 }
@@ -201,6 +212,29 @@ fn with_its_output_in_a_pipe_nobody_reads_it_runs_on_and_a_hang_still_ends_it() 
     e.runs_on();
     #[cfg(target_os = "linux")]
     e.is_ended_when_it_hangs();
+}
+
+/// A disk that hangs: the log's thread stands still, and nobody waits for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_its_log_stuck_the_engine_runs_on() {
+    let mut e = start(folder("log"), Stdio::null(), Stdio::null(), &[]);
+    e.until_up();
+    std::thread::sleep(Duration::from_millis(500));
+    let id = e.hold("route-log");
+    std::thread::sleep(Duration::from_secs(10));
+    assert!(e.child.try_wait().unwrap().is_none(), "{}", e.history());
+    let none = std::ptr::null_mut::<libc::c_void>();
+    // SAFETY: ptrace(2) lets go of the thread held above.
+    assert_eq!(
+        unsafe { libc::ptrace(libc::PTRACE_DETACH, id, none, none) },
+        0
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!e.history().contains("watchdog:"), "{}", e.history());
+    // Not one thread waited: the watchdog of 2 s would have ended it, and what was said is there.
+    let still = std::net::TcpStream::connect(("127.0.0.1", e.port));
+    assert!(still.is_ok());
 }
 
 /// The watchdog alone, whatever the main loop does: only stderr is stuck.
@@ -257,7 +291,7 @@ fn a_file_that_is_full_gets_the_page_and_the_logs_name_alone() {
     let all = std::fs::read(&file).unwrap();
     let text = String::from_utf8_lossy(&all[before..]).into_owned();
     assert!(page_line(&text).is_some(), "{text}");
-    let log = dir.join("patch.log").display().to_string();
+    let log = dir.join("patch.engine.log").display().to_string();
     assert_eq!(text.matches(&log).count(), 1, "{text}");
     assert!(!text.contains("patch file: "), "{text}");
     assert!(text.len() < 1024, "{text}");

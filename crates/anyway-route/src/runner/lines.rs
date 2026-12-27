@@ -12,6 +12,8 @@
 //! All of it runs on the engine's thread. An ear reads what has come and never waits.
 
 use super::*;
+use anyway_route_core::entry;
+use anyway_route_core::line::{self, Area, Level, Line as Words};
 use anyway_route_core::profile::audio_bytes;
 use anyway_route_core::resolve::LineHeard;
 use anyway_route_core::send_state::{Listening, LINE_LISTEN_MS, LINE_WATCH_MS};
@@ -258,6 +260,8 @@ pub(super) struct LineSide {
     ears: BTreeMap<u32, LineEar>,
     /// The most bytes the patch's received audio takes, and the lines'.
     shares: Option<(u64, u64)>,
+    /// For the engine to say ([`Runner::take_line_notes`]).
+    notes: Vec<(u32, Words)>,
 }
 
 impl LineSide {
@@ -546,7 +550,7 @@ impl Runner {
             if let Some(action) = due.map(|w| w.action.clone()) {
                 let used = s.used;
                 if let Err(line) = self.join_line(id, &action, used, Some(s)) {
-                    self.notes.push((id, line));
+                    self.lines.notes.push((id, of_stream(line)));
                 }
                 match self.lines.sources.remove(&id) {
                     Some(again) => s = again,
@@ -560,7 +564,10 @@ impl Runner {
             let room = s.held.no_room.is_some_and(|n| none && now_ns >= n.again_ns);
             if waited || room {
                 let started = self.start_line(&mut s, ptp.clone(), 0, now_ns);
-                note(&mut self.notes, id, &s.held, started);
+                // Of one that failed the report says why.
+                if let (Err(line), None) = (started, &s.held.failed) {
+                    self.lines.notes.push((id, of_stream(line)));
+                }
             }
             if s.held.listening {
                 s.held.ear.read(now_ns);
@@ -657,8 +664,8 @@ impl Runner {
     }
 
     /// Channel `channel` (from 1) of the session numbered `session` of a source, for a relay.
-    pub(crate) fn line_tap(&mut self, id: u32, session: u64, channel: u16) -> Result<Tap, String> {
-        let gone = || "its session has just ended".to_string();
+    pub(crate) fn line_tap(&mut self, id: u32, session: u64, channel: u16) -> Result<Tap, Words> {
+        let gone = || Words::from("its session has just ended");
         let s = self.lines.sources.get(&id).ok_or_else(gone)?;
         let one = needs(&s.held.stream, ChannelSet::of([0]));
         let old = s.before.filter(|(number, _)| *number == session);
@@ -670,7 +677,7 @@ impl Runner {
         self.lines.bound(one);
         let tap = session.ok_or_else(gone)?.tap(channel.wrapping_sub(1));
         self.lines.bound(0);
-        tap.map_err(|e| e.to_string())
+        tap.map_err(|e| entry!(Error, Stream, "{}", line::other(e)))
     }
 
     /// Listens to who sends at a line's address from now on, as closely as `how` says; or no more.
@@ -687,6 +694,11 @@ impl Runner {
         }
     }
 
+    /// What there is to say of the lines and their sources since the last call.
+    pub fn take_line_notes(&mut self) -> Vec<(u32, Words)> {
+        std::mem::take(&mut self.lines.notes)
+    }
+
     /// The windows of listening that have ended, each with who was heard in it. An ear that cannot
     /// be opened tells none, and says why.
     pub fn line_windows(&mut self, now_ns: i64) -> Vec<(u32, Vec<LineHeard>)> {
@@ -696,8 +708,9 @@ impl Runner {
             match ear.step(self.interface, clock, now_ns) {
                 Some(Ok(heard)) => out.push((*id, heard)),
                 Some(Err(why)) => {
-                    let line = format!("nobody can be heard at its address: {why}");
-                    self.notes.push((*id, line));
+                    let why = line::other(why);
+                    let line = entry!(Warn, Stream, "nobody can be heard at its address: {}", why);
+                    self.lines.notes.push((*id, line));
                 }
                 None => {}
             }
@@ -740,6 +753,11 @@ impl Runner {
         }
         self.lines.ears.clear();
     }
+}
+
+/// What stands in the way of a source, from the system or a library: private as a whole.
+fn of_stream(why: String) -> Words {
+    Words::from(why).of(Area::Stream).at(Level::Error)
 }
 
 #[cfg(test)]

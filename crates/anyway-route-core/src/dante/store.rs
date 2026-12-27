@@ -13,6 +13,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use super::document::{line_name, Document, Id, ReadError};
+use crate::entry;
+use crate::line::{self, Line};
 use crate::store::{
     aside, check_checksum, checksum_line, second_name, sync_folder, with_suffix, Mode,
     CHECKSUM_PREFIX,
@@ -22,7 +24,7 @@ use crate::store::{
 pub const DANTE_FILE: &str = "dante.toml";
 
 /// The most bytes of it that are read: far past what its limits come to.
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 const HEAD: &str = "# Anyway Route's Dante lines. Written by the program, not to be edited: docs/dante-lines-file.md.\n";
 
@@ -32,7 +34,7 @@ pub struct DanteStore {
     /// Not this program's to write: a newer one's, or one that could not be read.
     left_alone: bool,
     /// What the parser said of a damaged file: for the history, not for a person to act on.
-    words: Vec<String>,
+    words: Vec<Line>,
 }
 
 /// What is said where the lines were lost, at each start until there are lines again.
@@ -45,42 +47,53 @@ pub enum Loaded {
     Absent,
     Document(Box<Document>),
     /// The file was missing or damaged (why): this is the copy before it.
-    Recovered(Box<Document>, String),
+    Recovered(Box<Document>, Line),
     /// The file and its copy are damaged, and were set aside (why): the lines are lost.
-    Lost(String),
+    Lost(Line),
     /// A newer program's (why), or it cannot be read now: left alone, and no line can be changed. The
     /// copy before one that cannot be read is what can be sent meanwhile.
-    NotRead(String, Option<Box<Document>>),
+    NotRead(Line, Option<Box<Document>>),
 }
 
 enum Read {
     Document(Box<Document>),
     Absent,
     /// Why; and what the parser says of it, where it does not read.
-    Damaged(String, String),
+    Damaged(Line, Option<Line>),
     /// A newer program's.
-    LeftAlone(String),
+    LeftAlone(Line),
     /// Nothing is known of its bytes.
-    Unreadable(String),
+    Unreadable(Line),
 }
 
 fn read(path: &Path) -> Read {
-    let at = path.display();
+    let at = line::path(path);
     let len = std::fs::metadata(path).map(|m| m.len());
     if len.is_ok_and(|n| n > MAX_FILE_BYTES) {
-        let why = format!("{at} is larger than {MAX_FILE_BYTES} bytes");
-        return Read::Damaged(why, String::new());
+        let why = entry!(
+            Error,
+            File,
+            "{} is larger than {} bytes",
+            at,
+            MAX_FILE_BYTES
+        );
+        return Read::Damaged(why, None);
     }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Absent,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            return Read::Damaged(format!("{at} is damaged"), e.to_string())
+            let why = entry!(Error, File, "{} is damaged", at);
+            return Read::Damaged(why, Some(entry!(Info, File, "{}", line::other(e))));
         }
-        Err(e) => return Read::Unreadable(format!("{at} cannot be read: {e}")),
+        Err(e) => {
+            let e = line::other(e);
+            return Read::Unreadable(entry!(Error, File, "{} cannot be read: {}", at, e));
+        }
     };
     if let Err(why) = check_checksum(&text) {
-        return Read::Damaged(format!("{at} {why}"), String::new());
+        // Words of ours and numbers.
+        return Read::Damaged(entry!(Error, File, "{} {}", at, line::Built(why)), None);
     }
     let whole = text
         .lines()
@@ -88,15 +101,20 @@ fn read(path: &Path) -> Read {
         .is_some_and(|l| l.starts_with(CHECKSUM_PREFIX));
     match Document::parse(&text) {
         Ok(_) if !whole => {
-            let why = format!("{at} has no checksum line: it was cut short");
-            Read::Damaged(why, String::new())
+            let why = "has no checksum line: it was cut short";
+            Read::Damaged(entry!(Error, File, "{} {}", at, why), None)
         }
         Ok(d) => Read::Document(Box::new(d)),
-        Err(ReadError::Newer(v)) => Read::LeftAlone(format!(
-            "{at} is version {v}, written by a newer Anyway Route"
+        Err(ReadError::Newer(v)) => Read::LeftAlone(entry!(
+            Error,
+            File,
+            "{} is version {}, written by a newer Anyway Route",
+            at,
+            v
         )),
         Err(ReadError::Syntax(why) | ReadError::Contradicts(why)) => {
-            Read::Damaged(format!("{at} is damaged"), why)
+            let why = entry!(Info, File, "{}", line::other(why));
+            Read::Damaged(entry!(Error, File, "{} is damaged", at), Some(why))
         }
     }
 }
@@ -128,7 +146,7 @@ impl DanteStore {
     }
 
     /// What the parser said of the files the last load found damaged.
-    pub fn take_words(&mut self) -> Vec<String> {
+    pub fn take_words(&mut self) -> Vec<Line> {
         std::mem::take(&mut self.words)
     }
 
@@ -142,18 +160,22 @@ impl DanteStore {
         let (copy, file) = (read(&previous), read(&self.path));
         self.words.clear();
         for (path, r) in [(&self.path, &file), (&previous, &copy)] {
-            if let Read::Damaged(_, word) = r {
-                let name = path.display();
-                self.words
-                    .extend((!word.is_empty()).then(|| format!("{name}: {word}")));
+            if let Read::Damaged(_, Some(word)) = r {
+                let path = line::path(path);
+                self.words.push(entry!(Warn, File, "{}: {}", path, word));
             }
         }
         let (why, damaged) = match (file, &copy) {
             (Read::Document(d), Read::Document(before)) => match d.agrees(before) {
                 Ok(()) => return Loaded::Document(d),
                 Err(n) => {
-                    let at = self.path.display();
-                    let why = format!("{at} has another address or session for {}", line_name(n));
+                    let why = entry!(
+                        Error,
+                        File,
+                        "{} has another address or session for {}",
+                        line::path(&self.path),
+                        line::name(line_name(n))
+                    );
                     (why, true)
                 }
             },
@@ -167,7 +189,10 @@ impl DanteStore {
                 };
                 return Loaded::NotRead(why, copy);
             }
-            (Read::Absent, _) => (format!("{} is missing", self.path.display()), false),
+            (Read::Absent, _) => {
+                let path = line::path(&self.path);
+                (entry!(Error, File, "{} is missing", path), false)
+            }
             (Read::Damaged(why, _), _) => (why, true),
         };
         match copy {
@@ -179,26 +204,27 @@ impl DanteStore {
                 Loaded::Recovered(d, why)
             }
             Read::Absent if !damaged => match self.lost_before() {
-                Some(why) => Loaded::Lost(format!("{why}: {LOST}")),
+                Some(why) => Loaded::Lost(entry!(Error, File, "{}: {}", why, LOST)),
                 None => Loaded::Absent,
             },
             Read::LeftAlone(also) | Read::Unreadable(also) => {
-                self.leave_alone(format!("{why}; {also}"))
+                self.leave_alone(entry!(Error, File, "{}; {}", why, also))
             }
             Read::Absent => self.lost(why, &[&self.path.clone()]),
             Read::Damaged(also, _) => {
                 let both = [self.path.clone(), previous];
-                self.lost(format!("{why}; {also}"), &[&both[0], &both[1]])
+                let why = entry!(Error, File, "{}; {}", why, also);
+                self.lost(why, &[&both[0], &both[1]])
             }
         }
     }
 
     /// A damaged file of an earlier start that nothing has taken the place of since.
-    fn lost_before(&self) -> Option<String> {
+    fn lost_before(&self) -> Option<Line> {
         let damaged =
             [&self.path, &with_suffix(&self.path, ".previous")].map(|p| with_suffix(p, ".damaged"));
         let there = damaged.iter().find(|p| p.symlink_metadata().is_ok())?;
-        Some(format!("{} did not read", there.display()))
+        Some(entry!(Error, File, "{} did not read", line::path(there)))
     }
 
     fn before(&self) -> PathBuf {
@@ -242,14 +268,14 @@ impl DanteStore {
         }
     }
 
-    fn leave_alone(&mut self, why: String) -> Loaded {
+    fn leave_alone(&mut self, why: Line) -> Loaded {
         self.left_alone = true;
         Loaded::NotRead(why, None)
     }
 
-    fn lost(&mut self, why: String, files: &[&Path]) -> Loaded {
+    fn lost(&mut self, why: Line, files: &[&Path]) -> Loaded {
         if files.iter().all(|f| self.set_aside(f)) {
-            Loaded::Lost(format!("{why}: {LOST}"))
+            Loaded::Lost(entry!(Error, File, "{}: {}", why, LOST))
         } else {
             self.leave_alone(why)
         }

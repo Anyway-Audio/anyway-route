@@ -57,11 +57,10 @@ body:
     validations:
       required: true
   - type: textarea
-    id: output
+    id: report
     attributes:
-      label: Its output
-      description: The last 20 lines, and the first lines if it failed at the start, redacted as above. For a long run, the lines around where it went wrong. On a Mac, or installed on Windows, take them from the history log, `patch.log` beside the patch file.
-      render: text
+      label: Report
+      description: Run `anyway-route report` on the computer with the fault, soon after it and before you stop the engine. It writes one text file with codes in place of names and addresses. Read it, then drag it in here. Never add the second file, `...-names-KEEP-PRIVATE.txt`.
     validations:
       required: true
   - type: textarea

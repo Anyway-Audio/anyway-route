@@ -927,8 +927,9 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         );
     }
     let history = std::fs::read_to_string(dir.0.join(HISTORY_FILE)).unwrap_or_default();
+    // The stream's own name is in it.
     assert!(
-        !history.contains("PTP"),
+        !history.replace("no PTP test", "").contains("PTP"),
         "the engine said something of PTP: {history}"
     );
     listener.stop();

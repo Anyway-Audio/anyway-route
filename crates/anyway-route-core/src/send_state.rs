@@ -98,10 +98,12 @@
 //!   (fine state and flags) changed, and a Say alone for one with something to say without a
 //!   change; nothing is said again while it stays so, however often it is told or ticked.
 
+use crate::entry;
+use crate::line::{self, Area, Level, Line};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-use crate::dante::document::{Line, DANTE_AES67_LATENCY_MS};
+use crate::dante::document::{Line as DanteLine, DANTE_AES67_LATENCY_MS};
 use crate::patch::{Format, SendStream};
 use crate::resolve::{
     on_line, Heard, LineGroup, LineHeard, OnLine, Sound, Stands, LINE_ALONE_MS, LINE_COVERS_MS,
@@ -279,8 +281,8 @@ pub enum Feed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LineWhy {
     /// What holds for every line of this engine: its network, its clock.
-    AllOfThem(String),
-    It(String),
+    AllOfThem(Line),
+    It(Line),
 }
 
 /// S10: what each channel of a line carries from now on.
@@ -336,7 +338,7 @@ pub struct Carried {
     /// the new one is taken over. None: nothing.
     pub from: Option<(u32, u16)>,
     /// Why the channel routed has no tap, in words that go on after "Mic: ".
-    pub no_tap: Option<String>,
+    pub no_tap: Option<Line>,
     /// Sent with their audio.
     pub audio: u64,
     /// Silent: their packets had not arrived when they were needed.
@@ -351,9 +353,9 @@ pub struct Carried {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Goes {
     /// Its audio goes out; and what is amiss with some of it.
-    Out(Option<String>),
+    Out(Option<Line>),
     /// Nothing of it does, and why.
-    Not(String),
+    Not(Line),
     /// The line itself is not sent now: [`SendMachine::line_why_not`] and
     /// [`SendMachine::line_who`] say why.
     NoLine,
@@ -454,7 +456,7 @@ pub enum SendAction {
     /// A history line; 0 is the engine.
     Say {
         id: u32,
-        line: String,
+        line: Line,
     },
     /// S8: the device states changed; the new set.
     Device {
@@ -526,7 +528,7 @@ struct LineSend {
     stands: Standing,
     who: OnLine,
     /// S6: why it failed last.
-    failed: String,
+    failed: Line,
     /// What its channels put on the network, since it was opened.
     flows: Vec<Flow>,
     /// When the runner last said so.
@@ -619,12 +621,14 @@ impl Count {
 }
 
 /// A part of the whole, rounded so that a word of it stands still while the figure wavers.
-fn part(of: u64, all: u64) -> String {
+fn part(of: u64, all: u64) -> Line {
     let near = [1, 2, 5, 10, 20, 30, 50, 75, 100];
     let hundredths = of * 100 / all.max(1);
     match hundredths {
-        0 => "less than 1 %".to_string(),
-        n => format!(
+        0 => "less than 1 %".into(),
+        n => entry!(
+            Warn,
+            Stream,
             "about {} %",
             near.iter().min_by_key(|m| n.abs_diff(**m)).unwrap_or(&100)
         ),
@@ -637,7 +641,7 @@ struct Lateness {
     began: Option<(u64, u64, u64)>,
     spans: u32,
     whole: u32,
-    said: Option<String>,
+    said: Option<Line>,
 }
 
 impl Lateness {
@@ -660,7 +664,7 @@ impl Lateness {
         self.whole = if much { 0 } else { self.whole + 1 };
         if self.spans >= LOSES_SPANS {
             let how = part(late_now, all);
-            self.said = Some(format!("{how} of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help"));
+            self.said = Some(entry!(Error, Stream, "{} of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help", how));
         } else if self.whole >= WHOLE_SPANS {
             self.said = None;
         }
@@ -683,7 +687,7 @@ struct Flow {
     /// The count that began [`SOME_LATE_MS`] or less ago, and what came of the one before.
     began_ms: u64,
     began: Carried,
-    some: Option<String>,
+    some: Option<Line>,
     /// How many spans in a row lost more than one in a hundred, and how many nothing.
     loses: u32,
     whole: u32,
@@ -726,9 +730,9 @@ impl Flow {
             if late + lost > 0 {
                 let how = part(late + lost, all);
                 self.some = Some(match late >= lost {
-                    true if delay_ms <= 5 => format!("{how} of its audio comes too late for a delay of {delay_ms} ms: choose 10 ms"),
-                    true => format!("{how} of its audio comes too late even for a delay of {delay_ms} ms: look at the network between it and this computer"),
-                    false => format!("{how} of its audio is lost on its way: look at the network between it and this computer"),
+                    true if delay_ms <= 5 => entry!(Error, Stream, "{} of its audio comes too late for a delay of {} ms: choose 10 ms", how, delay_ms),
+                    true => entry!(Error, Stream, "{} of its audio comes too late even for a delay of {} ms: look at the network between it and this computer", how, delay_ms),
+                    false => entry!(Error, Stream, "{} of its audio is lost on its way: look at the network between it and this computer", how),
                 });
             } else if self.whole >= WHOLE_SPANS {
                 self.some = None;
@@ -738,7 +742,7 @@ impl Flow {
     }
 
     /// Why nothing of it goes out, or next to nothing, though its source arrives.
-    fn why_not(&self, delay_ms: u32) -> String {
+    fn why_not(&self, delay_ms: u32) -> Line {
         let then = self.poor.as_ref().unwrap_or(&self.then);
         let since = |f: fn(&Carried) -> u64| f(&self.now).saturating_sub(f(then));
         let (late, lost) = (since(|c| c.late), since(|c| c.lost));
@@ -747,18 +751,24 @@ impl Flow {
             return why.clone();
         }
         match late.max(lost).max(not_held) {
-            0 => "nothing of it goes out".to_string(),
-            n if n == late && delay_ms <= 5 => format!(
-                "its packets come too late for a delay of {delay_ms} ms: choose 10 ms"
+            0 => "nothing of it goes out".into(),
+            n if n == late && delay_ms <= 5 => entry!(
+                Error,
+                Stream,
+                "its packets come too late for a delay of {} ms: choose 10 ms",
+                delay_ms
             ),
-            n if n == late => format!(
-                "its packets come too late even for a delay of {delay_ms} ms: look at the network between it and this computer"
+            n if n == late => entry!(
+                Error,
+                Stream,
+                "its packets come too late even for a delay of {} ms: look at the network between it and this computer",
+                delay_ms
             ),
             n if n == lost => {
                 "its packets are lost on their way: look at the network between it and this computer"
-                    .to_string()
+                    .into()
             }
-            _ => "none of its audio is there when it is to be sent".to_string(),
+            _ => "none of its audio is there when it is to be sent".into(),
         }
     }
 }
@@ -796,7 +806,7 @@ impl LineSend {
             took: Vec::new(),
             stands: Standing::Waits,
             who: OnLine::Ours,
-            failed: String::new(),
+            failed: "".into(),
             flows: Vec::new(),
             flows_ms: 0,
         }
@@ -990,7 +1000,7 @@ struct Send {
     state: SendState,
     /// The fine state and flags last announced with Changed; None = never announced.
     shown: Option<(SendFine, SendFlags)>,
-    lines: Vec<String>,
+    lines: Vec<Line>,
 }
 
 /// S1: the stored format is the one format sent.
@@ -998,17 +1008,17 @@ fn supported(f: &Format) -> bool {
     f.encoding == "L24" && f.sample_rate == 48_000 && f.frames_per_packet == 48
 }
 
-fn clock_words(spec: &SendSpec, world: &World) -> String {
+fn clock_words(spec: &SendSpec, world: &World) -> Line {
     if !spec.group.is_multicast() {
         return "timed by its own clock: a send to a unicast address is packet-timed, wired or not"
-            .to_string();
+            .into();
     }
     match spec.clock {
-        SendClock::Ptp { domain } => format!("timed by PTP domain {domain}"),
+        SendClock::Ptp { domain } => entry!(Info, Stream, "timed by PTP domain {}", domain),
         SendClock::Own if !world.wired() => {
-            "timed by its own clock, high latency: the network is not wired, and the start options allow that".to_string()
+            "timed by its own clock, high latency: the network is not wired, and the start options allow that".into()
         }
-        SendClock::Own => "timed by its own clock".to_string(),
+        SendClock::Own => "timed by its own clock".into(),
     }
 }
 
@@ -1039,18 +1049,22 @@ impl Send {
         self.stream.id
     }
 
-    fn say(&mut self, line: impl Into<String>) {
-        self.lines.push(line.into());
+    fn say(&mut self, line: impl Into<Line>) {
+        self.lines.push(line.into().of(Area::Stream));
     }
 
-    fn set_fine(&mut self, fine: SendFine, line: impl Into<String>) {
+    fn set_fine(&mut self, fine: SendFine, line: impl Into<Line>) {
         if self.state.fine != fine || self.shown.is_none() {
             self.state.fine = fine;
-            self.say(line);
+            self.say(line.into().at(match fine {
+                SendFine::Failed => Level::Error,
+                SendFine::Sending | SendFine::Opening | SendFine::Disabled => Level::Info,
+                _ => Level::Warn,
+            }));
         }
     }
 
-    fn set_flag(&mut self, pick: fn(&mut SendFlags) -> &mut bool, on: bool, line: &str) {
+    fn set_flag(&mut self, pick: fn(&mut SendFlags) -> &mut bool, on: bool, line: &'static str) {
         let flag = pick(&mut self.state.flags);
         if *flag != on {
             *flag = on;
@@ -1093,26 +1107,28 @@ impl Send {
     }
 
     /// S1, the states before Failed: what stops the send, and the line for it.
-    fn blocked(&self, world: &World) -> Option<(SendFine, String)> {
+    fn blocked(&self, world: &World) -> Option<(SendFine, Line)> {
         let s = &self.stream;
         let f = &s.format;
         if !s.enabled {
-            return Some((SendFine::Disabled, "disabled".to_string()));
+            return Some((SendFine::Disabled, "disabled".into()));
         }
         if self.held {
-            return Some((SendFine::Held, "held: over this device's limit".to_string()));
+            return Some((SendFine::Held, "held: over this device's limit".into()));
         }
         if !supported(f) {
             return Some((
                 SendFine::Unsupported,
-                format!(
+                entry!(
+                    Warn,
+                    Stream,
                     "unsupported format: {} at {} Hz, {} frames a packet; only L24 at 48000 Hz, 48 frames a packet is sent",
-                    f.encoding, f.sample_rate, f.frames_per_packet
+                    line::other(&f.encoding), f.sample_rate, f.frames_per_packet
                 ),
             ));
         }
         if world.link == LinkKind::Absent {
-            return Some((SendFine::NoNetwork, "no network".to_string()));
+            return Some((SendFine::NoNetwork, "no network".into()));
         }
         // S2 and S10.
         let wifi = world.rules.allow_wifi && self.line.is_none();
@@ -1122,7 +1138,7 @@ impl Send {
             } else {
                 "needs a wired network"
             };
-            return Some((SendFine::NeedsWired, line.to_string()));
+            return Some((SendFine::NeedsWired, line.into()));
         }
         if let Some(line) = &self.line {
             return self.line_blocked(line, world);
@@ -1138,7 +1154,9 @@ impl Send {
         {
             return Some((
                 SendFine::Conflict,
-                format!(
+                entry!(
+                    Warn,
+                    Stream,
                     "conflict: another origin announces a stream at {}:{}; not sent until another address is picked or that one goes",
                     s.group, s.port
                 ),
@@ -1146,41 +1164,59 @@ impl Send {
         }
         // S5.
         let Some(channels) = world.source else {
-            return Some((SendFine::NoSource, "no input device".to_string()));
+            return Some((SendFine::NoSource, "no input device".into()));
         };
         if let Some(&beyond) = s.sources.iter().find(|&&n| usize::from(n) > channels) {
             return Some((
                 SendFine::SourceMissing,
-                format!("input {beyond} is picked and the input device has {channels} inputs"),
+                entry!(
+                    Warn,
+                    Stream,
+                    "input {} is picked and the input device has {} inputs",
+                    beyond,
+                    channels
+                ),
             ));
         }
         // S3.
         if matches!(self.spec(world).clock, SendClock::Ptp { .. })
             && world.ptp == PtpState::Unlocked
         {
-            return Some((SendFine::NoClock, "waiting for a PTP clock".to_string()));
+            return Some((SendFine::NoClock, "waiting for a PTP clock".into()));
         }
         None
     }
 
     /// S10.
-    fn line_blocked(&self, line: &LineSend, world: &World) -> Option<(SendFine, String)> {
+    fn line_blocked(&self, line: &LineSend, world: &World) -> Option<(SendFine, Line)> {
         if !matches!(world.rules.clock, SendClock::Ptp { .. }) {
             let why = "a Dante line is timed by PTP, and this engine sends on its own clock";
-            return Some((SendFine::NoClock, why.to_string()));
+            return Some((SendFine::NoClock, why.into()));
         }
         if world.ptp == PtpState::Unlocked {
-            return Some((SendFine::NoClock, "waiting for the clock".to_string()));
+            return Some((SendFine::NoClock, "waiting for the clock".into()));
         }
         match line.who {
             OnLine::Taken(a) => {
-                let name = &self.stream.name;
-                let why = format!("{a} already sends to {name}'s address: not sent beside it");
+                let name = line::name(&self.stream.name);
+                let why = entry!(
+                    Error,
+                    Stream,
+                    "{} already sends to {}'s address: not sent beside it",
+                    a,
+                    name
+                );
                 Some((SendFine::Conflict, why))
             }
             OnLine::Standby(a) => {
-                let name = &self.stream.name;
-                let why = format!("{a} sends {name}: this computer stands by");
+                let name = line::name(&self.stream.name);
+                let why = entry!(
+                    Info,
+                    Stream,
+                    "{} sends {}: this computer stands by",
+                    a,
+                    name
+                );
                 Some((SendFine::Conflict, why))
             }
             OnLine::Ours | OnLine::Intruder(_) | OnLine::Beside(_) => None,
@@ -1261,7 +1297,7 @@ impl Send {
     }
 
     /// S6: a death or a stall.
-    fn fail(&mut self, acts: &mut Vec<SendAction>, now: u64, why: String) {
+    fn fail(&mut self, acts: &mut Vec<SendAction>, now: u64, why: Line) {
         self.close(acts, Close::LeaveAnnounced);
         if let Some(l) = self.line.as_mut() {
             l.failed.clone_from(&why);
@@ -1273,7 +1309,13 @@ impl Send {
         if self.failing.is_none() {
             self.set_fine(
                 SendFine::Failed,
-                format!("failed: {why}; trying again every {} s", RETRY_MS / 1000),
+                entry!(
+                    Error,
+                    Stream,
+                    "failed: {}; trying again every {} s",
+                    why,
+                    RETRY_MS / 1000
+                ),
             );
         }
         self.failing = Some(Some(now.saturating_add(RETRY_MS)));
@@ -1310,7 +1352,9 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
     send.conflict_at = None;
     // S10.
     if !may_open {
-        let line = format!(
+        let line = entry!(
+            Info,
+            Stream,
             "listening whether somebody else sends to {}",
             send.stream.group
         );
@@ -1331,12 +1375,20 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
         let (how, line) = if moved {
             (
                 Close::Withdraw,
-                format!("opening again at {}:{}", spec.group, spec.port),
+                entry!(
+                    Info,
+                    Stream,
+                    "opening again at {}:{}",
+                    spec.group,
+                    spec.port
+                ),
             )
         } else {
             (
                 Close::LeaveAnnounced,
-                format!(
+                entry!(
+                    Info,
+                    Stream,
                     "opening again on the same session and group, {}",
                     clock_words(&spec, world)
                 ),
@@ -1370,7 +1422,9 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
         }
         Some(_) => {}
         None => {
-            let line = format!(
+            let line = entry!(
+                Info,
+                Stream,
                 "opening to {}:{}, {}",
                 spec.group,
                 spec.port,
@@ -1451,16 +1505,29 @@ impl SendMachine {
         send.held = self.held.contains(&s.id);
         let old = std::mem::replace(&mut send.stream, s.clone());
         if old.name != s.name {
-            send.say(format!("renamed \"{}\" (was \"{}\")", s.name, old.name));
+            let (now, was) = (line::name(&s.name), line::name(&old.name));
+            send.say(entry!(
+                Info,
+                Stream,
+                "renamed \"{}\" (was \"{}\")",
+                now,
+                was
+            ));
         }
         if (old.group, old.port) != (s.group, s.port) {
-            send.say(format!(
+            send.say(entry!(
+                Info,
+                Stream,
                 "now sent to {}:{} (was {}:{})",
-                s.group, s.port, old.group, old.port
+                s.group,
+                s.port,
+                old.group,
+                old.port
             ));
         }
         if old.sources != s.sources {
-            send.say(format!("now carries inputs {:?}", s.sources));
+            let sources = line::joined(&s.sources, ", ");
+            send.say(entry!(Info, Stream, "now carries inputs [{}]", sources));
         }
         evaluate(send, &self.world, now_ms, &mut acts);
         self.finish(acts)
@@ -1471,7 +1538,7 @@ impl SendMachine {
         &mut self,
         now_ms: u64,
         id: u32,
-        line: &Line,
+        line: &DanteLine,
         delay_ms: u16,
     ) -> Vec<SendAction> {
         let shift = u32::from(delay_ms.saturating_sub(DANTE_AES67_LATENCY_MS)) * 48;
@@ -1536,7 +1603,7 @@ impl SendMachine {
         let Some(send) = self.sends.get_mut(&id) else {
             return acts;
         };
-        let name = send.stream.name.clone();
+        let name = line::name(send.stream.name.clone());
         // A window from before the listening ended is late.
         let Some(line) = send.line.as_mut().filter(|l| l.listening_since.is_some()) else {
             return acts;
@@ -1546,15 +1613,28 @@ impl SendMachine {
         let who = line.who;
         match (was, who) {
             _ if was == who => {}
-            (_, OnLine::Intruder(a)) => {
-                send.say(format!("{a} sends to {name}'s address too: {name} goes on"))
-            }
-            (_, OnLine::Beside(a)) => {
-                send.say(format!("{a} sends {name} too: one of the two gives way"))
-            }
-            (OnLine::Intruder(a) | OnLine::Beside(a), OnLine::Ours) => {
-                send.say(format!("{a} sends to {name}'s address no more"))
-            }
+            (_, OnLine::Intruder(a)) => send.say(entry!(
+                Warn,
+                Stream,
+                "{} sends to {}'s address too: {} goes on",
+                a,
+                name,
+                name
+            )),
+            (_, OnLine::Beside(a)) => send.say(entry!(
+                Warn,
+                Stream,
+                "{} sends {} too: one of the two gives way",
+                a,
+                name
+            )),
+            (OnLine::Intruder(a) | OnLine::Beside(a), OnLine::Ours) => send.say(entry!(
+                Info,
+                Stream,
+                "{} sends to {}'s address no more",
+                a,
+                name
+            )),
             _ => {}
         }
         evaluate(send, &self.world, now_ms, &mut acts);
@@ -1587,9 +1667,9 @@ impl SendMachine {
     }
 
     /// S10: that too much of an open line leaves this computer late.
-    pub(crate) fn line_leaves_late(&self, id: u32) -> Option<&str> {
+    pub(crate) fn line_leaves_late(&self, id: u32) -> Option<&Line> {
         let send = self.sends.get(&id).filter(|s| s.open.is_some())?;
-        send.line.as_ref()?.lateness.said.as_deref()
+        send.line.as_ref()?.lateness.said.as_ref()
     }
 
     /// S10: what is wrong with a line as the other computer sends it, while this one stands by.
@@ -1607,16 +1687,14 @@ impl SendMachine {
         };
         let old = |t: u64| now_ms.saturating_sub(t) >= NOT_CARRIED_MS;
         if old(line.flows_ms) {
-            return Goes::Not(
-                "whether it goes out is not known: the engine does not say".to_string(),
-            );
+            return Goes::Not("whether it goes out is not known: the engine does not say".into());
         }
         let Some(flow) = line.flows.get(usize::from(channel).wrapping_sub(1)) else {
-            return Goes::Not("it is being connected".to_string());
+            return Goes::Not("it is being connected".into());
         };
         if flow.now.from != Some(from) {
             let why = flow.now.no_tap.clone();
-            return Goes::Not(why.unwrap_or_else(|| "it is being connected".to_string()));
+            return Goes::Not(why.unwrap_or("it is being connected".into()));
         }
         match flow.audio_ms {
             Some(t) if !old(t) && flow.poor.is_none() => Goes::Out(flow.some.clone()),
@@ -1625,7 +1703,7 @@ impl SendMachine {
     }
 
     /// S10: what is said of a channel that is sent and loses audio all the time.
-    pub(crate) fn line_loses(&self, id: u32, channel: u16) -> Option<String> {
+    pub(crate) fn line_loses(&self, id: u32, channel: u16) -> Option<Line> {
         let line = self.sends.get(&id).and_then(|s| s.line.as_ref())?;
         let flow = line.flows.get(usize::from(channel).wrapping_sub(1))?;
         flow.some.clone().filter(|_| flow.loses >= LOSES_SPANS)
@@ -1647,13 +1725,18 @@ impl SendMachine {
         }
         match send.state.fine {
             SendFine::Sending => None,
-            SendFine::Failed => Some(LineWhy::It(format!("it cannot be sent: {}", line.failed))),
+            SendFine::Failed => Some(LineWhy::It(entry!(
+                Error,
+                Stream,
+                "it cannot be sent: {}",
+                line.failed
+            ))),
             _ if !line.looked && line.deaf => Some(LineWhy::It(
                 "it cannot be told whether somebody else sends to its address: nothing listens there"
-                    .to_string(),
+                    .into(),
             )),
             // At a start that holds for all of them.
-            _ => Some(LineWhy::AllOfThem(OPENING.to_string())),
+            _ => Some(LineWhy::AllOfThem(OPENING.into())),
         }
     }
 
@@ -1762,8 +1845,8 @@ impl SendMachine {
         ];
         send.state.sdp = report.sdp;
         let died = match report.died {
-            Some(why) => Some(why),
-            None if !report.open => Some("the runner holds no open path for it".to_string()),
+            Some(why) => Some(Line::from(why)),
+            None if !report.open => Some("the runner holds no open path for it".into()),
             None => None,
         };
         if let Some(why) = died {
@@ -1798,7 +1881,7 @@ impl SendMachine {
         }
         if rose {
             let s = &send.stream;
-            let line = format!("sending to {}:{}", s.group, s.port);
+            let line = entry!(Info, Stream, "sending to {}:{}", s.group, s.port);
             match send.state.fine {
                 SendFine::Opening => send.set_fine(SendFine::Sending, line),
                 SendFine::Failed => {
@@ -1812,7 +1895,7 @@ impl SendMachine {
             send.fail(
                 &mut acts,
                 now_ms,
-                format!("no packet left for {} s", STALL_MS / 1000),
+                entry!(Error, Stream, "no packet left for {} s", STALL_MS / 1000),
             );
         }
         self.finish(acts)
@@ -1898,7 +1981,12 @@ impl SendMachine {
                 send.fail(
                     &mut acts,
                     now_ms,
-                    format!("no report from the send for {} s", NO_REPORT_MS / 1000),
+                    entry!(
+                        Error,
+                        Stream,
+                        "no report from the send for {} s",
+                        NO_REPORT_MS / 1000
+                    ),
                 );
             }
             if let Some(l) = send.line.as_mut() {
@@ -1970,13 +2058,13 @@ impl SendMachine {
             if !send.lines.is_empty() {
                 acts.push(SendAction::Say {
                     id: send.stream.id,
-                    line: std::mem::take(&mut send.lines).join("; "),
+                    line: Line::joined(std::mem::take(&mut send.lines)),
                 });
             }
         }
         let device = self.device_now();
         if device != self.device {
-            let mut lines = Vec::new();
+            let mut lines: Vec<Line> = Vec::new();
             for (state, on, off) in [
                 (
                     DeviceState::NeedsWiredNetwork,
@@ -1990,8 +2078,8 @@ impl SendMachine {
                 ),
             ] {
                 match (self.device.contains(&state), device.contains(&state)) {
-                    (false, true) => lines.push(on),
-                    (true, false) => lines.push(off),
+                    (false, true) => lines.push(Line::from(on).at(Level::Warn)),
+                    (true, false) => lines.push(off.into()),
                     _ => {}
                 }
             }
@@ -1999,7 +2087,7 @@ impl SendMachine {
             acts.push(SendAction::Device { states: device });
             acts.push(SendAction::Say {
                 id: 0,
-                line: lines.join("; "),
+                line: Line::joined(lines).of(Area::Sound),
             });
         }
         acts

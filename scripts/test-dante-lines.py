@@ -176,8 +176,13 @@ class Net:
         raise AssertionError(f"not heard whole within {seconds} s: {heard}\n{self.said('one')}")
 
     def said(self, name):
-        path = self.dir / f"{name}.log"
-        return "\n".join(path.read_text(errors="replace").splitlines()[-40:]) if path.exists() else ""
+        """The newest of what an engine keeps in its log, without the marks behind each entry's tab. What it
+        prints may leave lines out; that is taken where there is no log."""
+        for path in (self.dir / name / "patch.engine.log", self.dir / f"{name}.log"):
+            if path.exists() and path.stat().st_size:
+                lines = path.read_text(errors="replace").splitlines()[-40:]
+                return "\n".join(line.split("\t")[0] for line in lines)
+        return ""
 
 
 def amiss(line):

@@ -30,7 +30,9 @@ use anyway_control_face::adaptation::{sendable_group, sendable_port};
 use anyway_stream_proto::sdp::Sdp;
 use serde::{Deserialize, Serialize};
 
+use crate::entry;
 use crate::ident::session_id_from;
+use crate::line::{self, Level};
 use crate::patch::{check_sdp, check_text, MAX_ROUTE_CHANNEL, SEND_PORT};
 use crate::profile::{audio_bytes, in_mb};
 use crate::unit::{By, Likeness, Unit};
@@ -411,7 +413,7 @@ pub enum LineError {
     /// One computer carries the lines (which, where that is known), and no document changes that.
     NoDocument(Option<String>),
     /// It was written by a newer program (the reason): left as it is.
-    Newer(String),
+    Newer(line::Line),
     /// It does not read (the reason).
     Unreadable(String),
     /// The engine has no network address, which a line's session names.
@@ -420,98 +422,112 @@ pub enum LineError {
     NotHere,
 }
 
+/// The words of a refusal.
+macro_rules! refusal {
+    ($($words:tt)*) => { entry!(Warn, Control, $($words)*) };
+}
+
 impl std::fmt::Display for LineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.line())
+    }
+}
+
+impl LineError {
+    /// Its words, with the private parts marked.
+    pub fn line(&self) -> line::Line {
+        let numbered = |n: &u16| line::name(line_name(*n));
         match self {
-            LineError::TooManyLines { of } => write!(f, "{of} of {of} Dante lines in use"),
-            LineError::TooManySources { of } => {
-                write!(
-                    f,
-                    "the Dante lines carry {of} different sources already, the most"
-                )
-            }
-            LineError::LinesPast { lines, of } => write!(
-                f,
-                "there would be {lines} Dante lines, and this computer sends {of}: remove {} first, or let another computer carry them",
+            LineError::TooManyLines { of } => refusal!("{} of {} Dante lines in use", of, of),
+            LineError::TooManySources { of } => refusal!(
+                "the Dante lines carry {} different sources already, the most",
+                of
+            ),
+            LineError::LinesPast { lines, of } => refusal!(
+                "there would be {} Dante lines, and this computer sends {}: remove {} first, or let another computer carry them",
+                lines,
+                of,
                 lines.saturating_sub(*of)
             ),
-            LineError::SourcesPast { sources, of } => write!(
-                f,
-                "the Dante lines would carry {sources} different sources, and this computer receives {of} for them: take {} away first, or let another computer carry them",
+            LineError::SourcesPast { sources, of } => refusal!(
+                "the Dante lines would carry {} different sources, and this computer receives {} for them: take {} away first, or let another computer carry them",
+                sources,
+                of,
                 sources.saturating_sub(*of)
             ),
-            LineError::NoRoom { needs, most } => write!(
-                f,
+            LineError::NoRoom { needs, most } => refusal!(
                 "the audio of the Dante lines' sources would take {} MB, and this computer has {} MB for it: use fewer of their channels, or let another computer carry the lines",
-                in_mb(*needs),
-                in_mb(*most)
+                line::Built(in_mb(*needs)),
+                line::Built(in_mb(*most))
             ),
-            LineError::Namesake { line, stream, at } => write!(
-                f,
-                "{} carries the other {stream}, the one at {at}: take that away there first, or give one of the two another name",
-                line_name(*line)
+            LineError::Namesake { line, stream, at } => refusal!(
+                "{} carries the other {}, the one at {}: take that away there first, or give one of the two another name",
+                numbered(line),
+                line::name(stream),
+                at
             ),
-            LineError::NotSaved(why) => write!(f, "the Dante lines could not be saved: {why}"),
-            LineError::UnknownLine => write!(f, "there is no such Dante line"),
-            LineError::UnknownChannel(c) => write!(f, "the Dante line has no channel {c}"),
-            LineError::BadChannels(n) => {
-                write!(
-                    f,
-                    "a Dante line has 1 to {MAX_LINE_CHANNELS} channels, not {n}"
-                )
+            LineError::NotSaved(why) => {
+                refusal!("the Dante lines could not be saved: {}", line::other(why)).at(Level::Error)
             }
-            LineError::BadDelay(ms) => write!(f, "the delay is 5 or 10 ms, not {ms}"),
-            LineError::BadChain => write!(f, "one computer carries the Dante lines"),
-            LineError::Paired(n) => write!(f, "it has a line already: {LINE_NAME} {n}"),
-            LineError::NoIdentity => write!(
-                f,
-                "it announces no device ID, so it could not be told from another of its name"
+            LineError::UnknownLine => refusal!("there is no such Dante line"),
+            LineError::UnknownChannel(c) => refusal!("the Dante line has no channel {}", c),
+            LineError::BadChannels(n) => refusal!(
+                "a Dante line has 1 to {} channels, not {}",
+                MAX_LINE_CHANNELS,
+                n
             ),
-            LineError::BadText(what) => write!(f, "the {what} is empty, too long or not text"),
-            LineError::Loop => write!(f, "a Dante line cannot carry a Dante line"),
-            LineError::NotThatOne => write!(f, "another device has that name by now"),
-            LineError::Looking(s) => write!(f, "Looking for other lines first ({s} s)"),
-            LineError::OtherSystem(id) => write!(
-                f,
-                "these are another system's lines ({id}): to take them, remove the lines here first"
+            LineError::BadDelay(ms) => refusal!("the delay is 5 or 10 ms, not {}", ms),
+            LineError::BadChain => refusal!("one computer carries the Dante lines"),
+            LineError::Paired(n) => refusal!("it has a line already: {}", numbered(n)),
+            LineError::NoIdentity => {
+                refusal!("it announces no device ID, so it could not be told from another of its name")
+            }
+            LineError::BadText(what) => refusal!("the {} is empty, too long or not text", what),
+            LineError::Loop => refusal!("a Dante line cannot carry a Dante line"),
+            LineError::NotThatOne => refusal!("another device has that name by now"),
+            LineError::Looking(s) => refusal!("Looking for other lines first ({} s)", s),
+            LineError::OtherSystem(id) => refusal!(
+                "these are another system's lines ({}): to take them, remove the lines here first",
+                line::id(id)
             ),
-            LineError::NoSource(name) => write!(f, "{name} is not announced from there"),
-            LineError::Moved(n) => write!(
-                f,
+            LineError::NoSource(name) => {
+                refusal!("{} is not announced from there", line::name(name))
+            }
+            LineError::Moved(n) => refusal!(
                 "it has another address, session or number for {}, which never change",
-                line_name(*n)
+                numbered(n)
             ),
-            LineError::Ahead => write!(f, "its counts of changes are out of range"),
-            LineError::Empty => write!(f, "it has no lines"),
-            LineError::TooLong { most } => write!(f, "it is longer than {most} bytes"),
-            LineError::SameAddress(n) => write!(
-                f,
+            LineError::Ahead => refusal!("its counts of changes are out of range"),
+            LineError::Empty => refusal!("it has no lines"),
+            LineError::TooLong { most } => refusal!("it is longer than {} bytes", most),
+            LineError::SameAddress(n) => refusal!(
                 "another line has the address of {} too: remove one of the two first",
-                line_name(*n)
+                numbered(n)
             ),
             LineError::NotCarrier(who) => {
-                write!(f, "{who} carries the Dante lines: add it there")
+                refusal!("{} carries the Dante lines: add it there", line::name(who))
             }
-            LineError::Elsewhere { at, line } => write!(
-                f,
-                "{at} carries the Dante lines ({line}): add it there. When that computer is off for good, its lines are forgotten here within five minutes"
+            LineError::Elsewhere { at, line } => refusal!(
+                "{} carries the Dante lines ({}): add it there. When that computer is off for good, its lines are forgotten here within five minutes",
+                at,
+                line::name(line)
             ),
-            LineError::StillSent(at) => write!(
-                f,
-                "{at} sends them, and one computer does: stop it there first, or switch that computer off"
+            LineError::StillSent(at) => refusal!(
+                "{} sends them, and one computer does: stop it there first, or switch that computer off",
+                at
             ),
-            LineError::NobodyHere => write!(f, "no computer found here has that ID"),
-            LineError::NoDocument(Some(who)) => write!(
-                f,
-                "one computer carries the Dante lines, {who}, and no document changes that"
+            LineError::NobodyHere => refusal!("no computer found here has that ID"),
+            LineError::NoDocument(Some(who)) => refusal!(
+                "one computer carries the Dante lines, {}, and no document changes that",
+                line::name(who)
             ),
-            LineError::NoDocument(None) => write!(
-                f,
-                "one computer carries the Dante lines: add them on the one that is to"
-            ),
-            LineError::Newer(why) | LineError::Unreadable(why) => f.write_str(why),
-            LineError::NoAddress => write!(f, "this computer has no network address"),
-            LineError::NotHere => write!(f, "this engine carries no Dante lines"),
+            LineError::NoDocument(None) => {
+                refusal!("one computer carries the Dante lines: add them on the one that is to")
+            }
+            LineError::Newer(why) => refusal!("{}", why),
+            LineError::Unreadable(why) => refusal!("{}", line::other(why)),
+            LineError::NoAddress => refusal!("this computer has no network address"),
+            LineError::NotHere => refusal!("this engine carries no Dante lines"),
         }
     }
 }
@@ -1056,9 +1072,10 @@ impl Document {
             return Err(LineError::TooLong { most: most.bytes });
         }
         let mut given = Document::parse(text).map_err(|e| match e {
-            ReadError::Newer(v) => {
-                LineError::Newer(format!("version {v} of the Dante lines is not known here"))
-            }
+            ReadError::Newer(v) => LineError::Newer(refusal!(
+                "version {} of the Dante lines is not known here",
+                v
+            )),
             ReadError::Syntax(why) | ReadError::Contradicts(why) => LineError::Unreadable(why),
         })?;
         // It says which computer that copy was on, which is not this one's to have.
@@ -1066,7 +1083,7 @@ impl Document {
         let rules = given.kept_chains.iter().map(|c| c.rules);
         let odd = rules.chain([given.chain.rules]).find(|r| *r != RULES);
         if let Some(r) = odd {
-            let why = format!("the rules {r} of the Dante lines are not known here");
+            let why = refusal!("the rules {} of the Dante lines are not known here", r);
             return Err(LineError::Newer(why));
         }
         let on_air = here.filter(|d| d.is_carried_by(own));

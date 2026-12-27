@@ -85,6 +85,8 @@ pub struct Store {
     /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
     /// not be read), until a [`Store::save_change`] succeeds.
     keep_previous: std::cell::Cell<bool>,
+    /// How long the last save took, until it is asked for.
+    pub(crate) took: std::cell::Cell<std::time::Duration>,
     /// A test's save whose rename of the temporary over the file fails.
     #[cfg(test)]
     fail_rename: std::cell::Cell<bool>,
@@ -361,14 +363,25 @@ pub enum Running {
 
 /// Whether an engine holds the store at `patch`, and its version. The lock says whether one
 /// does, and only then does the word in its file count: after a crash or a power cut the word
-/// stays, and its process number may be another program's.
+/// stays, and its process number may be another program's. The file is opened as
+/// [`crate::read`] says.
 pub fn running_on(patch: &Path) -> Running {
-    if !matches!(StoreLock::take_with(patch, false), Err(LockError::Held(_))) {
+    let lock = with_suffix(patch, ".lock");
+    #[cfg(unix)]
+    let is_held = crate::read::open(&lock).is_ok_and(|file| {
+        use std::os::fd::AsRawFd;
+        // SAFETY: flock on a descriptor this value owns; it takes no pointers. Closed, it is
+        // let go of.
+        let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        taken != 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+    });
+    #[cfg(not(unix))]
+    let is_held = matches!(StoreLock::take_with(patch, false), Err(LockError::Held(_)));
+    if !is_held {
         return Running::No;
     }
-    let mut name = patch.as_os_str().to_owned();
-    name.push(".lock");
-    let text = std::fs::read_to_string(PathBuf::from(name)).unwrap_or_default();
+    let text = crate::read::whole(&lock, 256).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
     match text.trim().split_once(' ') {
         Some((version, _process)) => Running::Version(version.to_string()),
         None => Running::Unknown,
@@ -390,6 +403,7 @@ impl Store {
             frozen_bytes: Default::default(),
             raised: Default::default(),
             keep_previous: Default::default(),
+            took: Default::default(),
             #[cfg(test)]
             fail_rename: Default::default(),
             edited: None,
@@ -625,10 +639,17 @@ impl Store {
     /// life of this Store. In a mode other than Normal it writes nothing and returns Ok: the
     /// patch is kept in memory only.
     pub fn save(&self, patch: &Patch) -> io::Result<()> {
-        use std::io::Write;
         if self.mode != Mode::Normal {
             return Ok(());
         }
+        let began = std::time::Instant::now();
+        let saved = self.write(patch);
+        self.took.set(began.elapsed());
+        saved
+    }
+
+    fn write(&self, patch: &Patch) -> io::Result<()> {
+        use std::io::Write;
         if self.unreadable {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

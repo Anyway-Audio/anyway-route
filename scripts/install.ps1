@@ -205,7 +205,7 @@ if (-not $NoTask) {
     Say 'The routing page, in a browser on this network, within a few seconds:'
     if ($addr) { Say "  http://${addr}:8080/" }
     Say '  http://anyway.local:8080/   (whichever Anyway Route engine holds the name)'
-    Say "What it is doing: the history log, patch.log, in $(Join-Path $env:APPDATA 'Anyway Route')"
+    Say "What it is doing: its log, patch.engine.log, in $(Join-Path $env:APPDATA 'Anyway Route')"
 } else {
     Say "Start it with: & '$exe'   (it prints the routing page's address)"
 }

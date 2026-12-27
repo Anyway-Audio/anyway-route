@@ -3112,7 +3112,7 @@ fn a_left_out_name_with_control_characters_cannot_forge_a_line() {
 
 #[test]
 fn the_event_log_says_the_start_the_patch_file_and_each_change_with_its_source() {
-    use crate::event_log::{Kind as EventKind, RouteChange, Source};
+    use crate::event_log::{Kind as EventKind, Named, RouteChange, Source};
     let d = Dir::new("event-log");
     {
         let mut c = open(&d);
@@ -3129,7 +3129,10 @@ fn the_event_log_says_the_start_the_patch_file_and_each_change_with_its_source()
             e[0].kind,
             EventKind::RouteChanged {
                 change: RouteChange::SourceSet,
-                what: "subscription \"Stream B\"".into()
+                what: Named {
+                    is: "subscription",
+                    name: "Stream B".into()
+                }
             }
         );
         assert!(matches!(
@@ -4487,4 +4490,39 @@ fn after_a_start_without_speakers_nothing_is_routed_to_them() {
     let mut c = open(&d);
     c.offer_speakers(0, 1_000, true);
     assert_eq!(c.patch().subscriptions[0].map.len(), 1);
+}
+
+/// A disk that takes its time over the patch file is told in the log, and nowhere else.
+#[test]
+fn a_slow_save_is_in_the_log() {
+    #[derive(Default)]
+    struct Kept(Mutex<Vec<String>>);
+    impl Sink for Kept {
+        fn line(&self, _: u32, line: Line) {
+            self.0.lock().unwrap().push(line.into());
+        }
+    }
+    let d = Dir::new("slow-save");
+    let log = Arc::new(Kept::default());
+    let store = Store::at(d.file());
+    let sink: Arc<dyn Sink> = log.clone();
+    let mut c = Core::open(
+        store,
+        Some(sink),
+        "x",
+        None,
+        vec!["Out 1".into()],
+        true,
+        0,
+        1_000,
+    );
+    let shown = c.history().last_seq();
+    for (ms, times) in [(240, 0), (1_300, 1), (0, 1)] {
+        c.store.took.set(std::time::Duration::from_millis(ms));
+        c.note_saved(1_000);
+        let told = "writing the patch file took 1300 ms";
+        let log = log.0.lock().unwrap();
+        assert_eq!(log.iter().filter(|l| *l == told).count(), times);
+    }
+    assert_eq!(c.history().last_seq(), shown);
 }

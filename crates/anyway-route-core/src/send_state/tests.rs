@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use super::*;
+use crate::dante::document::Line;
 use crate::patch::{Format, SendStream, SEND_PORT};
 
 const DOMAIN: u8 = 0;
@@ -2002,7 +2003,7 @@ fn one_that_stands_by_finds_what_is_wrong_with_the_line() {
 fn why_a_line_is_not_sent_is_told() {
     let mut sim = sim(&[]);
     let why = |sim: &Sim| sim.m.line_why_not(LINE);
-    let all = |w: &str| Some(LineWhy::AllOfThem(w.into()));
+    let all = |w: &'static str| Some(LineWhy::AllOfThem(w.into()));
     sim.line(5);
     assert_eq!(why(&sim), all("no network"));
     sim.link(LinkKind::Wired);

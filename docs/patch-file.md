@@ -59,15 +59,42 @@ Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; L
 `%APPDATA%\Anyway Route\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
-**The history log.** `anyway-route run` also writes its history, one line per event, to the patch's
-path with the extension `log` (`patch.log` beside `patch.toml`), or to `patch.log` in
-`--log-dir`; with `--read-only` or `--pinned`, only to `--log-dir`. Each line is the time, the
-endpoint in brackets and the text; a line a controller's change made ends with who made it,
-`(by "<session name>" <principal> via <transport> from <address:port>)`, the parts it has. A
-line the same endpoint's last line already says, made by the same source, is not written again.
-Past 1 MiB the file is renamed
-with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
-cannot be written is said once in the history; the engine carries on without it.
+**The log.** `anyway-route run` keeps one log for as long as it runs, named after the patch file:
+`patch.engine.log` beside `patch.toml`, or in `--log-dir`; with `--read-only` or `--pinned`, only in
+`--log-dir`. A line an entry:
+
+```text
+41.000204 2026-12-26T15:04:05.123Z +000123.456 W stream [12] no packets from Desk<tab>name:16-20
+```
+
+the run and the entry's number in it (the order, whatever the clocks say); the computer's time, UTC (`~`
+in place of `Z` when the system says that its clock is not synchronised, `?` when it does not say); the
+seconds since the run began; `E` (sound stopped or may stop), `W` (needs attention) or `I`; what it is
+about; the subscription or send, 0 for the engine; and the text. After a tab come its private parts (names,
+addresses, identities, paths) by their bytes, so that a report can leave them out; `other` is text whose
+parts are not known. A line a controller's change made ends with who made it.
+
+At 4 MiB (1 MiB with `--profile small`) the file becomes `patch.engine.1.log`, in place of an older one.
+Of one kind of line 96 a minute are kept and the rest counted (2,000 while an engine starts, and of what a
+controller changes). A disk that is full costs entries: the history says that the log cannot be written, and
+the log, once it can be, how many are missing. A log that is deleted while the engine runs is begun anew. Two
+engines never write one file; the second says so and keeps its log in memory.
+
+Beside the patch file `patch.mark` says which run this is and how it ended, for the next start to tell
+(there is a copy beside the log, if that is elsewhere). After five starts within ten minutes that did not end
+in order, the ordinary lines of a start's first minute are left out, and the mark beside the patch file is
+written once in ten minutes. `patch.crash` holds what broke, if something did. Neither is written with
+`--read-only` or `--pinned`.
+
+Earlier versions wrote `patch.log`. It is not written any more, and an old one is left alone.
+
+**A report.** `anyway-route report` makes one text file of the log, the patch, the Dante lines
+(`dante.toml`, field by field) and what is known of the computer, for whoever looks for a fault; it needs
+no running engine, but where the log is in memory (the packages' system unit) make it before you stop the engine. It opens ordinary files only, never a link. Names,
+addresses and identities are replaced by codes, the same code for the same one, and text whose private parts
+are not known is left out. Made with `sudo`, both files belong to the person who called it.
+What the codes stand for is written to a second file, `...-names-KEEP-PRIVATE.txt`, for you alone. Read the
+report before you give it to anybody. `--names` leaves the names in.
 
 **Versions.** This is version 3, version 4 for an engine with a virtual sound card, version 5 for an engine with a location, or version 6 for an engine that plays on other sound outputs beside its card. Version 3
 adds one field, `clock_role`, which a person chooses and must not lose: an Anyway Route that
@@ -272,7 +299,7 @@ produces (they come from the pinned `toml` crate: a change in them that still re
 patch is fine, but it fails the golden test on purpose, so it is looked at and the golden
 files are made again by a person); the checksum line at the end (a comment, added in
 0.1.0-alpha.2, before the first beta: the goldens were made again for it, and the frozen fixtures, which have none, still
-load); the files `patch.log`, `patch.toml.lock` and `patch.toml.damaged`; and the
+load); the files `patch.engine.log`, `patch.mark`, `patch.crash`, `patch.toml.lock` and `patch.toml.damaged`; and the
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 
 *Tests.* `crates/anyway-route-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in

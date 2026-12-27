@@ -134,7 +134,7 @@ pub(super) fn lines(core: &Core, now_ms: u64) -> Option<DanteLinesEntry> {
         // The face counts and numbers them.
         total: 0,
         generation: 0,
-        text: now.why_not.unwrap_or_default(),
+        text: now.why_not.map(String::from).unwrap_or_default(),
         lines: now.lines.into_iter().map(line).collect(),
     })
 }
@@ -188,7 +188,7 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
                 | SourceState::NoChannel
                 | SourceState::Loop => dante_source::SILENT,
             },
-            text: text.unwrap_or_default(),
+            text: text.map(String::from).unwrap_or_default(),
         }
     });
     DanteLineEntry {
@@ -219,7 +219,7 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
         changes: of.change_count(),
         state,
         flags,
-        text: l.why.unwrap_or_default(),
+        text: l.why.map(String::from).unwrap_or_default(),
     }
 }
 

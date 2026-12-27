@@ -13,6 +13,8 @@ use std::net::Ipv4Addr;
 use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::document::{Id, Receiver};
+use crate::entry;
+use crate::line::{self, Line};
 use crate::network::{FoundEngine, CAP_DANTE_FOUND};
 use crate::resolve::Fine;
 
@@ -176,15 +178,22 @@ pub enum ReceiverState {
 
 impl ReceiverState {
     /// Its words, for a line whose receiver is `name`. None: there is nothing to say.
-    pub fn words(&self, name: &str) -> Option<String> {
+    pub fn words(&self, name: &str) -> Option<Line> {
         match self {
             ReceiverState::Here | ReceiverState::Unknown => None,
-            ReceiverState::Renamed { was } => Some(format!("Renamed: was {was}")),
-            ReceiverState::OtherUnit { .. } => Some(format!(
-                "Another unit answers to {name}. Check its subscription"
+            ReceiverState::Renamed { was } => {
+                Some(entry!(Info, Stream, "Renamed: was {}", line::name(was)))
+            }
+            ReceiverState::OtherUnit { .. } => Some(entry!(
+                Warn,
+                Stream,
+                "Another unit answers to {}. Check its subscription",
+                line::name(name)
             )),
-            ReceiverState::ByNameOnly => Some("By name only: check".to_string()),
-            ReceiverState::Gone { .. } => Some(format!("{name}: not here")),
+            ReceiverState::ByNameOnly => Some("By name only: check".into()),
+            ReceiverState::Gone { .. } => {
+                Some(entry!(Info, Stream, "{}: not here", line::name(name)))
+            }
         }
     }
 }

@@ -65,6 +65,8 @@
 //! clock keeps HISTORY_POINTS of 80 bytes (about 23.4 KiB) once. A point is taken once a second,
 //! and costs one step for each subscription.
 
+use crate::entry;
+use crate::line::{self, Area, Line};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dropouts::Counts;
@@ -527,6 +529,76 @@ impl AlertKind {
         }
     }
 
+    /// A line about it at the level and in the area that the log has for it.
+    pub(crate) fn filed(self, line: Line) -> Line {
+        let level = match self.level() {
+            Level::Fail => line::Level::Error,
+            Level::Warn => line::Level::Warn,
+            Level::Info => line::Level::Info,
+        };
+        line.at(level).of(self.area())
+    }
+
+    /// What one that stands says by now, in place of what it said.
+    pub(crate) fn told_again(self, line: Line) -> Line {
+        self.filed(line).of_kind("says now: ", self.words())
+    }
+
+    /// Where the log files it.
+    fn area(self) -> Area {
+        match self {
+            AlertKind::ClockUnlocked
+            | AlertKind::LeaderChanged
+            | AlertKind::SyncLost
+            | AlertKind::LeaderThrashing
+            | AlertKind::MasterContested
+            | AlertKind::LeaderStepped
+            | AlertKind::PathDelayJumped
+            | AlertKind::ClockRoleChanged
+            | AlertKind::PtpExcessTraffic
+            | AlertKind::StepHeld
+            | AlertKind::LeaderRefused
+            | AlertKind::LineOtherClock => Area::Clock,
+            AlertKind::PatchRecovered
+            | AlertKind::PatchUnreadable
+            | AlertKind::PatchEdited
+            | AlertKind::PatchNotSaved
+            | AlertKind::ChangesNotKept
+            | AlertKind::Pinned
+            | AlertKind::LinesFile
+            | AlertKind::LinesTakenAway
+            | AlertKind::LineVersions => Area::File,
+            AlertKind::StreamsSeenFull
+            | AlertKind::DevicesFoundFull
+            | AlertKind::KeysNotAnnounced
+            | AlertKind::SameDeviceId
+            | AlertKind::LineNameTaken => Area::Discovery,
+            AlertKind::OtherSystem
+            | AlertKind::SystemDomain
+            | AlertKind::SlowHeartbeat
+            | AlertKind::RegistryRefuses => Area::Control,
+            AlertKind::SoundGivenUp
+            | AlertKind::OutputAway
+            | AlertKind::OutputFailed
+            | AlertKind::SparePlays => Area::Sound,
+            // Each is named, so that a new one is not filed here by chance.
+            AlertKind::Silence
+            | AlertKind::Resyncing
+            | AlertKind::MarginLow
+            | AlertKind::AddressTaken
+            | AlertKind::UnitReplaced
+            | AlertKind::AddressShared
+            | AlertKind::PatchOverProfile
+            | AlertKind::MayBeAnother
+            | AlertKind::ChannelsMissing
+            | AlertKind::LineAddressShared
+            | AlertKind::LineReceiver
+            | AlertKind::LineSilent
+            | AlertKind::LineSource
+            | AlertKind::LineLoses => Area::Stream,
+        }
+    }
+
     /// Words for people.
     fn words(self) -> &'static str {
         match self {
@@ -643,6 +715,8 @@ pub struct Alert {
     pub text: String,
     /// What `text` was made from; `None` for an alert whose sentence has no number yet.
     pub said: Option<Said>,
+    /// `text` with its private parts marked, where no `said` has them.
+    pub marked: Option<Line>,
 }
 
 /// What an alert says: its English, and what that was made from.
@@ -650,6 +724,7 @@ pub struct Alert {
 struct Says {
     text: String,
     said: Option<Said>,
+    marked: Option<Line>,
 }
 
 impl Says {
@@ -659,6 +734,7 @@ impl Says {
             Some(text) => Says {
                 text,
                 said: Some(said),
+                marked: None,
             },
             // Not reached: the constructors fill every place. The headline alone is still true.
             None => Says::plain(kind, ""),
@@ -671,7 +747,21 @@ impl Says {
         if !detail.is_empty() {
             text = format!("{text}: {detail}");
         }
-        Says { text, said: None }
+        Says {
+            text,
+            said: None,
+            marked: None,
+        }
+    }
+
+    /// The same, of a `detail` that knows its private parts.
+    fn marked(kind: AlertKind, detail: Line) -> Says {
+        let line = entry!(Info, Engine, "{}: {}", kind.words(), detail);
+        Says {
+            text: line.to_string(),
+            said: None,
+            marked: Some(line),
+        }
     }
 }
 
@@ -682,7 +772,7 @@ impl Alert {
         let news = self.text != says.text;
         if news {
             self.text = says.text;
-            self.said = says.said;
+            (self.said, self.marked) = (says.said, says.marked);
         }
         news
     }
@@ -697,6 +787,23 @@ impl Alert {
             true => 0,
             false => self.endpoint,
         }
+    }
+
+    /// As the log keeps it, after `before`. Of a sentence with no number yet the kind's own words
+    /// are shown, and the rest, which may name anybody, is private as a whole; a Dante line's
+    /// knows its private parts.
+    pub fn line(&self, before: &'static str) -> Line {
+        let said = self.said.as_ref().and_then(Said::line);
+        let line = said.or_else(|| self.marked.clone()).unwrap_or_else(|| {
+            let words = self.kind.words();
+            match self.text.strip_prefix(words) {
+                Some(rest) => entry!(Info, Engine, "{}{}", words, line::other(rest)),
+                None => self.text.clone().into(),
+            }
+        });
+        let line = entry!(Info, Engine, "{}{}", before, line);
+        // Each alert is a kind of its own, whatever its sentence was made from.
+        self.kind.filed(line).of_kind(before, self.kind.words())
     }
 }
 
@@ -763,6 +870,12 @@ impl ClockEvent {
     pub fn text(&self) -> String {
         let (kind, said) = self.alert();
         Says::numbered(kind, said).text
+    }
+
+    /// The same as a line: the clocks' identities marked.
+    pub fn line(&self) -> Line {
+        let line = self.alert().1.line().unwrap_or_else(|| self.text().into());
+        line.at(line::Level::Warn).of(Area::Clock)
     }
 
     fn alert(&self) -> (AlertKind, Said) {
@@ -1274,27 +1387,39 @@ impl Health {
         unix_ms: u64,
         detail: String,
     ) -> (Vec<Change>, bool) {
+        let says = on.then(|| Says::plain(kind, &detail));
+        self.hold_saying(kind, endpoint, unix_ms, says)
+    }
+
+    /// The same, of a `detail` that knows its private parts; None: it does not hold.
+    pub(crate) fn hold_marked(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        unix_ms: u64,
+        detail: Option<Line>,
+    ) -> (Vec<Change>, bool) {
+        let says = detail.map(|d| Says::marked(kind, d));
+        self.hold_saying(kind, endpoint, unix_ms, says)
+    }
+
+    fn hold_saying(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        unix_ms: u64,
+        says: Option<Says>,
+    ) -> (Vec<Change>, bool) {
         let mut out = Vec::new();
         let standing = self
             .alerts
             .iter_mut()
             .find(|a| a.kind == kind && a.endpoint == endpoint);
-        match (on, standing) {
-            (true, None) => {
-                self.raise(
-                    kind,
-                    endpoint,
-                    unix_ms,
-                    Says::plain(kind, &detail),
-                    &mut out,
-                );
-            }
-            (true, Some(a)) => {
-                let text = format!("{}: {detail}", kind.words());
-                return (out, a.say(Says { text, said: None }));
-            }
-            (false, Some(_)) => self.clear(kind, endpoint, &mut out),
-            _ => {}
+        match (says, standing) {
+            (Some(says), None) => self.raise(kind, endpoint, unix_ms, says, &mut out),
+            (Some(says), Some(a)) => return (out, a.say(says)),
+            (None, Some(_)) => self.clear(kind, endpoint, &mut out),
+            (None, None) => {}
         }
         (out, false)
     }
@@ -1650,6 +1775,7 @@ impl Health {
             since_unix_ms: unix_ms,
             text: says.text,
             said: says.said,
+            marked: says.marked,
         };
         self.next_seq += 1;
         *self.raised.entry(kind).or_default() += 1;
