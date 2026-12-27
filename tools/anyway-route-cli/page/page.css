@@ -564,6 +564,10 @@ body.phone .lock-bad {
   border-top: 1px solid var(--line);
 }
 
+.block[hidden] {
+  display: none;
+}
+
 .block > h2,
 .block > .title > h2,
 .block > summary h2 {

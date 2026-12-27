@@ -1070,7 +1070,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "91c039af36a0ed1f";
+export const PAGE_ID = "28789ef2b2faf560";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -4713,7 +4713,7 @@ function start() {
           b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
           state.append(" ", b);
         }
-        const gone = button("Remove", `remove ${r.uid}`, r.reachable, () => ask(`Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
+        const gone = button("Remove", `remove ${r.uid}`, r.reachable, () => ask(r.standby ? `Remove ${r.name} from this computer? The one that sends it goes on: nothing changes for ${r.receiver}.` : `Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
         gone.setAttribute("aria-label", `Remove ${r.name}, ${r.receiver}`);
         const cells = [el("span", "quiet", String(r.number)), el("span"), el("span", "", r.name), el("span", "", r.address), el("span", "", r.channels), state, el("span")];
         cells[1].append(name);
@@ -4736,9 +4736,8 @@ function start() {
     if (p.carry.engine) {
       const c = p.carry;
       const here = c.engine === network.homeKey;
-      const stops = c.stops ? `${c.stops} stops sending them` : "The computer that carried them has to stay off, or else have its Dante lines removed first";
       const ends = el("p");
-      ends.append(button(here ? "Carry them on this computer" : `Carry them on ${c.name}`, "carry", true, () => ask(`${c.name} sends the Dante lines from here on, at the same addresses: nothing changes in Dante Controller. ${stops}.`, () => act(`Dante lines carried by ${c.name}`, network.carryLines(c)), "Carry")));
+      ends.append(button(here ? "Carry them on this computer" : `Carry them on ${c.name}`, "carry", true, () => ask(c.question, () => act(`Dante lines carried by ${c.name}`, network.carryLines(c)), "Carry")));
       parts.push(ends);
     }
     const add = el("div", "add");
@@ -4764,23 +4763,30 @@ function start() {
         if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));
         else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(`Every Dante line gets a delay of ${ms} ms, with a short gap.`, () => change(`delay to Dante ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
       });
-      parts.push(foot);
+      parts.push(foot, el("p", "quiet", `Should ${p.carrier} fail, another computer can send them at the same addresses, by a copy of its dante.toml made before; without one they are made anew and subscribed again.`));
     } else if (!p.whyNot) {
       parts.push(el("p", "quiet", `${p.carrier} will carry them: it has to stay on.`));
     }
     const had = ui.linesBody.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
     ui.linesBody.replaceChildren(...parts);
-    if (had) [...ui.linesBody.querySelectorAll("[data-focus]")].find((x) => x.dataset.focus === had)?.focus({ preventScroll: true });
+    if (had) linesFocus(had);
+  }
+  function linesFocus(had) {
+    const all = [...ui.linesBody.querySelectorAll("[data-focus]")];
+    const on = (k) => all.find((x) => x.dataset.focus === k && !x.disabled);
+    (on(had) ?? on(`name ${had.split(" ")[1]}`) ?? ui.lines.querySelector("summary")).focus({ preventScroll: true });
   }
   ui.lines.addEventListener("toggle", () => queueDraw());
   function ask(question, go, yes = "Remove", no = () => {}) {
     const dialog = ui.dialog;
+    const from = ui.linesBody.contains(document.activeElement) ? document.activeElement : null;
     if (dialog && typeof dialog.showModal === "function") {
       text(ui.dialogText, question);
       text(ui.dialogYes, yes);
       dialog.returnValue = "";
       dialog.onclose = () => {
         dialog.onclose = null;
+        if (from && !from.isConnected) linesFocus(from.dataset.focus);
         if (dialog.returnValue === "remove") go();
         else no();
       };
