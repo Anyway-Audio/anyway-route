@@ -25,15 +25,16 @@ use anyway_control_face::adaptation::{self, Adaptation};
 use anyway_control_face::numbers::{caps, clock_role, st};
 use anyway_control_face::transport::no_stream_mode;
 use anyway_control_face::wire::{
-    AlertEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
-    FoundDeviceEntry, HealthEntry, HistoryEntry, OutputGroupEntry, SendStateEntry, StateEntry,
-    StreamSeenEntry,
+    AlertEntry, ClockPointEntry, DanteLinesEntry, DanteSourceEntry, DeviceClockEntry,
+    DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry,
+    OutputGroupEntry, SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
 pub mod alerts;
 pub mod clocks;
 pub mod device_page;
 pub mod fold;
+pub mod lines;
 pub mod link;
 pub mod listen;
 pub mod location;
@@ -255,6 +256,9 @@ pub struct Device {
     pub send_states: Vec<SendStateEntry>,
     pub streams_seen: Vec<StreamSeenEntry>,
     pub devices_found: Vec<FoundDeviceEntry>,
+    /// The Dante lines (AnywayEngine class version 5, GetDanteLines, all pages of it). `None`: not
+    /// read, or it does not do them.
+    pub dante: Option<DanteLinesEntry>,
     pub alerts: Vec<AlertEntry>,
     pub health: Option<HealthEntry>,
     pub clock: Option<DeviceClockEntry>,
@@ -352,6 +356,13 @@ pub enum Call {
     Delete { id: u32 },
     /// ApplyEndpointCommand(id, Start).
     Start { id: u32 },
+    /// SetDanteRoute(uid, channel, source): what a channel of a Dante line carries; an empty source is
+    /// silence.
+    DanteRoute {
+        uid: [u8; 16],
+        channel: u16,
+        source: DanteSourceEntry,
+    },
 }
 
 /// The calls a pick becomes, or why it cannot be made (the engine is not asked).
@@ -785,6 +796,10 @@ pub fn route_planned(
         true => Some(take::stream_of(d, name, to, channel, shared)?),
         false => None,
     };
+    if lines::is_line(output) {
+        let call = lines::call(d, output, of.as_ref())?;
+        return Ok((call.into_iter().collect(), String::new()));
+    }
     let k = take::Known::new(std::slice::from_ref(d));
     let (calls, mut also) = take::planned(&k, d, &[(output, of)])?;
     // Its own channel alone is taken off: nothing is, when another plays there. Another is one the
@@ -1168,6 +1183,27 @@ pub fn routing(engines: &[&Device]) -> Routing {
                 routes
                     .entry((i, port.index))
                     .or_insert((streams[at].key.clone(), *ch));
+            }
+        }
+        // What the Dante lines carry: by whose it is, as far as the engine hears that.
+        for line in lines::carried(p) {
+            for n in 1..=line.channels.len() as u16 {
+                let Some(output) = lines::output_of(line.number, n) else {
+                    continue;
+                };
+                let Some((name, ch, to)) = lines::plays(p, output) else {
+                    continue;
+                };
+                let its = |s: &KnownStream| {
+                    s.name == name && !s.missing && (to.is_empty() || s.destination == to)
+                };
+                let at = streams.iter().position(its).unwrap_or_else(|| {
+                    let at = stream(&mut streams, &name, "");
+                    streams[at].missing = true;
+                    at
+                });
+                streams[at].used = streams[at].used.max(ch);
+                routes.insert((i, output), (streams[at].key.clone(), ch));
             }
         }
     }

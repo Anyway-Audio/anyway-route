@@ -116,6 +116,8 @@ pub struct Line {
     /// have the same.
     form: (&'static str, &'static str),
     of_work: bool,
+    /// Where its own words begin, after what [`Line::then`] put before them.
+    own: usize,
 }
 
 /// Around a private part while a line is made: no part can hold one, being freed of control
@@ -134,6 +136,7 @@ impl Line {
             marks: Vec::new(),
             form: ("", form),
             of_work: false,
+            own: 0,
         };
         let made = made.to_string();
         let mut open = None;
@@ -236,6 +239,35 @@ impl Line {
         self
     }
 
+    /// `more` with this before it: its level, area and kind stay.
+    pub fn then(self, more: Line) -> Line {
+        let own = self.text.len() + more.own;
+        let (level, area, form, of_work) = (more.level, more.area, more.form, more.of_work);
+        Line {
+            level,
+            area,
+            form,
+            of_work,
+            own,
+            ..self.followed_by(more)
+        }
+    }
+
+    /// The line without what [`Line::then`] put before it.
+    pub fn own_words(&self) -> &str {
+        &self.text[self.own..]
+    }
+
+    /// The line without `end`, where it ends so in words of ours.
+    pub fn without_end(mut self, end: &str) -> Result<Line, Line> {
+        let at = self.text.len().saturating_sub(end.len());
+        if !self.text.ends_with(end) || self.marks.last().is_some_and(|m| m.end > at) {
+            return Err(self);
+        }
+        self.text.truncate(at);
+        Ok(self)
+    }
+
     /// The same line at another level.
     pub fn at(mut self, level: Level) -> Line {
         self.level = level;
@@ -274,6 +306,7 @@ impl From<String> for Line {
             marks,
             form: ("", ""),
             of_work: false,
+            own: 0,
         }
     }
 }
@@ -288,6 +321,7 @@ impl From<&'static str> for Line {
             marks: Vec::new(),
             form: ("", text),
             of_work: false,
+            own: 0,
         }
     }
 }
@@ -310,6 +344,8 @@ impl Display for Line {
         f.write_str(&self.text)
     }
 }
+
+impl Eq for Line {}
 
 /// Lines are the same when they read the same.
 impl PartialEq for Line {
@@ -667,6 +703,31 @@ mod tests {
             joined(none, "")
         );
         assert_eq!(l, "1, 2");
+    }
+
+    /// What a Dante line's name is put before stays what it was: else the log would file it as an
+    /// ordinary entry, private as a whole, and count all lines' as one kind.
+    #[test]
+    fn what_stands_before_a_line_changes_nothing_of_its_kind() {
+        let at: Ipv4Addr = "192.0.2.9".parse().unwrap();
+        let l = entry!(Error, Sound, "{} fails", at).of_kind("alert: ", "fails");
+        let of = entry!(Info, Stream, "{}: ", name("Out 1")).then(l.clone().of_work());
+        assert_eq!(of, "Out 1: 192.0.2.9 fails");
+        assert_eq!((of.level, of.area), (Level::Error, Area::Sound));
+        assert_eq!((of.form(), of.is_of_work()), (l.form(), true));
+        assert_eq!(
+            parts(&of),
+            [(Kind::Name, "Out 1"), (Kind::Address, "192.0.2.9")]
+        );
+        let twice = entry!(Info, Stream, "for {}, ", name("B")).then(of);
+        assert_eq!(twice.own_words(), "192.0.2.9 fails");
+        // An end that is words of ours goes; one that a name makes stays.
+        assert_eq!(
+            twice.without_end(" fails").unwrap(),
+            "for B, Out 1: 192.0.2.9"
+        );
+        let named = entry!(Info, Stream, "at {}", name("it fails"));
+        assert_eq!(named.without_end(" fails").unwrap_err(), "at it fails");
     }
 
     #[test]

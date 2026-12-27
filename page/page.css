@@ -564,6 +564,10 @@ body.phone .lock-bad {
   border-top: 1px solid var(--line);
 }
 
+.block[hidden] {
+  display: none;
+}
+
 .block > h2,
 .block > .title > h2,
 .block > summary h2 {
@@ -1018,6 +1022,32 @@ table {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Over few columns the name would be cut after a letter or two: it stands on end, as a device's
+   does. That makes the head some 80 px taller, and the rows scroll under it: on a phone and in a low
+   window the name is cut. */
+@media (min-height: 800px) {
+  body:not(.phone) .matrix .h-loc th.onend > .fold {
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: calc(2 * var(--u));
+    min-width: 0;
+  }
+
+  body:not(.phone) .matrix .h-loc th.onend > .fold .chev {
+    order: 2;
+    margin: 0;
+  }
+
+  body:not(.phone) .matrix .h-loc th.onend > .fold .fold-name {
+    order: 1;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    max-height: calc(15 * var(--u));
+    line-height: calc(2 * var(--u));
+  }
 }
 
 .matrix .h-loc .chev {
@@ -1621,6 +1651,107 @@ button.small,
   cursor: pointer;
 }
 
+/* --- the Dante lines */
+
+.ln {
+  display: grid;
+  grid-template-columns: calc(4 * var(--u)) minmax(0, 3fr) minmax(0, 2fr) minmax(0, 2fr) minmax(calc(10 * var(--u)), 1fr) minmax(0, 6fr) calc(8 * var(--u));
+  column-gap: var(--u);
+  align-items: baseline;
+  border-bottom: 1px solid var(--line);
+  padding: var(--u) 0;
+}
+
+.ln.head,
+.once .cap,
+.add label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+
+#lines-body button.text {
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+#lines-body .bad {
+  color: var(--red);
+}
+
+.once {
+  border-bottom: 1px solid var(--line);
+  padding: var(--u) 0 calc(2 * var(--u)) calc(4 * var(--u));
+}
+
+.once ol {
+  margin: var(--u) 0;
+  padding-left: calc(3 * var(--u));
+}
+
+.once li {
+  padding: 2px 0;
+}
+
+.add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: calc(2 * var(--u));
+  margin: calc(2 * var(--u)) 0;
+}
+
+.add label select {
+  display: block;
+  min-width: calc(10 * var(--u));
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: calc(var(--u) / 2) 0;
+  background: none;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.add label select option {
+  background: var(--bg);
+}
+
+.ln .quiet {
+  font-size: inherit;
+}
+
+.ln > :last-child {
+  text-align: right;
+}
+
+@media (max-width: 700px) {
+  .ln {
+    grid-template-columns: calc(3 * var(--u)) 1fr auto;
+  }
+
+  .ln.head {
+    display: none;
+  }
+
+  .ln > :nth-child(n + 3) {
+    grid-column: 2;
+  }
+
+  .ln > :last-child {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  #lines-body button,
+  #lines-body select {
+    min-height: 44px;
+  }
+}
+
 /* --- clocks */
 
 table.clocks {
@@ -1985,6 +2116,13 @@ dialog::backdrop {
 }
 
 /* --- the phone: the matrix in a grid that scrolls both ways, its headers sticky; the name column is 18 units */
+
+
+/* Firefox lays its scrollbar over the grid's lower edge, 12 px high, and takes the presses there: the
+   last row stands clear of it. */
+.phone-grid table.matrix {
+  margin-bottom: 12px;
+}
 
 body.phone .phone-grid {
   margin-right: calc(-2 * var(--u));

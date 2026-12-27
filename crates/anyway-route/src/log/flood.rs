@@ -13,8 +13,9 @@ use std::collections::HashMap;
 use anyway_route_core::entry;
 use anyway_route_core::line::{other, Level, Line};
 
-/// Of one kind, a minute: more than a patch may have subscriptions and sends.
-const MOST: u32 = 64;
+/// Of one kind, a minute: as many as there may be streams, those of a patch (32 received, 16 sent) and
+/// of its Dante lines (32 and 16).
+const MOST: u32 = 96;
 /// Of what is no fault. Only a program that went wrong says more.
 const MOST_OF_WORK: u32 = 2_000;
 /// The kinds counted apart; what comes after them is counted together.
@@ -48,7 +49,7 @@ impl Floods {
         let (before, words) = line.form();
         let begins = match words.contains(char::is_alphabetic) {
             true => String::new(),
-            false => line.chars().take(16).collect(),
+            false => line.own_words().chars().take(16).collect(),
         };
         let mut kind = (before, words, begins);
         if self.kinds.len() >= KINDS && !self.kinds.contains_key(&kind) {
@@ -110,7 +111,7 @@ mod tests {
         assert!(f.over(119_999, false).is_empty());
         let over = f.over(120_000, false);
         assert_eq!(over.len(), 1);
-        assert_eq!(over[0], "436 more within a minute like: failed: {}");
+        assert_eq!(over[0], "404 more within a minute like: failed: {}");
         assert_eq!(over[0].level, Level::Error);
         assert!(f.keeps(&line(1)));
     }

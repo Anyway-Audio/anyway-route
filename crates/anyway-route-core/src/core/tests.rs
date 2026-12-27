@@ -10,6 +10,8 @@ use anyway_stream_proto::ptp::ClockIdentity;
 use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
+
+mod lines;
 use crate::health::AlertKind;
 use crate::patch::{Format, PathEntry, PATCH_VERSION, SEND_PORT};
 use crate::resolve::{Fine, SecondPath};
@@ -2625,6 +2627,7 @@ fn the_default_send_opens_once_the_network_clock_and_inputs_are_there() {
             failed: 0,
             resyncs: 0,
             source_gaps: 0,
+            late: 0,
             sdp: None,
             died: None,
             generation: 1,
@@ -2718,6 +2721,7 @@ fn the_core_tick_drives_the_send_stall_and_retry() {
                 failed: 0,
                 resyncs: 0,
                 source_gaps: 0,
+                late: 0,
                 sdp: None,
                 died: None,
                 generation: 1,
@@ -3622,6 +3626,7 @@ fn click(c: &mut Core, name: &str, channel: u16, output: u16, on: bool) {
             }
             Call::Start { id } => c.set_enabled(1, 1_000, id, true).unwrap(),
             Call::Delete { id } => c.remove(1, 1_000, id).unwrap(),
+            Call::DanteRoute { .. } => panic!("the patch has no line"),
         }
     }
 }

@@ -12,6 +12,8 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anyway_route::core::dante::document::{self, Document};
+use anyway_route::core::dante::store::{self as dante_store, DANTE_FILE};
 use anyway_route::core::entry;
 use anyway_route::core::history::rfc3339;
 use anyway_route::core::line::{self, Kind, Line};
@@ -77,6 +79,12 @@ impl Place {
         name.into()
     }
 
+    /// The file of the Dante lines, and the copy before it.
+    fn dante(&self) -> [PathBuf; 2] {
+        let previous = format!("{DANTE_FILE}.previous");
+        [self.state().join(DANTE_FILE), self.state().join(previous)]
+    }
+
     /// Every file that a report reads.
     fn files(&self) -> Vec<PathBuf> {
         let stem = self.stem();
@@ -95,6 +103,7 @@ impl Place {
         if self.log != self.state() {
             all.push(mark_file(&self.log, &stem));
         }
+        all.extend(self.dante());
         all.extend(self.old_logs());
         all
     }
@@ -404,6 +413,8 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
         }
     }
 
+    dante(&mut t, place, blank);
+
     head(&mut t, "What broke");
     match report::crashes(place.state(), &stem, blank) {
         Some(notes) => t.push_str(&notes),
@@ -442,25 +453,131 @@ fn old_log(t: &mut String, place: &Place, blank: &Blank) {
 
 /// The patch in a file, or why there is none; no reason: there is no file.
 fn read_patch(file: &Path) -> Result<Patch, Option<Line>> {
-    let other = |why: &dyn std::fmt::Display| Some(entry!(Warn, File, "{}", line::other(why)));
-    let bytes = read::whole(file, MAX_FILE_BYTES).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => None,
-        _ => other(&e),
-    })?;
-    let text = String::from_utf8(bytes).map_err(|e| other(&e))?;
-    match Patch::parse_file(&text) {
+    match Patch::parse_file(&read_text(file, MAX_FILE_BYTES)?) {
         Ok((patch, _)) => Ok(patch),
-        Err(ReadError::Newer(v)) => {
-            let line = entry!(
-                Warn,
-                File,
-                "it is version {}, newer than this program knows",
-                v
-            );
-            Err(Some(line))
-        }
-        Err(ReadError::Contradicts(why) | ReadError::Syntax(why)) => Err(other(&why)),
+        Err(ReadError::Newer(v)) => Err(Some(newer(v))),
+        Err(ReadError::Contradicts(why) | ReadError::Syntax(why)) => Err(Some(unmarked(&why))),
     }
+}
+
+/// The text of a file, or why there is none, as [`read_patch`].
+fn read_text(file: &Path, most: u64) -> Result<String, Option<Line>> {
+    let bytes = read::whole(file, most).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => None,
+        _ => Some(unmarked(&e)),
+    })?;
+    String::from_utf8(bytes).map_err(|e| Some(unmarked(&e)))
+}
+
+fn unmarked(why: &dyn std::fmt::Display) -> Line {
+    entry!(Warn, File, "{}", line::other(why))
+}
+
+fn newer(version: u32) -> Line {
+    entry!(
+        Warn,
+        File,
+        "it is version {}, newer than this program knows",
+        version
+    )
+}
+
+fn read_dante(file: &Path) -> Result<Document, Option<Line>> {
+    use document::ReadError;
+    Document::parse(&read_text(file, dante_store::MAX_FILE_BYTES)?).map_err(|e| {
+        Some(match e {
+            ReadError::Newer(v) => newer(v),
+            ReadError::Contradicts(why) | ReadError::Syntax(why) => unmarked(&why),
+        })
+    })
+}
+
+/// The Dante lines in their file, field by field; nothing where there never was one.
+fn dante(t: &mut String, place: &Place, blank: &mut Blank) {
+    let [file, previous] = place.dante().map(|f| read_dante(&f));
+    if matches!((&file, &previous), (Err(None), Err(None))) {
+        return;
+    }
+    head(t, "Dante lines");
+    let doc = match file {
+        Ok(doc) => doc,
+        Err(why) => {
+            let why = why.unwrap_or("it is missing".into());
+            let _ = writeln!(t, "cannot be read: {}", blank.line(&why));
+            let Ok(doc) = previous else { return };
+            t.push_str("this is the copy before it:\n");
+            doc
+        }
+    };
+    let computers = doc.chain.computers.iter();
+    let computers: Vec<Line> = computers
+        .map(|c| {
+            let own = if Some(c.id) == doc.own_id {
+                ", this one"
+            } else {
+                ""
+            };
+            let (name, id) = (line::name(&c.name), line::id(c.id));
+            entry!(Info, Stream, "{} ({}{})", name, id, own)
+        })
+        .collect();
+    let line = entry!(
+        Info,
+        Stream,
+        "version {}, rules {}, {} ms, carried by {}",
+        doc.version,
+        doc.chain.rules,
+        doc.chain.delay_ms,
+        line::joined(&computers, ", ")
+    );
+    let _ = writeln!(t, "{}", blank.line(&line));
+    for l in &doc.lines {
+        let _ = writeln!(t, "{}", blank.line(&dante_line(l)));
+    }
+    let _ = writeln!(
+        t,
+        "removed: {}; versions that wait: {} of lines, {} of who carries them",
+        doc.gone.len(),
+        doc.kept_lines.len(),
+        doc.kept_chains.len()
+    );
+}
+
+fn dante_line(l: &document::Line) -> Line {
+    let routes: Vec<Line> = l
+        .routes
+        .iter()
+        .map(|r| {
+            let unit = r.unit.as_ref();
+            let unit = unit.map(|u| entry!(Info, Stream, ", unit {}", line::id(u)));
+            entry!(
+                Info,
+                Stream,
+                "; channel {}: {} channel {}{}{}",
+                r.channel,
+                line::name(&r.stream),
+                r.from,
+                unit,
+                path(r.sdp.as_deref())
+            )
+        })
+        .collect();
+    let model = Some(&l.receiver.model).filter(|m| !m.is_empty());
+    let model = model.map(|m| entry!(Info, Stream, ", {}", line::name(m)));
+    entry!(
+        Info,
+        Stream,
+        "{} for {} ({}{}), {} channels to {}:{}, from {}{}",
+        line::name(l.name()),
+        line::name(&l.receiver.name),
+        line::id(l.receiver.device),
+        model,
+        l.channels,
+        l.group,
+        l.port,
+        l.origin,
+        line::joined(&routes, "")
+    )
 }
 
 /// The patch, field by field: never the file, nor a description as it is.
@@ -543,37 +660,36 @@ fn encoding(is: &str) -> &'static str {
     known.unwrap_or("another encoding")
 }
 
-fn subscription(s: &Subscription) -> Line {
+/// What a description says that names nobody, and the addresses in it.
+fn path(sdp: Option<&str>) -> Line {
     use anyway_stream::proto::sdp::Sdp;
+    let sdp = sdp.and_then(|t| Sdp::parse(t).ok());
+    let Some(i) = sdp.and_then(|d| d.streams().into_iter().next()) else {
+        return "; a path with no description".into();
+    };
+    // The kind of clock alone: the rest names one.
+    let clock = format!("{:?}", i.ref_clock);
+    let clock = clock.split(|c: char| !c.is_alphanumeric()).next();
+    entry!(
+        Info,
+        Stream,
+        "; path to {}:{}, from {}, {} channels at {} Hz, clock {}",
+        i.destination,
+        i.port,
+        i.origin,
+        i.channels,
+        i.sample_rate,
+        line::Built(clock.unwrap_or("").to_string())
+    )
+}
+
+fn subscription(s: &Subscription) -> Line {
     let map: Vec<Line> = s
         .map
         .iter()
         .map(|m| entry!(Info, Stream, "{}:{}", m.channel, m.output))
         .collect();
-    let paths: Vec<Line> = s
-        .paths
-        .iter()
-        .map(|p| {
-            let sdp = p.sdp.as_deref().and_then(|t| Sdp::parse(t).ok());
-            let Some(i) = sdp.and_then(|d| d.streams().into_iter().next()) else {
-                return "; a path with no description".into();
-            };
-            // The kind of clock alone: the rest names one.
-            let clock = format!("{:?}", i.ref_clock);
-            let clock = clock.split(|c: char| !c.is_alphanumeric()).next();
-            entry!(
-                Info,
-                Stream,
-                "; path to {}:{}, from {}, {} channels at {} Hz, clock {}",
-                i.destination,
-                i.port,
-                i.origin,
-                i.channels,
-                i.sample_rate,
-                line::Built(clock.unwrap_or("").to_string())
-            )
-        })
-        .collect();
+    let paths: Vec<Line> = s.paths.iter().map(|p| path(p.sdp.as_deref())).collect();
     let follow = s
         .follow
         .map(|f| line::Built(format!("{f:?}").to_lowercase()));
@@ -884,6 +1000,244 @@ mod tests {
         let mut blank = Blank::new(true, None);
         let all = super::text(&place, "now", &mut blank);
         assert!(names.iter().all(|n| all.contains(n)) && all.contains("Mallory Quick"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The Dante lines: whoever receives them, what they carry, who sends to their addresses and who
+    /// meddles with them, in the log, the summary and their file, also a damaged one.
+    #[test]
+    fn no_planted_word_of_the_dante_lines_is_in_a_report() {
+        use anyway_route::core::core::Identity;
+        use anyway_route::core::dante::document::{Id, Receiver, Source as Carried};
+        use anyway_route::core::dante::line::{GONE_MS, LOOK_FIRST_MS};
+        use anyway_route::core::network::{ClockState, FoundEngine, CAP_DANTE_FOUND};
+        use anyway_route::core::resolve::{Heard, LineHeard, Sighting};
+        use anyway_route::core::send_state::{LinkKind, PtpState, SendAction};
+
+        let d = std::env::temp_dir().join(format!("anyway-report-dante-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let state = d.join("Vault of Mallory Quick");
+        std::fs::create_dir_all(&state).unwrap();
+        let place = Place {
+            patch: state.join("patch.toml"),
+            log: state.clone(),
+        };
+        let receivers = ["Amp \"B\"", "舞台左", "Zebra; Xylophone"];
+        let sources = ["Pulpit of Quentin", "Ж", "Böll & Söhne"];
+        let (own, sender, stranger) = ("192.0.2.77", "192.0.2.78", "198.51.100.201");
+        let leaders = ["AC-DE-48-FF-FE-33-44-55", "AC-DE-48-FF-FE-66-77-88"];
+        let at = |a: &str| a.parse::<std::net::Ipv4Addr>().unwrap();
+        let device = |n: u8| {
+            Id([
+                0xd7, n, 0xc1, 0xff, 0xfe, 0x31, 0x32, 0x33, 9, 9, 9, 9, 9, 9, 9, 9,
+            ])
+        };
+        let sdp = |n: usize| {
+            format!(
+                "v=0\r\no=wanda 7{n} 1 IN IP4 {sender}\r\ns={}\r\nc=IN IP4 239.70.0.{}/32\r\nt=0 0\r\n\
+                 m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n\
+                 a=ts-refclk:ptp=IEEE1588-2008:{}:0\r\na=mediaclk:direct=0\r\n",
+                sources[n],
+                n + 1,
+                leaders[0]
+            )
+        };
+        let open = |log: &Log| {
+            let sink: Arc<dyn Sink> = Arc::new(log.clone());
+            let outputs = vec!["Out 1".to_string()];
+            let store = Store::at(place.patch.clone());
+            let mut core = Core::open(store, Some(sink), "Rack", None, outputs, true, 0, 1_000);
+            core.set_clock(ClockState {
+                locked: true,
+                leader: Some(leaders[1].into()),
+                ..ClockState::default()
+            });
+            core.send_link(0, 1_000, LinkKind::Wired);
+            core.send_clock(0, 1_000, PtpState::Following);
+            let (aid, caps) = ([0xe5; 16], 0);
+            core.carry_lines(0, 1_000, Identity { aid, caps }, at(own));
+            core
+        };
+        let log = |run: &str| {
+            let (log, _) = Log::open(Options {
+                folder: Some(state.clone()),
+                state: Some(state.clone()),
+                stem: "patch".into(),
+                small: false,
+                version: "9.9",
+                boot: Some(run.into()),
+                time: Arc::new(Clocks),
+                panics: |_| (),
+            });
+            log
+        };
+
+        let first = log("one");
+        let mut core = open(&first);
+        let mut now = LOOK_FIRST_MS;
+        let mut who = anyway_route::core::event_log::Source::Aes70.who();
+        (who.kind, who.name) = (2, "wanda".into());
+        who.peer = format!("{stranger}:50000");
+        let receiver = |n: usize, name: &str| Receiver {
+            device: device(n as u8),
+            name: name.into(),
+            model: "Model Mallory".into(),
+            paired_unix_ms: 0,
+        };
+        for n in 0..sources.len() {
+            use anyway_stream::proto::sdp::Sdp;
+            let stream = Sdp::parse(&sdp(n)).unwrap().streams().remove(0);
+            let addresses = vec![(stream.destination, stream.port)];
+            let sighting = Sighting {
+                stream,
+                key: format!("sap {sender} 7{n}"),
+                heard_from: Some(at(sender)),
+                second: None,
+                addresses,
+            };
+            core.found(now, now, sighting);
+        }
+        let found = |names: &[&str], from: u8| -> Vec<FoundEngine> {
+            let one = |(n, name): (u8, &&str)| FoundEngine {
+                name: name.to_string(),
+                ws_url: String::new(),
+                address: stranger.into(),
+                aid: device(n + from).0,
+                caps: CAP_DANTE_FOUND,
+                addresses: vec![at(stranger)],
+            };
+            (0u8..).zip(names).map(one).collect()
+        };
+        core.made_by(who, |core| {
+            let mut uids = Vec::new();
+            for (n, name) in receivers.iter().enumerate() {
+                let uid = core.add_line(now, now, receiver(n, name), 2).unwrap();
+                for (channel, k) in [(1, n), (2, (n + 1) % 3)] {
+                    let source = Carried {
+                        stream: sources[k].into(),
+                        from: channel,
+                        sdp: Some(sdp(k)),
+                    };
+                    core.route_line(now, now, uid, channel, Some(source))
+                        .unwrap();
+                }
+                uids.push(uid);
+            }
+            // Refused, each in its own words.
+            core.add_line(now, now, receiver(0, receivers[0]), 2)
+                .unwrap_err();
+            core.line_source(sources[0], 1, Some(at(stranger)), 1)
+                .unwrap_err();
+            core.accept_line_receiver(now, now, uids[0], device(7))
+                .unwrap_err();
+            core.refuse_document(now);
+            core.take_lines(now, now, "Mallory is no document")
+                .unwrap_err();
+            core.set_line_delay(now, now, 10).unwrap();
+            // Another unit has a receiver's name; then nobody has any.
+            core.set_engines(now, found(&receivers, 40));
+        });
+        // Who listens is told that a stranger sends to the first line's address.
+        let mut lines = std::collections::BTreeMap::new();
+        while now < LOOK_FIRST_MS + 2 * GONE_MS {
+            now += 1_000;
+            if now == LOOK_FIRST_MS + GONE_MS / 2 {
+                core.set_engines(now, Vec::new());
+            }
+            for act in core.take_send_actions() {
+                if let SendAction::Listen { id, at, .. } = act {
+                    lines.insert(id, at);
+                }
+            }
+            for (n, id) in lines.keys().enumerate() {
+                let heard = Heard {
+                    from: at(stranger),
+                    packets: 100,
+                    ssrc: 77,
+                    sequence: 1,
+                    timestamp: 1,
+                };
+                let heard = LineHeard {
+                    heard,
+                    sounds: 1,
+                    age: None,
+                };
+                let all = if n == 0 { &[heard][..] } else { &[] };
+                core.line_heard(now, now, *id, all, 0);
+            }
+            core.tick(now, now);
+        }
+        assert_eq!(lines.len(), 3);
+        for (id, l) in crate::summary::lines(&core) {
+            first.line(id, l);
+        }
+        core.stopping(now, now);
+        first.end(How::Stopped, "".into(), Duration::from_secs(10));
+        drop(core);
+
+        let planted: Vec<&str> = [
+            &receivers[..],
+            &sources,
+            &[own, sender, stranger, "Quentin", "Mallory", "Xylophone"],
+        ]
+        .concat();
+        let clean = |text: &str| {
+            for word in planted.iter().chain(&["wanda", "Rack"]) {
+                assert!(!stands_in(text, word), "{word}:\n{text}");
+            }
+            for word in ["33-44-55", "66-77-88", "c1fffe313233", "e5e5e5e5"] {
+                assert!(!text.contains(word), "{word}:\n{text}");
+            }
+        };
+        let whole = std::fs::read_to_string(names_of(&place)).unwrap();
+        let file = std::fs::read_to_string(state.join(DANTE_FILE)).unwrap();
+        for word in &planted {
+            assert!((whole.clone() + &file).contains(word), "planted: {word}");
+        }
+        let report = |blank: &mut Blank| text(&place, "2027-01-15T08:00:00.000Z", blank);
+        let told = report(&mut Blank::new(false, None));
+        clean(&told);
+        // What helps the search is there: which lines, how each stands and why.
+        for kept in [
+            "== Dante lines\nversion 1, rules 1, 10 ms, carried by name-",
+            "Anyway Out 1 for name-",
+            "Dante lines: 0 of 3 are well, 10 ms",
+            "Dante line Anyway Out 1 for name-",
+            "already sends to Anyway Out 3's address",
+            "E stream [0] alert: another device sends to a Dante line's address: ",
+            "W stream [0] alert: another unit answers to the name of a Dante line's receiver: ",
+            "W control [0] no Dante line was added for name-",
+            "not here",
+        ] {
+            assert!(told.contains(kept), "{kept}:\n{told}");
+        }
+        // Of the lines nothing is withheld whole but what a library said.
+        let withheld = |l: &&str| l.contains("Dante") && l.contains("[text withheld");
+        let withheld: Vec<&str> = told.lines().filter(withheld).collect();
+        assert!(
+            withheld.iter().all(|l| l.contains("was not taken: ")),
+            "{withheld:#?}"
+        );
+        let shown = report(&mut Blank::new(true, None));
+        assert!(receivers.iter().chain(&sources).all(|n| shown.contains(n)));
+
+        // The file is damaged: the copy before it stands in, for the report and for the engine.
+        let file = state.join(DANTE_FILE);
+        std::fs::write(&file, format!("{} = {}", receivers[1], sources[0])).unwrap();
+        let told = report(&mut Blank::new(false, None));
+        clean(&told);
+        assert!(
+            told.contains("this is the copy before it:\nversion 1"),
+            "{told}"
+        );
+        let second = log("two");
+        let mut core = open(&second);
+        core.tick(1_000, 1_000);
+        second.end(How::Stopped, "".into(), Duration::from_secs(10));
+        let told = report(&mut Blank::new(false, None));
+        clean(&told);
+        let kept = "E file [0] alert: the file of the Dante lines: ";
+        assert!(told.contains(kept), "{told}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

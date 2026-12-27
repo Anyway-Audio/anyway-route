@@ -31,7 +31,7 @@
 //! sleep states once per process at its first wait, and grows its packet buffer at the first
 //! packet. Those are Paradiso's to remove.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,12 +41,13 @@ use std::time::{Duration, Instant};
 
 use anyway_route_core::entry;
 use anyway_route_core::line::{self, Area, Line};
-use anyway_route_core::send_state::{Close, SendClock, SendReport, SendSpec};
+use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec, LEFT_LATE_NS};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net::{local_now_ns, system_tai_ns};
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
+use anyway_stream::relay::{relay, RelayControl, RelayCounts, RelaySource, Tap};
 use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
 
 use crate::input_gaps::InputGaps;
@@ -106,6 +107,15 @@ pub trait SendPath: Send {
     fn input_gaps(&self) -> (u64, u64) {
         (0, 0)
     }
+    /// What each channel of an open Dante line carries from now on (None: silence).
+    fn set_taps(&mut self, _line: u32, _taps: Vec<Option<Tap>>) -> Result<(), String> {
+        Err("this path sends no Dante lines".to_string())
+    }
+    /// What the relay of each open Dante line has counted, with the generation of its open; and frees
+    /// the taps that were replaced.
+    fn relayed(&mut self) -> Vec<(u32, u64, Vec<RelayCounts>)> {
+        Vec::new()
+    }
     /// Lines for the engine's history since the last call (the RAVENNA listing's).
     fn take_lines(&mut self) -> Vec<Line> {
         Vec::new()
@@ -129,6 +139,8 @@ struct Shared {
     failed: AtomicU64,
     resyncs: AtomicU64,
     gaps: AtomicU64,
+    /// Packets that left later than `LEFT_LATE_NS` after they were due.
+    late: AtomicU64,
     grandmaster_changes: AtomicU64,
     died: Mutex<Option<String>>,
     /// The description as the session announces it over SAP (`SendSession::description`),
@@ -188,7 +200,12 @@ struct Running {
     /// The session this one replaces, parked with its announcement up, until this one has
     /// announced itself.
     predecessor: Option<SendSession>,
+    /// The other end of its feed, where it is a Dante line.
+    relay: Option<RelayControl>,
 }
+
+/// A Dante line's feed: what other streams bring. (Its missing audio is counted by the relay.)
+impl SendFeed for RelaySource {}
 
 impl Running {
     fn has_announced(&self) -> bool {
@@ -247,6 +264,14 @@ impl PacketSource for Guarded {
         }
         first
     }
+
+    fn format(&self) -> Option<(u32, u16)> {
+        self.feed.format()
+    }
+
+    fn left_out(&self) -> bool {
+        self.feed.left_out()
+    }
 }
 
 impl SendFeed for Guarded {
@@ -276,6 +301,9 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
             Ok(sent) => {
                 if sent.failed {
                     shared.failed.fetch_add(1, Ordering::Relaxed);
+                }
+                if sent.late_ns > LEFT_LATE_NS {
+                    shared.late.fetch_add(1, Ordering::Relaxed);
                 }
                 if sent.resynced {
                     shared.resyncs.fetch_add(1, Ordering::Relaxed);
@@ -332,6 +360,8 @@ pub struct SessionSends {
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
+    /// Those that are Dante lines, parked or not.
+    lines_parked: BTreeSet<u32>,
     /// Threads that did not end when told to.
     left: Vec<Left>,
     /// Lines for the history.
@@ -357,6 +387,7 @@ impl SessionSends {
             known_inputs: None,
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
+            lines_parked: BTreeSet::new(),
             left: Vec::new(),
             lines: Vec::new(),
             domain: 0,
@@ -550,6 +581,21 @@ fn described(stream: &StreamInfo) -> String {
     sdp.replace(&with_ttl, &format!("c=IN IP4 {}\r\n", stream.destination))
 }
 
+impl SessionSends {
+    /// The feed of a send from the inputs picked, and its channels.
+    fn input_feed(&mut self, picked: &[u16]) -> Result<(Box<dyn SendFeed>, usize), String> {
+        // Released (no send took it) and a send enabled since the engine last looked: opened
+        // here, rather than the send failing until the next pass.
+        // Only one let go of: a missing device is asked for by the engine, after its waits.
+        if self.source.is_none() && self.released {
+            let _ = self.check_source(true);
+        }
+        let source = self.source.as_mut().ok_or("no input device")?;
+        let pick: Vec<u16> = picked.iter().map(|s| s.saturating_sub(1)).collect();
+        Ok((source.packet_source(&pick)?, pick.len()))
+    }
+}
+
 impl SendPath for SessionSends {
     fn open(&mut self, spec: &SendSpec, ptp: Option<Arc<PtpService>>) -> Result<(), String> {
         if let Some(running) = self.running.remove(&spec.id) {
@@ -565,20 +611,33 @@ impl SendPath for SessionSends {
                 l.then = Then::Stands;
             }
         }
-        // Released (no send took it) and a send enabled since the engine last looked: opened
-        // here, rather than the send failing until the next pass.
-        // Only one let go of: a missing device is asked for by the engine, after its waits.
-        if self.source.is_none() && self.released {
-            let _ = self.check_source(true);
-        }
-        let source = self.source.as_mut().ok_or("no input device")?;
-        let pick: Vec<u16> = spec.sources.iter().map(|s| s.saturating_sub(1)).collect();
-        let (feed, levels) = MeteredFeed::new(source.packet_source(&pick)?, pick.len());
-        let channels = u16::try_from(pick.len()).map_err(|_| "too many inputs picked")?;
+        let mut control = None;
+        let (feed, channels): (Box<dyn SendFeed>, usize) = match &spec.feed {
+            Feed::Line {
+                channels,
+                shift_frames,
+                ..
+            } => {
+                let channels = usize::from(*channels);
+                let (feed, end) = relay(channels, *shift_frames).map_err(|e| e.to_string())?;
+                control = Some(end);
+                (Box::new(feed), channels)
+            }
+            Feed::Inputs(picked) => self.input_feed(picked)?,
+        };
+        let (feed, levels) = MeteredFeed::new(feed, channels);
+        let channels = u16::try_from(channels).map_err(|_| "too many inputs picked")?;
         let mut config = SendConfig::new(spec.name.clone(), channels);
         config.destination = Some(spec.group);
         config.port = spec.port;
         config.session_id = Some(spec.session_id);
+        if let Feed::Line { ssrc, origin, .. } = &spec.feed {
+            // The same packets, whichever computer sends the line, and after every start.
+            (config.numbered, config.origin) = (Some(*ssrc), Some(*origin));
+            // What is late after a standstill is of no use to a Dante receiver, which plays 2 ms after:
+            // a hundred packets of every line at once would only fill its port.
+            config.late_burst = false;
+        }
         config.domain = match spec.clock {
             SendClock::Ptp { domain } => domain,
             SendClock::Own => self.domain,
@@ -593,6 +652,7 @@ impl SendPath for SessionSends {
             .unwrap_or_else(|| ClockModel::fixed(local_now_ns(), system_tai_ns()));
         let session = SendSession::open(self.interface, config, ptp.clone(), model)
             .map_err(|e| e.to_string())?;
+        session.accepts(&feed).map_err(|e| e.to_string())?;
         let stream = session.stream().clone();
         let sdp = described(&stream);
         // The text SAP announces, which the listing serves: the session's own rendering (with
@@ -613,7 +673,12 @@ impl SendPath for SessionSends {
         // A send to a unicast address is a controller session's, which has its description
         // over AES70: not listed (nor announced over SAP, which Anyway Stream does only for a
         // group).
-        if let Some(listing) = self.listing.as_mut().filter(|_| spec.group.is_multicast()) {
+        if control.is_some() {
+            self.lines_parked.insert(spec.id);
+        }
+        // Nor a Dante line: a Dante device takes what SAP announces.
+        let listed = spec.group.is_multicast() && control.is_none();
+        if let Some(listing) = self.listing.as_mut().filter(|_| listed) {
             listing.list(spec.id, stream.session_id, &stream.name, &announced);
         }
         // The parked one is held until the new session has announced itself (see settle).
@@ -631,6 +696,7 @@ impl SendPath for SessionSends {
                 levels,
                 ptp,
                 predecessor,
+                relay: control,
             },
         );
         Ok(())
@@ -650,6 +716,7 @@ impl SendPath for SessionSends {
                 for mut s in session.into_iter().chain(self.parked.remove(&id)) {
                     s.withdraw();
                 }
+                self.lines_parked.remove(&id);
                 if let Some(listing) = self.listing.as_mut() {
                     listing.unlist(id);
                 }
@@ -691,6 +758,7 @@ impl SendPath for SessionSends {
                         failed: s.failed.load(Ordering::Relaxed),
                         resyncs: s.resyncs.load(Ordering::Relaxed),
                         source_gaps: s.gaps.load(Ordering::Relaxed),
+                        late: s.late.load(Ordering::Relaxed),
                         sdp: None,
                         died: Some(died.unwrap_or_else(|| "the send thread ended".to_string())),
                         generation: r.generation,
@@ -730,6 +798,7 @@ impl SendPath for SessionSends {
                     failed: s.failed.load(Ordering::Relaxed),
                     resyncs: s.resyncs.load(Ordering::Relaxed),
                     source_gaps: s.gaps.load(Ordering::Relaxed),
+                    late: s.late.load(Ordering::Relaxed),
                     sdp: Some(r.sdp.clone()),
                     died: None,
                     generation: r.generation,
@@ -737,6 +806,23 @@ impl SendPath for SessionSends {
             ));
         }
         reports
+    }
+
+    fn set_taps(&mut self, line: u32, taps: Vec<Option<Tap>>) -> Result<(), String> {
+        let relay = self.running.get(&line).and_then(|r| r.relay.as_ref());
+        let relay = relay.ok_or("the line has no path")?;
+        relay.set(taps).map_err(|e| e.to_string())
+    }
+
+    fn relayed(&mut self) -> Vec<(u32, u64, Vec<RelayCounts>)> {
+        let lines = self.running.iter().filter(|(_, r)| !r.thread.is_finished());
+        let lines = lines.filter_map(|(id, r)| Some((*id, r.generation, r.relay.as_ref()?)));
+        lines
+            .map(|(id, generation, relay)| {
+                relay.collect();
+                (id, generation, relay.counts())
+            })
+            .collect()
     }
 
     fn reopen_source(&mut self) {
@@ -758,9 +844,11 @@ impl SendPath for SessionSends {
     fn level_points(&self, points: &mut Points) {
         let input = self.source.as_ref().and_then(|s| s.input_point());
         points.inputs = input.map(|p| (self.source_number, p));
+        // (A Dante line is no endpoint: its ID says nothing to a controller.)
         points.sends = self
             .running
             .iter()
+            .filter(|(_, r)| r.relay.is_none())
             .map(|(id, r)| (*id, r.levels.clone()))
             .collect();
     }
@@ -806,18 +894,30 @@ impl SendPath for SessionSends {
         // At the engine's stop none is waited for beyond that: the program may end.
         let by = Instant::now() + STOP_WAIT;
         for (id, r) in running {
+            let line = r.relay.is_some();
             if let Some(mut session) = self.stop(id, r, by, usize::MAX) {
-                session.withdraw();
+                // A line stays announced: a receiver may drop its subscription to one withdrawn,
+                // and this computer, or another of its system, sends it again.
+                match line {
+                    true => session.leave_announced(),
+                    false => session.withdraw(),
+                }
             }
         }
         if let Some(listing) = self.listing.as_mut() {
             listing.unlist_all();
         }
-        for (_, mut session) in std::mem::take(&mut self.parked) {
-            session.withdraw();
+        for (id, mut session) in std::mem::take(&mut self.parked) {
+            match self.lines_parked.contains(&id) {
+                true => session.leave_announced(),
+                false => session.withdraw(),
+            }
         }
         for l in &mut self.left {
-            l.then = Then::Withdraw;
+            l.then = match self.lines_parked.contains(&l.id) {
+                true => Then::LetGo,
+                false => Then::Withdraw,
+            };
         }
         self.settle_left();
     }
@@ -866,7 +966,7 @@ mod tests {
             session_id,
             group: Ipv4Addr::new(239, 69, 250, last),
             port: 5004,
-            sources: vec![2, 1],
+            feed: Feed::Inputs(vec![2, 1]),
             clock: SendClock::Own,
             generation,
         }
@@ -1097,11 +1197,11 @@ mod tests {
         );
         sends.check_source(true);
         let mut faulty = spec(1, 4_000_004, 4, 1);
-        faulty.sources = vec![1, 2];
+        faulty.feed = Feed::Inputs(vec![1, 2]);
         sends.open(&faulty, None).unwrap();
         // A second send, on a sound feed, is not touched by the first's fault.
         let mut sound = spec(2, 4_000_014, 14, 1);
-        sound.sources = vec![2, 2];
+        sound.feed = Feed::Inputs(vec![2, 2]);
         sends.open(&sound, None).unwrap();
         let began = Instant::now();
         let died = loop {
@@ -1189,7 +1289,7 @@ mod tests {
     /// Of input 1, which goes through the gate.
     fn gated(id: u32, session_id: u64, last: u8, generation: u64) -> SendSpec {
         SendSpec {
-            sources: vec![1, 2],
+            feed: Feed::Inputs(vec![1, 2]),
             ..spec(id, session_id, last, generation)
         }
     }
@@ -1443,7 +1543,7 @@ mod tests {
         assert!(refused.contains("input 2"), "{refused}");
         // A PTP-timed send with no service is refused, not sent on a clock it was not given.
         let mut timed = spec(1, 4_000_005, 5, 1);
-        timed.sources = vec![1];
+        timed.feed = Feed::Inputs(vec![1]);
         timed.clock = SendClock::Ptp { domain: 0 };
         assert_eq!(
             sends.open(&timed, None),
@@ -1548,7 +1648,7 @@ mod tests {
         assert_eq!(sends.check_source(true).channels, Some(2));
         sends.release_source();
         let mut s = spec(1, 4_000_011, 5, 1);
-        s.sources = vec![1];
+        s.feed = Feed::Inputs(vec![1]);
         assert_eq!(sends.open(&s, None), Ok(()));
         assert_eq!(opens.load(Ordering::Relaxed), 2);
         assert_eq!(sends.check_source(false).channels, Some(2), "held again");
@@ -1571,7 +1671,7 @@ mod tests {
         let mut sends = SessionSends::new(interface, opener);
         assert_eq!(sends.check_source(true).channels, None);
         let mut s = spec(1, 4_000_012, 5, 1);
-        s.sources = vec![1];
+        s.feed = Feed::Inputs(vec![1]);
         assert!(sends.open(&s, None).is_err());
         assert!(sends.open(&s, None).is_err());
         assert_eq!(
@@ -1728,12 +1828,12 @@ mod tests {
             session_id: 4_000_007,
         };
         let mut first = spec(1, 4_000_007, 7, 1);
-        first.sources = vec![1];
+        first.feed = Feed::Inputs(vec![1]);
         sends.open(&first, None).unwrap();
         until_sent(&mut sends, 1);
         sends.close(1, Close::LeaveAnnounced);
         let mut repicked = spec(1, 4_000_007, 7, 2);
-        repicked.sources = vec![2];
+        repicked.feed = Feed::Inputs(vec![2]);
         sends.open(&repicked, None).unwrap();
         let began = Instant::now();
         while report(&mut sends, 1).open {

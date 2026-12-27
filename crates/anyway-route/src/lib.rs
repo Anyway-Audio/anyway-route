@@ -22,6 +22,7 @@ pub mod discover;
 pub mod engine;
 mod input_gaps;
 pub mod levels;
+mod line_relays;
 pub mod listing;
 pub mod log;
 #[cfg(target_os = "macos")]

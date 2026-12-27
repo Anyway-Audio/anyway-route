@@ -19,6 +19,8 @@ anyway-stream-audio = "=0.1.0-beta.15"
 # ordinary requirement, so it is the one copy anyway-stream's describe server is built on,
 # whichever release each names.
 anyway-dns = "0.1.0-beta.4"
+# Already in the lock file (anyway-stream's); here for the room a line's ear has in the system.
+socket2 = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the lock file (cpal's); here for snd_lib_error_set_local, which keeps alsa-lib's own
@@ -41,6 +43,8 @@ default = ["ptp"]
 # `PtpPolicy::Never` is the only policy: packet-timed only, no PTP socket, nothing sent to UDP
 # 319 or 320.
 ptp = []
+# See anyway-route-core.
+two-computers = ["anyway-route-core/two-computers"]
 # The system's virtual sound card on Linux, through PipeWire (see src/pipewire_card.rs).
 pipewire = ["dep:pipewire"]
 

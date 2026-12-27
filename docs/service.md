@@ -62,7 +62,7 @@ program does for that, and how to put it under each system's supervisor. The uni
   as an alert on the page. One edited by hand with its checksum line left in is read as it is,
   with a warning.
 - **Keeps its state where it is told.** `--state-dir DIR` holds the patch file, its previous
-  copy and its lock, and the small files beside it (`device-id`, `path-interfaces`, `labels.toml`,
+  copy and its lock, and the small files beside it (`device-id`, `dante.toml` with the Dante lines, `path-interfaces`, `labels.toml`,
   `speakers.toml`, `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the log
   (`patch.engine.log`).
   The lock is taken before anything there is read: a second copy started on the same folder

@@ -31,6 +31,8 @@ page = []
 # libpipewire-0.3 (0.3.49 or newer) and libclang to build. Without it `--card virtual` runs the
 # null card.
 pipewire = ["anyway-route/pipewire"]
+# See anyway-route-core: for the lab, not for a release.
+two-computers = ["anyway-route/two-computers"]
 
 [[bin]]
 name = "anyway-route"
@@ -76,6 +78,8 @@ libc = "=0.2.191"
 windows-sys = { version = "=0.101.0", features = ["Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+# What scripts/page.sh takes out of the page's module, for the check of the page built in.
+page-gzip = { path = "../page-gzip" }
 # The conformance statements in docs/conformance are made from conformance/ and the departure
 # registry (tests/conformance_statement.rs). Here and not in anyway-route-core, whose manifest
 # is an input of the embedded page.

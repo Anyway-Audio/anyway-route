@@ -75,6 +75,25 @@
 //! - **S8, the device.** NeedsWiredNetwork holds while the link is not wired (and not absent),
 //!   Wi-Fi is not allowed, and a send is enabled. NoInputDevice holds while a send is enabled
 //!   and there is no input device. Each change is one `Device` and one engine line (id 0).
+//! - **S10, a Dante line** ([`SendMachine::upsert_line`]). A send whose audio is what the engine
+//!   receives: it needs no input device (S5) and is sent with silence while its channels carry
+//!   nothing, so that its receiver's subscription stays good; what they carry is no part of what it
+//!   is opened as, so a change of that opens and closes nothing. It is timed by PTP or not at all: on
+//!   a link that is not wired it is NeedsWired whatever `allow_wifi` says, and with sends on
+//!   their own clock it is NoClock. An announcement at its address does not stop it (S4): who sends
+//!   there does, as a listener on its group tells (`Listen`, [`SendMachine::line_heard`];
+//!   the table in `resolve/who.rs`). It opens when it has been listened for [`LINE_LISTEN_MS`] with
+//!   nobody else there; another that sends there first keeps it in Conflict until it has been gone
+//!   for [`RETRY_MS`], or, where it is this very line from another computer, for [`COPY_GONE_MS`] and
+//!   three windows;
+//!   another device that comes while the line is sent is said, and the line goes on. Of two computers
+//!   that send one line, one gives way: the one whose packets are silent where the other's have audio,
+//!   else the one of the higher address. One that stands by compares what the other sends with its own
+//!   sources: where the other sends nothing but silence for 3 s and it has audio, it sends the line too,
+//!   and the other gives way; where the other lacks some of the channels, or its packets come late or not
+//!   at all, that is said (`Backs`). Its
+//!   announcement is withdrawn only when the line is removed: whether a receiver keeps its
+//!   subscription to a stream withdrawn is not known.
 //! - **S9, saying.** Each call ends with one Changed and one Say for each send whose state shown
 //!   (fine state and flags) changed, and a Say alone for one with something to say without a
 //!   change; nothing is said again while it stays so, however often it is told or ticked.
@@ -84,7 +103,12 @@ use crate::line::{self, Area, Level, Line};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
+use crate::dante::document::{Line as DanteLine, DANTE_AES67_LATENCY_MS};
 use crate::patch::{Format, SendStream};
+use crate::resolve::{
+    on_line, Heard, LineGroup, LineHeard, OnLine, Sound, Stands, LINE_ALONE_MS, LINE_COVERS_MS,
+    LINE_SETTLE_MS,
+};
 
 /// S6: this long of reports that show no packet leaving, an open send has failed.
 pub const STALL_MS: u64 = 1_000;
@@ -95,6 +119,41 @@ pub const STALL_MS: u64 = 1_000;
 pub const NO_REPORT_MS: u64 = 10_000;
 /// S6: how often a failed send is opened again.
 pub const RETRY_MS: u64 = 5_000;
+/// S10: how long a line's group is listened to before the line is sent: a switch may take a moment
+/// to pass a group on after it was joined.
+pub const LINE_LISTEN_MS: u64 = 500;
+/// S10: how long a line is not heard from the other computer that sent it before this engine sends
+/// it. Short, unlike [`RETRY_MS`]: its receiver is silent meanwhile, and should the other one only
+/// have paused, one of the two gives way again. (Three to five windows of listening and a pass: the
+/// receiver is silent for about 0.5 s.)
+pub const COPY_GONE_MS: u64 = 400;
+/// S10: and how many windows of listening in a row have not had it.
+const COPY_GONE_WINDOWS: u32 = 3;
+/// S10: over how long the packets of the computer that sends are counted and timed by one that stands by.
+const BACKS_MS: u64 = 3_000;
+/// S10: a packet of 1 ms leaves once it is full, and a Dante receiver plays it [`DANTE_AES67_LATENCY_MS`]
+/// after its first sample's time; one that comes later than this, in frames, is of no use to it.
+const TOO_OLD: i32 = 48 * (DANTE_AES67_LATENCY_MS as i32 + 1);
+/// S10: taking a line over this often in ten minutes is no single fault.
+const TAKES_OFTEN: usize = 3;
+const TAKES_OFTEN_MS: u64 = 600_000;
+/// S10: a channel whose audio has not gone out for this long is not sent, nor one of which less than
+/// half has in a span of this length. (A pass is far shorter.)
+pub const NOT_CARRIED_MS: u64 = 1_000;
+/// S10: a packet of a line that leaves later than this after it was due reaches a Dante receiver, which
+/// gives it 1 ms, too late.
+pub const LEFT_LATE_NS: i64 = 800_000;
+/// S10: over how long it is counted how much of a channel's audio came too late.
+const SOME_LATE_MS: u64 = 10_000;
+/// S10: one that has lost more than one frame in a hundred in this many such spans in a row loses audio
+/// all the time.
+const LOSES_SPANS: u32 = 2;
+/// S10: after this many with nothing lost, nothing is said of it any more.
+const WHOLE_SPANS: u32 = 3;
+/// S10: how often a computer that does not carry the lines listens whether they are sent.
+pub const LINE_WATCH_MS: u64 = 5_000;
+/// S10: why a line that nothing stops is not sent yet.
+pub(crate) const OPENING: &str = "it is being opened";
 /// S4: the most announcements held.
 pub const MAX_ANNOUNCED: usize = 1024;
 
@@ -199,6 +258,41 @@ pub struct SendState {
     pub generation: u64,
 }
 
+/// What a send is fed from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Feed {
+    /// The input device's channels, 1-based, in the stream's order.
+    Inputs(Vec<u16>),
+    /// S10: what the engine receives, as the newest [`LineRoutes`] says; silence elsewhere.
+    Line {
+        channels: u16,
+        /// A sample leaves with its source's timestamp and this many frames more.
+        shift_frames: u32,
+        /// The packets' SSRC; they are numbered from the clock.
+        ssrc: u32,
+        /// The address in the session's `o=` line: that of the computer that made the line.
+        origin: Ipv4Addr,
+    },
+}
+
+/// S10: why a line is not sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LineWhy {
+    /// What holds for every line of this engine: its network, its clock.
+    AllOfThem(Line),
+    It(Line),
+}
+
+/// S10: what each channel of a line carries from now on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineRoutes {
+    /// The line's send.
+    pub line: u32,
+    /// In the line's order: a subscription's ID and a channel of its stream, from 1; None is
+    /// silence.
+    pub channels: Vec<Option<(u32, u16)>>,
+}
+
 /// What the runner opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendSpec {
@@ -208,7 +302,7 @@ pub struct SendSpec {
     pub session_id: u64,
     pub group: Ipv4Addr,
     pub port: u16,
-    pub sources: Vec<u16>,
+    pub feed: Feed,
     pub clock: SendClock,
     /// S6: which open of this send this is, counting from 1; the runner puts it in its reports.
     pub generation: u64,
@@ -225,11 +319,44 @@ pub struct SendReport {
     pub failed: u64,
     pub resyncs: u64,
     pub source_gaps: u64,
+    /// Packets that left later than [`LEFT_LATE_NS`] after they were due, since the open.
+    pub late: u64,
     pub sdp: Option<String>,
     /// The path died, and why.
     pub died: Option<String>,
     /// The `SendSpec::generation` of the open this is about.
     pub generation: u64,
+}
+
+/// S10: what one channel of a line really puts on the network, as the runner sees it
+/// (`Core::line_carries`, once a pass while the line is open). The counts are frames since the open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// What is given to the relay for it, as [`LineRoutes`] named it: the source before goes on until
+    /// the new one is taken over. None: nothing.
+    pub from: Option<(u32, u16)>,
+    /// Why the channel routed has no tap, in words that go on after "Mic: ".
+    pub no_tap: Option<Line>,
+    /// Sent with their audio.
+    pub audio: u64,
+    /// Silent: their packets had not arrived when they were needed.
+    pub late: u64,
+    /// Silent: never arrived, though later packets did.
+    pub lost: u64,
+    /// Silent: not there for another reason (not timed by PTP, its channel not kept, no packet).
+    pub not_held: u64,
+}
+
+/// S10: what a line does with a channel's source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Goes {
+    /// Its audio goes out; and what is amiss with some of it.
+    Out(Option<Line>),
+    /// Nothing of it does, and why.
+    Not(Line),
+    /// The line itself is not sent now: [`SendMachine::line_why_not`] and
+    /// [`SendMachine::line_who`] say why.
+    NoLine,
 }
 
 /// How a send is closed.
@@ -265,6 +392,37 @@ pub struct Announced {
     pub port: u16,
 }
 
+/// S10: how closely a line's address is listened to.
+///
+/// **A window** is 100 ms (`resolve::LISTEN_MS`) in which whoever sends there is counted, told of with
+/// `Core::line_heard` as soon as it is over: **an empty one too**, since nobody heard is what a line
+/// is opened by. It counts only once the group has been joined for [`LINE_LISTEN_MS`], or a packet
+/// of it has come: before, a switch may not pass the group on yet, and an empty window would say
+/// nothing. The engine's own packets are among those heard, and are told by its address.
+///
+/// **A missing window** says that nothing listens: an ear that cannot be opened, or has died, tells
+/// none, never an empty one. Without a window a line that is not sent is not opened, and that is
+/// said after 7 s; one that stands by, or whose address was taken, no longer knows whether the other
+/// still sends after 3 s, and says so; one that is sent goes on, as nobody would be
+/// helped by its silence.
+///
+/// **Who listens:** every computer that has the lines' document. The one that carries them, to each
+/// line it sends or would; the others, now and then, to know whether the lines are sent at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listening {
+    /// One window after the other: before a line is opened, until it has been alone for a while,
+    /// while another computer sends it (its place is taken 0.4 s after it falls silent), while both do,
+    /// and while a channel of it is silent here that another computer may have. All that the other
+    /// sends arrives here too.
+    Closely,
+    /// A window a second at least, the group joined all the while: a line that is sent, or whose
+    /// address another device has.
+    Steadily,
+    /// A window every 5 s ([`LINE_WATCH_MS`]), the group joined only for that: another computer's
+    /// line. Not all lines in one moment.
+    Seldom,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SendAction {
     Open {
@@ -278,6 +436,16 @@ pub enum SendAction {
     Resync {
         id: u32,
     },
+    /// S10: listen to who sends at this address, as closely as `how` says, and tell of each window
+    /// ([`Listening`]); None: no more. Said again where only `how` changes.
+    Listen {
+        id: u32,
+        at: Option<(Ipv4Addr, u16)>,
+        how: Listening,
+    },
+    /// S10: what a line's channels carry changed; also told right after each `Open` of a line that
+    /// carries something, which begins with silence.
+    Routes(LineRoutes),
     /// The state shown changed.
     Changed {
         id: u32,
@@ -326,9 +494,496 @@ struct Opened {
     failed: u64,
 }
 
+/// S10: what a line has beyond a send.
+struct LineSend {
+    feed: Feed,
+    /// Since when its group is listened to; None while it is not.
+    listening_since: Option<u64>,
+    /// How closely, as the runner was last told.
+    how: Listening,
+    /// When somebody else was last heard there, while it is not open.
+    other_ms: Option<u64>,
+    /// A window of listening has told since it began; and when the last one did.
+    looked: bool,
+    window_ms: u64,
+    /// None has for a while.
+    deaf: bool,
+    /// How many windows since have not had them.
+    empty: u32,
+    /// Several computers may carry it ([`LineGroup::several`]).
+    several: bool,
+    /// Another computer may send it too, and a channel that has a source is silent here.
+    lacks: bool,
+    /// Of its packets that left, how many left too late for a Dante receiver.
+    lateness: Lateness,
+    /// What each other computer that sends the line has of it, beside this one's.
+    sound: BTreeMap<Ipv4Addr, Beside>,
+    /// What one that stands by finds of the packets of the one that sends.
+    backs: Backs,
+    count: Count,
+    /// When it took the line over from another, of late.
+    took: Vec<u64>,
+    stands: Standing,
+    who: OnLine,
+    /// S6: why it failed last.
+    failed: Line,
+    /// What its channels put on the network, since it was opened.
+    flows: Vec<Flow>,
+    /// When the runner last said so.
+    flows_ms: u64,
+}
+
+/// S10: what one computer has of a line that another has not, and since when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Beside {
+    /// The channels, a bit each: this computer's, and the other's.
+    ours: u8,
+    theirs: u8,
+    since_ms: u64,
+}
+
+impl Beside {
+    /// 1: this computer has more; -1: the other one; 0: neither.
+    fn more(&self) -> i8 {
+        let (only_ours, only_theirs) = (self.ours & !self.theirs, self.theirs & !self.ours);
+        i8::from(only_theirs == 0 && only_ours != 0) - i8::from(only_ours == 0 && only_theirs != 0)
+    }
+
+    fn sound(&self, now: u64) -> Sound {
+        let ms = now.saturating_sub(self.since_ms);
+        let silent = self.theirs == 0;
+        match self.more() {
+            0 => Sound::Alike {
+                silent: silent && self.ours == 0,
+            },
+            1 => Sound::More { ms, silent },
+            _ => Sound::Less(ms),
+        }
+    }
+}
+
+/// S10: what one that stands by finds wrong with the line as the other computer sends it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Backs {
+    /// The channels, a bit each, that the other sends silent, and that this computer has audio for.
+    pub silent: u8,
+    /// Of a hundred packets this many arrive here.
+    pub arrive: Option<u8>,
+    /// They are this many ms late, all of them.
+    pub late_ms: Option<u32>,
+    /// It has taken the line over several times in ten minutes.
+    pub often: bool,
+}
+
+/// S10: the packets of the one that sends, counted by one that stands by.
+#[derive(Clone, Copy, Debug, Default)]
+struct Count {
+    since_ms: Option<u64>,
+    newest: Option<u32>,
+    came: u64,
+    due: u64,
+    /// The least any was late by, in frames.
+    age: Option<i32>,
+}
+
+impl Count {
+    /// Takes in one window; what is wrong, each [`BACKS_MS`].
+    fn window(&mut self, now: u64, h: &LineHeard) -> Option<(Option<u8>, Option<u32>)> {
+        let at = h.heard.timestamp;
+        if let Some(was) = self.newest.replace(at) {
+            let on = at.wrapping_sub(was) / 48;
+            // Longer than any window: it began again.
+            if on <= 1_000 {
+                self.due += u64::from(on);
+                self.came += u64::from(h.heard.packets);
+            }
+        }
+        self.age = match (self.age, h.age) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let since = *self.since_ms.get_or_insert(now);
+        if now.saturating_sub(since) < BACKS_MS {
+            return None;
+        }
+        let of = (self.came * 100).checked_div(self.due).unwrap_or(100);
+        let late = self.age.filter(|age| *age > TOO_OLD);
+        let late = late.map(|age| (age - 48) as u32 / 48);
+        *self = Count {
+            since_ms: Some(now),
+            newest: self.newest,
+            ..Count::default()
+        };
+        Some(((of < 90).then_some(of as u8), late))
+    }
+}
+
+/// A part of the whole, rounded so that a word of it stands still while the figure wavers.
+fn part(of: u64, all: u64) -> Line {
+    let near = [1, 2, 5, 10, 20, 30, 50, 75, 100];
+    let hundredths = of * 100 / all.max(1);
+    match hundredths {
+        0 => "less than 1 %".into(),
+        n => entry!(
+            Warn,
+            Stream,
+            "about {} %",
+            near.iter().min_by_key(|m| n.abs_diff(**m)).unwrap_or(&100)
+        ),
+    }
+}
+
+/// S10: how many of a line's packets left late, over spans of [`SOME_LATE_MS`].
+#[derive(Clone, Debug, Default)]
+struct Lateness {
+    began: Option<(u64, u64, u64)>,
+    spans: u32,
+    whole: u32,
+    said: Option<Line>,
+}
+
+impl Lateness {
+    fn told(&mut self, now_ms: u64, sent: u64, late: u64) {
+        let (began, had, was) = *self.began.get_or_insert((now_ms, sent, late));
+        if sent < had || late < was {
+            // Opened again.
+            *self = Lateness {
+                began: Some((now_ms, sent, late)),
+                ..Lateness::default()
+            };
+            return;
+        }
+        if now_ms.saturating_sub(began) < SOME_LATE_MS {
+            return;
+        }
+        let (all, late_now) = (sent - had, late - was);
+        let much = late_now * 100 > all;
+        self.spans = if much { self.spans + 1 } else { 0 };
+        self.whole = if much { 0 } else { self.whole + 1 };
+        if self.spans >= LOSES_SPANS {
+            let how = part(late_now, all);
+            self.said = Some(entry!(Error, Stream, "{} of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help", how));
+        } else if self.whole >= WHOLE_SPANS {
+            self.said = None;
+        }
+        self.began = Some((now_ms, sent, late));
+    }
+}
+
+/// S10: one channel of an open line.
+#[derive(Clone, Debug, Default)]
+struct Flow {
+    now: Carried,
+    /// When its audio last went out, and the counts then.
+    audio_ms: Option<u64>,
+    then: Carried,
+    /// The count of the second under way; and that of the last whole one, where less than half of it
+    /// was audio: what gets through now and then is not a source that is sent.
+    second_ms: u64,
+    second: Carried,
+    poor: Option<Carried>,
+    /// The count that began [`SOME_LATE_MS`] or less ago, and what came of the one before.
+    began_ms: u64,
+    began: Carried,
+    some: Option<Line>,
+    /// How many spans in a row lost more than one in a hundred, and how many nothing.
+    loses: u32,
+    whole: u32,
+}
+
+impl Flow {
+    fn told(&mut self, now_ms: u64, c: &Carried, delay_ms: u32) {
+        let rose = c.audio > self.now.audio;
+        if c.from != self.now.from {
+            // Another source is judged by its own audio.
+            (self.audio_ms, self.some, self.loses) = (None, None, 0);
+            (self.began_ms, self.began) = (now_ms, c.clone());
+            (self.second_ms, self.second, self.poor) = (now_ms, c.clone(), None);
+            self.then = self.now.clone();
+        }
+        if rose {
+            (self.audio_ms, self.then) = (Some(now_ms), c.clone());
+        }
+        self.now = c.clone();
+        if now_ms.saturating_sub(self.second_ms) >= NOT_CARRIED_MS {
+            let all = |c: &Carried| c.audio + c.late + c.lost + c.not_held;
+            let audio = c.audio.saturating_sub(self.second.audio);
+            let whole = all(c).saturating_sub(all(&self.second));
+            let was = std::mem::replace(&mut self.second, c.clone());
+            self.poor = (audio * 2 < whole).then_some(was);
+            self.second_ms = now_ms;
+            if self.poor.is_some() {
+                // It is not sent, which has words of its own.
+                (self.loses, self.some) = (0, None);
+                (self.began_ms, self.began) = (now_ms, c.clone());
+            }
+        }
+        if now_ms.saturating_sub(self.began_ms) >= SOME_LATE_MS {
+            let since = |f: fn(&Carried) -> u64| f(c).saturating_sub(f(&self.began));
+            let (late, lost) = (since(|c| c.late), since(|c| c.lost));
+            let all = (since(|c| c.audio) + since(|c| c.not_held) + late + lost).max(1);
+            let much = (late + lost) * 100 > all;
+            self.loses = if much { self.loses + 1 } else { 0 };
+            self.whole = if late + lost == 0 { self.whole + 1 } else { 0 };
+            if late + lost > 0 {
+                let how = part(late + lost, all);
+                self.some = Some(match late >= lost {
+                    true if delay_ms <= 5 => entry!(Error, Stream, "{} of its audio comes too late for a delay of {} ms: choose 10 ms", how, delay_ms),
+                    true => entry!(Error, Stream, "{} of its audio comes too late even for a delay of {} ms: look at the network between it and this computer", how, delay_ms),
+                    false => entry!(Error, Stream, "{} of its audio is lost on its way: look at the network between it and this computer", how),
+                });
+            } else if self.whole >= WHOLE_SPANS {
+                self.some = None;
+            }
+            (self.began_ms, self.began) = (now_ms, c.clone());
+        }
+    }
+
+    /// Why nothing of it goes out, or next to nothing, though its source arrives.
+    fn why_not(&self, delay_ms: u32) -> Line {
+        let then = self.poor.as_ref().unwrap_or(&self.then);
+        let since = |f: fn(&Carried) -> u64| f(&self.now).saturating_sub(f(then));
+        let (late, lost) = (since(|c| c.late), since(|c| c.lost));
+        let not_held = since(|c| c.not_held);
+        if let Some(why) = &self.now.no_tap {
+            return why.clone();
+        }
+        match late.max(lost).max(not_held) {
+            0 => "nothing of it goes out".into(),
+            n if n == late && delay_ms <= 5 => entry!(
+                Error,
+                Stream,
+                "its packets come too late for a delay of {} ms: choose 10 ms",
+                delay_ms
+            ),
+            n if n == late => entry!(
+                Error,
+                Stream,
+                "its packets come too late even for a delay of {} ms: look at the network between it and this computer",
+                delay_ms
+            ),
+            n if n == lost => {
+                "its packets are lost on their way: look at the network between it and this computer"
+                    .into()
+            }
+            _ => "none of its audio is there when it is to be sent".into(),
+        }
+    }
+}
+
+/// S10: [`Stands`], by when it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    Waits,
+    New {
+        since_ms: u64,
+    },
+    /// Since when another computer has sent it too.
+    Settled {
+        beside_ms: Option<u64>,
+    },
+}
+
+impl LineSend {
+    fn new(feed: Feed) -> LineSend {
+        LineSend {
+            feed,
+            listening_since: None,
+            how: Listening::Closely,
+            other_ms: None,
+            looked: false,
+            window_ms: 0,
+            deaf: false,
+            empty: 0,
+            several: false,
+            lacks: false,
+            lateness: Lateness::default(),
+            sound: BTreeMap::new(),
+            backs: Backs::default(),
+            count: Count::default(),
+            took: Vec::new(),
+            stands: Standing::Waits,
+            who: OnLine::Ours,
+            failed: "".into(),
+            flows: Vec::new(),
+            flows_ms: 0,
+        }
+    }
+
+    /// The whole delay to a Dante receiver's output that its audio is sent for.
+    fn delay_ms(&self) -> u32 {
+        let shift = match self.feed {
+            Feed::Line { shift_frames, .. } => shift_frames,
+            Feed::Inputs(_) => 0,
+        };
+        shift / 48 + u32::from(DANTE_AES67_LATENCY_MS)
+    }
+
+    /// The path is opened: from here on it holds its place, though no report says so yet. (Were
+    /// that waited for, two that opened together would each hear the other first and both close.)
+    fn opened(&mut self, now: u64) {
+        (self.flows, self.flows_ms) = (Vec::new(), now);
+        if self.stands == Standing::Waits {
+            self.stands = Standing::New { since_ms: now };
+            (self.count, self.backs) = (Count::default(), Backs::default());
+        }
+        self.lateness = Lateness::default();
+    }
+
+    /// What this computer has of the line beside each other one that sends it, by the packets of both,
+    /// or, while it stands by, by its own sources (`sources`).
+    fn compare(&mut self, now: u64, ours: &[Ipv4Addr], ssrc: u32, all: &[LineHeard], sources: u8) {
+        let mine = all.iter().filter(|h| h.heard.ssrc == ssrc);
+        let (mine, copies): (Vec<LineHeard>, Vec<LineHeard>) =
+            mine.partition(|h| ours.contains(&h.heard.from));
+        let own = match self.stands {
+            Standing::Waits => Some(sources),
+            _ => mine.first().map(|h| h.sounds),
+        };
+        let was = std::mem::take(&mut self.sound);
+        for h in copies {
+            // Not known: as the other's.
+            let mut new = Beside {
+                ours: own.unwrap_or(h.sounds),
+                theirs: h.sounds,
+                since_ms: now,
+            };
+            if let Some(old) = was.get(&h.heard.from) {
+                if (old.more(), old.theirs == 0) == (new.more(), new.theirs == 0) {
+                    new.since_ms = old.since_ms;
+                }
+            }
+            self.sound.insert(h.heard.from, new);
+        }
+    }
+
+    /// What is wrong with the line as `h`, the computer that sends it, does.
+    fn back(&mut self, now: u64, h: &LineHeard) {
+        let lacks = self
+            .sound
+            .get(&h.heard.from)
+            .filter(|b| matches!(b.sound(now), Sound::More { ms, .. } if ms >= LINE_COVERS_MS));
+        self.backs.silent = lacks.map_or(0, |b| b.ours & !b.theirs);
+        if let Some((arrive, late_ms)) = self.count.window(now, h) {
+            (self.backs.arrive, self.backs.late_ms) = (arrive, late_ms);
+        }
+        self.took
+            .retain(|t| now.saturating_sub(*t) < TAKES_OFTEN_MS);
+        self.backs.often = self.took.len() >= TAKES_OFTEN;
+    }
+
+    /// Takes one window of listening.
+    fn heard(&mut self, now: u64, ours: &[Ipv4Addr], all: &[LineHeard], sources: u8) {
+        let Feed::Line { ssrc, .. } = self.feed else {
+            return;
+        };
+        (self.looked, self.window_ms, self.deaf) = (true, now, false);
+        let all = all.iter().filter(|h| h.is_steady());
+        let all: Vec<LineHeard> = all.copied().collect();
+        self.compare(now, ours, ssrc, &all, sources);
+        let steady: Vec<Heard> = all.iter().map(|h| h.heard).collect();
+        let alike = Sound::Alike { silent: false };
+        let sound = |a: Ipv4Addr| self.sound.get(&a).map_or(alike, |b| b.sound(now));
+        let since = |t: u64| now.saturating_sub(t);
+        let stands = match self.stands {
+            Standing::Waits => Stands::Waits,
+            Standing::New { since_ms } => Stands::New(since(since_ms)),
+            Standing::Settled { beside_ms } => Stands::Settled(beside_ms.map_or(0, since)),
+        };
+        let who = on_line(
+            LineGroup {
+                ours,
+                ssrc,
+                stands,
+                several: self.several,
+                sound: &sound,
+            },
+            &steady,
+        );
+        match who {
+            OnLine::Taken(_) | OnLine::Standby(_) => {
+                (self.stands, self.other_ms, self.empty) = (Standing::Waits, Some(now), 0);
+                if let OnLine::Standby(a) = who {
+                    if let Some(h) = all.iter().find(|h| h.heard.from == a) {
+                        self.back(now, h);
+                    }
+                }
+            }
+            OnLine::Beside(_) | OnLine::Intruder(_) => {
+                match self.stands {
+                    Standing::New { since_ms }
+                        if !self.several && since(since_ms) >= LINE_SETTLE_MS =>
+                    {
+                        self.stands = Standing::Settled { beside_ms: None };
+                    }
+                    _ => {}
+                }
+                if let Standing::Settled { beside_ms } = &mut self.stands {
+                    // A device that has come beside them is no reason to begin again.
+                    let copy = steady
+                        .iter()
+                        .any(|h| h.ssrc == ssrc && !ours.contains(&h.from));
+                    *beside_ms = beside_ms.or(Some(now)).filter(|_| copy);
+                }
+            }
+            OnLine::Ours => {
+                let copy = matches!(self.who, OnLine::Standby(_));
+                let gone_ms = if copy { COPY_GONE_MS } else { RETRY_MS };
+                self.empty = self.empty.saturating_add(1);
+                // Gone for a moment is not gone.
+                let gone = |t: u64| since(t) >= gone_ms && self.empty >= COPY_GONE_WINDOWS;
+                if self.other_ms.is_some_and(|t| !gone(t)) {
+                    return;
+                }
+                if copy {
+                    self.took.push(now);
+                }
+                self.other_ms = None;
+                let alone = |t: u64| since(t) >= LINE_ALONE_MS;
+                self.stands = match self.stands {
+                    Standing::New { since_ms } if alone(since_ms) => {
+                        Standing::Settled { beside_ms: None }
+                    }
+                    Standing::Settled { .. } => Standing::Settled { beside_ms: None },
+                    other => other,
+                };
+            }
+        }
+        self.who = who;
+    }
+
+    /// How closely it is to be listened to from here on.
+    fn listening(&self) -> Listening {
+        match (self.stands, self.who) {
+            // The other one, once it is heard, is to have the line soon: its packets have the same
+            // numbers, and this one's silence covers them.
+            (Standing::Settled { beside_ms: None }, _) if !self.lacks => Listening::Steadily,
+            (Standing::Waits, OnLine::Taken(_)) => Listening::Steadily,
+            _ => Listening::Closely,
+        }
+    }
+
+    /// Settled with time alone where nothing listens any more. Nor does it stand by then for one that
+    /// it cannot hear: it listens anew, and is said to be deaf where that comes to nothing.
+    fn age(&mut self, now: u64) {
+        let since = self.window_ms.max(self.listening_since.unwrap_or(now));
+        self.deaf = now.saturating_sub(since) >= LINE_SETTLE_MS;
+        if self.deaf && matches!(self.who, OnLine::Standby(_) | OnLine::Taken(_)) {
+            (self.who, self.looked, self.other_ms) = (OnLine::Ours, false, None);
+        }
+        if let Standing::New { since_ms } = self.stands {
+            let on = now.saturating_sub(since_ms);
+            if on >= LINE_SETTLE_MS && self.who == OnLine::Ours {
+                self.stands = Standing::Settled { beside_ms: None };
+            }
+        }
+    }
+}
+
 /// Per send: the stored facts, the current state and its timers.
 struct Send {
     stream: SendStream,
+    line: Option<LineSend>,
     held: bool,
     open: Option<Opened>,
     /// S6: within a failing streak, when to open again (None while a retry is open).
@@ -369,6 +1024,7 @@ impl Send {
     fn new(stream: &SendStream) -> Send {
         Send {
             stream: stream.clone(),
+            line: None,
             held: false,
             open: None,
             failing: None,
@@ -436,6 +1092,9 @@ impl Send {
         self.state.counters = [0; 4];
         self.state.generation = self.generation;
         acts.push(SendAction::Open { spec: spec.clone() });
+        if let Some(l) = self.line.as_mut() {
+            l.opened(now);
+        }
         self.open = Some(Opened {
             spec,
             flat_since: None,
@@ -469,14 +1128,18 @@ impl Send {
         if world.link == LinkKind::Absent {
             return Some((SendFine::NoNetwork, "no network".into()));
         }
-        // S2.
-        if !world.wired() && !world.rules.allow_wifi && !s.is_unicast() {
+        // S2 and S10.
+        let wifi = world.rules.allow_wifi && self.line.is_none();
+        if !world.wired() && !wifi && !s.is_unicast() {
             let line = if world.link == LinkKind::Unknown {
                 "needs a wired network (the network's kind is not known, so it is treated as not wired)"
             } else {
                 "needs a wired network"
             };
             return Some((SendFine::NeedsWired, line.into()));
+        }
+        if let Some(line) = &self.line {
+            return self.line_blocked(line, world);
         }
         // S4.
         if world
@@ -522,6 +1185,71 @@ impl Send {
         None
     }
 
+    /// S10.
+    fn line_blocked(&self, line: &LineSend, world: &World) -> Option<(SendFine, Line)> {
+        if !matches!(world.rules.clock, SendClock::Ptp { .. }) {
+            let why = "a Dante line is timed by PTP, and this engine sends on its own clock";
+            return Some((SendFine::NoClock, why.into()));
+        }
+        if world.ptp == PtpState::Unlocked {
+            return Some((SendFine::NoClock, "waiting for the clock".into()));
+        }
+        match line.who {
+            OnLine::Taken(a) => {
+                let name = line::name(&self.stream.name);
+                let why = entry!(
+                    Error,
+                    Stream,
+                    "{} already sends to {}'s address: not sent beside it",
+                    a,
+                    name
+                );
+                Some((SendFine::Conflict, why))
+            }
+            OnLine::Standby(a) => {
+                let name = line::name(&self.stream.name);
+                let why = entry!(
+                    Info,
+                    Stream,
+                    "{} sends {}: this computer stands by",
+                    a,
+                    name
+                );
+                Some((SendFine::Conflict, why))
+            }
+            OnLine::Ours | OnLine::Intruder(_) | OnLine::Beside(_) => None,
+        }
+    }
+
+    /// S10: listens while nothing but another sender keeps the line from being sent, and says
+    /// whether it may open: it has been heard that nobody else sends there.
+    fn listen(&mut self, world: &World, now: u64, acts: &mut Vec<SendAction>) -> bool {
+        let blocked = self.blocked(world).map(|(fine, _)| fine);
+        let (id, at) = (self.id(), (self.stream.group, self.stream.port));
+        let Some(line) = self.line.as_mut() else {
+            return true;
+        };
+        if blocked.is_some_and(|fine| fine != SendFine::Conflict) {
+            // It is not sent: whoever comes now is there first.
+            (line.stands, line.looked, line.other_ms) = (Standing::Waits, false, None);
+            line.who = OnLine::Ours;
+            if line.listening_since.take().is_some() {
+                let how = line.how;
+                acts.push(SendAction::Listen { id, at: None, how });
+            }
+            return false;
+        }
+        let how = line.listening();
+        if line.listening_since.is_none() || line.how != how {
+            line.how = how;
+            let at = Some(at);
+            acts.push(SendAction::Listen { id, at, how });
+        }
+        let since = *line.listening_since.get_or_insert(now);
+        line.stands != Standing::Waits
+            || (line.looked && now.saturating_sub(since) >= LINE_LISTEN_MS)
+    }
+
     /// What it would be opened as now.
     fn spec(&self, world: &World) -> SendSpec {
         let s = &self.stream;
@@ -538,7 +1266,10 @@ impl Send {
             session_id: s.session_id,
             group: s.group,
             port: s.port,
-            sources: s.sources.clone(),
+            feed: match &self.line {
+                Some(line) => line.feed.clone(),
+                None => Feed::Inputs(s.sources.clone()),
+            },
             clock,
             generation: 0,
         }
@@ -566,6 +1297,13 @@ impl Send {
     /// S6: a death or a stall.
     fn fail(&mut self, acts: &mut Vec<SendAction>, now: u64, why: Line) {
         self.close(acts, Close::LeaveAnnounced);
+        if let Some(l) = self.line.as_mut() {
+            l.failed.clone_from(&why);
+            // S10: nothing leaves it now, so whoever comes meanwhile is there first.
+            if matches!(l.who, OnLine::Ours | OnLine::Beside(_)) {
+                l.stands = Standing::Waits;
+            }
+        }
         if self.failing.is_none() {
             self.set_fine(
                 SendFine::Failed,
@@ -584,9 +1322,14 @@ impl Send {
 
 /// Decides what one send should do now.
 fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>) {
+    let may_open = send.listen(world, now, acts);
     if let Some((fine, line)) = send.blocked(world) {
-        // S7.
-        send.close(acts, Close::Withdraw);
+        // S7 and S10.
+        let how = match send.line {
+            Some(_) => Close::LeaveAnnounced,
+            None => Close::Withdraw,
+        };
+        send.close(acts, how);
         send.failing = None;
         send.state.flags = SendFlags::default();
         // S4: a conflict at another address than the one shown is said too.
@@ -605,6 +1348,16 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
         return send.set_fine(fine, line);
     }
     send.conflict_at = None;
+    // S10.
+    if !may_open {
+        let line = entry!(
+            Info,
+            Stream,
+            "listening whether somebody else sends to {}",
+            send.stream.group
+        );
+        return send.set_fine(SendFine::Opening, line);
+    }
     let spec = send.spec(world);
     if let Some(o) = &send.open {
         if o.spec
@@ -760,9 +1513,14 @@ impl SendMachine {
             ));
         }
         if (old.group, old.port) != (s.group, s.port) {
-            send.say(format!(
+            send.say(entry!(
+                Info,
+                Stream,
                 "now sent to {}:{} (was {}:{})",
-                s.group, s.port, old.group, old.port
+                s.group,
+                s.port,
+                old.group,
+                old.port
             ));
         }
         if old.sources != s.sources {
@@ -771,6 +1529,213 @@ impl SendMachine {
         }
         evaluate(send, &self.world, now_ms, &mut acts);
         self.finish(acts)
+    }
+
+    /// S10: a Dante line added, or changed as a whole (its delay). `id`: its send's.
+    pub fn upsert_line(
+        &mut self,
+        now_ms: u64,
+        id: u32,
+        line: &DanteLine,
+        delay_ms: u16,
+    ) -> Vec<SendAction> {
+        let shift = u32::from(delay_ms.saturating_sub(DANTE_AES67_LATENCY_MS)) * 48;
+        let feed = Feed::Line {
+            channels: line.channels,
+            shift_frames: shift,
+            ssrc: line.ssrc(),
+            origin: line.origin,
+        };
+        let stream = SendStream {
+            id,
+            uid: line.uid.to_string(),
+            session_id: line.session_id,
+            name: line.name(),
+            enabled: true,
+            group: line.group,
+            port: line.port,
+            sources: Vec::new(),
+            format: Format::default(),
+        };
+        let send = self.sends.entry(id).or_insert_with(|| Send::new(&stream));
+        send.stream = stream;
+        match &mut send.line {
+            Some(l) => l.feed = feed,
+            None => send.line = Some(LineSend::new(feed)),
+        }
+        let mut acts = Vec::new();
+        evaluate(send, &self.world, now_ms, &mut acts);
+        self.finish(acts)
+    }
+
+    /// S10: a line this engine does not carry any more. Removed for good, its announcement is
+    /// withdrawn; else it is left, for the computer that carries it now.
+    pub fn end_line(&mut self, id: u32, removed: bool) -> Vec<SendAction> {
+        let mut acts = Vec::new();
+        if let Some(mut send) = self.sends.remove(&id) {
+            let how = match removed {
+                true => Close::Withdraw,
+                false => Close::LeaveAnnounced,
+            };
+            send.close(&mut acts, how);
+            let line = send.line.filter(|l| l.listening_since.is_some());
+            if let Some(how) = line.map(|l| l.how) {
+                acts.push(SendAction::Listen { id, at: None, how });
+            }
+        }
+        self.finish(acts)
+    }
+
+    /// S10: who was heard sending to a line's address in one window of listening. `ours`: this
+    /// engine's own addresses. `sources`: the channels, a bit each, that this engine has audio for, where
+    /// it does not send the line.
+    pub fn line_heard(
+        &mut self,
+        now_ms: u64,
+        id: u32,
+        ours: &[Ipv4Addr],
+        heard: &[LineHeard],
+        sources: u8,
+    ) -> Vec<SendAction> {
+        let mut acts = Vec::new();
+        let Some(send) = self.sends.get_mut(&id) else {
+            return acts;
+        };
+        let name = line::name(send.stream.name.clone());
+        // A window from before the listening ended is late.
+        let Some(line) = send.line.as_mut().filter(|l| l.listening_since.is_some()) else {
+            return acts;
+        };
+        let was = line.who;
+        line.heard(now_ms, ours, heard, sources);
+        let who = line.who;
+        match (was, who) {
+            _ if was == who => {}
+            (_, OnLine::Intruder(a)) => send.say(entry!(
+                Warn,
+                Stream,
+                "{} sends to {}'s address too: {} goes on",
+                a,
+                name,
+                name
+            )),
+            (_, OnLine::Beside(a)) => send.say(entry!(
+                Warn,
+                Stream,
+                "{} sends {} too: one of the two gives way",
+                a,
+                name
+            )),
+            (OnLine::Intruder(a) | OnLine::Beside(a), OnLine::Ours) => send.say(entry!(
+                Info,
+                Stream,
+                "{} sends to {}'s address no more",
+                a,
+                name
+            )),
+            _ => {}
+        }
+        evaluate(send, &self.world, now_ms, &mut acts);
+        self.finish(acts)
+    }
+
+    /// S10: what each channel of an open line puts on the network. `generation`: the open it is about.
+    pub fn line_carries(&mut self, now_ms: u64, id: u32, generation: u64, all: &[Carried]) {
+        let Some(send) = self.sends.get_mut(&id) else {
+            return;
+        };
+        let open = send.open.as_ref().map(|o| o.spec.generation);
+        let Some(line) = send.line.as_mut().filter(|_| open == Some(generation)) else {
+            return;
+        };
+        let delay = line.delay_ms();
+        line.flows.resize(all.len(), Flow::default());
+        for (flow, c) in line.flows.iter_mut().zip(all) {
+            flow.told(now_ms, c, delay);
+        }
+        line.flows_ms = now_ms;
+    }
+
+    /// S10: whether a channel of a line that has a source is silent here, and another computer of the
+    /// chain may have it.
+    pub(crate) fn line_lacks(&mut self, id: u32, several: bool, lacks: bool) {
+        if let Some(l) = self.sends.get_mut(&id).and_then(|s| s.line.as_mut()) {
+            (l.several, l.lacks) = (several, lacks);
+        }
+    }
+
+    /// S10: that too much of an open line leaves this computer late.
+    pub(crate) fn line_leaves_late(&self, id: u32) -> Option<&Line> {
+        let send = self.sends.get(&id).filter(|s| s.open.is_some())?;
+        send.line.as_ref()?.lateness.said.as_ref()
+    }
+
+    /// S10: what is wrong with a line as the other computer sends it, while this one stands by.
+    pub(crate) fn line_backs(&self, id: u32) -> Option<&Backs> {
+        let line = self.sends.get(&id).and_then(|s| s.line.as_ref())?;
+        matches!(line.who, OnLine::Standby(_)).then_some(&line.backs)
+    }
+
+    /// S10: whether channel `channel` (from 1) of a line puts the audio of `from` on the network.
+    pub(crate) fn line_goes(&self, now_ms: u64, id: u32, channel: u16, from: (u32, u16)) -> Goes {
+        let send = self.sends.get(&id);
+        let send = send.filter(|s| s.open.is_some() && s.state.fine == SendFine::Sending);
+        let Some(line) = send.and_then(|s| s.line.as_ref()) else {
+            return Goes::NoLine;
+        };
+        let old = |t: u64| now_ms.saturating_sub(t) >= NOT_CARRIED_MS;
+        if old(line.flows_ms) {
+            return Goes::Not("whether it goes out is not known: the engine does not say".into());
+        }
+        let Some(flow) = line.flows.get(usize::from(channel).wrapping_sub(1)) else {
+            return Goes::Not("it is being connected".into());
+        };
+        if flow.now.from != Some(from) {
+            let why = flow.now.no_tap.clone();
+            return Goes::Not(why.unwrap_or("it is being connected".into()));
+        }
+        match flow.audio_ms {
+            Some(t) if !old(t) && flow.poor.is_none() => Goes::Out(flow.some.clone()),
+            _ => Goes::Not(flow.why_not(line.delay_ms())),
+        }
+    }
+
+    /// S10: what is said of a channel that is sent and loses audio all the time.
+    pub(crate) fn line_loses(&self, id: u32, channel: u16) -> Option<Line> {
+        let line = self.sends.get(&id).and_then(|s| s.line.as_ref())?;
+        let flow = line.flows.get(usize::from(channel).wrapping_sub(1))?;
+        flow.some.clone().filter(|_| flow.loses >= LOSES_SPANS)
+    }
+
+    /// S10: who else sends to a line's address.
+    pub(crate) fn line_who(&self, id: u32) -> OnLine {
+        let line = self.sends.get(&id).and_then(|s| s.line.as_ref());
+        line.map_or(OnLine::Ours, |l| l.who)
+    }
+
+    /// S10: why a line is not sent, where that is not who sends to its address
+    /// ([`SendMachine::line_who`]). None: it is sent.
+    pub(crate) fn line_why_not(&self, id: u32) -> Option<LineWhy> {
+        let send = self.sends.get(&id)?;
+        let line = send.line.as_ref()?;
+        if let Some((_, why)) = send.blocked(&self.world) {
+            return Some(LineWhy::AllOfThem(why));
+        }
+        match send.state.fine {
+            SendFine::Sending => None,
+            SendFine::Failed => Some(LineWhy::It(entry!(
+                Error,
+                Stream,
+                "it cannot be sent: {}",
+                line.failed
+            ))),
+            _ if !line.looked && line.deaf => Some(LineWhy::It(
+                "it cannot be told whether somebody else sends to its address: nothing listens there"
+                    .into(),
+            )),
+            // At a start that holds for all of them.
+            _ => Some(LineWhy::AllOfThem(OPENING.into())),
+        }
     }
 
     /// Opens a send again as it is, on the same session and group (a controller set it again
@@ -900,6 +1865,9 @@ impl SendMachine {
             now_ms.saturating_sub(from) >= STALL_MS
         };
         o.seen_ms = now_ms;
+        if let Some(l) = &mut send.line {
+            l.lateness.told(now_ms, report.sent, report.late);
+        }
         if failing {
             send.set_flag(
                 |f| &mut f.packets_failing,
@@ -1019,11 +1987,19 @@ impl SendMachine {
                     ),
                 );
             }
-            if send.failing.is_some() {
+            if let Some(l) = send.line.as_mut() {
+                l.age(now_ms);
+            }
+            if send.failing.is_some() || (send.line.is_some() && send.open.is_none()) {
                 evaluate(send, &self.world, now_ms, &mut acts);
             }
         }
         self.finish(acts)
+    }
+
+    /// What multicast sends are timed by where the network allows it.
+    pub fn clock_rule(&self) -> SendClock {
+        self.world.rules.clock
     }
 
     pub fn state(&self, id: u32) -> Option<&SendState> {
@@ -1051,7 +2027,7 @@ impl SendMachine {
     /// S8: the device states as they are now.
     fn device_now(&self) -> Vec<DeviceState> {
         let on = |s: &Send| s.stream.enabled && !s.held;
-        let enabled = self.sends.values().any(on);
+        let enabled = self.sends.values().any(|s| on(s) && s.line.is_none());
         // A send to a unicast address needs no wired network (S2).
         let needs_wired = self.sends.values().any(|s| on(s) && !s.stream.is_unicast());
         let w = &self.world;

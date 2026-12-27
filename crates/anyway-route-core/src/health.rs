@@ -287,6 +287,29 @@ pub enum AlertKind {
     /// What is routed to a sound output plays on another device of its name, as that one is gone
     /// (a spare), until a person has it otherwise.
     SparePlays,
+    /// Another device sends to a Dante line's address: the line is not started beside it, or goes on.
+    LineAddressShared,
+    /// Another unit answers to the name of a Dante line's receiver: it has no subscription to the
+    /// line unless a person made one.
+    LineReceiver,
+    /// A channel of a Dante line has a source and is silent: that is missing, or not told to be its
+    /// own.
+    LineSilent,
+    /// A Dante line's source is not timed by the PTP leader the line is timed by.
+    LineOtherClock,
+    /// Another system on the network announces a line of the same name.
+    LineNameTaken,
+    /// The file of the Dante lines was damaged, or is a newer program's.
+    LinesFile,
+    /// The source a Dante line carries may be another device than the one chosen.
+    LineSource,
+    /// A document given by another computer took Dante lines away.
+    LinesTakenAway,
+    /// A Dante line, or who carries them, was changed on two computers that were apart: one version
+    /// holds, the other waits.
+    LineVersions,
+    /// A channel of a Dante line loses audio all the time: late, or lost on the way.
+    LineLoses,
 }
 
 /// How the name of a sound output ends that was found by its name alone, and is not the device it
@@ -312,7 +335,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 38] = [
+    pub const ALL: [AlertKind; 48] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -351,6 +374,16 @@ impl AlertKind {
         AlertKind::OutputFailed,
         AlertKind::PatchNotSaved,
         AlertKind::SparePlays,
+        AlertKind::LineAddressShared,
+        AlertKind::LineReceiver,
+        AlertKind::LineSilent,
+        AlertKind::LineOtherClock,
+        AlertKind::LineNameTaken,
+        AlertKind::LinesFile,
+        AlertKind::LineSource,
+        AlertKind::LinesTakenAway,
+        AlertKind::LineVersions,
+        AlertKind::LineLoses,
     ];
 
     pub fn number(self) -> u8 {
@@ -393,7 +426,27 @@ impl AlertKind {
             AlertKind::OutputFailed => 36,
             AlertKind::PatchNotSaved => 37,
             AlertKind::SparePlays => 38,
+            AlertKind::LineAddressShared => 39,
+            AlertKind::LineReceiver => 40,
+            AlertKind::LineSilent => 41,
+            AlertKind::LineOtherClock => 42,
+            AlertKind::LineNameTaken => 43,
+            AlertKind::LinesFile => 44,
+            AlertKind::LineSource => 45,
+            AlertKind::LinesTakenAway => 46,
+            AlertKind::LineVersions => 47,
+            AlertKind::LineLoses => 48,
         }
+    }
+
+    /// Whether it is about the Dante lines: about the engine, then, though several may stand.
+    pub fn is_of_lines(self) -> bool {
+        AlertKind::is_number_of_lines(self.number())
+    }
+
+    /// The same by a kind's number, as a controller reads it.
+    pub fn is_number_of_lines(kind: u8) -> bool {
+        (39..=48).contains(&kind)
     }
 
     /// Its name, as /metrics labels it.
@@ -437,6 +490,16 @@ impl AlertKind {
             AlertKind::OutputFailed => "output_failed",
             AlertKind::PatchNotSaved => "patch_not_saved",
             AlertKind::SparePlays => "spare_plays",
+            AlertKind::LineAddressShared => "line_address_shared",
+            AlertKind::LineReceiver => "line_receiver",
+            AlertKind::LineSilent => "line_silent",
+            AlertKind::LineOtherClock => "line_other_clock",
+            AlertKind::LineNameTaken => "line_name_taken",
+            AlertKind::LinesFile => "lines_file",
+            AlertKind::LineSource => "line_source",
+            AlertKind::LinesTakenAway => "lines_taken_away",
+            AlertKind::LineVersions => "line_versions",
+            AlertKind::LineLoses => "line_loses",
         }
     }
 
@@ -453,11 +516,32 @@ impl AlertKind {
             | AlertKind::SoundGivenUp
             | AlertKind::OutputAway
             | AlertKind::OutputFailed
-            | AlertKind::PatchNotSaved => Level::Fail,
+            | AlertKind::PatchNotSaved
+            | AlertKind::LineAddressShared
+            | AlertKind::LineSilent
+            | AlertKind::LineOtherClock
+            | AlertKind::LineLoses
+            | AlertKind::LinesFile
+            | AlertKind::LinesTakenAway => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned | AlertKind::SparePlays => Level::Info,
             _ => Level::Warn,
         }
+    }
+
+    /// A line about it at the level and in the area that the log has for it.
+    pub(crate) fn filed(self, line: Line) -> Line {
+        let level = match self.level() {
+            Level::Fail => line::Level::Error,
+            Level::Warn => line::Level::Warn,
+            Level::Info => line::Level::Info,
+        };
+        line.at(level).of(self.area())
+    }
+
+    /// What one that stands says by now, in place of what it said.
+    pub(crate) fn told_again(self, line: Line) -> Line {
+        self.filed(line).of_kind("says now: ", self.words())
     }
 
     /// Where the log files it.
@@ -473,17 +557,22 @@ impl AlertKind {
             | AlertKind::ClockRoleChanged
             | AlertKind::PtpExcessTraffic
             | AlertKind::StepHeld
-            | AlertKind::LeaderRefused => Area::Clock,
+            | AlertKind::LeaderRefused
+            | AlertKind::LineOtherClock => Area::Clock,
             AlertKind::PatchRecovered
             | AlertKind::PatchUnreadable
             | AlertKind::PatchEdited
             | AlertKind::PatchNotSaved
             | AlertKind::ChangesNotKept
-            | AlertKind::Pinned => Area::File,
+            | AlertKind::Pinned
+            | AlertKind::LinesFile
+            | AlertKind::LinesTakenAway
+            | AlertKind::LineVersions => Area::File,
             AlertKind::StreamsSeenFull
             | AlertKind::DevicesFoundFull
             | AlertKind::KeysNotAnnounced
-            | AlertKind::SameDeviceId => Area::Discovery,
+            | AlertKind::SameDeviceId
+            | AlertKind::LineNameTaken => Area::Discovery,
             AlertKind::OtherSystem
             | AlertKind::SystemDomain
             | AlertKind::SlowHeartbeat
@@ -501,7 +590,12 @@ impl AlertKind {
             | AlertKind::AddressShared
             | AlertKind::PatchOverProfile
             | AlertKind::MayBeAnother
-            | AlertKind::ChannelsMissing => Area::Stream,
+            | AlertKind::ChannelsMissing
+            | AlertKind::LineAddressShared
+            | AlertKind::LineReceiver
+            | AlertKind::LineSilent
+            | AlertKind::LineSource
+            | AlertKind::LineLoses => Area::Stream,
         }
     }
 
@@ -561,6 +655,16 @@ impl AlertKind {
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
             AlertKind::MayBeAnother => "another device may be playing",
+            AlertKind::LineAddressShared => "another device sends to a Dante line's address",
+            AlertKind::LineReceiver => "another unit answers to the name of a Dante line's receiver",
+            AlertKind::LineSilent => "a Dante line is silent",
+            AlertKind::LineOtherClock => "a Dante line's source is on another clock",
+            AlertKind::LineNameTaken => "two Dante lines have one name",
+            AlertKind::LinesFile => "the file of the Dante lines",
+            AlertKind::LineSource => "a Dante line may carry another device",
+            AlertKind::LinesTakenAway => "Dante lines were taken away",
+            AlertKind::LineVersions => "two versions of a Dante line",
+            AlertKind::LineLoses => "a Dante line loses audio",
             AlertKind::ChannelsMissing => "channels not sent",
             AlertKind::OutputAway => "silent",
             AlertKind::OutputFailed => "silent, could not be opened",
@@ -611,6 +715,8 @@ pub struct Alert {
     pub text: String,
     /// What `text` was made from; `None` for an alert whose sentence has no number yet.
     pub said: Option<Said>,
+    /// `text` with its private parts marked, where no `said` has them.
+    pub marked: Option<Line>,
 }
 
 /// What an alert says: its English, and what that was made from.
@@ -618,6 +724,7 @@ pub struct Alert {
 struct Says {
     text: String,
     said: Option<Said>,
+    marked: Option<Line>,
 }
 
 impl Says {
@@ -627,6 +734,7 @@ impl Says {
             Some(text) => Says {
                 text,
                 said: Some(said),
+                marked: None,
             },
             // Not reached: the constructors fill every place. The headline alone is still true.
             None => Says::plain(kind, ""),
@@ -639,7 +747,21 @@ impl Says {
         if !detail.is_empty() {
             text = format!("{text}: {detail}");
         }
-        Says { text, said: None }
+        Says {
+            text,
+            said: None,
+            marked: None,
+        }
+    }
+
+    /// The same, of a `detail` that knows its private parts.
+    fn marked(kind: AlertKind, detail: Line) -> Says {
+        let line = entry!(Info, Engine, "{}: {}", kind.words(), detail);
+        Says {
+            text: line.to_string(),
+            said: None,
+            marked: Some(line),
+        }
     }
 }
 
@@ -650,7 +772,7 @@ impl Alert {
         let news = self.text != says.text;
         if news {
             self.text = says.text;
-            self.said = says.said;
+            (self.said, self.marked) = (says.said, says.marked);
         }
         news
     }
@@ -659,10 +781,20 @@ impl Alert {
         self.kind.level()
     }
 
+    /// The endpoint a controller is told: a Dante line has none (`endpoint` tells its alerts apart).
+    pub fn about(&self) -> u32 {
+        match self.kind.is_of_lines() {
+            true => 0,
+            false => self.endpoint,
+        }
+    }
+
     /// As the log keeps it, after `before`. Of a sentence with no number yet the kind's own words
-    /// are shown, and the rest, which may name anybody, is private as a whole.
+    /// are shown, and the rest, which may name anybody, is private as a whole; a Dante line's
+    /// knows its private parts.
     pub fn line(&self, before: &'static str) -> Line {
-        let line = self.said.as_ref().and_then(Said::line).unwrap_or_else(|| {
+        let said = self.said.as_ref().and_then(Said::line);
+        let line = said.or_else(|| self.marked.clone()).unwrap_or_else(|| {
             let words = self.kind.words();
             match self.text.strip_prefix(words) {
                 Some(rest) => entry!(Info, Engine, "{}{}", words, line::other(rest)),
@@ -670,15 +802,8 @@ impl Alert {
             }
         });
         let line = entry!(Info, Engine, "{}{}", before, line);
-        let level = match self.level() {
-            Level::Fail => line::Level::Error,
-            Level::Warn => line::Level::Warn,
-            Level::Info => line::Level::Info,
-        };
         // Each alert is a kind of its own, whatever its sentence was made from.
-        line.at(level)
-            .of(self.kind.area())
-            .of_kind(before, self.kind.words())
+        self.kind.filed(line).of_kind(before, self.kind.words())
     }
 }
 
@@ -1262,27 +1387,39 @@ impl Health {
         unix_ms: u64,
         detail: String,
     ) -> (Vec<Change>, bool) {
+        let says = on.then(|| Says::plain(kind, &detail));
+        self.hold_saying(kind, endpoint, unix_ms, says)
+    }
+
+    /// The same, of a `detail` that knows its private parts; None: it does not hold.
+    pub(crate) fn hold_marked(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        unix_ms: u64,
+        detail: Option<Line>,
+    ) -> (Vec<Change>, bool) {
+        let says = detail.map(|d| Says::marked(kind, d));
+        self.hold_saying(kind, endpoint, unix_ms, says)
+    }
+
+    fn hold_saying(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        unix_ms: u64,
+        says: Option<Says>,
+    ) -> (Vec<Change>, bool) {
         let mut out = Vec::new();
         let standing = self
             .alerts
             .iter_mut()
             .find(|a| a.kind == kind && a.endpoint == endpoint);
-        match (on, standing) {
-            (true, None) => {
-                self.raise(
-                    kind,
-                    endpoint,
-                    unix_ms,
-                    Says::plain(kind, &detail),
-                    &mut out,
-                );
-            }
-            (true, Some(a)) => {
-                let text = format!("{}: {detail}", kind.words());
-                return (out, a.say(Says { text, said: None }));
-            }
-            (false, Some(_)) => self.clear(kind, endpoint, &mut out),
-            _ => {}
+        match (says, standing) {
+            (Some(says), None) => self.raise(kind, endpoint, unix_ms, says, &mut out),
+            (Some(says), Some(a)) => return (out, a.say(says)),
+            (None, Some(_)) => self.clear(kind, endpoint, &mut out),
+            (None, None) => {}
         }
         (out, false)
     }
@@ -1638,6 +1775,7 @@ impl Health {
             since_unix_ms: unix_ms,
             text: says.text,
             said: says.said,
+            marked: says.marked,
         };
         self.next_seq += 1;
         *self.raised.entry(kind).or_default() += 1;

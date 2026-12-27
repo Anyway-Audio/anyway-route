@@ -629,6 +629,7 @@ fn alert(kind: AlertKind, endpoint: u32, text: &str) -> Line {
         since_unix_ms: 0,
         text: text.into(),
         said: None,
+        marked: None,
     };
     alert.line("alert: ")
 }
@@ -665,6 +666,61 @@ fn in_a_storm_of_one_alert_each_other_one_is_still_told() {
         "{count}"
     );
     assert!(count.contains("silence: no packets"), "{count}");
+}
+
+/// The alerts of the most Dante lines that an engine takes, 16 or on a small device 4, all at once: each line's own three, raised and over again, at the
+/// length that eight silent channels make them; and what each of their sources says.
+#[test]
+fn sixteen_dante_lines_that_fail_at_once_are_all_told() {
+    all_lines_fail("dante", false, 16, 64);
+    all_lines_fail("dante-small", true, 4, 8);
+}
+
+/// `streams`: those of the lines and those of the patch.
+fn all_lines_fail(tag: &str, small: bool, lines: u32, streams: u32) {
+    let (d, t) = (Dir::new(tag), Hands::new());
+    let (log, trouble) = Log::open(Options {
+        small,
+        ..d.options(&t)
+    });
+    assert_eq!(trouble, None);
+    log.flush(SOON);
+    t.go(flood::STARTING_MS);
+    let long = "channel 1: Stage box of the choir is not announced; ".repeat(16);
+    let mut all = Vec::new();
+    for n in 1..=lines {
+        for kind in [
+            AlertKind::LineSilent,
+            AlertKind::LineAddressShared,
+            AlertKind::LineLoses,
+        ] {
+            let text = format!("Anyway Out {n} fails: {long}");
+            all.push(alert(kind, 1_000 + n, &text));
+            all.push(alert(kind, 1_000 + n, &text).of_kind("alert cleared: ", "it"));
+        }
+    }
+    // Without words of a form, as dropouts are said: told apart by their own, not by what a line
+    // puts before them.
+    for n in 0..streams {
+        let before = || line_of!(Info, Stream, "for the Dante lines, {}: ", name(n));
+        for own in ["stopped receiving after 3 s", "receives again, 2 s without"] {
+            all.push(before().then(Line::from(own.to_string())));
+        }
+    }
+    let bytes: usize = all.iter().map(|l| l.len() + APART).sum();
+    // They fit though nothing is written meanwhile.
+    let room = if small { 64 << 10 } else { 256 << 10 };
+    assert!(bytes < room, "{bytes}");
+    for l in &all {
+        log.line(0, l.clone());
+    }
+    t.go(MOVE);
+    log.flush(SOON);
+    let said = d.said();
+    for l in &all {
+        assert!(said.iter().any(|s| *l == **s), "{l}");
+    }
+    assert!(!said.iter().any(|l| l.contains(" more within a minute")));
 }
 
 #[test]

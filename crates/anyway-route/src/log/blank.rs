@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use anyway_route_core::dante::document::is_line_name;
 use anyway_route_core::line::{Kind, Line};
 
 use super::entry::Read;
@@ -235,8 +236,11 @@ fn is_part(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | ':' | '-' | '_')
 }
 
-/// A name nobody gave: "Out 3".
+/// A name nobody gave: "Out 3", and a Dante line's.
 fn is_default(name: &str) -> bool {
+    if is_line_name(name) {
+        return true;
+    }
     let (word, n) = name.rsplit_once(' ').unwrap_or((name, ""));
     matches!(word, "Out" | "In") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
 }

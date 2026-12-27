@@ -9,6 +9,51 @@ listed at its end.
 
 ## Unreleased
 
+### New: Dante lines
+
+- **A Dante device in AES67 mode can be a destination.** Under the matrix, **Dante lines**: choose the
+  device, press Add, and subscribe it once in Dante Controller as the page says. From then on it is a
+  Receive column like any other, and what it plays is chosen in the matrix, with Take or Direct. The
+  address of its line never changes, also after a restart. Up to 16 lines of 1 to 8 channels.
+- **What a Dante device plays is not reported,** so its crosspoints are grey, never white: "sent on". Red
+  is a source that is missing, late or on another clock, with the reason.
+- **5 or 10 ms** from the source to the Dante device's output, for all lines. A source with packets of
+  4 ms needs 10; the page says so.
+- **After a power cut a line goes back to the device that was picked,** not to another of its name that
+  was up first.
+- An engine with no lines does nothing new. Over AES70: AnywayEngine class version 5, methods 3.19 to
+  3.27 ([docs/aes70.md](docs/aes70.md)); the file is `dante.toml` ([docs/dante-lines-file.md](docs/dante-lines-file.md)).
+- **One computer carries the lines.** A line added on a second one is refused while the first one's are
+  announced, with its address.
+- **Keep a copy of `dante.toml`:** it is the way back when that computer is gone. On another computer that
+  has the copy, **Carry them on this computer** under Dante lines brings the lines back at the same
+  addresses, with the routes of the copy, which the page lists first: nothing changes in Dante Controller.
+  [How to make one](docs/dante-lines-file.md#a-copy-for-another-computer): copy the file, by hand, after
+  each change of the lines. **Without a copy** the lines are made anew, five minutes after the computer
+  went, at new addresses, and every receiver is subscribed again.
+- **Known limits:**
+  - Never tried with a real Dante device. The steps for Dante Controller are from Audinate's guide.
+  - Only 48 kHz sources timed by the same PTP leader.
+  - A change of source has a gap: 2 to 7 ms where a line has the new source already, else 47 to 210 ms
+    (measured between network namespaces; a switch may add its own time).
+  - Where an old computer still has the lines, it may send them, with its old routes, after a power cut, a
+    restart or a loss of the clock of the one that is to: whoever sends first goes on. The other says so,
+    and whom to switch off (alert 39). When the old one is back, the page offers to have it give them up.
+  - If two computers with the lines did not hear each other when they started, or the network was cut
+    between them, both send until one is switched off; both say so (alert 39).
+  - A source behind a gateway that gets another address is silent until a person says that it is the right
+    one.
+  - Any announcement named "Anyway Out", also an old one, keeps another computer from adding its first line
+    for as long as it stands: five minutes after its last word.
+- **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
+  where there is one. To give a copied disk an ID of its own, delete both
+  ([docs/aes70.md](docs/aes70.md), alert 25).
+
+### Changed
+
+- **The page is some 30,000 bytes lighter to open:** it is served without its comments, and the Signal
+  tree's code comes a moment later, or when it is opened.
+
 ### Added: a log that survives a crash, and a report to hand over
 
 - The program keeps one log, `patch.engine.log`, in two files of 4 MiB at most. Each line is in it at once,
@@ -19,6 +64,13 @@ listed at its end.
 - New in the log: an address that changed, a slow disk, memory and real-time priority asked for and refused,
   the computer's clock set, and once an hour how things stand.
 - **Changed:** `patch.log` is not written any more. An old one is left alone.
+
+### Fixed: silence for good from a sender whose packets are longer than its description says
+
+- A stream described with packets of 0.125 ms and sent in packets of 1 ms was not played by a new
+  subscription, after a start of the engine, or after a silence. It said "missing", though the packets
+  came. The same held for a program that gives no packet time and sends packets of more than 5 ms.
+  Now who sends is told by the packets that come, whatever the description says of their length.
 
 ### Fixed: an output that cannot be written ended the engine, or kept a hung one alive
 

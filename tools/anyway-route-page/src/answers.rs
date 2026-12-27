@@ -35,6 +35,14 @@ const LAYOUTS: &[(&str, &str)] = &[
         "{coreVersion:h,aid:a,caps:w,state:w,bootCounter:w,restartCount:w,uptime:q,time:t,\
          maxSenders:h,maxReceivers:h,maxChannelsPerSend:h,historySize:h}",
     ),
+    (
+        "danteLines",
+        "{system:a,delay:h,chain:[{deviceId:a,name:s,state:b}],maxLines:h,wait:h,total:w,generation:w,\
+         lines:[{uid:a,number:h,name:s,group:s,port:h,\
+         channels:[{source:{stream:s,origin:s,session:Q,channel:h},state:b,text:s}],\
+         receiver:{deviceId:a,name:s,model:s},paired:t,receiverState:b,heard:a,changes:q,state:b,\
+         flags:h,text:s}],text:s}",
+    ),
     ("deviceStates", "[{code:h,text:s}]"),
     ("devicesFound", "[{name:s,wsUrl:s,address:s,aid:a,caps:w}]"),
     (
@@ -220,8 +228,11 @@ impl Answer<'_> {
                     self.value()?;
                 }
                 self.out.push(b']');
-                // No list holds another.
-                let end = item.iter().position(|c| *c == b']')?;
+                let mut open = 1;
+                let end = item.iter().position(|c| {
+                    open += i32::from(*c == b'[') - i32::from(*c == b']');
+                    open == 0
+                })?;
                 self.layout = &item[end + 1..];
             }
             b's' => self.string()?,
@@ -374,6 +385,7 @@ mod tests {
             ("alerts", &wire::ALERT),
             ("clock", &wire::DEVICE_CLOCK),
             ("clockHistory", &wire::CLOCK_POINT),
+            ("danteLines", &wire::DANTE_LINES),
             ("deviceInfo", &wire::DEVICE_INFO),
             ("deviceStates", &wire::DEVICE_STATE),
             ("devicesFound", &wire::FOUND_DEVICE),

@@ -111,7 +111,7 @@ export class Engine {
     /**
      * `new Engine(now, options?)`: options `{keepAliveMs, commandTimeoutMs,
      * firstRetryMs, maxRetryMs, connectTimeoutMs, reconnect, seed,
-     * maxObjects, maxTotalBytes, readLabels, recheckMs, maxEvents,
+     * maxObjects, maxTotalBytes, readLabels, recheckMs, quietRecheckMs, maxEvents,
      * maxChanges}`, all optional;
      * without `seed`, the jitter is seeded from `crypto.getRandomValues`.
      * @param {any} now
@@ -770,6 +770,25 @@ export class RouteView {
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
             wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * The panel of the Dante lines (`lines::Panel`), for a page of engine `home`.
+     * @param {string} home
+     * @returns {string}
+     */
+    linesPanel(home) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(home, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_linesPanel(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -2122,4 +2141,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "e465d2c0ab6eaaf3";
+export const PAGE_ID = "274fb7f8fde6b6ba";

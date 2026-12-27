@@ -1,7 +1,7 @@
 # The routing page's code: shapes and rules
 
-What `page/page.mjs` would otherwise say in long comments: the page ships its source, and its size
-is bounded (`scripts/page.sh`, `page_mjs_gzip_max`). The page itself is described in
+What `page/page.mjs` would otherwise say in long comments. The page is built without its comments
+(`tools/page-gzip`), and its size is bounded (`scripts/page.sh`, `page_mjs_gzip_max`). The page itself is described in
 [routing-page.md](../routing-page.md).
 
 ## The file

@@ -1,52 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
-
-// The routing page: one module (docs/design/page-code.md, "The file").
-//
-// Strings from the network (names, addresses, reasons) are untrusted: they
-// go into the page only as text (textContent, setAttribute), never as markup.
-
-/** The model an Anyway Route engine's device manager reads. */
+// Its comments are in the source: page/page.mjs.
 export const ROUTE_MODEL = "Anyway Route engine";
-
-/**
- * The roles the page finds objects by (object numbers are not contract):
- * AnywayDevice, on every Anyway device; AnywayEngine, only on an engine
- * (capability bit 4); the standard transport object.
- */
 export const DEVICE_ROLE = "Anyway Device";
 export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
-
-/** The device manager: AES70's fixed object 1 (the device's name, its operational state). */
 export const DEVICE_MANAGER = 1;
-
-/**
- * The engine's lists of levels (OcaNumericObserverList objects), by role path: what each send's
- * channels send, which the matrix shows; and what is received for each output, the card's inputs
- * and what its outputs play, which an open trace shows.
- */
 export const LEVEL_LISTS = Object.freeze({
   sends: "Meters/Send Levels",
   receives: "Meters/Receive Levels",
   inputs: "Meters/Input Levels",
   outputs: "Meters/Output Levels",
 });
-/** The most engines whose levels one page follows. */
 export const MAX_LEVEL_ENGINES = 16;
-/** The lists the matrix needs, and those an open trace does too. */
 export const MATRIX_LEVELS = Object.freeze(["sends"]);
 export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
-
-/** The time the page itself was running and reading (docs/design/page-code.md, "The page's own time"). */
 export const BEAT_MS = 250;
 export const BUSY_MS = 2000;
 export const STOPPED_MS = 5000;
-/**
- * After a stop the sign is held this long at least, and at most (Network.checking); and from when
- * on a failed attempt to reach an engine tells anything: a computer's own network needs a few
- * seconds after a sleep.
- */
 export const CHECKING_MS = [5000, 20_000];
 export const FAILED_TELLS_MS = 10_000;
 export class Attention {
@@ -56,11 +27,8 @@ export class Attention {
     this.ms = 0;
     this.listened = 0;
     this.last = now();
-    /** When the page last went on after a stop; null before the first. */
     this.wokeAt = null;
   }
-
-  /** Whether this beat ended a stop. */
   beat() {
     const at = this.now();
     const gap = Math.max(0, at - this.last);
@@ -74,109 +42,45 @@ export class Attention {
     });
     return woke;
   }
-
-  /** Stopped, and no beat has told of it yet. */
   get stopped() {
     return this.now() - this.last > STOPPED_MS;
   }
 }
-
-/** Runs a function behind what waits in the browser's queue now (sockets' messages too). */
 function postBehind() {
   if (typeof MessageChannel !== "function") return undefined;
   const { port1, port2 } = new MessageChannel();
   const waiting = [];
   port1.onmessage = () => waiting.shift()?.();
-  // In Node (the tests) it holds nothing open.
   port1.unref?.();
   return (f) => {
     waiting.push(f);
     port2.postMessage(0);
   };
 }
-
-/**
- * A device that leaves the list of those found within this time of its last word has said
- * goodbye (it was stopped as it should be). One that died is silent long before its entry in the
- * list runs out.
- */
 export const GOODBYE_MS = 10_000;
-/** The most devices kept that went without a goodbye, the newest. */
 export const GONE_KEPT = 64;
-/** How often in a row a device that could not be read whole is read again. */
 export const HALF_READS = 3;
-/** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
 export const KEEP_ALIVE_MS = 10000;
-
-/**
- * How often the clock is read again (its offset and jitter are not raised),
- * and, while a subscription receives, its counts (never raised).
- */
 export const CLOCK_POLL_MS = 2000;
-
-/** Events shown, newest first, across the engines (GetEvents asks each for as many). */
 export const EVENTS_SHOWN = 10;
-
-/** Devices opened at most. */
 export const MAX_PEERS = 64;
-
-/** The most items one page of a paged list carries (AnywayEngine's GetStreamsSeen, GetDevicesFound, GetEvents). */
 export const PAGE_MAX = 64;
-
-/**
- * The first element under `root` matching `sel` whose data attributes are `data`'s. A row's key
- * holds U+0000 (between a stream's name and its address), which no CSS selector can match: a
- * selector's escapes read it as U+FFFD.
- */
 export function byData(root, sel, data) {
   const want = Object.entries(data);
   for (const n of root.querySelectorAll(sel)) if (want.every(([k, v]) => n.dataset[k] === v)) return n;
   return null;
 }
-
-/** The device ID a device without one gives: zero. */
 export const NO_AID = "0".repeat(32);
-
-/**
- * The capability bits the page reads (the register's `caps`, page/numbers.json): 16, a Dante
- * device an engine found by Dante's own DNS-SD (`_netaudio-arc._udp`). Such a device found has
- * no AES70 (no WebSocket URL), its bare address, and its EUI-64 (its PTP clock's identity) in
- * the first 8 bytes of its device ID.
- */
 export const CAPS = Object.freeze({ danteFound: 16, settablePorts: 17 });
-
-/**
- * The most outputs, and the most inputs, a device with settable ports has (the register's
- * `max_settable_ports`): a virtual sound card's, set from 0 to 64 each.
- */
 export const MAX_SETTABLE_PORTS = 64;
-
-/**
- * Whether an engine's outputs and inputs are set by a person (capability bit 17: a virtual
- * sound card, AddPort and DeletePort on its transport object), not its hardware's.
- */
 export const portsSettable = (peer) =>
   Boolean(peer && peer.deviceInfo) && ((Number(peer.deviceInfo.caps) >>> CAPS.settablePorts) & 1) === 1;
-
-/** Whether a device found is a Dante device (capability bit 16). */
 export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
-
-/**
- * What a Dante device that sends no AES67 stream says: `DANTE_ONLY_SHORT` on the Send side (a
- * link to its view, the whole hint in its title), the whole hint `DANTE_ONLY` in its view.
- */
 export const DANTE_ONLY = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
 export const DANTE_ONLY_SHORT = "Dante only";
-
-/**
- * A Dante device's clock identity, as the engines write one (`00-1D-C1-FF-FE-12-34-56`), from its
- * device found's device ID (its EUI-64, then zeros); "" when it has none.
- */
 export function danteClockIdentity(aid) {
   return core.danteClockIdentity(String(aid ?? ""));
 }
-
-/** A source's kind in words, for one that has no name (the register's source_kind). */
 const SOURCE_KINDS = Object.freeze({
   0: "the device",
   1: "local",
@@ -187,14 +91,7 @@ const SOURCE_KINDS = Object.freeze({
   6: "a token",
   255: "other",
 });
-
-/** The register's via "nmos". */
 const VIA_NMOS = 5;
-
-/**
- * A source as the page says it: its name; else "NMOS" or its kind in words, and its address
- * without the port. A change over NMOS from no address was scheduled before.
- */
 export function sourceText(source) {
   if (!source) return "";
   if (typeof source === "string") return source;
@@ -205,8 +102,6 @@ export function sourceText(source) {
   const host = peer.replace(/:[^:]*$/, "").replace(/^\[|\]$/g, "");
   return host ? `${what} ${host}` : what;
 }
-
-/** The Known bits of a clock state. */
 export const KNOWN = Object.freeze({
   leaderIdentity: 1,
   leaderQuality: 2,
@@ -217,31 +112,12 @@ export const KNOWN = Object.freeze({
   steadiness: 64,
   timestamping: 128,
 });
-
-/** The history lines a device view shows. */
 export const HISTORY_SHOWN = 20;
-
-/** The clock points read for a device view: the engine keeps 300, one a second. */
 export const CLOCK_POINTS = 300;
-
-/** A u16 as the bytes of a one-input call. */
 const u16Bytes = (n) => Uint8Array.of(n >> 8, n & 0xff);
-
-/** A paged method's inputs, (start: u32, count: u16), as bytes. */
 export function pageParams(start, count = PAGE_MAX) {
   return Uint8Array.of(start >>> 24, (start >>> 16) & 0xff, (start >>> 8) & 0xff, start & 0xff, count >> 8, count & 0xff);
 }
-
-/**
- * The members this page reads, by key: AnywayDevice's (DEVICE) and
- * AnywayEngine's (ENGINE). Each: `name` and `method` (its index at level 3),
- * `propertyName` and `property` (its ID; "" for none). The layout of its answer is the module's
- * (tools/anyway-route-page/src/answers.rs), by the same key. A `paged` member is read page by
- * page (pageParams) and its property raises only the list's generation (a u32), on
- * which the whole list is read again; `pages` caps the pages read (events:
- * only the newest are shown). page/tests/numbers.test.mjs checks them
- * against page/numbers.json.
- */
 export const DEVICE = Object.freeze({
   deviceInfo: { name: "GetDeviceInfo", method: 1, propertyName: "DeviceInfo", property: "3.1" },
   states: { name: "GetStates", method: 2, propertyName: "States", property: "3.2" },
@@ -258,12 +134,9 @@ export const DEVICE = Object.freeze({
     property: "3.4",
   },
   clock: { name: "GetClock", method: 6, propertyName: "Clock", property: "3.5" },
-  // Read again on each HistoryAdded (event 3.1); the newest HISTORY_SHOWN lines.
   history: { name: "GetHistory", method: 8, property: "", params: u16Bytes(HISTORY_SHOWN) },
-  // Not raised: read at each connection.
   access: { name: "GetMyAccess", method: 9, property: "" },
 });
-
 export const ENGINE = Object.freeze({
   streamsSeen: {
     name: "GetStreamsSeen",
@@ -282,7 +155,6 @@ export const ENGINE = Object.freeze({
   webUrl: { name: "GetWebURL", method: 3, propertyName: "WebURL", property: "3.3" },
   alerts: { name: "GetAlerts", method: 4, propertyName: "Alerts", property: "3.4" },
   health: { name: "GetHealth", method: 5, propertyName: "Health", property: "3.5" },
-  // Read only while a device view shows the engine (Peer.showDetail).
   clockHistory: {
     name: "GetClockHistory",
     method: 6,
@@ -290,9 +162,7 @@ export const ENGINE = Object.freeze({
     onDemand: true,
     params: u16Bytes(CLOCK_POINTS),
   },
-  // Newest first: one page of EVENTS_SHOWN is all the page shows.
   events: { name: "GetEvents", method: 7, property: "", paged: true, pageSize: EVENTS_SHOWN, pages: 1 },
-  // Class version 2. An engine without them answers BadMethod: this browser keeps them instead.
   acknowledgedAlerts: {
     name: "GetAcknowledgedAlerts",
     method: 9,
@@ -300,19 +170,21 @@ export const ENGINE = Object.freeze({
     property: "3.6",
   },
   eventsCleared: { name: "GetEventsCleared", method: 11, propertyName: "EventsCleared", property: "3.7" },
-  // Class version 4: which sound device each output port is of.
   outputGroups: { name: "GetOutputGroups", method: 17, propertyName: "OutputGroups", property: "3.11" },
+  danteLines: { name: "GetDanteLines", method: 19, propertyName: "DanteLines", property: "3.12", params: pageParams(0, 16), inputs: 2, generation: true },
   metricsUrl: { name: "GetMetricsURL", method: 12, propertyName: "MetricsURL", property: "3.8" },
 });
-
-/** AnywayEngine's methods the page calls (class version 2): acknowledge an alert, clear the events. */
 export const ENGINE_CALLS = Object.freeze({
   acknowledgeAlert: { name: "AcknowledgeAlert", method: 8 },
   clearEvents: { name: "ClearEvents", method: 10 },
   moveSpeakers: { name: "MoveSpeakers", method: 18 },
+  addDanteLine: { name: "AddDanteLine", method: 20, inputs: 2 },
+  removeDanteLine: { name: "RemoveDanteLine", method: 21 },
+  setDanteRoute: { name: "SetDanteRoute", method: 22, inputs: 3 },
+  acceptDanteReceiver: { name: "AcceptDanteReceiver", method: 23 },
+  setDanteDelay: { name: "SetDanteDelay", method: 24 },
+  setDanteChain: { name: "SetDanteChain", method: 25, inputs: 1 },
 });
-
-/** An OCP.1 string: its count of characters (code points), then its UTF-8 bytes. */
 export function stringBytes(text) {
   const utf8 = ENCODER.encode(text);
   const count = Array.from(text).length;
@@ -322,8 +194,23 @@ export function stringBytes(text) {
   out.set(utf8, 2);
   return out;
 }
-
-/** AcknowledgeAlert's inputs: the alert's number (a u64) and its text. */
+export function inputBytes(...parts) {
+  const all = parts.map(([kind, v]) => {
+    if (kind === "s") return stringBytes(v);
+    if (kind === "a") return Uint8Array.from({ length: 16 }, (_, i) => parseInt(v.slice(2 * i, 2 * i + 2), 16));
+    const n = new Uint8Array(kind === "Q" ? 8 : 2);
+    if (kind === "Q") new DataView(n.buffer).setBigUint64(0, BigInt(v));
+    else new DataView(n.buffer).setUint16(0, v);
+    return n;
+  });
+  const out = new Uint8Array(all.reduce((n, b) => n + b.length, 0));
+  let at = 0;
+  for (const b of all) {
+    out.set(b, at);
+    at += b.length;
+  }
+  return out;
+}
 export function acknowledgeParams(seq, text) {
   const n = new Uint8Array(8);
   new DataView(n.buffer).setBigUint64(0, BigInt(seq));
@@ -333,59 +220,30 @@ export function acknowledgeParams(seq, text) {
   out.set(t, 8);
   return out;
 }
-
-/** Whether `p` (a Peer, whose `unsupported` is a Set, or its snapshot, an array) answered member `key` as missing. */
 function unsupportedOf(p, key) {
   const u = p.unsupported;
   return u instanceof Set ? u.has(key) : Array.isArray(u) && u.includes(key);
 }
-
-/** Whether engine `p` (a Peer or its snapshot) keeps its alerts' acknowledgements itself (AnywayEngine version 2). */
 export function engineKeepsAlerts(p) {
   return Boolean(p) && Array.isArray(p.acknowledgedAlerts) && !unsupportedOf(p, "acknowledgedAlerts");
 }
-
-/** Whether engine `p` (a Peer or its snapshot) keeps its events' cutoff itself (AnywayEngine version 2). */
 export function engineKeepsEvents(p) {
   return Boolean(p) && Boolean(p.eventsCleared) && !unsupportedOf(p, "eventsCleared");
 }
-
-/**
- * An answer's bytes as the value of member `key` (a key of DEVICE or ENGINE), or with `page` as a
- * page of it, `{total, generation, items}`; throws when they are no such value. The module gives
- * JSON; with a space before it, null stands for a NaN.
- */
 export function decodeAnswer(bytes, key, page = false) {
   const t = core.readAnswer(bytes ?? [], key, page);
   if (!t) throw new Error("the answer cannot be read");
   return JSON.parse(t, t[0] === " " ? (_, v) => (v === null ? NaN : v) : undefined);
 }
-
-/**
- * A PropertyChanged notification's data from AnywayDevice or AnywayEngine
- * (which the controller library cannot decode: the classes are the device
- * core's), `table` the class's (DEVICE or ENGINE): the property's ID and,
- * for one this page reads, `key` (a key of the table) and `value`, its new
- * value, or for a paged list its new generation. Null for any other
- * property.
- */
 export function decodePropertyChanged(data, table) {
   if (!(data?.length > 3)) throw new Error("no property");
   const id = `${(data[0] << 8) | data[1]}.${(data[2] << 8) | data[3]}`;
   for (const [key, m] of Object.entries(table)) {
-    if (m.property === id) return { id, key, value: decodeAnswer(data.slice(4), m.paged ? "generation" : key) };
+    if (m.property === id) return { id, key, value: decodeAnswer(data.slice(4), m.paged || m.generation ? "generation" : key) };
   }
   return { id, key: null, value: null };
 }
-
-/** The receive counters of an endpoint's counter set (the transport object's GetEndpointCounterSet): IDs 1 to 4. */
 export const COUNTER_IDS = Object.freeze({ lost: 1, late: 2, gaps: 3, resyncs: 4 });
-
-/**
- * A receiver's counts from its counter set, as anyway-control-web gives the
- * OcaCounterSet (`{ID, Counters: [{ID, Value, ...}]}`): `{id, lost, late,
- * gaps, resyncs}`; a counter it lacks reads 0. `id` is the endpoint's.
- */
 export function readCounterSet(id, set) {
   const out = { id, lost: 0, late: 0, gaps: 0, resyncs: 0 };
   const counters = set && Array.isArray(set.Counters) ? set.Counters : [];
@@ -396,18 +254,10 @@ export function readCounterSet(id, set) {
   }
   return out;
 }
-
-// ---------------------------------------------------------------------
-// Adaptation data (docs/aes70.md, "Adaptation data").
-
 const ENCODER = new TextEncoder();
-
-/** A subscription's adaptation data for the stream named `name`, with its description if given, as bytes. */
 export function streamAdaptation(name, sdp = "") {
   return Array.from(ENCODER.encode(`anyway-route-stream 1\nname: ${name}\n${sdp && `\n${sdp}`}`));
 }
-
-/** What an endpoint's adaptation data names: `{kind, name, identity}`, or null. */
 export function parseAdaptation(bytes) {
   let data;
   try {
@@ -417,24 +267,11 @@ export function parseAdaptation(bytes) {
   }
   return JSON.parse(core.parseAdaptation(data));
 }
-
-// ---------------------------------------------------------------------
-// Words.
-
-/** A time in milliseconds since 1970 as the time of day, or "never". */
 export function formatHeard(ms) {
   if (typeof ms !== "number" || ms <= 0) return "never";
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
-
-/**
- * The engine's own line on what an NMOS controller scheduled, up to its time: what is scheduled
- * (outputs by number, names in quotes), then the time. Read from the start, each name as a whole,
- * so that nothing a name holds is taken for the time.
- */
 const SCHEDULED = /^(NMOS: (?:a|the) (?:channel map for|change of) (?:[a-z0-9, -]|"(?:[^"\\]|\\.)*")*?scheduled (?:for|at) )(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/;
-
-/** A history line with the engine's own time in it as the reader's; with its date when that is not today. */
 export function localTimes(line, now = Date.now()) {
   return line.replace(SCHEDULED, (all, before, iso) => {
     const at = new Date(iso);
@@ -443,27 +280,11 @@ export function localTimes(line, now = Date.now()) {
     return before + (today ? formatHeard(at.getTime()) : `${at.toLocaleDateString()} ${formatHeard(at.getTime())}`);
   });
 }
-
-/**
- * The clock roles an engine keeps, as the priority1 SetClockSettings takes
- * and GetClock's settings give: pinned primary 1, pinned backup 2, and
- * automatic (by quality) the engine's own 250. Anyway Route's patch.rs and
- * the design note (aes-coordination notes/clock-ranking-design.md) say why.
- */
 export const CLOCK_ROLE = Object.freeze({ primary: 1, backup: 2, auto: 250 });
-
-/** The role an engine's clock settings keep: "primary", "backup" or "auto". */
 export function clockRole(clock) {
   const p = clock && clock.settings ? clock.settings.priority1 : null;
   return p === CLOCK_ROLE.primary ? "primary" : p === CLOCK_ROLE.backup ? "backup" : "auto";
 }
-
-/**
- * The clocks trusted on this page (F61, "Trust leaders"): kept by this browser, as the alert
- * book is, until the engines can keep them (they need an Anyway Control and an Anyway Stream
- * release for it). `read(text)`: the list kept, as a Set (anything else is empty); the
- * leaders seen now are the core's (the Clocks tab's `leadersNow`).
- */
 export const trustedLeaders = Object.freeze({
   read(text) {
     try {
@@ -474,48 +295,26 @@ export const trustedLeaders = Object.freeze({
     }
   },
 });
-
-/**
- * Whether a refusal says the device has no such member (BadMethod or
- * NotImplemented): the member is then not asked again on that connection,
- * and what it would show is hidden or said to be not reported. The page does
- * not read ClassVersion: a member's own answer says whether it is there.
- */
 export function memberMissing(error) {
   return /answered (BadMethod|NotImplemented)\b/.test(String(error ?? ""));
 }
-
-/** The reachable devices that answered they do not have member `key`, by name. */
 export function notReported(peers, key) {
   return peers
     .filter((p) => p.reachable && unsupportedOf(p, key))
     .map(engineName)
     .sort(nameOrder);
 }
-
-/**
- * What an empty, or partly reported, list says: `empty` when every engine
- * reported and there is nothing, else which engines do not report it.
- */
 export function listNote(count, missing, empty, what) {
   if (!missing.length) return count ? "" : empty;
   const who = missing.join(", ");
   return `${what} not reported by ${who}.`;
 }
-
-/** A link's grade, by GetHealth's number: its key (for the style) and its word. */
 export const GRADES = Object.freeze({
   0: { grade: "off", words: "Off" },
   1: { grade: "ok", words: "OK" },
   2: { grade: "warn", words: "WARN" },
   3: { grade: "fail", words: "FAIL" },
 });
-
-/**
- * Each enabled subscription's health on an engine (`{key, id, name, grade,
- * words, detail}`), from its states and GetHealth; none for an engine the
- * page cannot reach or has not read yet.
- */
 export function linkHealth(peer) {
   if (!peer.reachable || !peer.health || !Array.isArray(peer.health.links)) return [];
   const states = new Map((peer.states ?? []).map((s) => [s.id, s]));
@@ -536,16 +335,10 @@ export function linkHealth(peer) {
   }
   return out;
 }
-
-/**
- * The newest `count` events of every engine together (`{key, engine, time, source, text}`),
- * newest first; those at or before their engine's cutoff (clearEvents) left out.
- */
 export function eventList(peers, count = EVENTS_SHOWN, cutoffs = {}) {
   const out = [];
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.events)) continue;
-    // The engine's own cutoff when it keeps one (every browser agrees), else this browser's.
     const cut = engineKeepsEvents(p)
       ? p.eventsCleared.seq
         ? { seq: Number(p.eventsCleared.seq), time: p.eventsCleared.time }
@@ -554,7 +347,6 @@ export function eventList(peers, count = EVENTS_SHOWN, cutoffs = {}) {
         ? cutoffs[engineId(p)]
         : null;
     for (const e of p.events) {
-      // An event whose time is not known (0) is shown: it cannot be placed before the cut.
       const t = Number(e.time) || 0;
       if (cut && t > 0 && (Number(e.seq) || 0) <= cut.seq && t <= cut.time) continue;
       out.push({
@@ -569,40 +361,16 @@ export function eventList(peers, count = EVENTS_SHOWN, cutoffs = {}) {
   out.sort((a, b) => b.time - a.time);
   return out.slice(0, count);
 }
-
-// ---------------------------------------------------------------------
-// The view: what is drawn, from what the engines say.
-
 const isOutput = (port) => port && port.Direction === 2;
-
-/** A subscription's map entry: stream channel `ch` played on output `index`. */
 export const toOutput = (ch, index) => [ch, { Direction: 2, Index: index }];
-
-/** A send's map entry: its channel `k` carries input `index`. */
 export const fromInput = (k, index) => [k, { Direction: 1, Index: index }];
-
-/** The most channels a send carries (the engine refuses a ninth). */
 export const SEND_MAX_CHANNELS = 8;
-
-/** A channel map as text that does not depend on the entries' order, to compare two maps. */
 export function mapKey(map) {
   return core.mapKey(JSON.stringify(Array.isArray(map) ? map : []));
 }
-
-/**
- * An engine's ports: `{outputs, inputs}`, each `[{index, name}]` by index. A port without a
- * name is "Out n" or "In n".
- */
 export function portsOf(peer) {
   return JSON.parse(core.portsOf(asCore(peer)));
 }
-
-/**
- * An engine's subscriptions: every input endpoint, with its stream's name (the device's state
- * (AnywayDevice), else its adaptation data), its map, its state and whether it is turned on.
- * Second paths (a redundant set's later endpoints) are left out: they are the same
- * subscription, and the engine plays the first path's map.
- */
 export function subscriptionsOf(peer) {
   const states = new Map((peer.states ?? []).map((s) => [s.id, s]));
   const statuses = new Map(Array.isArray(peer.statuses) ? peer.statuses : []);
@@ -614,36 +382,16 @@ export function subscriptionsOf(peer) {
     rise: rises.get(s.id) ?? null,
   }));
 }
-
-/**
- * An engine's sends: `[{id, name, inputs, fine}]`, `inputs` the input each channel carries
- * (channel 1 first), `fine` its AnywayDevice send state (null when not read).
- */
 export function sendsOf(peer) {
   return JSON.parse(core.sendsOf(asCore(peer)));
 }
-
-/**
- * What rose between two reads of the counts (each `[{id, lost, late, gaps, resyncs}]`,
- * readCounterSet) `ms` apart, by receiver: `Map(id → {resyncs, lost, gaps, ms, dropping})`,
- * where `lost` is lost and late packets together and `dropping` the core's dropout rule
- * (anyway-route-core view::status). A receiver not in both, or whose counts fell, is left out.
- */
 export function counterRises(before, after, ms) {
   const list = (x) => JSON.stringify(Array.isArray(x) ? x : []);
   return new Map(JSON.parse(core.counterRises(list(before), list(after), ms)));
 }
-
-/**
- * The link sign, from the core (view::link::link_summary): `{ state: "good" | "degraded" |
- * "lost" | "searching" | "none", name, word, text, spoken, count, devices: [{ name, state,
- * since_ms, connected, text }], behind, show }`. The page writes none of these words itself.
- */
 export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffset()) {
   return JSON.parse(core.linkSummary(JSON.stringify(devices), utcOffsetMin));
 }
-
-/** What the link sign is asked about (page-code.md, "Functions"). */
 export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
   const list = peers.filter((p) => p.isAnyway !== false);
   const keys = new Set(list.map((p) => p.key));
@@ -661,71 +409,36 @@ export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
     return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey, model: p.identity?.model, version: p.identity?.version };
   });
 }
-
-/** The rises of a run of reads (oldest first, each `{at, entries}`) added up, by receiver. */
 export function windowRises(reads) {
   return new Map(JSON.parse(core.windowRises(JSON.stringify(reads))));
 }
-
-/**
- * A state from the core (`{kind, words, reason, heardMs}`) as the page says it: when a stream
- * not arriving was last heard, in this computer's time, after the reason.
- */
 function heardSaid({ kind, words, reason, heardMs }) {
   return { kind, words, reason: heardMs ? `${reason}; last heard ${formatHeard(heardMs)}` : reason };
 }
-
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-
-/** The key of a stream: its name and destination. */
 export function sourceKey(name, destination) {
   return `${name}\u0000${destination}`;
 }
-
 const SEP = "\u0001";
-
-/** The key of a stream's channel, a row of the matrix (the core's view::matrix::row_key). */
 export const streamRowKey = (name, destination, ch) => `s${SEP}${sourceKey(name, destination)}${SEP}${ch}`;
-/** A column's key: an engine's output. */
 export const outputColKey = (engine, index) => `o${SEP}${engine}${SEP}${index}`;
-
-/** The value a person reads for one the engine does not know: a dash, never "unknown". */
 export const NONE = "—";
-
-/** A value as shown: one that starts "unknown" is a dash (its words stay for the tooltip). */
 export function shown(value) {
   return typeof value === "string" && value.startsWith("unknown") ? NONE : value;
 }
-
-/**
- * Each engine's long lists (the streams and the devices it sees), kept in the core from draw to
- * draw: with hundreds of devices, reading them again at each draw was most of its work. An
- * engine's list is a new array when it is read anew (Peer.took), never changed in place.
- */
 export class ListCache {
   constructor() {
     this.core = new core.Lists();
     this.held = new Map();
   }
-
-  /** Whether the core holds `p`'s lists as they are now. */
   holds(p) {
     const was = this.held.get(p.key);
     return Boolean(was) && was[0] === p.streamsSeen && was[1] === p.devicesFound;
   }
-
-  /** Gives the core `p`'s lists. */
   give(p) {
     this.held.set(p.key, [p.streamsSeen, p.devicesFound]);
     this.core.set(JSON.stringify({ id: p.key, streamsSeen: p.streamsSeen ?? undefined, devicesFound: p.devicesFound ?? undefined }));
   }
-
-  /**
-   * The snapshots of `peers` for the core, without the lists it holds. The lists of an engine
-   * new to it are given now. Newer ones of an engine it holds are given one engine at a time
-   * with `later` (the page: between the frames), else now: until then the last ones stand, whole,
-   * as that engine gave them a moment ago.
-   */
   light(peers, later = null) {
     const wait = [];
     for (const p of peers) {
@@ -747,19 +460,13 @@ export class ListCache {
     });
   }
 }
-
-/** The view, from the peers: its shape is in docs/design/page-code.md, "The view". */
 export function buildView(
   peers,
   { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, home = null, lists = null, later = null } = {},
 ) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
-  // D2: the core's order of names; the matrix puts the one the page is connected to first (`home`).
   engines.sort((a, b) => nameOrder(engineName(a), engineName(b)) || nameOrder(a.key, b.key));
-  // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
-  // as the draw code reads them, with what only the page's peers hold (served, pending, error,
-  // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
   const options = JSON.stringify({ byLocation, splitKind, home });
   const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list, later)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
   const m = JSON.parse(routeView.matrix());
@@ -793,15 +500,18 @@ export function buildView(
     .flatMap((l) => l.devices)
     .map((d) => {
       const p = peerOf.get(d.key);
+      const line = !p && d.blocks[0]?.kind === "line";
+      const its = line ? peerOf.get(d.blocks[0].channels[0].target.device) : p;
       return {
         key: d.key,
+        line,
         name: d.name,
         place: d.place,
         located: d.located,
         served: Boolean(p && p.served),
         reachable: d.reachable,
         ready: d.ready,
-        pending: (p && p.pending) ?? "",
+        pending: (its && its.pending) ?? "",
         error: (p && p.error) ?? "",
         orphans: d.orphans,
         notes: d.notes,
@@ -817,14 +527,10 @@ export function buildView(
         })),
       };
     });
-  // The locations, in the core's order, with the devices at each (for the headers' spans).
   const locationsOf = (list) => list.map((l) => ({ key: l.key, name: l.name, devices: l.devices.map((d) => d.key) }));
   const routes = new Map(Object.entries(m.routes).map(([row, cols]) => [row, new Map(Object.entries(cols).map(([col, st]) => [col, heardSaid(st)]))]));
-  // The Clocks tab and the alerts are the core's (view::clocks, view::alerts): the leader alarms
-  // settle by when each was first seen, which the page keeps across draws (`alarmsSeen`).
   const clockOptions = JSON.stringify({ known: [...knownLeaders], seen: [...alarmsSeen], now, settleMs });
   const answer = JSON.parse(routeView.clocks(clockOptions));
-  // An answer of {error} (a bad input) keeps what the page kept and draws no clocks.
   const tab = Array.isArray(answer.items) ? answer : { items: [], leadersNow: [], seen: null, followedBy: [] };
   if (tab.seen) {
     alarmsSeen.clear();
@@ -843,7 +549,6 @@ export function buildView(
     receiveLocations: locationsOf(m.receives),
     byLocation: m.byLocation,
     routes,
-    /** The routes as the core gave them, by row: the same text, the same routes and words. */
     routesRead: m.routes,
     core: routeView,
     clocks: tab.items,
@@ -856,79 +561,38 @@ export function buildView(
     eventsNote: listNote(events.length, notReported(engines, "events"), NONE, "Events"),
   };
 }
-
 function engineName(p) {
   const name = p.identity && p.identity.name;
   return (!isBlank(name) && name) || (!isBlank(p.foundName) && p.foundName) || p.key;
 }
-
-/** The host of an address `host:port` or `[v6]:port` (a found device's AES70 address), or of a URL. */
 export function addressHost(address) {
   return core.addressHost(String(address ?? ""));
 }
-
-/** The devices found that are no engine the page has (page-code.md, "Functions"). */
 export function foundDevices(list, engines) {
   const all = (x) => JSON.stringify((Array.isArray(x) ? x : []).map(peerSnapshot));
   return JSON.parse(core.foundDevices(all(list), all(engines)));
 }
-
-// ---------------------------------------------------------------------
-// What a click does, as AES70 calls on the engine's transport object.
-
-/**
- * A new subscription to `name` with the map `map`, turned on; `setId` its redundant set (a
- * second path, ST 2022-7, can be added to a subscription that has one: freeSetId), `label` and
- * `adaptation` (bytes) when they are given.
- */
 export function newSubscription(name, map, setId = 0, { label = "", adaptation = null } = {}) {
   return JSON.parse(core.newSubscription(String(name ?? ""), JSON.stringify(map), setId, label, JSON.stringify(adaptation ? Array.from(adaptation) : null)));
 }
-
-/** The lowest redundant set ID (1 to 65535) none of an engine's endpoints has; 0 when all are taken. */
 export function freeSetId(peer) {
   return JSON.parse(core.freeSetId(asCore(peer)));
 }
-
-/** Why a stream name cannot be given to an engine, or "". */
 export function nameProblem(name) {
   return core.nameProblem(typeof name === "string" ? name : "");
 }
-
 const NOT_READ = "this engine has not been read yet; try again in a moment";
 const NOT_SENT = "no answer: nothing was sent";
 const STALE = "this engine's state is being read again; try again in a moment";
-
-/**
- * The calls that turn one route on or off on an engine, `{ops}` or `{error}`: the output is never
- * silent longer than the engine takes (docs/design/page-code.md, "A route on, a route off").
- * `shared`: another send is known by that name, which this engine may not have heard of.
- */
 export function routePlan(peer, { name, destination, shared, channel, output }, on) {
   return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", Boolean(shared), u16(channel), u16(output), Boolean(on)));
 }
-
-/**
- * The calls that make send `sendId`'s channel `k` carry input `input`: `{ops}` or `{error}`.
- * `k` one past its last channel adds a channel (at most 8).
- */
 export function pickPlan(peer, sendId, k, input) {
   return JSON.parse(core.pickPlan(asCore(peer), Number.isInteger(sendId) && sendId >= 0 ? sendId : 0, u16(k), u16(input)));
 }
-
-/**
- * An engine's subscriptions that play on no output at all (their channel map empty; a second
- * path's is not its own, so it is left out): made by a controller that has not given them
- * outputs yet. Shown, and removed only when the person asks (orphanPlan).
- */
 export function orphanIds(peer) {
   return JSON.parse(core.orphanIds(asCore(peer)));
 }
-
-// ---------------------------------------------------------------------
-// A second path (SMPTE ST 2022-7): docs/aes70.md, "A second path".
-
-/** `a.b.c.d:port` as `{group, port}`, or null. */
 export function parseAddress(text) {
   const m = /^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})\s*$/.exec(String(text ?? ""));
   if (!m) return null;
@@ -937,8 +601,6 @@ export function parseAddress(text) {
   if (parts.some((x) => x > 255) || port < 1 || port > 65535 || parts[0] === 0) return null;
   return { group: parts.join("."), port };
 }
-
-/** The adaptation data of a second path (page-code.md, "Functions"). */
 export function secondPathAdaptation(first, name, group, port) {
   let sdp = "";
   try {
@@ -976,8 +638,6 @@ export function secondPathAdaptation(first, name, group, port) {
   }
   return Array.from(ENCODER.encode(`anyway-route-stream 1\nname: ${name}\n\n${sdp}`));
 }
-
-/** The calls that give a subscription a second path (page-code.md, "Functions"). */
 export function secondPathPlan(peer, id, address) {
   const at = parseAddress(address);
   if (!at) return { error: "give the second path's address as a.b.c.d:port" };
@@ -993,7 +653,6 @@ export function secondPathPlan(peer, id, address) {
   if (s.setId) return { ops: [{ method: "AddEndpoint", args: [path(s.setId), "Running"] }], remake: false };
   const setId = freeSetId(peer);
   if (!setId) return { error: "this engine has no redundant set free" };
-  // Made again, it would lose a route kept on an output a virtual card no longer has.
   const have = new Set(portsOf(peer).outputs.map((o) => o.index));
   if (s.map.some(([, p]) => isOutput(p) && !have.has(p.Index))) {
     return { error: "a route of it is on an output the card no longer has, which would be lost: give the output back first" };
@@ -1008,8 +667,6 @@ export function secondPathPlan(peer, id, address) {
     remake: true,
   };
 }
-
-/** The call that removes subscription `id`'s second path (DeleteEndpoint by the path's ID): `{ops}` or `{error}`. */
 export function removePathPlan(peer, id) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
@@ -1018,8 +675,6 @@ export function removePathPlan(peer, id) {
   if (!s.second) return { error: "it has no second path" };
   return { ops: [{ method: "DeleteEndpoint", args: [s.second.id] }] };
 }
-
-/** The calls that remove those of `ids` that still play on no output, and nothing else. */
 export function orphanPlan(peer, ids) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
@@ -1027,12 +682,6 @@ export function orphanPlan(peer, ids) {
   if (still.length === 0) return { error: "none of them plays on no output any more" };
   return { ops: still.map((id) => ({ method: "DeleteEndpoint", args: [id] })) };
 }
-
-/**
- * Whether `endpoints` show what a plan's calls did: each removed one gone, each added one
- * there (a new ID naming its stream), each changed one changed. `before`: the IDs when the
- * plan was made.
- */
 export function planShown(endpoints, ops, before) {
   if (!Array.isArray(endpoints)) return false;
   const byId = new Map(endpoints.map((e) => [e.IDInternal, e]));
@@ -1046,52 +695,33 @@ export function planShown(endpoints, ops, before) {
       case "DeleteEndpoint":
         return !byId.has(id);
       case "AddEndpoint":
-        // A send is named by its user label; a subscription by the stream its adaptation data names.
         if (id && id.Direction === 2) return endpoints.some((e) => !before.has(e.IDInternal) && e.Direction === 2 && e.UserLabel === id.UserLabel);
         return endpoints.some((e) => !before.has(e.IDInternal) && e.Direction === 1 && named(e) === named(id));
       case "SetEndpointAdaptationData":
         return byId.has(id) && named(byId.get(id)) === named({ AdaptationData: value });
       case "SetEndpointChannelMap":
-        // With the routes the engine keeps, missing, beside what was given.
         return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey([...value, ...(op.kept ?? [])]);
       case "SetEndpointUserLabel":
         return byId.has(id) && (byId.get(id).UserLabel ?? "") === value;
       default:
-        return true; // a Start changes the statuses only
+        return true;
     }
   });
 }
-
-// ---------------------------------------------------------------------
-// A device, opened: what it is, and what of it the engine lets a person change.
-
-/**
- * Why `text` cannot be a name, or "": empty (only spaces), a control character, or longer than
- * 255 bytes of UTF-8 (the engine's limit for every name and label; `bytes` is no longer
- * needed and is ignored). `empty`: an empty text is allowed (a subscription's label).
- */
 export function labelProblem(text, { empty = false } = {}) {
   if (typeof text !== "string") return "a name must be text";
   if (!empty && isBlank(text)) return "a name cannot be empty";
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(text)) return "a name cannot hold a control character";
   if (ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
   return "";
 }
-
 const ROUTE_KINDS = ["engine", "host", "clock"];
-
-/** The page's address for a device opened: `#device=<kind>:<id>`. */
 export function deviceHash(kind, id) {
   return `#device=${encodeURIComponent(`${kind}:${id}`)}`;
 }
-
-/** A clock's view, by its Clocks tab key: an engine's device view, or `clock:{identity}`'s. */
 export function clockHash(key) {
   return key.startsWith("clock:") ? deviceHash("clock", key.slice(6)) : deviceHash("engine", key);
 }
-
-/** The device a page address opens (`{kind, id}`), or null. */
 export function deviceRoute(hash) {
   const m = /^#device=(.+)$/.exec(String(hash ?? ""));
   if (!m) return null;
@@ -1106,33 +736,18 @@ export function deviceRoute(hash) {
   if (at < 1 || !ROUTE_KINDS.includes(kind)) return null;
   return { kind, id: v.slice(at + 1) };
 }
-
-/** The screen a window is: a phone below 700 px (or held sideways), narrow below 1200 px, else the desktop. */
 export function screenOf(width, height = width) {
   return width < 700 || (width < 1000 && height < 500) ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
-
-/** The device the matrix is focused on: the stored key when it is still in the matrix, else "" (All devices). */
 export function readFocus(stored, devices) {
   return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
 }
-
 const TABS = Object.freeze(["matrix", "tree", "clocks", "alerts"]);
-
-/** The tab a page address names; a device route (`#device=…`) is not a tab. */
 export function tabOf(hash) {
   const h = String(hash ?? "").replace(/^#/, "");
   return TABS.includes(h) && h !== "matrix" ? h : "matrix";
 }
-
 const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clocks", alerts: "Alerts" });
-
-/**
- * A device that is not an engine, by the address its streams are announced from: what the
- * engines know of it, read-only (`{kind: "host", key, name, editable: false, facts, streams}`):
- * its name when an engine found it by DNS-SD at that address, and every stream announced from
- * it, with the engines that see it.
- */
 export function hostDetail(peers, host) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true && p.reachable);
@@ -1145,7 +760,6 @@ export function hostDetail(peers, host) {
       if (f.name) name = f.name;
     } else if (!name) name = f.name;
   }
-  // Its clock, when it is a Dante device whose clock an engine follows: the leader.
   const followers = dante && dante.clock
     ? engines.filter((p) => p.clock && p.clock.role === 2 && (p.clock.known & KNOWN.leaderIdentity) !== 0 && p.clock.leader.identity === dante.clock).map(engineName)
     : [];
@@ -1191,16 +805,12 @@ export function hostDetail(peers, host) {
     streams: out,
   };
 }
-
-/** The endpoint `id` of direction `dir` (1 a subscription, 2 a send), or a refusal. */
 function endpointOf(peer, id, dir) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
   const e = peer.endpoints.find((x) => x.IDInternal === id && (dir === 0 || x.Direction === dir));
   return e ? { e } : { error: dir === 2 ? "that send is gone" : "that subscription is gone" };
 }
-
-/** The calls that rename send `id`: `{ops}` or `{error}`. A send's name is its label, one to a send. */
 export function sendNamePlan(peer, id, name) {
   const problem = labelProblem(name);
   if (problem) return { error: problem };
@@ -1212,8 +822,6 @@ export function sendNamePlan(peer, id, name) {
   }
   return { ops: [{ method: "SetEndpointUserLabel", args: [id, name] }] };
 }
-
-/** The calls that set subscription `id`'s label (empty allowed): `{ops}` or `{error}`. */
 export function subLabelPlan(peer, id, label) {
   const problem = labelProblem(label, { empty: true });
   if (problem) return { error: problem };
@@ -1222,11 +830,6 @@ export function subLabelPlan(peer, id, label) {
   if ((e.UserLabel ?? "") === label) return { ops: [] };
   return { ops: [{ method: "SetEndpointUserLabel", args: [id, label] }] };
 }
-
-/**
- * The calls that give send `id` `n` channels (1 to 8): fewer drop the last ones; each one more
- * carries the input after the one before it (after the last input, the first again).
- */
 export function sendChannelsPlan(peer, id, n) {
   if (!Number.isInteger(n) || n < 1 || n > SEND_MAX_CHANNELS) return { error: `a send carries 1 to ${SEND_MAX_CHANNELS} channels` };
   const { e, error } = endpointOf(peer, id, 2);
@@ -1245,12 +848,6 @@ export function sendChannelsPlan(peer, id, n) {
   }
   return { ops: [{ method: "SetEndpointChannelMap", args: [id, next] }] };
 }
-
-/**
- * A new send named `name` carrying `inputs` (its channel k the k-th input index given; 1 to 8
- * of them, each an input the engine has): AddEndpoint with direction Output, turned on. The
- * engine picks its address. `{ops}` or `{error}`.
- */
 export function newSendPlan(peer, name, inputs) {
   const problem = labelProblem(name);
   if (problem) return { error: problem };
@@ -1266,16 +863,7 @@ export function newSendPlan(peer, name, inputs) {
   const send = { ...newSubscription(name, inputs.map((input, k) => fromInput(k + 1, input))), Direction: 2, UserLabel: name, AdaptationData: [] };
   return { ops: [{ method: "AddEndpoint", args: [send, "Running"] }] };
 }
-
-/** Of an engine's outputs its card's own: from 257 on they are the computer's other sound outputs. */
 export const cardOutputs = (outputs) => outputs.filter((o) => o.index <= 256);
-
-/**
- * The calls that give an engine with a virtual sound card `n` outputs (`output` true) or
- * inputs: AddPort for each one more, or DeletePort of the last for each one fewer (a route on
- * a channel taken away is kept in the patch, missing, and comes back with it). `{ops}` or
- * `{error}`; a hardware device's are fixed.
- */
 export function portCountPlan(peer, output, n) {
   if (!portsSettable(peer)) return { error: "the outputs and inputs are the hardware's: fixed" };
   if (!Array.isArray(peer.ports)) return { error: NOT_READ };
@@ -1287,51 +875,26 @@ export function portCountPlan(peer, output, n) {
   for (let k = now; k > n; k--) ops.push({ method: "DeletePort", args: [{ Direction: dir, Index: k }] });
   return { ops };
 }
-
-/** The call that turns send or subscription `id` on or off: `{ops}` or `{error}`. */
 export function enablePlan(peer, id, on) {
   const { error } = endpointOf(peer, id, 0);
   if (error) return { error: "that send or subscription is gone" };
   return { ops: [{ method: "ApplyEndpointCommand", args: [id, on ? "Start" : "Stop"] }] };
 }
-
 const CHANGED = { error: "This has changed meanwhile. Nothing changed; look again." };
-
-/** The calls that give a spare's routes to the device it stands in for (view::alerts), as they are when their turn comes. */
 export const backPlan = (peer) => buildView([peer]).alerts.find((a) => a.movesSpeakers?.ops)?.movesSpeakers ?? CHANGED;
-
-/**
- * The call that settles subscription `id` as it was `read` (view::replaced::Settle): it is pointed
- * at that stream by name, with the description read if there is one; with `right` by name alone:
- * what plays is right. Nothing when the engine, asked again now, offers anything else.
- */
 export function settlePlan(peer, id, read, right = false) {
   const now = buildView([peer]).alerts.find((a) => a.subscription === id && a.settle)?.settle;
   if (JSON.stringify(now) !== JSON.stringify(read)) return CHANGED;
   const sdp = right ? "" : read.description;
-  // By its name alone an engine would take either of two (view::take::stream_of).
   const named = new Set((peer.streamsSeen ?? []).filter((s) => s.name === read.name).map((s) => s.destination));
   if (!sdp && named.size > 1 && subscriptionsOf(peer).find((s) => s.id === id)?.name !== read.name) return { error: `another send is called ${read.name}` };
   return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(read.name, sdp)] }] };
 }
-
-// ---------------------------------------------------------------------
-// Alerts acknowledged and resolved, events cleared: kept by this browser (docs/design).
-
-/** The most resolved alerts kept. */
 export const RESOLVED_KEPT = 32;
-
-/** An engine's ID for what this browser keeps of it: its device ID, else its address. */
 export function engineId(p) {
   const aid = p && p.deviceInfo ? p.deviceInfo.aid : "";
   return aid && aid !== NO_AID ? aid : p.key;
 }
-
-/**
- * The book of alerts this browser keeps: `acked` (alert ID → the text acknowledged), `resolved`
- * (alerts that went while the page watched, newest first, until cleared) and `standing` (the
- * alerts last seen, by ID). Read from its saved text (saveAlertBook); anything else is empty.
- */
 export function loadAlertBook(text) {
   const book = { acked: new Map(), resolved: [], standing: new Map() };
   let v;
@@ -1363,19 +926,9 @@ export function loadAlertBook(text) {
   }
   return book;
 }
-
-/** The book as text, to keep. */
 export function saveAlertBook(book) {
-  // What stands is not kept: an alert that ends while no page watches is not said to have
-  // ended when the page opens again (the event log has it).
   return JSON.stringify({ acked: Object.fromEntries(book.acked), resolved: book.resolved });
 }
-
-/**
- * Takes the alerts standing now (the core's, RouteView.alerts), of the engines read now (`read`, their engineId):
- * an alert seen before that one of them no longer raises is resolved (at `now`); an
- * acknowledgement of an alert gone is dropped. An engine not read now changes nothing.
- */
 export function observeAlerts(book, alerts, read, now) {
   const current = new Map(alerts.map((a) => [a.id, a]));
   for (const [id, a] of book.standing) {
@@ -1391,11 +944,6 @@ export function observeAlerts(book, alerts, read, now) {
     if (!book.standing.has(id) && read.has(engine)) book.acked.delete(id);
   }
 }
-
-/**
- * The alerts as the page lists them: `standing` (not acknowledged, or acknowledged with
- * another text: its condition changed), `acknowledged` (still standing) and `resolved`.
- */
 export function alertSections(book, alerts) {
   const standing = [];
   const acknowledged = [];
@@ -1405,12 +953,6 @@ export function alertSections(book, alerts) {
   }
   return { standing, acknowledged, resolved: book.resolved };
 }
-
-/**
- * Clear: every alert standing is acknowledged as it reads now, and the resolved are dropped.
- * An engine that keeps acknowledgements is asked to (AcknowledgeAlert): what to ask is
- * returned, `[{engineKey, seq, text}]`; the others are kept in the book.
- */
 export function clearAlerts(book, alerts) {
   const ask = [];
   for (const a of alerts) {
@@ -1420,11 +962,7 @@ export function clearAlerts(book, alerts) {
   book.resolved = [];
   return ask;
 }
-
-/** The most engines whose event cutoff is kept (the newest cut first). */
 export const CUTOFFS_KEPT = 64;
-
-/** Event cutoffs as kept: well-formed entries only, at most CUTOFFS_KEPT, newest cut first. */
 export function readCutoffs(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {};
   const ok = Object.entries(v).filter(
@@ -1433,17 +971,10 @@ export function readCutoffs(v) {
   ok.sort((a, b) => b[1].time - a[1].time);
   return Object.fromEntries(ok.slice(0, CUTOFFS_KEPT).map(([k, c]) => [k, { seq: c.seq, time: c.time }]));
 }
-
-/**
- * Clear for events: for each engine read, a cutoff at its newest event (`{engineId: {seq,
- * time}}`). An event at or before both its engine's cutoff number and time is not shown; the
- * engine keeps its log. A cutoff never moves back.
- */
 export function clearEvents(peers, cutoffs) {
   const out = readCutoffs(cutoffs);
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.events) || !p.events.length) continue;
-    // An engine that keeps its own cutoff is asked to (ClearEvents): engineKeepsEvents.
     if (engineKeepsEvents(p)) continue;
     const id = engineId(p);
     const seq = Math.max(...p.events.map((e) => Number(e.seq) || 0));
@@ -1453,35 +984,23 @@ export function clearEvents(peers, cutoffs) {
   }
   return readCutoffs(out);
 }
-
-/** An IPv4 address's four numbers, or null. */
 function ipv4(host) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!m) return null;
   const n = m.slice(1).map(Number);
   return n.every((x) => x <= 255) ? n : null;
 }
-
 function localIpv4([a, b]) {
   return (
-    a === 127 || // loopback
-    a === 10 || // RFC 1918
+    a === 127 ||
+    a === 10 ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
-    (a === 169 && b === 254) // link-local
+    (a === 169 && b === 254)
   );
 }
-
-/**
- * Whether a host (a URL's `hostname`) is on the local network as the engine
- * itself has it (its OriginPolicy::LocalNetwork): loopback, private (RFC
- * 1918, IPv6 unique local fc00::/7), link-local (169.254/16, fe80::/10), or a
- * `.local` name (multicast DNS).
- */
 export function isLocalHost(hostname) {
   const raw = String(hostname ?? "").toLowerCase();
-  // The name localhost itself, as the engine's own Host rule has it: not names under it, nor
-  // "localhost.", which some browsers and resolvers send to DNS.
   if (raw === "localhost") return true;
   const host = raw.replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return false;
@@ -1491,7 +1010,6 @@ export function isLocalHost(hostname) {
   if (!host.startsWith("[") || !host.endsWith("]")) return false;
   const v6 = host.slice(1, -1);
   if (v6 === "::1") return true;
-  // IPv4-mapped (::ffff:a.b.c.d, which URL writes in hex).
   const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
   if (mapped) {
     const hi = parseInt(mapped[1], 16);
@@ -1503,12 +1021,6 @@ export function isLocalHost(hostname) {
   const h = parseInt(first[1], 16);
   return (h & 0xfe00) === 0xfc00 || (h & 0xffc0) === 0xfe80;
 }
-
-/**
- * A WebSocket URL the page may open, in one spelling, or "": `ws:`, no
- * user name or password, and a local host (isLocalHost). The page opens
- * nothing else, whether named in its address or announced on the network.
- */
 export function localEngineUrl(url) {
   let u;
   try {
@@ -1519,14 +1031,6 @@ export function localEngineUrl(url) {
   if (u.protocol !== "ws:" || u.username || u.password) return "";
   return isLocalHost(u.hostname) ? u.toString() : "";
 }
-
-/**
- * The engines named in the page's address besides those found by DNS-SD
- * (`?engine=ws://host:port/`, repeatable): for a network where multicast DNS
- * does not reach. `urls`: those on the local network (localEngineUrl), each
- * once, at most MAX_PEERS; `ignored`: the `ws:` URLs left out because they
- * are not, to be said on the page.
- */
 export function extraEngines(search) {
   const urls = [];
   const ignored = [];
@@ -1546,65 +1050,28 @@ export function extraEngines(search) {
       const u = new URL(v);
       if (u.protocol === "ws:" && !u.username && !u.password && !ignored.includes(u.toString())) ignored.push(u.toString());
     } catch {
-      // not a URL: left out
     }
   }
   return { urls, ignored };
 }
-
-/** A WebSocket URL in one spelling, to tell two names of one engine apart from two engines. */
 export function normalUrl(url) {
   return core.normalUrl(String(url ?? ""));
 }
-
-/** A refused call's error as a short sentence. */
 export function refusalText(error) {
   return core.refusalText(String(error ?? ""));
 }
-
-// ---------------------------------------------------------------------
-// The routing core (anyway-route-core, in the page's WebAssembly module: tools/anyway-route-page).
-
-/** The WebAssembly module's exports, once loaded (useCore). */
+export function nameOnEnd(name, columns) {
+  const room = columns * 24 - 20;
+  return room < 120 && [...name].length * 9 > room;
+}
 let core = null;
-
-/**
- * The module's exports that are not in the first load (scripts/page.sh, REST_EXPORTS: the device
- * page, the trace, the Location field's editing): their code is in
- * anyway_control_web_rest.wasm, fetched when one of those screens is first opened or
- * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
- * So each use of one asks `needRest` first.
- */
-export const REST_EXPORTS = Object.freeze(["lock_list", "routeview_devicePage", "routeview_traceView", "locationParse", "locationQuestion", "locationSuggest"]);
-
-/**
- * The rest is fetched this long after the first load at the latest, asked for or not: the page
- * goes on routing the other engines when the engine that served it goes away, and must then
- * have every screen with it.
- */
+export const REST_EXPORTS = Object.freeze(["lock_list", "routeview_devicePage", "routeview_linesPanel", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
 export const REST_AFTER_MS = 3000;
-
-/** A load of the rest that failed is tried again no sooner than this (each draw asks). */
 export const REST_RETRY_MS = 5000;
-
-/** The longest the page waits between its own tries (preloadRest: twice as long each time). */
 export const REST_RETRY_MAX_MS = 60000;
-
-/** A fetch of the rest that has not ended by then has failed. */
 export const REST_FETCH_MS = 20000;
-
-/** The ID of the build this file is of, written by scripts/page.sh; empty in the source (page-code.md, "The file"). */
-export const PAGE_ID = "e465d2c0ab6eaaf3";
-
-/** What the page says when its files are not of one build. Nothing is tried again. */
+export const PAGE_ID = "274fb7f8fde6b6ba";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
-
-/**
- * Why the module's parts are not this page's, or "" when they are: `firstExports`, the names
- * the first part exports; `restImports`, what the second part imports
- * (`WebAssembly.Module.imports`; none while it is not fetched yet). The parts share one memory,
- * so the second is never instantiated against a first of another build.
- */
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
   const prefix = `__rest_${pageId}_`;
@@ -1612,21 +1079,9 @@ export function pairFault(pageId, firstExports, restImports = []) {
   if (restImports.some((i) => i.module !== `first-${pageId}` || (i.name.startsWith("__rest_") && !i.name.startsWith(prefix)))) return "the module's second part is of another build than the first";
   return "";
 }
-
-/**
- * Why the module's glue (anyway_control_web.js, which scripts/page.sh ends with the build's ID)
- * is not this page's, or "" when it is. Asked before the module is fetched: glue and module of
- * two builds would pass each other values laid out otherwise.
- */
 export function glueFault(pageId, glue) {
   return pageId !== "" && glue.PAGE_ID !== pageId ? "the module's glue is of another build than the page" : "";
 }
-
-/**
- * `run(signal)`'s answer, or an error when it has not ended within `ms`: its signal is aborted
- * then (a fetch given it ends, and the reading of its body). An AbortController and a timer,
- * not AbortSignal.timeout, which Safari 15 does not have.
- */
 export async function inTime(ms, run) {
   const stop = new AbortController();
   let late = false;
@@ -1643,21 +1098,12 @@ export async function inTime(ms, run) {
     clearTimeout(timer);
   }
 }
-
-/** The error a loader of the rest throws when the parts are of two builds (pairFault). */
 export function stalePage(why = "") {
   const e = new Error(why || PARTS_NOTE);
   e.name = "StalePage";
   return e;
 }
-
 const rest = { state: "ready", error: "", load: null, now: () => Date.now(), retryAt: 0, waiting: [] };
-
-/**
- * Takes the loaded module (its glue) as the routing core the page's functions call. `loadRest`
- * (async) instantiates the module's second part against the first's exports; without one the
- * module is whole (node's tests instantiate both at once). `now` is the clock, for the tests.
- */
 export function useCore(glue, loadRest = null, now = () => Date.now()) {
   core = glue;
   rest.state = loadRest ? "idle" : "ready";
@@ -1667,21 +1113,9 @@ export function useCore(glue, loadRest = null, now = () => Date.now()) {
   rest.retryAt = 0;
   rest.waiting = [];
 }
-
-/**
- * The second part's state (`idle`, `loading`, `ready`, `failed`, or `stale`: of another build
- * than the first, which no retry mends) and, failed or stale, why.
- */
 export function restState() {
   return { state: rest.state, error: rest.error };
 }
-
-/**
- * Whether the module's second part is loaded. When it is not, its load is started (once; again
- * after one that failed, `REST_RETRY_MS` later) and `then` is called when that load ends, loaded
- * or not: the caller draws again and asks again. A second part of another build (`stale`) is
- * never asked for again: the page is to be reloaded.
- */
 export function needRest(then = null) {
   if (rest.state === "ready") return true;
   if (rest.state === "stale") return false;
@@ -1691,7 +1125,6 @@ export function needRest(then = null) {
   rest.state = "loading";
   const load = rest.load;
   const ended = (error, stale = false) => {
-    // A core set anew (useCore) while this one loaded is not this load's to end.
     if (rest.load !== load) return;
     rest.state = error === null ? "ready" : stale ? "stale" : "failed";
     rest.error = error ?? "";
@@ -1702,63 +1135,33 @@ export function needRest(then = null) {
     .then(() => load())
     .then(
       () => ended(null),
-      // Parts that do not link are of two builds as well (their names carry the build's ID).
       (e) => ended(String((e && e.message) || e).slice(0, 120), Boolean(e) && (e.name === "StalePage" || e instanceof WebAssembly.LinkError)),
     );
   return false;
 }
-
-/**
- * Loads the rest unasked, and after a load that failed tries again by itself: `wait` later,
- * then twice as long each time, up to `REST_RETRY_MAX_MS`. `later(f, ms)` is the timer
- * (setTimeout); `then` is called at the end of each try. Nothing more once it is loaded, or
- * of another build.
- */
 export function preloadRest(later = (f, ms) => setTimeout(f, ms), then = null, wait = REST_RETRY_MS) {
   const ended = () => {
     if (then) then();
     if (rest.state === "failed") later(() => preloadRest(later, then, Math.min(wait * 2, REST_RETRY_MAX_MS)), wait);
   };
   if (needRest(ended)) return;
-  // A load that failed a moment ago is not tried again yet (needRest): asked when it may be.
   if (rest.state === "failed" && !rest.waiting.includes(ended)) later(() => preloadRest(later, then, wait), Math.max(1, rest.retryAt - rest.now()));
 }
-
-/**
- * What a screen of the rest shows in its place while it is not loaded ("" when it is): `what`
- * is "trace" or "view".
- */
 export function restWords(what) {
   if (rest.state === "ready") return "";
   if (rest.state === "stale") return PARTS_NOTE;
   if (rest.state === "failed") return `${what === "trace" ? "The trace" : "This view"} could not be loaded (${rest.error}). Trying again.`;
   return "Loading";
 }
-
-/** The trace's view while the rest is not loaded: `words` (restWords) and nothing else. */
 export function waitingTrace(words) {
   return { what: words, sub: "", sections: [], tools: [], note: "", rows: [], cols: [] };
 }
-
-/**
- * What the page says when the engine that served it now serves another page (it was updated
- * and started again under an open tab): "" when it serves the same one, or when either answer
- * is missing (`was`, the page open: its own ID (PAGE_ID) and the engine's version when it
- * loaded, "" if not known; `now`, what /version.json says). Each is `{engine, page}`.
- */
 export function staleNote(was, now) {
   const ok = (v) => v && typeof v.page === "string" && v.page !== "" && typeof v.engine === "string";
   if (!ok(was) || !ok(now) || was.page === now.page) return "";
   if (was.engine !== "" && was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
   return "The engine serves a newer copy of this page. Reload the page.";
 }
-
-/**
- * What the core is given of one peer (a `Peer`, or a test's object of the same members): its
- * key, reachability, the members read (null: not read yet), and its counter reads. A member
- * missing or undefined is left out. A device that is no engine is named by its model when it
- * has no name, as foundDevices names it.
- */
 export function peerSnapshot(p) {
   const id = p.identity ?? null;
   const name = (id && (id.name || (p.isAnyway === false ? id.model : ""))) || "";
@@ -1779,73 +1182,42 @@ export function peerSnapshot(p) {
     sendStates: p.sendStates,
     streamsSeen: p.streamsSeen,
     devicesFound: p.devicesFound,
+    danteLines: p.danteLines ?? undefined,
     alerts: p.alerts,
     health: p.health,
     clock: p.clock,
     deviceStates: p.deviceStates,
     counterReads: p.counterReads,
-    // The device page's and the alert list's (view::device_page, view::alerts).
     identity: id ? { model: id.model ?? "", version: id.version ?? "" } : undefined,
     access: p.access,
     webUrl: p.webUrl,
     metricsUrl: p.metricsUrl,
     operational: p.operational,
-    // Only from an engine that keeps them (engineKeepsAlerts); null: this browser's book.
     acknowledgedAlerts: engineKeepsAlerts(p) ? p.acknowledgedAlerts : null,
-    // The clocks' and the device page's history (view::clocks, view::device_page).
     hasEngine: p.hasEngine,
     history: p.history,
     clockHistory: p.clockHistory,
-    // A Peer keeps them as a Set, its snapshot as an array (unsupportedOf).
     unsupported: p.unsupported instanceof Set ? [...p.unsupported] : p.unsupported,
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;
 }
-
-/** A peer's snapshot as the JSON the core's exports take. */
 const asCore = (p) => JSON.stringify(peerSnapshot(p));
-
-/** A whole number for a u16 argument; anything else 0, which the core refuses. */
 const u16 = (n) => (Number.isInteger(n) && n >= 0 && n <= 0xffff ? n : 0);
-
-/** The core's order of names (view::name_order): -1, 0 or 1. */
 export const nameOrder = (a, b) => core.nameOrder(String(a ?? ""), String(b ?? ""));
-
-/** A name as drawn: "(no name)" for a blank one (view::display_name). */
 export const displayName = (name) => core.displayName(String(name ?? ""));
-
-/** Whether a name is blank, U+FEFF counted as white space (view::is_blank). */
 export const isBlank = (name) => core.isBlank(String(name ?? ""));
-
-// ---------------------------------------------------------------------
-// One engine: an anyway-control-web engine over a WebSocket.
-
-// setTimeout fires at once for a delay past 2^31 - 1 ms.
 const MAX_DELAY = 2147483647;
-// The device closes a WebSocket that sends a message over 64 KiB.
 const MAX_MESSAGE = 64 * 1024;
-
-/** Each member the page reads, by key, with the object it is on ("device" or "engine"). */
-/** OcaNumericObserverList's Observation event. */
 const LEVEL_EVENT = "3.1";
-
-/** An Observation's readings: a peak then an RMS a channel, NaN where not measured. */
 export function readLevels(value) {
   const list = value && Array.isArray(value.Reading) ? value.Reading : [];
   return Float64Array.from(list, Number);
 }
-
-/**
- * Whose the channels of an engine's lists of levels are, by the matrix's row and column keys.
- * A list is by position: the sends in the order of the engine's output endpoints, each with its
- * channels, and the outputs in port order.
- */
 export function levelKeys(peer, kind) {
   if (kind !== "sends") {
     if (!Array.isArray(peer.ports)) return [];
     const { inputs, outputs } = portsOf(peer);
-    // As the core names them (view::trace_view::input_key, output_key).
     if (kind === "inputs") return inputs.map((i) => `i${SEP}${peer.key}${SEP}${i.index}`);
     if (kind === "outputs") return outputs.map((o) => `p${SEP}${peer.key}${SEP}${o.index}`);
     return outputs.map((o) => outputColKey(peer.key, o.index));
@@ -1860,28 +1232,16 @@ export function levelKeys(peer, kind) {
   }
   return keys;
 }
-
-/** How long levels stand with no word from the engine, and how long a clip is shown. */
 export const LEVELS_STALE_MS = 1000;
 export const CLIP_HOLD_MS = 2000;
-/** How often the channels' accessible names take the level. */
 const LEVEL_NAMES_MS = 10000;
-/** A meter's codes (the core's levels::Presence::code). */
 const NOT_MEASURED = 0;
 const CLIP = 255;
-
-/** The levels last heard, by row and column key, for the page's meters. */
 export class LevelBook {
   constructor() {
-    this.held = new Map(); // key → {peak, rms, code, at, clipUntil}
-    this.lists = new Map(); // engine and kind → the keys last told
+    this.held = new Map();
+    this.lists = new Map();
   }
-
-  /**
-   * Takes one list from `engine`, whose channels are `keys`'; returns the keys whose meter
-   * changed. A list that does not fit its keys (the page and the engine a change apart) says
-   * nothing of any channel.
-   */
   take(engine, kind, keys, readings, now) {
     const list = `${kind}${SEP}${engine}`;
     const fits = readings.length === 2 * keys.length;
@@ -1901,51 +1261,31 @@ export class LevelBook {
     });
     return changed;
   }
-
   drop(key, changed) {
     const was = this.held.get(key);
     this.held.delete(key);
     if (was && was.code !== NOT_MEASURED) changed.push(key);
   }
-
-  /** Forgets levels no longer told; returns the keys whose meter changed. */
   expire(now) {
     const changed = [];
     for (const [key, l] of this.held) if (now - l.at > LEVELS_STALE_MS) this.drop(key, changed);
     return changed;
   }
-
   code(key) {
     return this.held.get(key)?.code ?? NOT_MEASURED;
   }
-
   words(key) {
     const l = this.held.get(key);
     return core.levelWords(l ? l.peak : NaN, l ? l.rms : NaN);
   }
 }
-
-/**
- * What may wait for the next draw, SLOW_DRAW_MS after the last at the latest: what is read on a
- * timer and moves all the time on a healthy device, and the lists of what is found, of which a
- * crew loading in changes dozens a second. Anything else (a route, a device lost, an alert) is
- * drawn at once, and with it what waited.
- */
 const SLOW = new Set(["clock", "health", "events", "clockHistory", "deviceInfo", "devicesFound", "streamsSeen"]);
 export const SLOW_DRAW_MS = 1000;
-/** What a change asks for: no draw, one soon (SLOW), one now. */
 const [NO_DRAW, SOON, NOW] = [0, 1, 2];
-
 const MEMBERS = Object.freeze({
   ...Object.fromEntries(Object.entries(DEVICE).map(([k, m]) => [k, { ...m, on: "device" }])),
   ...Object.fromEntries(Object.entries(ENGINE).map(([k, m]) => [k, { ...m, on: "engine" }])),
 });
-
-/**
- * One device the page talks to. `glue` is the anyway-control-web module
- * (its `Engine`); `WebSocketImpl` the WebSocket class; `onChange()` is
- * called after anything this peer knows changes.
- */
 export class Peer {
   constructor({ url, glue, WebSocketImpl, now, onChange, onLevels = null, served = false, foundName = "", roleMs = ROLE_MS, attention = new Attention(now) }) {
     this.attention = attention;
@@ -1955,10 +1295,9 @@ export class Peer {
     this.foundName = foundName;
     this.now = now;
     this.onChange = onChange;
-    // Told of levels, ten times a second: apart from onChange, which draws the page.
     this.onLevels = onLevels;
-    this.levelsWanted = []; // the kinds of LEVEL_LISTS
-    this.levelLists = new Map(); // the subscribed list's object number → its kind
+    this.levelsWanted = [];
+    this.levelLists = new Map();
     this.WebSocketImpl = WebSocketImpl;
     this.engine = new glue.Engine(now(), { keepAliveMs: KEEP_ALIVE_MS });
     this.sock = null;
@@ -1966,24 +1305,17 @@ export class Peer {
     this.clockTimer = null;
     this.answers = new Map();
     this.link = { state: "connecting" };
-    /** When anything was last heard from it, in the page's own running time (Attention); null before. */
     this.heardAt = null;
-    /** The same by the clock on the wall, a stopped page's time and all (Network.leave). */
     this.lastWord = null;
     this.reachable = false;
     this.identity = null;
     this.isAnyway = null;
-    /** Connections in a row on which the device could not be read whole (halfRead). */
     this.halfReads = 0;
-    // Its DeviceRole (the device manager's, property 3.6): where it is; null until read (and
-    // when it has none to give), "" when it says none. `roleRead`: it has answered (or refused).
     this.role = null;
     this.roleRead = false;
-    // How long the role may take to come; past it, it is not read (no location).
     this.roleMs = roleMs;
     this.roleTimer = null;
     this.roleAsk = null;
-    // The objects found by role: the transport object, AnywayDevice, AnywayEngine (null: none).
     this.streams = null;
     this.device = null;
     this.engineObject = null;
@@ -1993,13 +1325,13 @@ export class Peer {
     this.statuses = null;
     this.deviceInfo = null;
     this.infoBefore = null;
-    /** Each member's bytes as last read: the same again are no change (readMember). */
     this.readBytes = new Map();
     this.changedSoon = false;
     this.states = null;
     this.sendStates = null;
     this.streamsSeen = null;
     this.devicesFound = null;
+    this.danteLines = null;
     this.clock = null;
     this.alerts = null;
     this.health = null;
@@ -2009,49 +1341,32 @@ export class Peer {
     this.access = null;
     this.clockHistory = null;
     this.operational = null;
-    // Whether a device view shows this engine: its clock's last points and its operational state
-    // are read only then (showDetail).
     this.wantDetail = false;
     this.webUrl = "";
-    // AnywayEngine class version 2: its metrics' address, the alerts acknowledged on it, its
-    // events' cutoff (null until read, or when it does not have them: `unsupported`).
     this.metricsUrl = "";
     this.acknowledgedAlerts = null;
     this.eventsCleared = null;
-    // A paged list's generation as last read whole, by key; and the read under way, by key.
     this.generations = new Map();
     this.paging = new Map();
-    // Counter-set reads, oldest first, `{at, entries}`: the window and one read before it.
     this.counterReads = [];
     this.countersAsked = false;
     this.rises = null;
     this.pending = "";
     this.error = "";
     this.closedForGood = false;
-    // The objects whose PropertyChanged this session subscribed to (it makes them again on
-    // every new connection).
     this.subscribed = new Set();
-    // Whether the changes are being applied, and whether a call was made meanwhile (kick).
     this.driving = false;
     this.asked = false;
-    // One plan at a time: each waits for the one before it (Network.run).
     this.queue = Promise.resolve();
     this.endpointWaiters = [];
-    // Whether the endpoints held are stale (being read again after a reconnect).
     this.endpointsStale = false;
-    // What is still that of the connection before, perhaps another device's: no plan is made from
-    // it (snapshot's endpointsStale). Asked again until it is read (tick).
     this.unread = new Set();
-    // Times a plan's wait for the engine ran out: a plan queued before one is not made.
     this.settleMissed = 0;
-    // Members this device answered it does not have (memberMissing): not asked again.
     this.unsupported = new Set();
   }
-
   start() {
     this.drive();
   }
-
   close() {
     this.closedForGood = true;
     clearTimeout(this.timer);
@@ -2060,7 +1375,6 @@ export class Peer {
     try {
       this.engine.close(this.now());
     } catch {
-      // already closed
     }
     if (this.sock) {
       this.sock.socket.close();
@@ -2070,8 +1384,6 @@ export class Peer {
     this.answers.clear();
     this.settleEndpoints();
   }
-
-  // The host's loop (anyway-control-web's README, "The host's loop").
   drive() {
     if (this.closedForGood) return;
     const e = this.engine;
@@ -2083,8 +1395,6 @@ export class Peer {
     if (want !== undefined && !this.sock) this.openSocket(want);
     this.send();
     let changed = NO_DRAW;
-    // A read asked while the changes are applied (the next page of a list) is sent after
-    // them, so that no change is applied out of its batch's order (see kick).
     this.driving = true;
     try {
       for (const c of e.takeChanges()) changed = Math.max(changed, this.change(c) ? (this.changedSoon ? SOON : NOW) : NO_DRAW);
@@ -2108,13 +1418,10 @@ export class Peer {
     }
     if (changed) this.onChange(this, changed === SOON);
   }
-
-  /** After a call is made: drive now, or, while the changes are applied, send it after them. */
   kick() {
     if (this.driving) this.asked = true;
     else this.drive();
   }
-
   send() {
     const out = this.engine.transmit();
     const s = this.sock;
@@ -2122,7 +1429,6 @@ export class Peer {
       for (let at = 0; at < out.length; at += MAX_MESSAGE) s.socket.send(out.subarray(at, at + MAX_MESSAGE));
     }
   }
-
   openSocket(id) {
     let socket;
     try {
@@ -2139,7 +1445,6 @@ export class Peer {
     };
     socket.onmessage = (ev) => {
       if (!(ev.data instanceof ArrayBuffer)) return;
-      // Heard again after a silence: drawn at once, for the sign, though it says nothing new.
       const silent = this.heardAt !== null && this.attention.listened - this.heardAt > 3 * CLOCK_POLL_MS;
       this.heardAt = this.attention.ms;
       this.lastWord = this.now();
@@ -2154,10 +1459,7 @@ export class Peer {
     };
     socket.onerror = () => {};
   }
-
-  /** One change from the engine; true when what this peer shows changed. */
   change(c) {
-    // Set by a read of a member in SLOW (readMember).
     this.changedSoon = false;
     switch (c.type) {
       case "state": {
@@ -2176,7 +1478,6 @@ export class Peer {
         return true;
       case "property":
         if (c.ono === this.streams) {
-          // A value that is neither current nor stale (it went, or failed to read) is unknown.
           const v = c.state === "current" || c.state === "stale" ? c.value : null;
           if (c.id === "3.1") {
             this.ports = v;
@@ -2193,12 +1494,11 @@ export class Peer {
         return false;
       case "notification": {
         if (c.ono === this.device && this.device !== null && c.event === "3.1") {
-          this.readMember("history"); // HistoryAdded: the newest lines are read again
+          this.readMember("history");
           return false;
         }
         if (c.ono === DEVICE_MANAGER && c.event === "1.1") return this.managerChanged(c);
         if (c.event === LEVEL_EVENT && this.levelLists.has(c.ono)) {
-          // Never a draw: the page paints its marks itself.
           if (this.onLevels) this.onLevels(this, this.levelLists.get(c.ono), readLevels(c.value));
           return false;
         }
@@ -2210,8 +1510,7 @@ export class Peer {
         try {
           const d = decodePropertyChanged(c.data, table);
           if (!d.key || d.key === "webUrl") return false;
-          if (table[d.key].paged) {
-            // Only the generation is raised: the list is read again when it moved.
+          if (table[d.key].paged || table[d.key].generation) {
             if (this.generations.get(d.key) !== d.value) this.readMember(d.key);
             return false;
           }
@@ -2220,15 +1519,13 @@ export class Peer {
           if (d.key === "deviceStates" && this.wantDetail) this.readOperational();
           return true;
         } catch {
-          return false; // a value this page cannot read: left as it was
+          return false;
         }
       }
       case "answer": {
         const a = this.answers.get(c.request);
         if (!a) return false;
         this.answers.delete(c.request);
-        // A value read is applied here, in the batch's order: an answer then a change after
-        // it leave the change, whatever the promises' timing.
         if (a.apply) return c.ok ? a.apply(c) : a.refused ? a.refused(c) : false;
         if (c.ok) a.resolve(c);
         else a.reject(new Error(c.error || "refused"));
@@ -2241,8 +1538,6 @@ export class Peer {
         return false;
     }
   }
-
-  /** The object with role `role`, or null. */
   findRole(role) {
     try {
       return this.engine.find(role);
@@ -2250,26 +1545,15 @@ export class Peer {
       return null;
     }
   }
-
-  /**
-   * Live, and not whole: a list of the device's objects was asked for twice and not answered in
-   * time (`truncated`: a page or a network too busy), and an object this page needs is not among
-   * those read. Such a device is not judged by what is missing (called no Anyway device, say, and
-   * closed for good): it is read again, HALF_READS times at most.
-   */
   halfRead() {
     if (this.halfReads >= HALF_READS) return false;
     const found = [DEVICE_ROLE, STREAMS_ROLE, ENGINE_ROLE].filter((r) => this.findRole(r) !== null);
     if (found.length === 3) return false;
     return Boolean(this.engine.state().truncated) || (this.isAnyway === true && !found.includes(DEVICE_ROLE));
   }
-
-  /** Attempts to connect that failed since the connection last held. */
   failedAttempts() {
     return this.engine.state().failedAttempts ?? 0;
   }
-
-  /** Drops the connection; the engine makes another after its wait. */
   connectAgain() {
     if (this.closedForGood) return;
     if (this.sock) {
@@ -2281,7 +1565,6 @@ export class Peer {
     }
     this.drive();
   }
-
   onLive() {
     const e = this.engine;
     if (this.halfRead()) {
@@ -2292,21 +1575,16 @@ export class Peer {
       return;
     }
     this.halfReads = 0;
-    // A new connection may be to a newer device: each member is asked again.
     this.unsupported.clear();
     this.generations.clear();
     this.paging.clear();
     this.readBytes.clear();
-    // Until it is read again, the device ID held is that of the connection before.
     this.infoBefore = this.deviceInfo;
     this.unread = new Set(["deviceInfo", "states", "sendStates"]);
     this.identity = e.identity();
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
-    // An Anyway device has AnywayDevice; any other AES70 device is listed by name and closed.
     this.isAnyway = this.device !== null;
-    // Every AES70 device is asked where it is: one not ours is placed by the location it
-    // reports, then closed (Network.changed).
     this.readRole();
     if (!this.isAnyway) return;
     this.streams = this.findRole(STREAMS_ROLE);
@@ -2326,7 +1604,7 @@ export class Peer {
       try {
         e.subscribe(ono, event, t);
       } catch {
-        continue; // tried again at the next connection
+        continue;
       }
       this.subscribed.add(`${ono}/${event}`);
     }
@@ -2338,11 +1616,6 @@ export class Peer {
     this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
     queueMicrotask(() => this.drive());
   }
-
-  /**
-   * The kinds of levels the page shows (LEVEL_LISTS; none while it is hidden): the engine tells
-   * only the lists a page is subscribed to, and measures nothing when there is none.
-   */
   wantLevels(kinds) {
     if (this.levelsWanted.join() === kinds.join() || this.closedForGood) return;
     this.levelsWanted = [...kinds];
@@ -2351,8 +1624,6 @@ export class Peer {
       this.drive();
     }
   }
-
-  /** Subscribes to the engine's lists of levels, or leaves them. An older engine has none. */
   followLevels() {
     const wanted = new Map();
     for (const kind of this.levelsWanted) {
@@ -2360,15 +1631,12 @@ export class Peer {
       if (ono !== null) wanted.set(ono, kind);
     }
     const t = this.now();
-    // A subscription is made again on every connection: one whose object is not the list any
-    // more is taken back.
     for (const ono of this.levelLists.keys()) {
       if (wanted.has(ono)) continue;
       this.levelLists.delete(ono);
       try {
         this.engine.unsubscribe(ono, LEVEL_EVENT, t);
       } catch {
-        // gone with its connection
       }
     }
     for (const [ono, kind] of wanted) {
@@ -2377,12 +1645,9 @@ export class Peer {
         this.engine.subscribe(ono, LEVEL_EVENT, t);
         this.levelLists.set(ono, kind);
       } catch {
-        // tried again at the next connection
       }
     }
   }
-
-  /** The transport object's watched values, as the mirror holds them. */
   readStreams() {
     for (const [key, prop] of [
       ["ports", "Ports"],
@@ -2394,16 +1659,12 @@ export class Peer {
         if (v.state === "current" || v.state === "stale") this[key] = v.value;
         if (key === "endpoints") this.endpointsStale = v.state === "stale";
       } catch {
-        // not watched yet: its values come as changes
       }
     }
   }
-
   readAll() {
     for (const [key, m] of Object.entries(MEMBERS)) if (!m.onDemand || this.wantDetail) this.readMember(key);
   }
-
-  /** The device manager's PropertyChanged: its name (3.4), its role (3.6) or its operational state (3.17). */
   managerChanged(c) {
     if (c.id === "3.6" && typeof c.value === "string") {
       this.role = c.value;
@@ -2419,14 +1680,12 @@ export class Peer {
     }
     return false;
   }
-
-  /** The name once more: one given between the connection's own read and the subscription is not raised. */
   readName() {
     let r;
     try {
       r = this.engine.call(DEVICE_MANAGER, "GetDeviceName", [], this.now());
     } catch {
-      return; // the connection went
+      return;
     }
     const apply = (c) => {
       const name = c.outputs?.[0];
@@ -2436,8 +1695,6 @@ export class Peer {
     };
     this.answers.set(r, { apply });
   }
-
-  /** A device view shows this engine (`on`) or no longer: what only it shows is read from now on. */
   showDetail(on) {
     if (this.wantDetail === on) return;
     this.wantDetail = on;
@@ -2445,10 +1702,7 @@ export class Peer {
     this.readMember("clockHistory");
     this.readOperational();
   }
-
-  /** The device manager's DeviceRole (GetDeviceRole), into `role`. */
   readRole() {
-    // Asked again on each connection (a reconnect may be to another device).
     clearTimeout(this.roleTimer);
     this.roleTimer = null;
     this.roleRead = false;
@@ -2456,7 +1710,6 @@ export class Peer {
       this.roleRead = true;
       return;
     }
-    // This asking: an answer to an earlier one (before a reconnect) is not this one's.
     const ask = {};
     this.roleAsk = ask;
     const asked = () => this.roleAsk === ask;
@@ -2467,8 +1720,6 @@ export class Peer {
       this.roleRead = true;
       if (!this.closedForGood) this.onChange(this);
     };
-    // A device that takes the socket but never answers: past the deadline, no location (and a
-    // device that is no Anyway device is closed, Network.changed).
     this.roleTimer = setTimeout(() => {
       if (asked()) done();
     }, this.roleMs);
@@ -2482,13 +1733,10 @@ export class Peer {
       (err) => {
         if (!asked()) return;
         if (memberMissing(err && err.message)) this.unsupported.add("role");
-        // Refused or not answered: no location.
         done();
       },
     );
   }
-
-  /** The device manager's operational state (GetOperationalState), into `operational`. */
   readOperational() {
     if (!this.reachable || this.unsupported.has("operational")) return;
     this.callOn(DEVICE_MANAGER, "GetOperationalState", []).then(
@@ -2502,20 +1750,14 @@ export class Peer {
       },
     );
   }
-
-  /**
-   * Every CLOCK_POLL_MS: the clock, the health and the newest events (none
-   * of them raised as they move), and the counts while a subscription
-   * receives.
-   */
   tick() {
     for (const key of this.unread) if (key !== "ports") this.readMember(key);
     this.readMember("clock");
     this.readMember("health");
     this.readMember("events");
+    if (this.danteLines?.wait) this.readMember("danteLines");
     if (this.wantDetail) {
       this.readMember("clockHistory");
-      // Its uptime is never raised: read while a view shows it.
       this.readMember("deviceInfo");
     }
     const receiving = Array.isArray(this.states) ? this.states.filter((s) => s.fine === 3).map((s) => s.id) : [];
@@ -2526,12 +1768,6 @@ export class Peer {
       this.onChange(this);
     }
   }
-
-  /**
-   * Reads the counter set of each receiver in `ids` (the transport object's
-   * GetEndpointCounterSet, one call each) and takes them as one read. One
-   * read at a time: a tick while one is under way asks nothing.
-   */
   readCounters(ids) {
     if (this.streams === null || !this.reachable || this.countersAsked) return;
     this.countersAsked = true;
@@ -2547,10 +1783,7 @@ export class Peer {
       this.onChange(this, true);
     });
   }
-
-  /** A read of the counts, taken at `at`: what rose in the last read, and in the window. */
   takeCounters(entries, at = this.now()) {
-    // The newest read at or before the window's start, and those after it (view::status::take_read).
     const reads = JSON.parse(core.takeRead(JSON.stringify(this.counterReads), JSON.stringify({ at, entries })));
     this.counterReads = reads;
     if (reads.length < 2) {
@@ -2563,12 +1796,6 @@ export class Peer {
     for (const [id, r] of last) if (minute.has(id)) r.minute = minute.get(id);
     this.rises = last;
   }
-
-  /**
-   * Reads member `key` (of DEVICE or ENGINE) into `this[key]`; a paged one
-   * page by page from the first. The answer is applied as it comes, in
-   * order with the changes around it (see change).
-   */
   readMember(key) {
     const m = MEMBERS[key];
     const ono = m.on === "device" ? this.device : this.engineObject;
@@ -2580,14 +1807,8 @@ export class Peer {
       return;
     }
     const params = m.params ?? new Uint8Array(0);
-    this.ask(ono, m, m.params ? 1 : 0, params, key, (v, bytes) => this.took(key, v, [bytes]));
+    this.ask(ono, m, m.inputs ?? (m.params ? 1 : 0), params, key, (v, bytes) => this.took(key, v, [bytes]));
   }
-
-  /**
-   * One page of a paged list from `items.length`. The list is kept when its
-   * total is read, all from one generation; a page of another generation
-   * starts it again; a newer read of the same list (`token`) drops this one.
-   */
   readPage(key, ono, m, token, items, generation, pages, read = []) {
     const size = m.pageSize ?? PAGE_MAX;
     this.ask(ono, { ...m, page: true }, 2, pageParams(items.length, size), key, (page, bytes) => {
@@ -2607,27 +1828,22 @@ export class Peer {
       return this.took(key, all, [...read, bytes]);
     });
   }
-
-  /** Member `key` read as `value`, from `bytes` (each answer's): whether that changed anything. */
   took(key, value, bytes) {
     const waited = this.unread.delete(key);
     const was = this.readBytes.get(key);
     const same = was && was.length === bytes.length && was.every((b, i) => b.length === bytes[i].length && b.every((x, n) => x === bytes[i][n]));
     if (same) return false;
-    // The first value is waited for; the next ones may come with the next draw.
     this.changedSoon = SLOW.has(key) && this[key] != null && !waited;
     this.readBytes.set(key, bytes);
     this[key] = value;
     return true;
   }
-
-  /** Asks method `m` of object `ono` with raw inputs; `take(value)` gets the answer read. */
   ask(ono, m, count, bytes, key, take) {
     let r;
     try {
       r = this.engine.callRaw(ono, 3, m.method, count, bytes, this.now());
     } catch {
-      return; // the connection went: left as it was
+      return;
     }
     this.answers.set(r, {
       apply: (c) => {
@@ -2635,7 +1851,7 @@ export class Peer {
         try {
           v = decodeAnswer(c.bytes, key, m.page);
         } catch {
-          return false; // a value this page cannot read: left as it was
+          return false;
         }
         return take(v, c.bytes);
       },
@@ -2651,11 +1867,6 @@ export class Peer {
     });
     this.kick();
   }
-
-  /**
-   * A promise of whether the endpoints came to meet `shown(endpoints)` within `ms`: checked
-   * now (the change may have come before the answer) and at each change after.
-   */
   untilEndpoints(shown, ms) {
     if (shown(this.endpoints)) return Promise.resolve(true);
     return new Promise((resolve) => {
@@ -2674,20 +1885,15 @@ export class Peer {
       this.endpointWaiters.push(check);
     });
   }
-
   settleEndpoints() {
     const waiters = this.endpointWaiters;
     this.endpointWaiters = [];
     for (const w of waiters) w();
   }
-
-  /** A method of the transport object, by name, with its inputs; resolves to its answer. */
   call(method, args) {
     if (this.streams === null) return Promise.reject(new Error("this engine has no transport object"));
     return this.callOn(this.streams, method, args);
   }
-
-  /** A method of object `ono`, by name, with its inputs; resolves to its answer. */
   callOn(ono, method, args) {
     return new Promise((resolve, reject) => {
       let r;
@@ -2701,11 +1907,6 @@ export class Peer {
       this.kick();
     });
   }
-
-  /**
-   * AnywayDevice SetClockSettings (method 3.7): domain, priority1, priority2, never lead.
-   * Resolves when the engine has kept it; the clock is read again then.
-   */
   setClockSettings(domain, priority1, priority2, neverLead) {
     return new Promise((resolve, reject) => {
       if (this.device === null || !this.reachable) {
@@ -2730,11 +1931,6 @@ export class Peer {
       this.kick();
     });
   }
-
-  /**
-   * AnywayDevice RepickSendGroup (method 3.5): send `id` gets a new address, which the engine
-   * picks. Resolves to the new address, `a.b.c.d:port`; the send states are read again.
-   */
   repickSend(id) {
     return new Promise((resolve, reject) => {
       if (this.device === null || !this.reachable) {
@@ -2755,7 +1951,6 @@ export class Peer {
           try {
             address = decodeAnswer(c.bytes, "text");
           } catch {
-            // the address is read with the send states
           }
           this.readMember("sendStates");
           resolve(address);
@@ -2765,11 +1960,6 @@ export class Peer {
       this.kick();
     });
   }
-
-  /**
-   * A method of AnywayEngine (ENGINE_CALLS) with raw inputs; resolves when the engine has done
-   * it, after `then` (what to read again).
-   */
   callEngine(m, count, bytes, then, kept) {
     return new Promise((resolve, reject) => {
       if (this.engineObject === null || !this.reachable) {
@@ -2789,7 +1979,6 @@ export class Peer {
           resolve(c);
         },
         reject: (err) => {
-          // An engine that reads the member but has no call for it: the browser keeps it.
           if (memberMissing(err && err.message)) {
             this.unsupported.add(kept);
             this.readBytes.delete(kept);
@@ -2802,29 +1991,27 @@ export class Peer {
       this.kick();
     });
   }
-
-  /** AnywayEngine AcknowledgeAlert (class version 2): alert `seq` as its text reads, for every controller. */
   acknowledgeAlert(seq, text) {
     return this.callEngine(ENGINE_CALLS.acknowledgeAlert, 2, acknowledgeParams(seq, text), () => this.readMember("acknowledgedAlerts"), "acknowledgedAlerts");
   }
-
-  /** AnywayEngine ClearEvents (class version 2): the newest event becomes the cutoff every controller reads. */
   clearEvents() {
     return this.callEngine(ENGINE_CALLS.clearEvents, 0, new Uint8Array(0), () => this.readMember("eventsCleared"), "eventsCleared");
   }
-
-  /** AnywayEngine MoveSpeakers (class version 4): the Speakers, silent now, play on output `id`, which the computer uses. */
   moveSpeakers(id) {
     return this.callEngine(ENGINE_CALLS.moveSpeakers, 1, stringBytes(id), () => {}, "outputGroups");
   }
-
-  /**
-   * The transport object's SetPortName: output (`output` true) or input `index` named `name`,
-   * kept in the engine's patch. The ports are raised to every controller.
-   */
+  changeLines(m, ...inputs) {
+    return this.callEngine(ENGINE_CALLS[m], ENGINE_CALLS[m].inputs ?? inputs.length, inputBytes(...inputs), () => this.readMember("danteLines"), "danteLines");
+  }
+  callOp({ method, args }) {
+    if (method !== "SetDanteRoute") return this.call(method, args);
+    const [uid, channel, s] = args;
+    const source = [["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.channel]];
+    const bytes = inputBytes(["a", uid], ["h", channel], ...source);
+    return this.callEngine(ENGINE_CALLS.setDanteRoute, 3, bytes, () => this.readMember("danteLines"), "danteLines");
+  }
   setPortName(output, index, name) {
     return this.call("SetPortName", [{ Direction: output ? 2 : 1, Index: index }, name]).then((c) => {
-      // Shown at once; the raised ports follow.
       if (Array.isArray(this.ports)) {
         this.ports = this.ports.map((p) =>
           p && p.ID && p.ID.Direction === (output ? 2 : 1) && p.ID.Index === index ? { ...p, Role: name } : p,
@@ -2834,8 +2021,6 @@ export class Peer {
       return c;
     });
   }
-
-  /** The device's name (the device manager's SetDeviceName): the engine's name, kept in its patch. */
   rename(name) {
     return this.callOn(DEVICE_MANAGER, "SetDeviceName", [name]).then((c) => {
       this.identity = { ...(this.identity ?? {}), name };
@@ -2843,8 +2028,6 @@ export class Peer {
       return c;
     });
   }
-
-  /** The device's location (the device manager's SetDeviceRole): "" for none, kept by the device. */
   setRole(text) {
     return this.callOn(DEVICE_MANAGER, "SetDeviceRole", [text]).then((c) => {
       this.role = text;
@@ -2852,16 +2035,12 @@ export class Peer {
       return c;
     });
   }
-
-  /** After a hidden tab is shown again: what is due, and a retry at once if waiting. */
   wake() {
     if (this.closedForGood) return;
     this.engine.handleTimeout(this.now());
     if (this.engine.state().state === "waiting") this.engine.retryNow(this.now());
     this.drive();
   }
-
-  /** What `buildView` reads. */
   snapshot() {
     return {
       key: this.key,
@@ -2870,8 +2049,6 @@ export class Peer {
       foundName: this.foundName,
       reachable: this.reachable,
       link: this.link,
-      // How long nothing was heard from it while the page listened (its clock is read every
-      // CLOCK_POLL_MS).
       quietMs: this.heardAt === null ? 0 : Math.max(0, this.attention.listened - this.heardAt),
       identity: this.identity,
       role: this.role,
@@ -2900,6 +2077,7 @@ export class Peer {
       acknowledgedAlerts: this.acknowledgedAlerts,
       eventsCleared: this.eventsCleared,
       devicesFound: this.devicesFound,
+      danteLines: this.danteLines,
       unsupported: [...this.unsupported],
       rises: this.rises,
       counterReads: this.counterReads,
@@ -2908,22 +2086,10 @@ export class Peer {
     };
   }
 }
-
-/** How long nothing is heard of a device that was asked before a plan is given up (Network.heard; and 0.1 s). */
 const ANSWER_MS = 1400;
-/** How long a plan waits, after its calls, for the endpoints they changed to be raised. */
 const SETTLE_MS = 1500;
-// How long a device has to say its role (GetDeviceRole) before it is taken to have none.
 const ROLE_MS = 5000;
 const STILL_WAITING = "still waiting for the engine to say what it did; tap again";
-
-/**
- * Every engine the page talks to: the one that served it (`homeUrl`), each
- * engine that one finds by DNS-SD, and those named in the address
- * (`extraUrls`; `ignoredUrls` are those named that are not on the local
- * network, to be said). One Peer each, at most MAX_PEERS open; only local
- * hosts (localEngineUrl) are opened, besides the engine that served the page.
- */
 export class Network {
   constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, onLevels = null, settleMs = SETTLE_MS, answerMs = ANSWER_MS, roleMs = ROLE_MS }) {
     this.settleMs = settleMs;
@@ -2938,12 +2104,9 @@ export class Network {
     this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
     this.attention = new Attention(now, postBehind());
-    /** Engines that were live and went without a goodbye, by their ID (engineId): `{ name, since }`. */
     this.gone = new Map();
-    /** The check after a stop: since when, and the engines that were live then, each with its failed attempts. */
     this.check = null;
     const beating = setInterval(() => this.beat(), BEAT_MS);
-    // In Node (the tests) it holds nothing open.
     beating.unref?.();
     this.homeKey = normalUrl(homeUrl);
     this.extras = extraUrls.map(normalUrl);
@@ -2953,21 +2116,13 @@ export class Network {
     this.add(homeUrl, true, "");
     for (const u of extraUrls) this.add(u, false, "");
   }
-
-  /**
-   * Follows the levels of the first MAX_LEVEL_ENGINES engines, the one that serves the page
-   * first, then in list order: each costs the page work ten times a second.
-   */
   shareLevels() {
     const engines = [...this.peers.values()].filter((p) => p.isAnyway && p.reachable);
     this.levelEngines = { followed: Math.min(engines.length, MAX_LEVEL_ENGINES), of: engines.length };
     engines.forEach((p, i) => p.wantLevels(i < MAX_LEVEL_ENGINES ? this.levelsWanted : []));
   }
-
   beat() {
     if (this.attention.beat()) {
-      // Each stop begins the check anew, with those still looked for: nothing was tried while the
-      // page stood. `first` is the page's own time at the first of stops in a row.
       const was = this.check;
       const live = [...this.peers.values()].filter((p) => p.reachable || was?.live.has(p.key));
       const { wokeAt: at, ms } = this.attention;
@@ -2979,45 +2134,32 @@ export class Network {
       this.onChange();
     }
   }
-
-  /** Whether the links are not judged yet, after a stop (page-code.md, "Functions"). */
   stillChecking() {
     const since = this.attention.now() - this.check.at;
-    // What fails before FAILED_TELLS_MS says nothing, neither then nor later.
     if (since < FAILED_TELLS_MS) {
       for (const key of this.check.live.keys()) this.check.live.set(key, this.peers.get(key)?.failedAttempts() ?? 0);
     }
     if (since < CHECKING_MS[0]) return true;
-    // Stops in a row cannot hold it for good: the page's own time from the first counts too.
     if (Math.max(since, this.attention.ms - this.check.first) >= CHECKING_MS[1]) return false;
     return [...this.check.live].some(([key, failed]) => {
       const p = this.peers.get(key);
       if (!p || p.closedForGood) return false;
-      // Not what was sent before the stop and read after it: its clock is asked every
-      // CLOCK_POLL_MS, so a living one has said something new by then.
       if (p.reachable && p.heardAt >= this.check.ms + CLOCK_POLL_MS) return false;
       return since < FAILED_TELLS_MS || p.failedAttempts() <= failed;
     });
   }
-
-  /** The page was stopped a moment ago and reads its links again: the sign says so. */
   get checking() {
     return this.check !== null || this.attention.stopped;
   }
-
-  /** The kinds of levels the page shows (Peer.wantLevels), now and for engines to come. */
   wantLevels(kinds) {
     this.levelsWanted = kinds;
     this.shareLevels();
   }
-
-  /** Peers open, or opening: a device closed because it is not an engine does not count. */
   openCount() {
     let n = 0;
     for (const p of this.peers.values()) if (!p.closedForGood) n += 1;
     return n;
   }
-
   add(url, served, foundName) {
     const key = normalUrl(url);
     if (this.peers.has(key)) return;
@@ -3041,21 +2183,12 @@ export class Network {
     if (this.detailKey && key === normalUrl(this.detailKey)) peer.wantDetail = true;
     peer.start();
   }
-
   changed(peer, soon = false) {
     if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
-    // A device that is no Anyway device is closed once it has said where it is (its role).
     if (peer.isAnyway === false && peer.roleRead && !peer.closedForGood) peer.close();
     this.shareLevels();
     this.onChange(soon);
   }
-
-  /**
-   * Opens a peer for each local device found (each at its core listener), and closes those no
-   * longer listed. A device is opened once by its device ID: the served device's own entry
-   * (`ownAid`, its GetDeviceInfo ID: it may find itself) and a second entry of one ID are left
-   * out. An entry with no ID (NO_AID) is opened by its URL alone.
-   */
   follow(found, ownAid = "") {
     if (!Array.isArray(found)) return;
     const ids = new Set(ownAid && ownAid !== NO_AID ? [ownAid] : []);
@@ -3090,81 +2223,48 @@ export class Network {
     }
     this.ignoredFound = ignored;
   }
-
-  /** What the page says about devices it did not open: `{ignored: [url], notOpened: n}`. */
   notes() {
     return { ignored: [...new Set([...this.ignoredExtras, ...this.ignoredFound])], notOpened: this.notOpened.size };
   }
-
-  /**
-   * A peer whose device is not in the list of those found any more. An engine that was
-   * live, went silent and left with no goodbye is kept, for the link sign to say, until it is
-   * back or a person takes it away.
-   */
   leave(p) {
     const id = engineId(p);
     if (p.isAnyway !== true || p.lastWord === null) return;
     const silent = this.now() - p.lastWord;
-    // Just after a stop of the page itself its last word may have waited to be read since before:
-    // whether it said goodbye is not known then, and it is kept.
     const slept = this.attention.wokeAt !== null && this.now() - this.attention.wokeAt < CHECKING_MS[1];
-    // One found at another address is kept as well, until it is live there.
     if (silent <= GOODBYE_MS && !slept) return;
     this.gone.delete(id);
     this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Math.round(Date.now() - silent) });
     while (this.gone.size > GONE_KEPT) this.gone.delete(this.gone.keys().next().value);
   }
-
-  /** Those gone, for the link sign (linkDevices), without any that is back: by its ID, whatever its name or address. */
   goneDevices() {
     for (const p of this.peers.values()) if (p.reachable) this.gone.delete(engineId(p));
     return [...this.gone].map(([id, g]) => ({ name: g.name, state: "lost", since_ms: g.since, waited_ms: 0, connected: false, gone: id }));
   }
-
-  /** Takes one gone device away, or all (`id` null). */
   forget(id = null) {
     if (id === null) this.gone.clear();
     else this.gone.delete(id);
     this.onChange();
   }
-
   snapshots() {
     return [...this.peers.values()].map((p) => p.snapshot());
   }
-
   peer(key) {
     return this.peers.get(key) ?? null;
   }
-
-  /**
-   * Runs a plan on the player's engine, after any plan already running
-   * there: `makePlan()` is called when its turn comes, from what the engine
-   * says then, so two quick taps never plan from the same endpoints.
-   */
   run(peer, makePlan, pending) {
     const missed = peer.settleMissed;
     const job = peer.queue.then(() => {
-      // A wait ran out since this tap: the endpoints may not show the last change yet, so no
-      // plan is made from them. The person taps again.
       if (peer.settleMissed !== missed) throw new Error(STILL_WAITING);
       return this.runNow(peer, makePlan, pending);
     });
     peer.queue = job.catch(() => {});
     return job;
   }
-
-  /**
-   * Whether the device answers now, asked what changes nothing (a refusal is an answer too). What is
-   * sent on a link that is down is carried out when it is back, long after it was given up; and
-   * what another controller did before the answer is known when it comes.
-   */
   async heard(peer) {
     let timer;
     const from = this.now();
-    // On a slow way it waits its turn behind other calls: as long as anything is heard, it is there.
     const quiet = () => this.now() - Math.max(from, peer.lastWord ?? 0) >= this.answerMs;
     const late = new Promise((r) => {
-      // A busy page hears what has come before it looks a second time.
       const look = (was) => (was && quiet() ? r(false) : (timer = setTimeout(look, 100, quiet())));
       look(false);
     });
@@ -3173,7 +2273,6 @@ export class Network {
     clearTimeout(timer);
     return yes;
   }
-
   async runNow(peer, makePlan, pending) {
     const away = "the page cannot reach that engine now";
     if (!peer.reachable) throw new Error(away);
@@ -3183,7 +2282,6 @@ export class Network {
     let sent = false;
     try {
       if (!(await this.heard(peer))) {
-        // Connected again, it is read again: what it was last heard to play is no word of now.
         peer.connectAgain();
         throw new Error(NOT_SENT);
       }
@@ -3193,10 +2291,8 @@ export class Network {
       const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
       for (const op of plan.ops) {
         sent = true;
-        await peer.call(op.method, op.args);
+        await peer.callOp(op);
       }
-      // The next plan is made from endpoints that show all this one did, whenever their change
-      // comes (before the last answer or after it). If they do not in time, none is made.
       if (plan.ops.length) {
         const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
         if (!shown) {
@@ -3207,8 +2303,6 @@ export class Network {
     } catch (err) {
       if (!sent) throw err;
       let why = err;
-      // Given up, or its connection went: what was on its way may have been carried out, or still
-      // be. The device says so when it is read again; nothing more is sent on that connection.
       if (/^(no answer|the connection is closed|the page closed)/.test(err?.message)) {
         if (/^no/.test(err.message)) peer.connectAgain();
         why = new Error("No answer: maybe made. Look before you press again.");
@@ -3217,23 +2311,15 @@ export class Network {
       throw why;
     } finally {
       peer.pending = "";
-      // The states may not have been raised yet: read them now.
       if (sent) peer.readMember("states");
       this.onChange();
     }
   }
-
-  /** The peer of engine `key`, or a refusal when the page cannot reach it. */
   reach(key) {
     const peer = this.peer(key);
     if (!peer || !peer.reachable) throw new Error("the page cannot reach that engine now");
     return peer;
   }
-
-  /**
-   * Turns one route on engine `key` on or off: `route` is `{name, channel, output}`, stream
-   * `name`'s channel played on output `output` (routePlan).
-   */
   route(key, route, on) {
     let peer;
     try {
@@ -3243,8 +2329,6 @@ export class Network {
     }
     return this.run(peer, (snap) => routePlan(snap, route, on), `${route.name} ${route.channel} → ${route.output}`);
   }
-
-  /** Makes send `sendId`'s channel `k` on engine `key` carry input `input` (pickPlan). */
   pick(key, sendId, k, input) {
     let peer;
     try {
@@ -3254,15 +2338,11 @@ export class Network {
     }
     return this.run(peer, (snap) => pickPlan(snap, sendId, k, input), `input ${input} → send channel ${k}`);
   }
-
-  /** Removes those of engine `key`'s subscriptions `ids` that still play on no output. */
   removeOrphans(key, ids) {
     const peer = this.peer(key);
     if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that engine now"));
     return this.run(peer, (snap) => orphanPlan(snap, ids), "removing subscriptions that play on no output");
   }
-
-  /** Sets an engine's clock role (page-code.md, "Functions"). */
   async setClockRole(key, role) {
     const peer = this.peer(key);
     if (!peer || !peer.reachable || !peer.clock) throw new Error("the page cannot reach that engine now");
@@ -3285,11 +2365,6 @@ export class Network {
       this.onChange();
     }
   }
-
-  /**
-   * Runs an edit of engine `key` made by `makePlan(snapshot)` (sendNamePlan, subLabelPlan,
-   * sendChannelsPlan, enablePlan), after any plan already running there.
-   */
   edit(key, makePlan, pending) {
     let peer;
     try {
@@ -3299,8 +2374,6 @@ export class Network {
     }
     return this.run(peer, makePlan, pending);
   }
-
-  /** Renames engine `key` (the device manager's SetDeviceName, kept in its patch). */
   async renameEngine(key, name) {
     const problem = labelProblem(name);
     if (problem) throw new Error(problem);
@@ -3311,8 +2384,6 @@ export class Network {
       this.onChange();
     }
   }
-
-  /** Sets the location of device `key` (SetDeviceRole); "" clears it. At most 255 bytes, as a name. */
   async setLocation(key, text) {
     const problem = labelProblem(text, { empty: true });
     if (problem) throw new Error(problem);
@@ -3323,8 +2394,6 @@ export class Network {
       this.onChange();
     }
   }
-
-  /** Names output (`output` true) or input `index` of engine `key` (SetPortName, kept in its patch). */
   async renamePort(key, output, index, name) {
     const problem = labelProblem(name);
     if (problem) throw new Error(problem);
@@ -3335,8 +2404,6 @@ export class Network {
       this.onChange();
     }
   }
-
-  /** Acknowledges, on engine `key`, alert `seq` as its text reads (AcknowledgeAlert). */
   async acknowledgeAlert(key, seq, text) {
     const peer = this.reach(key);
     try {
@@ -3345,15 +2412,41 @@ export class Network {
       this.onChange();
     }
   }
-
-  /** Has engine `key`'s Speakers play on what its computer uses now (MoveSpeakers). */
   async moveSpeakers(key, id) {
     await this.reach(key).moveSpeakers(id).catch((err) => {
       throw / answered /.test(err?.message) ? new Error("this has changed since; look again") : err;
     });
   }
-
-  /** Clears engine `key`'s events for every controller (ClearEvents): its log is kept. */
+  async changeLines(key, m, ...inputs) {
+    const peer = this.reach(key);
+    const before = peer.history?.[0]?.seq ?? 0;
+    try {
+      await peer.changeLines(m, ...inputs);
+    } catch (err) {
+      if (/^(no answer|the connection is closed|the page closed)/.test(err?.message)) {
+        if (peer.reachable) peer.readMember("danteLines");
+        throw new Error("No answer: maybe made. Look before you press again.");
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      if (m === "removeDanteLine" && !peer.danteLines?.lines.some((l) => l.uid === inputs[0][1])) throw new Error("it is gone already");
+      const said = (peer.history ?? []).find((l) => BigInt(l.seq) > BigInt(before) && /Dante line|delay to Dante/.test(l.line));
+      throw said ? new Error(said.line.slice(said.line.indexOf(": ") + 2)) : err;
+    } finally {
+      this.onChange();
+    }
+  }
+  async carryLines(c) {
+    const to = [["h", 1], ["a", c.deviceId]];
+    for (const key of c.stop) await this.changeLines(key, "setDanteChain", ...to);
+    for (const from = Date.now(); ; ) {
+      try {
+        return await this.changeLines(c.engine, "setDanteChain", ...to);
+      } catch (err) {
+        if (!c.stop.length || Date.now() - from > 40000 || !/ sends them/.test(err.message)) throw err;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+  }
   async clearEngineEvents(key) {
     const peer = this.reach(key);
     try {
@@ -3362,8 +2455,6 @@ export class Network {
       this.onChange();
     }
   }
-
-  /** Gives send `id` of engine `key` a new address, which the engine picks; resolves to it. */
   async repickSend(key, id) {
     const peer = this.reach(key);
     try {
@@ -3372,36 +2463,21 @@ export class Network {
       this.onChange();
     }
   }
-
-  /**
-   * Only engine `key` is shown in a device view (none: ""): what only a view shows is read for
-   * it, and for its peer when it is opened later (a link to an engine found afterwards).
-   */
   showDetail(key) {
     this.detailKey = key;
     for (const p of this.peers.values()) p.showDetail(p.key === key);
   }
-
   wake() {
     for (const p of this.peers.values()) p.wake();
   }
 }
-
-// ---------------------------------------------------------------------
-// The browser part.
-
-/** Whether a row can be routed to a column: a stream's channel to an output. */
 export function routable(row, col) {
   return Boolean(row && col) && row.kind === "stream" && col.kind === "output";
 }
-
-/** The crosspoint under a finger (page-code.md, "Functions"). */
 export function nearestCell(table, x, y) {
   const inside = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   const body = table.querySelector("tbody");
   if (!body || !inside(body.getBoundingClientRect())) return null;
-  // The headers and the names are sticky: where they are drawn, not where their rows are, bounds
-  // the grid once it has scrolled (the last header row's first cell, the first name cell).
   if (y < headFoot(table)) return null;
   const names = table.querySelector("tbody th.rh");
   if (names && x < names.getBoundingClientRect().right) return null;
@@ -3420,22 +2496,12 @@ export function nearestCell(table, x, y) {
   }
   return best;
 }
-
-/** Where the matrix's header ends, as drawn: its last row, or the phone's short one over it. */
 export function headFoot(table) {
   const strip = table.previousElementSibling;
   const n = strip?.matches(".strip.on") ? strip.firstElementChild : table.querySelector("thead tr:last-child th");
   return n ? n.getBoundingClientRect().bottom : -Infinity;
 }
-
-/** How long a control must have been where it is before a press on it acts, in ms (page-code.md, "The press guard"). */
 export const PRESS_SETTLE_MS = 800;
-
-/**
- * Where the matrix's rows and columns are drawn (client coordinates, whole px): each channel
- * row's top by its key, each channel column's left by its key. `null` when the table is not
- * drawn at all (another tab is shown), which is no place to have moved from.
- */
 export function gridPlaces(table, of = null) {
   if (table.getClientRects().length === 0) return null;
   const rows = new Map();
@@ -3449,8 +2515,6 @@ export function gridPlaces(table, of = null) {
   for (const th of table.querySelectorAll("thead th.ch[data-col]")) cols.set(th.dataset.col, Math.round(th.getBoundingClientRect().left));
   return { rows, cols };
 }
-
-/** The rows and columns of `after` that are not where `before` had them (page-code.md, "Functions"). */
 export function gridMoved(before, after, by = null) {
   const out = { rows: new Set(), cols: new Set() };
   if (!before || !after) return out;
@@ -3459,64 +2523,37 @@ export function gridMoved(before, after, by = null) {
   for (const [k, left] of after.cols) if (!same(before.cols.get(k), left, by ? by.dx : 0)) out.cols.add(k);
   return out;
 }
-
-/** How often the page looks where its matrix and controls stand, in ms (and at every press). */
 export const PLACE_SAMPLE_MS = 100;
-/**
- * How long after a wheel, a finger's drag, a key or a mouse button a scroll is the user's own,
- * in ms; each scroll that is theirs extends it (a scroll that glides on).
- */
 export const USER_SCROLL_MS = 250;
-/** Whether a scroll seen at a look is the user's own, and whether one taken for theirs is taken back (page-code.md). */
 export function scrollJudge(was, { now, resized, scrolled, input, strict }) {
   const viewAt = resized ? now : was.viewAt;
   const users = !strict && now - viewAt >= USER_SCROLL_MS && scrolled && input;
   const takenBack = resized && now - was.theirsAt < USER_SCROLL_MS;
   return { users, takenBack, viewAt, theirsAt: takenBack ? -Infinity : users ? now : was.theirsAt };
 }
-
-/** How long after a pointer was last heard the page goes on looking every PLACE_SAMPLE_MS, in ms. */
 export const ATTENDED_MS = 5000;
-
-/** `moves` (each `{ at, ... }`, oldest first) without those older than PRESS_SETTLE_MS at `now`. */
 export function recentMoves(moves, now) {
   return moves.filter((m) => now - m.at < PRESS_SETTLE_MS);
 }
-
-/**
- * Whether the crosspoint of `row` and `col` was somewhere else, or not there, less than
- * PRESS_SETTLE_MS before `now`: `moves` is what gridMoved found at each draw, with `at`, its time
- * (`all`: the whole matrix moved).
- */
 export function cellUnsettled(moves, row, col, now) {
   return recentMoves(moves, now).some((m) => m.all || m.rows.has(row) || m.cols.has(col));
 }
-
-/** What a control is, whatever element draws it now: the same after its list is drawn anew. */
 export function controlKey(n) {
   const a = (name) => n.getAttribute(name) ?? "";
   const data = Object.entries({ ...n.dataset }).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
   return JSON.stringify([n.tagName, n.id ?? "", data, a("href"), a("name"), a("aria-label"), (n.textContent ?? "").trim().slice(0, 80)]);
 }
-
-/** The controls a press acts on, outside the matrix's crosspoints (theirs is cellUnsettled). */
 export const CONTROLS = "button, a, select, input, textarea, summary";
-/** Not measured at each draw: the matrix's own header controls, which only open something (page-code.md). */
 export const UNMEASURED = "table.matrix";
-// A walk that never enters the matrix (thousands of crosspoints on a large page), where the
-// document can make one; else a query, with what stands in the matrix left out one by one.
 const PLACED = CONTROLS.replace("button", "button:not(.x)");
 function placed(root) {
   const doc = root.ownerDocument;
   if (!doc || !doc.createTreeWalker) return [...root.querySelectorAll(PLACED)].filter((n) => !n.classList.contains("x") && !n.closest(UNMEASURED));
   const out = [];
-  // 1: elements. 1, 2, 3: accept, reject (with all below it), skip.
   const walk = doc.createTreeWalker(root, 1, (n) => (n.matches(UNMEASURED) ? 2 : n.matches(PLACED) ? 1 : 3));
   while (walk.nextNode()) out.push(walk.currentNode);
   return out;
 }
-
-/** The controls drawn under `root` and where (client coordinates): `[{ key, left, top, right, bottom }]`. */
 export function controlPlaces(root) {
   const out = [];
   for (const n of placed(root)) {
@@ -3526,29 +2563,15 @@ export function controlPlaces(root) {
   }
   return out;
 }
-
-/** Whether two controlPlaces are the same controls in the same places. */
 export function samePlaces(a, b) {
   return a.length === b.length && a.every((p, i) => p.key === b[i].key && p.left === b[i].left && p.top === b[i].top && p.right === b[i].right && p.bottom === b[i].bottom);
 }
-
-/**
- * Whether another control than `key` was at the point less than PRESS_SETTLE_MS before `now`:
- * `moves` is `[{ at, was }]`, the controlPlaces before each draw that moved any. A control
- * that appears where none was is pressed at once.
- */
 export function otherWasThere(moves, key, x, y, now) {
   return recentMoves(moves, now).some((m) => m.was.some((p) => p.key !== key && x >= p.left && x <= p.right && y >= p.top && y <= p.bottom));
 }
-
-/** The link's state in one word. */
 const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
-
-/** Below this width the matrix is the phone's: a grid that scrolls both ways, a long press says first. */
 const PHONE = "(max-width: 699px), (max-width: 999px) and (max-height: 499px)";
-/** Below this width the trace is the sheet, not a panel. */
 const NARROW = "(max-width: 1199px)";
-
 function start() {
   const $ = (id) => document.getElementById(id);
   const ui = {
@@ -3579,6 +2602,9 @@ function start() {
     behind: $("behind"),
     behindText: $("behind-text"),
     behindShow: $("behind-show"),
+    lines: $("lines"),
+    linesBody: $("lines-body"),
+    linesKey: $("lines-key"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -3607,9 +2633,6 @@ function start() {
     treeTools: $("tree-tools"),
     treePick: $("tree-pick"),
   };
-  // The pairing code is shown once /pair.svg loads. The engine serves it beside the page (its own
-  // or a --page folder's) unless its AES70 listener is on loopback or the link is too long for a
-  // code; then the image fails and the section stays hidden.
   const pairCode = $("pair-code");
   const showPair = () => {
     if (pairCode.naturalWidth > 0) $("pair").hidden = false;
@@ -3622,7 +2645,6 @@ function start() {
   const media = (q) => (typeof window.matchMedia === "function" ? window.matchMedia(q) : { matches: false });
   const phoneQ = media(PHONE);
   const narrowQ = media(NARROW);
-  // The width rule is screenOf's; the queries only say when to ask it again.
   const screenNow = () => screenOf(window.innerWidth, window.innerHeight);
   let screen = screenNow();
   let standing = 0;
@@ -3632,14 +2654,10 @@ function start() {
   let network = null;
   let view = null;
   let drawQueued = false;
-  // What is folded, by group key: rows (a device or a stream) and columns (an engine).
   const folded = new Set(load());
   let shape = "";
-  // Each cell's button with its row and column keys (never joined: a key holds a stream's name,
-  // which may hold any character); each row and column by key.
   let rows = new Map();
   let cols = new Map();
-
   function load() {
     try {
       const v = JSON.parse(localStorage.getItem("anyway-route-folded") || "[]");
@@ -3651,8 +2669,6 @@ function start() {
   function save() {
     keep("anyway-route-folded", JSON.stringify([...folded]));
   }
-  // What this browser keeps (docs/design/routing-page-v2.md, "Clear"): in private browsing, for
-  // this visit only.
   function kept(name) {
     try {
       return localStorage.getItem(name);
@@ -3664,39 +2680,25 @@ function start() {
     try {
       if (localStorage.getItem(name) !== value) localStorage.setItem(name, value);
     } catch {
-      // not kept
     }
   }
-  // The lock (view::take, in the core): its mode, the edits that wait for TAKE, and its words.
-  // Null until the core is loaded.
   let lock = null;
   let mode = null;
-  /** As last drawn: the button's word, the fault and the quiet words of the line, and what is there. */
   let lockIs = { word: "", bad: "", quiet: "", planned: false, off: false, failed: false };
-  /** Each marked crossing, by crossKey: the mark's kind and words. */
   let marks = new Map();
-  /** The list is asked for, or a take that failed in part opened it. */
   let listOpen = false;
   const live = () => network.peer(network.homeKey)?.link.state === "live" && !network.checking;
   const lockDo = (what, words = "", more = "", down = now()) => (lock ? lock.act(what, words, more, down, now(), live()) : "");
   const clockNow = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  /** The Location being typed for an engine, kept across draws: `{key, typed, question}` (the core's Question, or null). */
   let locEdit = null;
-  /**
-   * An input picked for a send in Edit, that waits for a word: `{key, who, id, k, input, name, was}`
-   * (`was`: what the channel carried when it was asked), or null.
-   */
   let pickAsked = null;
   const SINCE = "it changed since";
-  /** Whether `p` (a peer's snapshot) is still what `q` was asked about: the device, the send, its input. */
   const pickStands = (q, p) => {
     const s = p && !p.endpointsStale && engineId(p) === q.who && sendsOf(p).find((x) => x.id === q.id);
     return Boolean(s) && s.name === q.name && s.inputs[q.k - 1] === q.was;
   };
   const applyScreen = () => document.body.classList.toggle("phone", screen === "phone");
   applyScreen();
-
-  /** The lock as the core has it now, against the view last built: the button, the line, the marks. */
   function drawLock() {
     const read = lock && view ? lock.on("state", view.core, "", "", now(), live()) : "";
     if (!read) return;
@@ -3707,7 +2709,6 @@ function start() {
       mode = m;
       document.body.classList.toggle("locked", m === "locked");
       ui.focus.disabled = m === "locked";
-      // Locked while a field is being edited: the engine's value back, any question closed unanswered.
       if (m === "locked") {
         locEdit = null;
         pickAsked = null;
@@ -3721,10 +2722,8 @@ function start() {
     attr(ui.lock, "aria-disabled", off ? "true" : null);
     attr(ui.lock, "title", planned ? (off ? bad : null) : m === "locked" ? "Locked: a tap looks" : quiet);
     ui.lock.hidden = false;
-    // Where no list stands open beside the grid, the line scrolls away: the button does not.
     text(ui.beside, bad);
     ui.beside.title = bad;
-    // Grey for a moment only, mostly: it must not look so longer than it is.
     clearTimeout(greyTimer);
     if (off) greyTimer = setTimeout(beat, 250);
     const was = marks;
@@ -3732,7 +2731,6 @@ function start() {
     for (const [k, [kind, , row, col]] of was) if (!marks.has(k)) paintMark(row, col, null, kind);
     for (const [k, [kind, words, row, col]] of marks) {
       paintMark(row, col, kind, words);
-      // Changed since: what stood under a finger is another thing now.
       if (kind === "refused" && was.get(k)?.[0] !== kind) {
         flipped.set(k, now());
         settling();
@@ -3742,14 +2740,12 @@ function start() {
     if (kept !== keptEdits) keepEdits(kept);
     drawLine();
   }
-  /** A crossing's planned mark over its route's own, or that one alone. */
   function paintMark(row, col, kind, words) {
     const b = table.rows.get(row)?.crossings.find((x) => x[1] === col)?.[0];
     if (!b) return;
     attr(b, "data-kind", kind ?? routeAt(row, col)?.kind);
     attr(b, "aria-label", kind ? `${b.title}, ${words}` : b.title);
   }
-  // The edits outlive a reload, not the tab.
   let keptEdits = "";
   let greyTimer = 0;
   function keepEdits(v) {
@@ -3757,22 +2753,14 @@ function start() {
     try {
       sessionStorage.setItem("anyway-route-edits", v);
     } catch {
-      // not kept
     }
   }
-
-  // The button: a press (its release on it) goes on to the next word, held for 0.6 s it is
-  // Direct. The core judges the press by the word that stood there as it went down.
   const HOLD_DIRECT_MS = 600;
   let holding = null;
-  /** When a press was made, by the page's clock: a busy page hears of it later. The events' clock may
-      be another (after a sleep), so only how long ago is taken from it, and nothing past 2 s. */
   const madeAtTime = (ev) => {
     const ago = new Event("x").timeStamp - ev.timeStamp;
     return now() - (ago > 0 && ago < 2000 ? ago : 0);
   };
-  /** The result that is open as the button goes down has been read: what is said next is not hidden
-      by it. Not one that came while edits wait: the next take says it again. */
   const listSeen = () => listOpen && !lockIs.planned && lockDo("opened");
   function lockDown(ev) {
     if (holding || !lock) return;
@@ -3782,7 +2770,6 @@ function start() {
     const after = (f, at) => h.timers.push(setTimeout(f, at - now()));
     let due = now() + HOLD_DIRECT_MS;
     const held = () => {
-      // Late: the page was busy, and the release may be waiting to be heard.
       if (now() > due + 100) return after(held, (due = now() + 100));
       h.fired = true;
       letGo(lockDo("hold", "", "", h.at));
@@ -3803,7 +2790,6 @@ function start() {
     if (holding) text(ui.lock, lockIs.word);
     drawTrace();
   }
-  /** Let go, on the button (`on`: the event) or not. */
   function lockUp(on) {
     const h = holding;
     if (!h) return;
@@ -3817,8 +2803,6 @@ function start() {
     listOpen = false;
     letGo(take ? `${word} …` : "");
     if (!take) return;
-    // Every engine at once; each says for itself what became of its part. The plan is made as its
-    // turn comes, from what it and those that send to it say then.
     const asTheyAre = (key) => {
       const all = [key, ...lockDo("devices", key).split("\n")].map((k) => network.peer(k)?.snapshot()).filter(Boolean);
       return JSON.parse(lock.plan(JSON.stringify(all.map(peerSnapshot)), key));
@@ -3848,7 +2832,6 @@ function start() {
     const b = ui.lock.getBoundingClientRect();
     return ev.clientX > b.left - 12 && ev.clientX < b.right + 12 && ev.clientY > b.top - 14 && ev.clientY < b.bottom + 14;
   };
-  // Slid off, still down: nothing. (Of the pointer that holds it; a key's hold has none.)
   for (const type of ["pointermove", "pointerup", "pointercancel"]) {
     document.addEventListener(type, (ev) => {
       if (!holding || ev.pointerId !== holding.id) return;
@@ -3859,13 +2842,11 @@ function start() {
   }
   ui.lock.addEventListener("blur", () => lockUp());
   ui.lock.addEventListener("contextmenu", (ev) => ev.preventDefault());
-  // A click with no press before it is a script's, or a screen reader's.
   ui.lock.addEventListener("click", (ev) => {
     if (ev.detail !== 0) return;
     listSeen();
     pressLock(lockIs.word, madeAtTime(ev));
   });
-  // Every action takes a press of its own: a key held down repeats none.
   document.addEventListener(
     "keydown",
     (ev) => {
@@ -3877,7 +2858,6 @@ function start() {
   for (const type of ["keydown", "keyup"]) {
     ui.lock.addEventListener(type, (ev) => {
       const down = type === "keydown";
-      // Ctrl may come down before the key is let go.
       if ((ev.key !== " " && ev.key !== "Enter") || (down && (ev.ctrlKey || ev.metaKey))) return;
       ev.preventDefault();
       if (!down) lockUp(ev);
@@ -3896,10 +2876,6 @@ function start() {
   };
   document.addEventListener("visibilitychange", () => document.hidden && leave());
   window.addEventListener("pagehide", leave);
-  // After a sleep, or five minutes, what is unlocked with nothing planned is locked: told by a beat,
-  // and before any press is heard.
-  // Unlocked, it is drawn each second as well: how long a device is waited for, and when it locks,
-  // move with nothing else to draw.
   const beat = (ev) => {
     const ended = lockDo("beat", "", "", Date.now());
     if (ended) say("");
@@ -3910,9 +2886,7 @@ function start() {
   };
   setInterval(beat, 1000);
   for (const type of ["pointerdown", "keydown", "click"]) document.addEventListener(type, beat, true);
-  // A field being typed in is a press too.
   ui.device.addEventListener("input", () => lockDo("pressed"));
-  /** What was pressed is gone from the page: the focus goes on from the button. */
   const toLock = () => ui.lock.focus({ preventScroll: true });
   const cancelEdits = () => {
     say(lockDo("cancel"));
@@ -3926,18 +2900,15 @@ function start() {
     lockDo("opened");
     drawLock();
     drawTrace();
-    // Opened by this press: what stood there before is no press's concern.
     look();
     pageMoves = [];
   });
-  // A button of its own: List under somebody's finger or focus never becomes it.
   ui.direct.addEventListener("click", () => {
     say(lockDo("hold"));
     drawLock();
     toLock();
   });
   $("trace-close").addEventListener("click", () => (traced === null && lockIs.planned ? cancelEdits() : closeTrace()));
-  // The lock is pressed without leaving a field first (leaving it would write what was typed).
   ui.lock.addEventListener("mousedown", (ev) => ev.preventDefault());
   const screenChanged = () => {
     const to = screenNow();
@@ -3947,7 +2918,6 @@ function start() {
     queueDraw();
   };
   const book = loadAlertBook(kept("anyway-route-alerts"));
-  // The clocks trusted on this page (Trust leaders), and when each leader alarm was first seen.
   let trusted = trustedLeaders.read(kept("anyway-route-trusted-leaders"));
   const alarmsSeen = new Map();
   let ackedOpen = false;
@@ -3958,17 +2928,12 @@ function start() {
       return {};
     }
   })();
-
-  // The status line has one height whatever it says (page.css): it is above the matrix, and
-  // must never move it under a pointer. What does not fit is cut, and whole in its title.
   let told = ["", ""];
-  /** `t`, after `strong` (a column's name). A fault of the plan stands before it. */
   const say = (t, strong = "") => {
     told = [strong, t];
     drawLine();
   };
   function drawLine() {
-    // That it locks soon goes before what was done last.
     const soon = lockIs.quiet.startsWith("Locks in");
     const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet];
     if (ui.status.title !== strong + t || (ui.status.firstElementChild === null) !== (strong === "")) {
@@ -3995,8 +2960,6 @@ function start() {
     if (t !== undefined) e.textContent = t;
     return e;
   };
-
-  /** A draw for what may wait (SLOW): with the next one, or SLOW_DRAW_MS after the last. */
   let soonTimer = 0;
   let drawnAt = -Infinity;
   function queueSoon() {
@@ -4013,10 +2976,6 @@ function start() {
       draw();
     });
   }
-
-  // --- the matrix
-
-  /** The view's devices, groups and channels by key: the core's drawn rows and columns name them. */
   function indexOf(v) {
     if (v._index) return v._index;
     const sends = new Map(v.sends.map((d) => [d.key, d]));
@@ -4040,13 +2999,6 @@ function start() {
     v._index = { sends, groups, rowChannels, receives, blocks, colChannels };
     return v._index;
   }
-
-  /**
-   * The columns as drawn (view::fold::drawn_columns): a folded location is one column standing for
-   * all of its own, as is a folded engine. Each carries the location it is in and the rule that
-   * begins at its left edge (a fold of other sound outputs, `more`, among a device's): `bl-loc` where a location begins, `bl-dev` a device, `bl-grp` a second
-   * block (JACK, APP) of one device.
-   */
   function columnsOf(v) {
     const ix = indexOf(v);
     const where = new Map();
@@ -4073,8 +3025,6 @@ function start() {
     }
     return list;
   }
-
-  /** The rows as drawn (view::fold::drawn_rows): headers for each location, device and stream, a row per channel of what is open. */
   function rowsOf(v) {
     const ix = indexOf(v);
     const channels = (keys) => (keys ? keys.map((k) => ix.rowChannels.get(k)) : null);
@@ -4091,12 +3041,10 @@ function start() {
       return { type: "channel", key: r.key, device: r.device, group, ch: ix.rowChannels.get(r.key) };
     });
   }
-
   function routeAt(rowKey, colKey) {
     const m = view.routes.get(rowKey);
     return m ? (m.get(colKey) ?? null) : null;
   }
-
   function foldButton(key, label, title) {
     const b = el("button", "fold");
     b.type = "button";
@@ -4106,16 +3054,9 @@ function start() {
     if (title) b.title = title;
     return b;
   }
-
-  /**
-   * A device's name: its place within its location, quiet, before it ("Rack B / "), and the whole
-   * path, location first, as its title.
-   */
   function nameParts(name, place) {
     return place ? [el("span", "pre", `${place} / `), name] : [name];
   }
-
-  /** A device's header: a fold button (the chevron) and its name, which opens it. */
   function deviceHead(key, label, href, place = "", located = "") {
     const b = el("button", "fold");
     b.type = "button";
@@ -4129,11 +3070,6 @@ function start() {
     if (href) name.href = href;
     return [b, name];
   }
-
-  /**
-   * A device's note: plain text, or, with a hint (`title`), a link to its view (`href`) carrying
-   * the hint as its title, in the note's own quiet style.
-   */
   function noteOf(note, title, href, cls) {
     if (!title || !href) return el("span", cls, note);
     const a = el("a", `${cls} hint`.trim(), note);
@@ -4141,8 +3077,6 @@ function start() {
     a.title = title;
     return a;
   }
-
-  /** A device's name alone, which opens it: for a device with nothing to fold. */
   function deviceName(label, href, place = "", located = "") {
     const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone");
     name.append(...nameParts(label, place));
@@ -4150,36 +3084,20 @@ function start() {
     if (href) name.href = href;
     return name;
   }
-
-  /** Where a row's device opens: an engine, or an address streams come from; none for "Not seen". */
   function rowDeviceHref(v, key) {
     if (v.receives.some((d) => d.key === key)) return deviceHash("engine", key);
     const host = `\u0002host${SEP}`;
     if (key.startsWith(host) && key.length > host.length) return deviceHash("host", key.slice(host.length));
     return null;
   }
-
-  /**
-   * A column device's header: its name on end over its first column, its fold under it, so that
-   * it never widens its columns and every crosspoint stays square (a name past 160 px is cut
-   * short; the header's title says it whole).
-   */
   function headName(...parts) {
     const h = el("span", "dh");
     h.append(...parts);
     return h;
   }
-
-  /** Watches the matrix's header rows' heights, for the rows that stick under them. */
   let headSizes = null;
-
-  // --- levels: one mark in each send channel's header. A level sets an
-  // attribute on its mark and nothing else: the matrix is not drawn for it, and nothing moves.
-
   const levels = new LevelBook();
-  /** The marks as last built, by row key. */
   let meters = new Map();
-
   function meter(key) {
     const m = el("span", "lv");
     m.setAttribute("aria-hidden", "true");
@@ -4187,7 +3105,6 @@ function start() {
     paintMeter(key);
     return m;
   }
-
   function paintMeter(key) {
     const m = meters.get(key);
     if (!m) return;
@@ -4195,22 +3112,12 @@ function start() {
     m.dataset.l = code === 0 ? "none" : code === 1 ? "silent" : code === 255 ? "clip" : "on";
     m.style.backgroundSize = code > 1 && code < 255 ? `${((code - 1) * 100) / 12}% 100%` : "";
   }
-
-  /** The open trace's levels, in words, each in its step. */
   function paintTraceLevels() {
     for (const n of document.querySelectorAll("[data-level-of]")) text(n, `level ${levels.words(n.dataset.levelOf)}`);
   }
-
-  /** The levels the page shows now: none while hidden, all of them while a trace is open. */
   function followLevels() {
     if (network) network.wantLevels(document.hidden ? [] : traced !== null ? TRACE_LEVELS : MATRIX_LEVELS);
   }
-
-  /**
-   * A channel's name in its header says its level too, for who does not see the mark: as the
-   * focus comes to it, and every LEVEL_NAMES_MS for a screen reader that reads past it. Never
-   * faster, and never of the one in focus: a name that changes there is read out again.
-   */
   function nameLevel(b) {
     attr(b, "aria-label", `${b.dataset.called}, sends: ${levels.words(b.dataset.levelName)}`);
   }
@@ -4222,18 +3129,13 @@ function start() {
     if (document.hidden) return;
     for (const b of ui.matrix.querySelectorAll("button[data-level-name]")) if (b !== document.activeElement) nameLevel(b);
   }, LEVEL_NAMES_MS);
-
   function levelsChanged(keys) {
     for (const k of keys) paintMeter(k);
   }
-
-  /** An engine told a list of its levels. */
   function levelsTold(peer, kind, readings) {
     levelsChanged(levels.take(peer.key, kind, levelKeysOf(peer, kind), readings, performance.now()));
     if (traced !== null) paintTraceLevels();
   }
-
-  // The keys are made again only when what they are made of was: not ten times a second.
   const levelKeysMade = new WeakMap();
   function levelKeysOf(peer, kind) {
     let made = levelKeysMade.get(peer);
@@ -4242,13 +3144,10 @@ function start() {
     if (!made[kind] || made[kind].of.some((x, i) => x !== of[i])) made[kind] = { of, keys: levelKeys(peer, kind) };
     return made[kind].keys;
   }
-
   setInterval(() => {
     levelsChanged(levels.expire(performance.now()));
     if (traced !== null) paintTraceLevels();
   }, LEVELS_STALE_MS / 2);
-
-  // A send channel's title says its level in words, as it is when the pointer comes to it.
   ui.matrix.addEventListener("pointerover", (ev) => {
     const th = ev.target.closest("th.rh[data-row]");
     const b = th?.querySelector("button[data-level-name]");
@@ -4256,19 +3155,10 @@ function start() {
     th.dataset.said ??= th.title;
     th.title = `${th.dataset.said}\nSends: ${levels.words(b.dataset.levelName)}`;
   });
-
-  /**
-   * What the table is built of: its head and columns (`head`, their text), and each row by its
-   * key, with its text, its element and its crosspoints. A row whose text and columns are the
-   * same is kept, element and all; only the others are built. On a large network a device
-   * coming or going is a few rows of thousands.
-   */
   let table = { head: "", rows: new Map() };
-  /** The elements whose places the press guard reads (gridPlaces): each channel's row and each column's foot, by key. */
   let placedRows = new Map();
   let placedCols = new Map();
   const gridOf = () => ({ rows: placedRows, cols: placedCols });
-
   function buildMatrix(v, columns, rowList) {
     const head = JSON.stringify([
       v.byLocation,
@@ -4276,21 +3166,18 @@ function start() {
     ]);
     rows = new Map();
     for (const r of rowList) if (r.type === "channel") rows.set(r.key, r);
-    // Two rows of one key (never seen): nothing is told apart by key then, and all is built.
     const keyed = new Set(rowList.map((r) => r.key)).size === rowList.length;
     const same = keyed && head === table.head && ui.matrix.tBodies.length === 1;
     if (!same) {
       meters = new Map();
       buildHead(v, columns);
     }
-    // The columns' own objects are this draw's.
     cols = new Map(columns.map((c) => [c.key, c]));
     const was = same ? table.rows : new Map();
     const now = new Map();
     for (const r of rowList) {
       const text = rowText(v, r);
       const old = was.get(r.key);
-      // `on`: each crossing, on or off, as last drawn, also through a row built anew.
       now.set(r.key, old && old.text === text ? old : { text, shows: null, on: table.rows.get(r.key)?.on ?? new Map(), ...buildRow(v, r, columns) });
     }
     const tbody = same ? ui.matrix.tBodies[0] : ui.matrix.appendChild(el("tbody"));
@@ -4298,7 +3185,6 @@ function start() {
       const kept = now.get(key);
       if (kept === old) continue;
       old.tr.remove();
-      // Built anew, its meter is the new one's.
       if (!kept) meters.delete(key);
     }
     let at = tbody.firstChild;
@@ -4311,8 +3197,6 @@ function start() {
     if (!same) placedCols = new Map([...ui.matrix.querySelectorAll("thead th.ch[data-col]")].map((th) => [th.dataset.col, th]));
     if (press) press.redrawn = true;
   }
-
-  /** All that a row's element is built from, as text. */
   function rowText(v, r) {
     const g = r.group;
     return JSON.stringify([
@@ -4330,7 +3214,6 @@ function start() {
       r.ch ? [r.ch.key, r.ch.n, r.ch.label, r.ch.input] : 0,
     ]);
   }
-
   function buildHead(v, columns) {
     const table = ui.matrix;
     const thead = el("thead");
@@ -4338,7 +3221,6 @@ function start() {
     const h1 = el("tr", "h-device");
     const h2 = el("tr", "h-block");
     const h3 = el("tr", "h-channel");
-    // The corner, one cell a row (a cell spanning rows would not stay put when the headers stick).
     const corner = (cls, t) => {
       const th = el("th", `corner ${cls}`);
       if (t) th.append(el("span", "axis", t));
@@ -4348,7 +3230,6 @@ function start() {
     h1.append(corner("c1", ""));
     h2.append(corner("c2", "Receive →"));
     h3.append(corner("c3", "Send ↓"));
-    // The columns in runs: of one location, then of one device, then of one block.
     const runs = (list, same) => {
       const out = [];
       for (const c of list) {
@@ -4365,7 +3246,6 @@ function start() {
     for (const inLoc of runs(columns, (a, b) => a.loc.key === b.loc.key)) {
       const first = inLoc[0];
       if (first.location) {
-        // A folded location: its chevron, its name on end in the device row, one summary column.
         const th = withEdge(el("th"), first);
         th.title = `${first.name}: folded`;
         const b = foldButton(first.key, "");
@@ -4388,6 +3268,7 @@ function start() {
       lh.scope = "colgroup";
       if (v.byLocation) {
         lh.title = first.loc.name;
+        lh.classList.toggle("onend", nameOnEnd(first.loc.name, inLoc.length));
         lh.append(foldButton(`c:${first.loc.key}`, first.loc.name, first.loc.name));
       }
       h0.append(lh);
@@ -4399,7 +3280,6 @@ function start() {
         th.scope = "colgroup";
         th.dataset.engine = d.key;
         if (c0.empty) {
-          // No outputs, no sends: its name, which opens it, over one column that routes nothing.
           th.append(headName(deviceName(d.name, deviceHash("engine", d.key), d.place, d.located)));
           h1.append(th);
           const a = withEdge(el("th", "blk"), c0);
@@ -4411,7 +3291,7 @@ function start() {
           h3.append(b);
           continue;
         }
-        th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key), d.place, d.located)));
+        th.append(headName(...deviceHead(`c:${d.key}`, d.name, d.line ? "#lines" : deviceHash("engine", d.key), d.place, d.located)));
         h1.append(th);
         if (c0.fold && !c0.more) {
           const a = withEdge(el("th", "blk"), c0);
@@ -4424,7 +3304,6 @@ function start() {
         for (const inBlock of runs(inDev, (a, b) => a.block === b.block)) {
           const blk = inBlock[0].block;
           if (!blk) {
-            // The computer's other sound outputs: one narrow column that opens them to its right.
             const { key, more, open } = inBlock[0];
             const b = el("button", "fold more");
             b.type = "button";
@@ -4463,8 +3342,6 @@ function start() {
       }
     }
     thead.append(h0, h1, h2, h3);
-    // The rows under the device row stick below it, however tall its names make it (measured
-    // whenever the rows change size: laid out, a font loaded).
     headSizes?.disconnect();
     if (typeof ResizeObserver === "function") {
       headSizes = new ResizeObserver(() => {
@@ -4478,8 +3355,6 @@ function start() {
     }
     table.replaceChildren(thead);
   }
-
-  /** A row's element and its crosspoints, `[button, column key]`. */
   function buildRow(v, r, columns) {
     const width = columns.length;
     const crossings = [];
@@ -4492,7 +3367,6 @@ function start() {
       th.append(foldButton(r.key, r.name, r.name));
     } else if (r.type === "device") {
       if (r.note) {
-        // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
         th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
       } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
     } else if (r.type === "group") {
@@ -4542,12 +3416,6 @@ function start() {
     }
     return { tr, crossings };
   }
-
-  /**
-   * The phone's short header, over the last 48 px of the tall one once no more than that is left
-   * of it: each device's short name over its outputs' numbers, as wide as the real columns. A
-   * press on it touches a column (its whole name is said in the line); it never changes a route.
-   */
   const strip = el("div", "strip");
   strip.setAttribute("aria-hidden", "true");
   const STRIP = 48;
@@ -4592,7 +3460,6 @@ function start() {
   }
   const placeStrip = () => {
     const wrap = ui.matrix.parentElement;
-    // Under the line, where the page's own scroll has taken the grid's top.
     const under = strip.hidden ? 0 : Math.max(0, Math.round(ui.line.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top));
     strip.style.top = `${under}px`;
     strip.classList.toggle("on", !strip.hidden && wrap.scrollTop + under >= (ui.matrix.tHead?.offsetHeight ?? Infinity) - STRIP);
@@ -4602,7 +3469,6 @@ function start() {
     const x = ev.target.closest("[data-col]") ?? ev.target.closest(".d")?.querySelector("[data-col]");
     if (x) touch(x.dataset.col, true);
   });
-  /** The column touched last, white in the short header; `tell`: said whole in the line. */
   function touch(col, tell) {
     touched = col;
     for (const x of strip.querySelectorAll("[data-col]")) x.classList.toggle("at", x.dataset.col === col);
@@ -4610,17 +3476,12 @@ function start() {
     const w = tell && view ? JSON.parse(view.core.columnWords(col)) : null;
     if (w) say(w[1], w[0]);
   }
-
   function updateMatrix(columns, rowList) {
     const at = performance.now();
     for (const [k, m] of mine) if (m.until < at) mine.delete(k);
     for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
     for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
     const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
-    // What a row's cells show is all in this: the columns, what stands under the folded ones and
-    // which engines take a press (`across`), what the row stands for, and its routes with their
-    // words. The same as at the last draw: nothing of them is touched, and no crossing of that
-    // row went on or off. (Its names are in the row's own text: buildMatrix.)
     const usable = (d) => d.ready && !d.pending;
     const across = JSON.stringify([table.head, columns.map((c) => (c.fold ? c.fold.map((x) => x.key) : 0)), [...engines.values()].map(usable)]);
     const changed = [];
@@ -4635,7 +3496,6 @@ function start() {
       changed.push([r, row]);
     }
     if (changed.length) drawCells(columns, changed, engines, usable, at);
-    // The route just made, on its row and its column.
     if (madeShown) for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
     madeShown = madeAt !== null;
     if (madeAt) {
@@ -4657,12 +3517,6 @@ function start() {
       th.title = facts.join("\n");
     }
   }
-
-  /**
-   * The state and words of every crossing of `changed` rows (`[row as drawn, its place in the
-   * table]`), and their folded cells' dots (updateMatrix). All is asked of the core at once:
-   * asked cell by cell, a large matrix took seconds.
-   */
   function drawCells(columns, changed, engines, usable, at) {
     const colAt = new Map(columns.map((x, i) => [x.key, i]));
     const channelKeys = (list) => JSON.stringify(list.map((x) => (x.ch ? x.key : "")));
@@ -4671,13 +3525,10 @@ function start() {
       const on = new Map();
       for (const [b, ck] of row.crossings) {
         const route = routeAt(rk, ck);
-        // A route that went on or off since the last draw, by another's doing: a press aimed at
-        // it as it was would undo what it now is.
         const was = row.on.get(ck);
         on.set(ck, route !== null);
         if (was !== undefined && was !== (route !== null)) {
           const key = crossKey(rk, ck);
-          // This page's own press, come true: seen once, and when.
           if (mine.get(key)?.on === (route !== null)) {
             mine.delete(key);
             ownSeen.set(key, at);
@@ -4689,18 +3540,15 @@ function start() {
         attr(b, "data-kind", route ? route.kind : null);
         attr(b, "aria-pressed", route ? "true" : "false");
         attr(b, "aria-disabled", usable(engines.get(ck)) ? null : "true");
-        // The words are the core's (view::lock::labels): v2's aria-label, and the cell's title.
         const x = labels[i]?.[colAt.get(ck)];
         if (x) {
           attr(b, "aria-label", x[0]);
           attr(b, "title", x[0]);
-          // A device's own send on its own receive: dimmed, still a button (the core's rule).
           b.parentElement?.classList.toggle("own", x[1]);
         }
       }
       row.on = on;
     });
-    // Folded blocks: a dot where any route inside is on.
     const under = (list) => JSON.stringify(list.map((x) => (x.ch ? [x.ch] : (x.fold ?? [])).map((c) => c.key)));
     const sums = new Map();
     for (const [i, k, problem] of JSON.parse(view.core.summaries(under(changed.map(([r]) => r)), under(columns)))) sums.set(crossKey(changed[i][0].key, columns[k].key), problem);
@@ -4712,19 +3560,10 @@ function start() {
       }
     }
   }
-
-  /** A column's engine as the view now has it (the columns are kept while their shape is). */
   function deviceOf(c) {
     return view.receives.find((x) => x.key === c.device.key) ?? { ...c.device, reachable: false, ready: false };
   }
-
   const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "locked", JSON.stringify(target)));
-
-  /**
-   * What a tap's result opens: the trace of a send or receive (on the Matrix tab, when opened
-   * from the Clocks or Alerts tab), a device, a clock's view, or the alert itself (the Alerts
-   * tab, where it is listed).
-   */
   function opens(open, opener) {
     if (open.type === "trace") {
       if (["clocks", "alerts"].includes(tabOf(location.hash))) location.hash = "#";
@@ -4735,7 +3574,6 @@ function start() {
       else openDevice(open.device, false);
     } else if (open.type === "alert") location.hash = "#alerts";
   }
-
   function clickCell(b) {
     const r = rows.get(b.dataset.row);
     const c = cols.get(b.dataset.col);
@@ -4744,10 +3582,6 @@ function start() {
     if (phoneQ.matches) touch(c.key, mode === "locked");
     const d = deviceOf(c);
     const what = x.short;
-    // What the core says the tap does (view::lock::tap): in Edit it is planned (view::take); in
-    // Direct, a plan on one engine, made
-    // again when that engine's queue reaches it, from its endpoints as they are then, so that
-    // two quick taps never plan from the same endpoints; Locked, the crossing's trace.
     const t = tapOf({ type: "cell", row: r.key, col: c.key });
     if (t.type === "open") return opens(t.open, b);
     if (t.type === "edit") {
@@ -4761,8 +3595,6 @@ function start() {
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
     if (t.plan.error) return say(`${what}: ${t.plan.error}`);
     const on = routeAt(r.key, c.key) !== null;
-    // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
-    // output played until now (an output plays one channel).
     let word = "off";
     const asked = [[crossKey(r.key, c.key), !on]];
     if (!on) {
@@ -4776,8 +3608,6 @@ function start() {
       }
     }
     if (t.also) word += `, also starts ${t.also}`;
-    // This page's own change: these crosspoints taking these states are no surprise, until
-    // the engine has said it is done and the page has drawn it.
     for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
     const made = network
       .route(t.device, { ...r.ch.row, output: c.ch.col.index }, !on)
@@ -4790,11 +3620,8 @@ function start() {
       });
     act(what, made);
   }
-
-  /** How long a made route's row and column stay marked, so that a wrong one is noticed. */
   const MADE_MS = 2500;
   let madeAt = null;
-  /** Whether the last draw marked any (updateMatrix). */
   let madeShown = false;
   function showMade(row, col) {
     if (madeAt) clearTimeout(madeAt.timer);
@@ -4807,30 +3634,16 @@ function start() {
       }, MADE_MS),
     };
   }
-
-  // --- presses: nothing acts on a control that has just slid under the pointer
-
   const MOVED = "The matrix moved as you pressed. Nothing changed; press again.";
   const FLIPPED = "This route changed as you pressed. Nothing changed; press again.";
-  /** When a crosspoint went on or off other than by this page's own press. */
   const flipped = new Map();
-  /**
-   * What this page's own press asked for, each until when: the crosspoint it switches, and the
-   * one it replaces, with the state each is to take. Only those are no surprise; anything
-   * else in the column is another's doing.
-   */
   const mine = new Map();
-  /** When each crosspoint last took the state this page's own press asked for. */
   const ownSeen = new Map();
   const crossKey = (row, col) => `${row}\u0001${col}`;
-  /** The last look (page-code.md, "The press guard"): where all stood, and when. */
   let stood = null;
-  /** When the user last did what scrolls: a wheel, a finger's drag, a key, a mouse button. */
   let userAt = -Infinity;
   let held = false;
-  /** When the window's size last changed, and when a scroll was last taken for the user's. */
   let scrolls = { viewAt: -Infinity, theirsAt: -Infinity };
-  /** How far the matrix is scrolled, by the window and by every box around it. */
   const scrolledBy = () => {
     let x = window.scrollX;
     let y = window.scrollY;
@@ -4840,21 +3653,17 @@ function start() {
     }
     return { x, y };
   };
-  /** A pointer was heard: somebody is there (set below, with the timer it keeps). */
   let attend = () => {};
-  /** `strict`: around a draw, where no scroll is the user's. */
   function look(strict = false) {
     const now = performance.now();
     const was = stood;
     const root = document.documentElement;
-    // The window's size, without what a phone's address bar takes or gives while one scrolls.
     stood = { grid: gridPlaces(ui.matrix, gridOf()), controls: guarded().flatMap(controlPlaces), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
     gridMoves = recentMoves(gridMoves, now);
     pageMoves = recentMoves(pageMoves, now);
     if (!was) return;
     const dx = stood.at.x - was.at.x;
     const dy = stood.at.y - was.at.y;
-    // Whose scroll it is: scrollJudge.
     const judged = scrollJudge(scrolls, { now, resized: stood.view !== was.view, scrolled: dx !== 0 || dy !== 0, input: held || now - userAt < USER_SCROLL_MS, strict });
     scrolls = judged;
     const users = judged.users;
@@ -4877,7 +3686,6 @@ function start() {
     }
     if (moved) settling();
   }
-  /** Whether a press on this crosspoint must wait: it moved, or went on or off, a moment ago. Says so. */
   function unsettled(b) {
     const now = performance.now();
     if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, now)) {
@@ -4895,13 +3703,9 @@ function start() {
   const mainEl = document.querySelector("main");
   let gridMoves = [];
   let pageMoves = [];
-  /** The press under way on a control outside the crosspoints: what was pressed, and whether it acts. */
   let down = null;
   let settleTimer = 0;
-  /** Where the pointer last was (a mouse or a pen; a finger while it is down). */
   let pointerAt = null;
-
-  /** While anything moved less than PRESS_SETTLE_MS ago, the document says so (`data-settling`). */
   function settling() {
     document.documentElement.dataset.settling = "1";
     clearTimeout(settleTimer);
@@ -4909,39 +3713,29 @@ function start() {
       delete document.documentElement.dataset.settling;
     }, PRESS_SETTLE_MS);
   }
-
-  /** What the guard covers: the page and the line above it, and the sheet with the list in it. The
-      lock has a rule of its own (view::take::Take::press). */
   const guarded = () => [mainEl, ui.line, ...(listIn === "sheet" ? [sheetEl] : [])];
-  /** The control a press at `n` is on: none in the matrix's crosspoints, none the guard does not cover. */
   const controlOf = (n) => {
     const c = n && n.closest ? n.closest(CONTROLS) : null;
     return c && !c.classList.contains("x") && guarded().some((g) => g.contains(c)) ? c : null;
   };
-
-  /** A click made by a pointer that must not act: nothing else hears it. */
   const drop = (ev) => {
     ev.stopImmediatePropagation();
     ev.preventDefault();
   };
-
   document.addEventListener(
     "pointerdown",
     (ev) => {
       attend(ev);
       if (!ev.isPrimary) return;
-      // Where everything stands now, before this press counts as the user's doing.
       look();
       if (ev.pointerType === "mouse") held = true;
       pointerAt = { x: ev.clientX, y: ev.clientY };
       const c = controlOf(ev.target);
       down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false, held: Boolean(c) };
-      // Beside the matrix, in its view, where a row that has just gone may have been.
       const t = ev.target;
       if (!c && t.closest && ui.views.matrix.contains(t) && !t.closest("tbody") && !t.closest(CONTROLS) && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       if (c && otherWasThere(pageMoves, down.key, ev.clientX, ev.clientY, performance.now())) {
         down.refused = true;
-        // Nothing takes the press: no focus, no list opened.
         ev.preventDefault();
         say(MOVED_PAGE);
       }
@@ -4953,7 +3747,6 @@ function start() {
     (ev) => {
       attend(ev);
       if (ev.isPrimary) pointerAt = { x: ev.clientX, y: ev.clientY };
-      // A button let go where the page did not hear it.
       if (held && ev.pointerType === "mouse" && ev.buttons === 0) held = false;
       if (down && ev.pointerType === "mouse" && ev.buttons === 0) down.held = false;
     },
@@ -4969,10 +3762,8 @@ function start() {
         held = false;
         userAt = performance.now();
       }
-      // The device's page waits with its draw for the click, which may come after this.
       const d = down;
       if (d?.held) setTimeout(() => ((d.held = false), queueDraw()), 100);
-      // Drawn anew under the press: the control pressed is gone, or another is there now.
       if (down && (down.moved || !down.at.isConnected) && !down.refused && down.key !== null) {
         const now = controlOf(document.elementFromPoint(ev.clientX, ev.clientY));
         if (!down.at.isConnected || !now || controlKey(now) !== down.key) {
@@ -4986,12 +3777,10 @@ function start() {
   document.addEventListener(
     "click",
     (ev) => {
-      // A key's click, or a script's (detail 0), is on the control itself, whatever moved.
       if (ev.detail === 0 || !down) return;
       const d = down;
       down = null;
       if (d.refused) return drop(ev);
-      // Pressed beside a control, and one slid under the pointer before the release.
       if (d.moved && d.key === null && controlOf(ev.target)) {
         drop(ev);
         say(MOVED_PAGE);
@@ -5000,14 +3789,8 @@ function start() {
     true,
   );
   window.addEventListener("hashchange", () => {
-    // Another view, by the user's own doing: what was drawn before is no press's concern.
     pageMoves = [];
   });
-
-  // What scrolls by the user's own hand. A wheel and a finger's drag scroll in the browser
-  // before the page hears of them (Chrome: the scroll is already there when the wheel event
-  // comes), so the scroll found at that moment is theirs; a key is heard first, and what moved
-  // before it is not taken for theirs.
   for (const type of ["wheel", "touchmove"]) {
     document.addEventListener(
       type,
@@ -5033,7 +3816,6 @@ function start() {
   document.addEventListener(
     "scroll",
     () => {
-      // A scroll that follows the user's own goes on being theirs while it glides.
       const now = performance.now();
       const theirs = held || now - userAt < USER_SCROLL_MS;
       look();
@@ -5043,7 +3825,6 @@ function start() {
   );
   window.addEventListener("resize", () => look());
   document.addEventListener("visibilitychange", () => look());
-  // Only while somebody is there (page-code.md, "The press guard").
   let pointerIn = false;
   let pointerSeen = -Infinity;
   let lookTimer = 0;
@@ -5061,13 +3842,7 @@ function start() {
       delete document.documentElement.dataset.looking;
     }, PLACE_SAMPLE_MS);
   };
-  // The mouse left the window.
   document.documentElement.addEventListener("pointerleave", (ev) => attend(ev));
-
-  /**
-   * Before the matrix is drawn anew: the crosspoint to keep where it is (the one under the
-   * pointer, else the first one in view), as its row's top and its column's left.
-   */
   function anchorNow(places) {
     if (!places) return null;
     const wrap = ui.matrix.parentElement.getBoundingClientRect();
@@ -5082,7 +3857,6 @@ function start() {
       rowAt = td.parentElement.querySelector("th.rh[data-row]")?.dataset.row ?? null;
       colAt = td.dataset.col ?? null;
     }
-    // The rows from the anchor's on, in the order drawn: the first of them still there is kept.
     const from = (map, key, least) => {
       const keys = [...map.keys()];
       const i = key !== null && map.has(key) ? keys.indexOf(key) : keys.findIndex((k) => map.get(k) >= Math.floor(least));
@@ -5090,12 +3864,9 @@ function start() {
     };
     return { rows: from(places.rows, rowAt, top), cols: from(places.cols, colAt, left) };
   }
-
-  /** After the matrix is drawn anew: scrolled so that the anchor is where it was, as far as it scrolls. */
   function keepAnchor(anchor) {
     if (!anchor || ui.matrix.getClientRects().length === 0) return;
     const now = gridOf();
-    // The first of them still there: its place now, against the one it had.
     const delta = (list, elements, edge) => {
       const kept = list.find(([k]) => elements.has(k));
       return kept ? Math.round(elements.get(kept[0]).getBoundingClientRect()[edge]) - kept[1] : 0;
@@ -5108,23 +3879,16 @@ function start() {
     wrap.scrollBy(dx, dy);
     dx -= Math.round(wrap.scrollLeft - x0);
     dy -= Math.round(wrap.scrollTop - y0);
-    // What the matrix's own scroll could not take, the page's takes (it stops at its ends).
     if (dx || dy) window.scrollBy(dx, dy);
   }
-
-  // The trace open now (a TraceFrom), and what opened it, which takes the focus back on Close.
-  // It is drawn again from the core on every draw (the panel on the desktop, the sheet below
-  // 1200 px); it stays open when its route goes, the core's note says so.
   let traced = null;
   let press = null;
   let tracer = null;
   let tracedCell = null;
   let tracedIn = null;
-  /** Where the list of what waits for TAKE is: "panel", "sheet" or null. */
   let listIn = null;
   let tracedSig = "";
   let tracerSel = null;
-  /** What finds an opener again after the matrix is drawn anew: `[selector, data]` for byData. */
   function selectorOf(n) {
     const d = n && n.dataset;
     if (!d) return null;
@@ -5134,7 +3898,6 @@ function start() {
     if (d.tree) return ["button.open", { tree: d.tree }];
     return null;
   }
-  /** Where focus goes back to: the opener, found again if it was redrawn, else the matrix's first control. */
   function focusBack(back, sel) {
     let n = back && back.isConnected ? back : sel ? byData(document, ...sel) : null;
     if (!n) n = ui.matrix.querySelector("button, a[href]") ?? (traceEl.hidden ? null : $("trace-close"));
@@ -5156,7 +3919,6 @@ function start() {
     else drawTraceBlock();
   }
   function closeTrace() {
-    // The list closed is the list seen.
     const list = traced === null;
     if (list) {
       lockDo("opened");
@@ -5178,15 +3940,12 @@ function start() {
     ui.block.classList.toggle("with-trace", tracedIn === "panel" || (traced !== null && screen === "desktop"));
   }
   const traceTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-
-  /** A tap on a value (a Said's `opens`): what the core says it does. */
   function tapSaid(target, opener) {
     const t = tapOf(target);
     if (t.type !== "open") {
       if (t.why) say(t.why);
       return;
     }
-    // The sheet is modal: what it opens (a device, an alert) is seen with the sheet closed.
     if (t.open.type !== "trace" && tracedIn === "sheet") {
       const back = tracer;
       const sel = tracerSel;
@@ -5199,7 +3958,6 @@ function start() {
     opens(t.open, opener);
   }
   function saidNode(x) {
-    // Not `level`: an alert, drawn here too, has a level of its own (how grave it is).
     if (x.levelOf) {
       const n = el("span", "", x.words);
       n.dataset.levelOf = x.levelOf;
@@ -5228,7 +3986,6 @@ function start() {
         w.append(...st.what.map(saidNode));
         li.append(w);
         for (const ln of st.lines) {
-          // A problem line: its square and first words (the state) red, what follows muted.
           const s = el("span", "s");
           const head = ln.problem ? el("span", "problem") : s;
           if (ln.mark) {
@@ -5280,9 +4037,7 @@ function start() {
     return out;
   }
   let litOf = { rows: new Set(), cols: new Set() };
-  /** Whether anything in the matrix is lit (applyLit): with nothing to light or to take away, a table of thousands of cells is not searched. */
   let litShown = false;
-  /** The path in the matrix: its cells lit, its headers marked, the cell that opened it. */
   function applyLit() {
     if (traced === null && !litShown) return outlinePress();
     litShown = traced !== null;
@@ -5311,7 +4066,6 @@ function start() {
     }
     outlinePress();
   }
-  /** The cell a long press holds stays outlined through a redraw, its row and column lit. */
   function outlinePress() {
     if (!press || !press.fired) return;
     const { row, col } = press.b.dataset;
@@ -5330,7 +4084,6 @@ function start() {
     sheetEl.hidden = !on;
     for (const q of modalOff) for (const n of document.querySelectorAll(q)) n.inert = on;
   }
-  /** The list of what waits for TAKE, or of how the last one went, in the shape of a trace. */
   function listView() {
     const [[title, sub, again], ...steps] = JSON.parse(lock.list());
     const sections = [];
@@ -5341,20 +4094,15 @@ function start() {
       if (also) lines.push({ parts: [{ words: also }] });
       sections.at(-1).steps.push({ kind, what: [{ words: what }], lines, cancel, n });
     });
-    // Beside the grid it stands when the line has scrolled away: why TAKE is grey is said here too.
     const why = screen === "desktop" && lockIs.off && !steps.some((x) => x[4] === lockIs.bad) ? lockIs.bad : sub;
     return { ...waitingTrace(""), title, sub: why, sections, tools: again ? [{ words: again, again: true }] : [] };
   }
   function drawTrace() {
     let tv = null;
-    // The panel sits beside the matrix: on any other view the trace is the sheet, and the list is
-    // there when it is asked for.
     const beside = screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
     const list = traced === null && lock !== null && (lockIs.planned ? listOpen || beside : listOpen && lockIs.failed);
     if (list) tv = needRest(queueDraw) ? listView() : { ...waitingTrace(restWords("list")), title: "List" };
-    // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
     if (traced !== null && view && view.core && !needRest(queueDraw)) {
-      // Said where the trace will be: "Loading", or why it is not.
       tv = waitingTrace(restWords("trace"));
     } else if (traced !== null && view && view.core) {
       try {
@@ -5375,7 +4123,6 @@ function start() {
     if (sig !== tracedSig) {
       tracedSig = sig;
       const body = where === "sheet" ? $("sheet-body") : $("trace-body");
-      // Focus inside the body goes to the same control (by index) in the new one.
       const at = document.activeElement;
       let idx = -1;
       for (const b of [$("trace-body"), $("sheet-body")]) if (at && b.contains(at)) idx = [...b.querySelectorAll("a, button")].indexOf(at);
@@ -5422,22 +4169,18 @@ function start() {
       first.focus();
     }
   });
-
-  /** A device's page opens (read-only while Locked, as the core says). */
   let deviceEditable = false;
   function openDevice(key, editable) {
     deviceEditable = Boolean(editable);
     const kind = view && view.receives.some((x) => x.key === key) ? "engine" : "host";
     location.hash = deviceHash(kind, key);
   }
-
   function act(what, promise, after) {
     say(`${what} …`);
     promise
       .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
       .catch((err) => {
         const why = refusalText(err && err.message);
-        // Cut on a phone: what became of it, or what to do, comes before what it was.
         say(why === NOT_SENT ? `No answer: nothing was sent. ${what}` : why.startsWith("No answer") ? `${why} ${what}` : `${what} · not done: ${why}`);
       })
       .finally(() => {
@@ -5446,18 +4189,20 @@ function start() {
       });
     queueDraw();
   }
-
   ui.matrix.addEventListener("click", (ev) => {
     const fold = ev.target.closest("button.fold");
     if (fold) {
       toggleFold(fold.dataset.fold);
       return;
     }
-    // A pointer's press on a crosspoint acts at its release (below); a key's click acts here.
+    const line = ev.target.closest('a.dev[href="#lines"]');
+    if (line) {
+      ev.preventDefault();
+      showLine(line.closest("th").dataset.engine);
+      return;
+    }
     const b = ev.target.closest("button.x");
     if (b) return ev.detail === 0 ? clickCell(b) : undefined;
-    // A channel's name opens its trace, in either mode: a send's down to what plays it, a
-    // receive's up to what feeds it.
     const nm = ev.target.closest("button.name");
     if (nm && view && mode !== null) {
       const r = rows.get(nm.dataset.send);
@@ -5471,7 +4216,6 @@ function start() {
       else say(t.why || "nothing to do");
       return;
     }
-    // A device's name opens its page: the core says whether it can be changed.
     const dev = ev.target.closest("a.dev");
     if (dev && view && mode !== null && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && ev.button === 0) {
       const route = deviceRoute(dev.getAttribute("href"));
@@ -5482,8 +4226,6 @@ function start() {
       else say(t.why || "nothing to do");
     }
   });
-
-  // The row and column under the pointer, marked in their headers.
   let marked = [];
   ui.matrix.addEventListener("pointerover", (ev) => {
     for (const m of marked) if (!m.dataset.trace) m.classList.remove("hl");
@@ -5504,7 +4246,6 @@ function start() {
     for (const m of marked) if (!m.dataset.trace) m.classList.remove("hl");
     marked = [];
   });
-
   function toggleFold(key) {
     if (folded.has(key)) folded.delete(key);
     else folded.add(key);
@@ -5513,11 +4254,7 @@ function start() {
     const again = byData(document, "button.fold", { fold: key });
     if (again) again.focus();
   }
-
-  // --- the phone: the matrix in a grid that scrolls both ways; a tap acts, a long press says first
-
   const HOLD_MS = 500;
-  /** The least a finger's cell is: 44 px each way, whatever the cell's own size. */
   const FINGER = 44;
   const clearPress = () => {
     if (!press) return;
@@ -5526,7 +4263,6 @@ function start() {
     const was = press.b;
     const lit = press.fired;
     press = null;
-    // The cell outlined only for the press, not the one a trace is of.
     if (was.parentElement && !(tracedCell && was.dataset.row === tracedCell.row && was.dataset.col === tracedCell.col)) was.parentElement.classList.remove("tapped");
     if (!lit) return;
     for (const n of ui.matrix.querySelectorAll("[data-press]")) {
@@ -5535,8 +4271,6 @@ function start() {
     }
     applyLit();
   };
-
-  /** The long press's callout, over its cell: the crossing's names, from the core. */
   function showCallout(b) {
     const x = JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
     if (!x) return null;
@@ -5546,7 +4280,6 @@ function start() {
     callout.append(el("p", "from", x.from), el("p", "", x.to), el("p", "then", x.then));
     wrap.append(callout);
     b.parentElement.classList.add("tapped");
-    // Over the cell, kept inside the grid's width; below it where there is no room above.
     const w = wrap.getBoundingClientRect();
     const c = b.getBoundingClientRect();
     const k = callout.getBoundingClientRect();
@@ -5557,36 +4290,24 @@ function start() {
     callout.style.top = `${top}px`;
     return callout;
   }
-
-  /** What a crosspoint shows: its route, on or off, and what is planned there. */
   const shownAtCell = ({ dataset: { row, col } }) => `${routeAt(row, col) !== null}${marks.get(crossKey(row, col))?.[0] ?? ""}`;
-  /** The pressed cell as the grid has it now (it is drawn anew when its shape changes). */
   const pressedCell = () => {
     const b = press.b;
     return b.isConnected ? b : byData(ui.matrix, "button.x", { row: b.dataset.row, col: b.dataset.col });
   };
-  // A press on a crosspoint, by a mouse, a finger or a pen: the crossing is fixed when the
-  // pointer goes down (its row and column, not the element, which a draw replaces) and acted
-  // on when it comes up, only if the pointer is still on it. One that moved less than
-  // PRESS_SETTLE_MS before the press takes none.
   ui.matrix.addEventListener("pointerdown", (ev) => {
-    // A second finger cancels. A mouse's press whose release was never heard (let go outside
-    // the window) is forgotten for the new one.
     if (press && ev.pointerType === "touch") return clearPress();
     if (press) clearPress();
     if (!ev.isPrimary || (ev.pointerType === "mouse" && ev.button !== 0)) return;
     const phone = ev.pointerType === "touch" && phoneQ.matches;
-    // A header, a name or a fold is a control of its own, whatever cell lies under it.
     if (phone && ev.target.closest("th")) return;
     const b = phone ? nearestCell(ui.matrix, ev.clientX, ev.clientY) : ev.target.closest("button.x");
     if (!b) {
-      // Where no crossing is now, in a matrix that has just moved: one may have been there.
       const bare = ev.target.closest("tbody") && !ev.target.closest(CONTROLS);
       if (bare && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       return;
     }
     if (unsettled(b)) return;
-    // Whether the route is on now: the press is to change that, and acts only if it still is so at the release.
     const on = shownAtCell(b);
     press = { id: ev.pointerId, b, phone, on, at: performance.now(), fired: false, redrawn: false, callout: null, timer: 0 };
     if (!phone) return;
@@ -5609,22 +4330,17 @@ function start() {
       clearPress();
     }
   });
-  // The release is heard wherever it lands: the pressed element may be gone, drawn anew.
   document.addEventListener("pointerup", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
     const { phone, redrawn, on: wasOn, at: downAt } = press;
     const again = pressedCell();
     clearPress();
-    // Another made or took away this very route while the pointer was down: the press would
-    // undo it. Not so this page's own press before, drawn only now: a second press on it
-    // (a quick double tap) acts on what the first one made.
     if (again && shownAtCell(again) !== wasOn) {
       const own = ownSeen.get(crossKey(again.dataset.row, again.dataset.col));
       if (own === undefined || own < downAt) return say(FLIPPED);
     }
     let on = false;
     if (again && phone) {
-      // A finger: within its 44 px of the crossing, as when it went down.
       const r = again.getBoundingClientRect();
       on = Math.abs(ev.clientX - (r.left + r.width / 2)) <= Math.max(r.width, FINGER) / 2 && Math.abs(ev.clientY - (r.top + r.height / 2)) <= Math.max(r.height, FINGER) / 2;
     } else if (again) {
@@ -5638,10 +4354,6 @@ function start() {
   ui.matrix.addEventListener("contextmenu", (ev) => {
     if (phoneQ.matches) ev.preventDefault();
   });
-
-
-  // --- clocks: one row each; its name opens its view, which has every detail
-
   function drawClocks(v) {
     const body = ui.clocks.tBodies[0];
     const parts = [];
@@ -5672,7 +4384,6 @@ function start() {
       }
       tr.append(name, role, state, el("td", "num", s.offset), el("td", "num", s.rank));
       parts.push(tr);
-      // A leader alarm is said in the row under its clock, not only in a title.
       if (s.alarm) {
         const a = el("tr", "alarm");
         const td = el("td", "warn", s.warning);
@@ -5686,8 +4397,6 @@ function start() {
     ui.clocksForget.hidden = trusted.size === 0;
     text(ui.clocksForget, `Forget ${trusted.size} trusted`);
     ui.clocksTools.hidden = ui.clocksTrust.hidden && ui.clocksForget.hidden;
-    // A select being used is not replaced under the person; nor is anything when no row
-    // changed, and a focused name link keeps the focus when one did.
     const active = document.activeElement;
     if (active && active.tagName === "SELECT" && body.contains(active)) return;
     const sig = JSON.stringify(v.clocks);
@@ -5698,9 +4407,6 @@ function start() {
     const back = at && byData(body, "a[data-clock]", { clock: at });
     if (back) back.focus();
   }
-
-  // Trust leaders (F61): the leaders seen now join the clocks this browser trusts; a leader it
-  // trusts is no "unknown leader". Detection only: the engines still follow the best clock.
   ui.clocksTrust.addEventListener("click", () => {
     const now = view ? view.leadersNow : [];
     trusted = new Set([...trusted, ...now]);
@@ -5716,7 +4422,6 @@ function start() {
       draw();
     }, "Forget");
   });
-
   ui.clocks.addEventListener("change", (ev) => {
     const sel = ev.target.closest("select");
     if (!sel) return;
@@ -5729,28 +4434,21 @@ function start() {
       .catch((err) => say(`${name} clock role · not done: ${refusalText(err && err.message)}`))
       .finally(() => {
         sel.blur();
-        // The select shows what was picked: drawn again from what the engine says now.
         clocksSig = "";
         draw();
       });
   });
-
-  // --- alerts and events
-
-  /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
-  /** The press that settles what the engine asks about a subscription, and what it accepts (the core's words: view::replaced). */
   function settleNodes(key, id, about, settle) {
     const button = (words, says, right) => {
       const b = el("button", "text", words);
       b.type = "button";
-      b.dataset.accept = `${key} ${id} ${settle.name} ${right} ${settle.asked}`; // another offer is another button
+      b.dataset.accept = `${key} ${id} ${settle.name} ${right} ${settle.asked}`;
       b.setAttribute("aria-label", [`${words}: ${about}`, says].filter(Boolean).join(". "));
       b.addEventListener("click", () => act(`${about}: ${words}`, network.edit(key, (p) => settlePlan(p, id, settle, right), words), () => queueDraw()));
       return says ? [" ", b, " ", el("span", "detail", says)] : [" ", b];
     };
     return [...button(settle.words, settle.says, false), ...(settle.right ? button(settle.right, "", true) : [])];
   }
-
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -5767,7 +4465,6 @@ function start() {
       });
       what.append(link);
     } else what.textContent = a.text;
-    // It changes the engine: not in Locked.
     if (a.settle && !ended && mode !== "locked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
     if (a.movesSpeakers && !ended && mode !== "locked") {
       const { id, ops, words } = a.movesSpeakers;
@@ -5780,22 +4477,16 @@ function start() {
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
   }
-
-  /** The engines whose alerts were read now (their engineId): only theirs can be resolved. */
   function alertsRead() {
     const out = new Set();
     for (const p of network.snapshots()) if (p.isAnyway && p.reachable && Array.isArray(p.alerts)) out.add(engineId(p));
-    // The page's own (the leader alarms) are read at every draw.
     out.add("clocks");
     return out;
   }
-
   function drawAlerts(v) {
     observeAlerts(book, v.alerts, alertsRead(), Date.now());
     keep("anyway-route-alerts", saveAlertBook(book));
     const s = alertSections(book, v.alerts);
-    // Redrawn only when what is listed changed, and a focused link keeps the focus (by its
-    // alert's id and list) when it is.
     const sig = JSON.stringify([s, mode]);
     if (sig !== alertsSig) {
       alertsSig = sig;
@@ -5807,14 +4498,12 @@ function start() {
       ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true, "resolved")));
       ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false, "acknowledged")));
       if (at) {
-        // The same alert where it is listed now; one gone, the link in its place in its list.
         const links = [...lists[at.list].querySelectorAll("a[data-alert]")];
         const back = byData(ui.views.alerts, "a[data-alert]", at) ?? byData(ui.views.alerts, "a[data-alert]", { alert: at.alert }) ?? links[Math.min(place, links.length - 1)];
         if (back) back.focus();
       }
     }
     const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
-    // A note (an engine that does not report alerts) is said whatever is listed.
     const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
     ui.emptyAlerts.hidden = note === "";
     text(ui.emptyAlerts, note);
@@ -5826,8 +4515,6 @@ function start() {
     ui.alertsTools.hidden = ui.alertsClear.hidden && ui.alertsAcked.hidden;
     standing = s.standing.length;
   }
-
-  /** The tabs (the phone's Alerts and Clocks at the end) and the one view shown. */
   function drawTabs() {
     const onDevice = Boolean(deviceRoute(location.hash));
     document.body.classList.toggle("on-device", onDevice);
@@ -5854,7 +4541,6 @@ function start() {
       ui.tabs.replaceChildren(...TABS.map(link));
     }
   }
-
   ui.alertsClear.addEventListener("click", () => {
     const ask = clearAlerts(book, view ? view.alerts : []);
     keep("anyway-route-alerts", saveAlertBook(book));
@@ -5863,10 +4549,7 @@ function start() {
       say("Alerts cleared");
       return;
     }
-    // Acknowledged on the engines that keep them, for every controller. One whose text changed
-    // meanwhile is refused (out of range): it stays standing, as it should.
     const asked = Promise.allSettled(ask.map((a) => network.acknowledgeAlert(a.engineKey, a.seq, a.text))).then((all) => {
-      // An engine without the call (BadMethod): this browser keeps those, as for any such engine.
       const missing = new Set(ask.filter((_, i) => all[i].status === "rejected" && memberMissing(all[i].reason && all[i].reason.message)).map((a) => a.engineKey));
       if (missing.size) {
         clearAlerts(book, (view ? view.alerts : []).filter((a) => missing.has(a.engineKey)).map((a) => ({ ...a, engineKeeps: false })));
@@ -5883,7 +4566,6 @@ function start() {
     ackedOpen = !ackedOpen;
     draw();
   });
-
   function drawEvents(v) {
     const parts = v.events.map((e) => {
       const li = el("li", "event");
@@ -5896,20 +4578,17 @@ function start() {
     text(ui.emptyEvents, v.eventsNote);
     ui.eventsTools.hidden = v.events.length === 0;
   }
-
   ui.eventsClear.addEventListener("click", () => {
     const engines = network.snapshots().filter((p) => p.isAnyway);
     cutoffs = clearEvents(engines, cutoffs);
     keep("anyway-route-events-cleared", JSON.stringify(cutoffs));
     draw();
-    // Cleared on the engines that keep a cutoff, for every controller; the log is kept.
     const kept = engines.filter((p) => p.reachable && engineKeepsEvents(p));
     if (!kept.length) {
       say("Events cleared");
       return;
     }
     const asked = Promise.allSettled(kept.map((p) => network.clearEngineEvents(p.key))).then((all) => {
-      // An engine without the call (BadMethod): this browser keeps its cutoff.
       const missing = new Set(kept.filter((_, i) => all[i].status === "rejected" && memberMissing(all[i].reason && all[i].reason.message)).map((p) => p.key));
       if (missing.size) {
         cutoffs = clearEvents(
@@ -5923,7 +4602,6 @@ function start() {
     });
     act("Events cleared", asked);
   });
-
   function drawOrphans(v) {
     const parts = [];
     for (const d of v.receives) {
@@ -5936,7 +4614,6 @@ function start() {
       li.append(el("span", "", `${d.name} · ${plural(d.orphans.length, "subscription", "subscriptions")} on no output`), b);
       parts.push(li);
     }
-    // The Remove button a person is on keeps the focus across the redraw.
     const active = document.activeElement;
     const focusKey = active && ui.orphans.contains(active) ? active.dataset.engine : null;
     ui.orphans.replaceChildren(...parts);
@@ -5946,7 +4623,6 @@ function start() {
       if (again) again.focus();
     }
   }
-
   ui.orphans.addEventListener("click", (ev) => {
     const b = ev.target.closest("button");
     if (!b) return;
@@ -5959,16 +4635,158 @@ function start() {
       () => act(`${d.name}: remove ${what} on no output`, network.removeOrphans(d.key, ids)),
     );
   });
-
-  /** A question before something that interrupts audio; `yes` names the button that goes on. */
+  let lineOpen = "";
+  const lineForm = { receiver: "", channels: 2 };
+  let linesShown = "";
+  let linesBefore = null;
+  function showLine(key) {
+    const number = Number(key.slice(key.lastIndexOf(" ") + 1));
+    ui.lines.open = true;
+    lineOpen = `#${number}`;
+    draw();
+    ui.lines.scrollIntoView({ block: "nearest" });
+  }
+  function picker(label, options, value, change) {
+    const l = el("label", "field", label);
+    const s = el("select");
+    for (const [v, words] of options) s.append(new Option(words, v, false, String(v) === String(value)));
+    s.addEventListener("change", () => change(s.value));
+    s.dataset.focus = `pick ${label}`;
+    l.append(s);
+    return l;
+  }
+  function drawLines(v) {
+    const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
+    ui.lines.hidden = !able;
+    ui.linesKey.hidden = !v.receives.some((d) => d.line);
+    if (!able || !ui.lines.open) return;
+    if (!needRest(queueDraw)) {
+      text(ui.linesBody, restWords("view"));
+      linesShown = "";
+      return;
+    }
+    const p = JSON.parse(v.core.linesPanel(network.homeKey));
+    const free = mode !== "locked";
+    if (lineOpen.startsWith("#")) lineOpen = p.rows.find((r) => `#${r.number}` === lineOpen)?.uid ?? "";
+    const added = linesBefore && p.rows.find((r) => !linesBefore.has(r.uid));
+    if (added) [lineOpen, linesBefore] = [added.uid, null];
+    if (!p.receivers.some((r) => r.deviceId === lineForm.receiver)) lineForm.receiver = p.receivers[0]?.deviceId ?? "";
+    const sig = JSON.stringify([p, free, lineOpen, lineForm]);
+    if (sig === linesShown) return;
+    linesShown = sig;
+    const change = (what, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs));
+    const parts = [];
+    const button = (words, focus, reachable, press, cls = "small") => {
+      const b = el("button", cls, words);
+      b.type = "button";
+      b.dataset.focus = focus;
+      b.disabled = !free || !reachable;
+      if (!free) b.title = LOCKED_WHY;
+      b.addEventListener("click", press);
+      return b;
+    };
+    if (p.rows.length) {
+      const list = el("div", "lines");
+      const role = (x, r) => (x.setAttribute("role", r), x);
+      role(list, "table").setAttribute("aria-label", "Dante lines");
+      const head = role(el("div", "ln head"), "row");
+      head.append(...["", "Receiver", "Name in Dante", "Address", "Channels", "State", ""].map((x) => role(el("span", "", x), "columnheader")));
+      list.append(head);
+      for (const r of p.rows) {
+        const row = role(el("div", "ln"), "row");
+        const name = el("button", "text");
+        name.type = "button";
+        name.dataset.focus = `name ${r.uid}`;
+        name.textContent = r.receiver;
+        name.setAttribute("aria-expanded", String(lineOpen === r.uid));
+        name.title = `What to do in Dante Controller for ${r.receiver}`;
+        name.addEventListener("click", () => {
+          lineOpen = lineOpen === r.uid ? "" : r.uid;
+          queueDraw();
+        });
+        const state = el("span", r.bad ? "bad" : "quiet", r.state);
+        if (r.accept) {
+          state.append(" ", button("It is the replacement", `accept ${r.uid}`, r.reachable, () => change(`${r.name}: ${r.receiver} accepted`, r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept])));
+        }
+        for (const s of r.right) {
+          const b = button("It is the right one", `right ${r.uid} ${s.channel}`, r.reachable, () => change(`${r.name}: ${s.stream} accepted`, r.engine, "setDanteRoute", ["a", r.uid], ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
+          b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
+          state.append(" ", b);
+        }
+        const gone = button("Remove", `remove ${r.uid}`, r.reachable, () => ask(r.standby ? `Remove ${r.name} from this computer? The one that sends it goes on: nothing changes for ${r.receiver}.` : `Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
+        gone.setAttribute("aria-label", `Remove ${r.name}, ${r.receiver}`);
+        const cells = [el("span", "quiet", String(r.number)), el("span"), el("span", "", r.name), el("span", "", r.address), el("span", "", r.channels), state, el("span")];
+        cells[1].append(name);
+        cells[6].append(gone);
+        row.append(...cells.map((x) => role(x, "cell")));
+        list.append(row);
+        if (lineOpen === r.uid) {
+          const box = role(el("div", "once"), "row");
+          const all = role(el("div"), "cell");
+          const ol = el("ol");
+          for (const s of r.steps) ol.append(el("li", "", s));
+          all.append(el("p", "cap", `Once, in Dante Controller, for ${r.receiver}`), ol, el("p", "quiet", "From then on choose what it plays here, in the matrix. The address never changes."));
+          box.append(all);
+          list.append(box);
+        }
+      }
+      parts.push(list);
+    }
+    if (p.note) parts.push(el("p", "bad", p.note));
+    if (p.carry.engine) {
+      const c = p.carry;
+      const here = c.engine === network.homeKey;
+      const ends = el("p");
+      ends.append(button(here ? "Carry them on this computer" : `Carry them on ${c.name}`, "carry", true, () => ask(c.question, () => act(`Dante lines carried by ${c.name}`, network.carryLines(c)), "Carry")));
+      parts.push(ends);
+    }
+    const add = el("div", "add");
+    if (p.whyNot) add.append(el("p", "quiet", p.whyNot));
+    else {
+      const to = p.receivers.map((r) => [r.deviceId, r.name]);
+      add.append(
+        picker("Add a receiver", to, lineForm.receiver, (x) => (lineForm.receiver = x)),
+        picker("Channels", [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n]), lineForm.channels, (x) => (lineForm.channels = Number(x))),
+        button("Add", "add", true, () => {
+          const r = p.receivers.find((x) => x.deviceId === lineForm.receiver);
+          if (!r) return;
+          linesBefore = new Set(p.rows.map((x) => x.uid));
+          change(`Dante line for ${r.name}`, p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
+        }),
+      );
+    }
+    parts.push(add);
+    if (p.rows.length) {
+      const foot = el("p", "quiet", `Carried by ${p.carrier}. Delay to Dante: `);
+      p.delaysMs.forEach((ms, i) => {
+        if (i) foot.append(" · ");
+        if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));
+        else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(`Every Dante line gets a delay of ${ms} ms, with a short gap.`, () => change(`delay to Dante ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
+      });
+      parts.push(foot, el("p", "quiet", `Should ${p.carrier} fail, another computer can send them at the same addresses, by a copy of its dante.toml made before; without one they are made anew and subscribed again.`));
+    } else if (!p.whyNot) {
+      parts.push(el("p", "quiet", `${p.carrier} will carry them: it has to stay on.`));
+    }
+    const had = ui.linesBody.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
+    ui.linesBody.replaceChildren(...parts);
+    if (had) linesFocus(had);
+  }
+  function linesFocus(had) {
+    const all = [...ui.linesBody.querySelectorAll("[data-focus]")];
+    const on = (k) => all.find((x) => x.dataset.focus === k && !x.disabled);
+    (on(had) ?? on(`name ${had.split(" ")[1]}`) ?? ui.lines.querySelector("summary")).focus({ preventScroll: true });
+  }
+  ui.lines.addEventListener("toggle", () => queueDraw());
   function ask(question, go, yes = "Remove", no = () => {}) {
     const dialog = ui.dialog;
+    const from = ui.linesBody.contains(document.activeElement) ? document.activeElement : null;
     if (dialog && typeof dialog.showModal === "function") {
       text(ui.dialogText, question);
       text(ui.dialogYes, yes);
       dialog.returnValue = "";
       dialog.onclose = () => {
         dialog.onclose = null;
+        if (from && !from.isConnected) linesFocus(from.dataset.focus);
         if (dialog.returnValue === "remove") go();
         else no();
       };
@@ -5976,12 +4794,7 @@ function start() {
     } else if (window.confirm(question)) go();
     else no();
   }
-
-  // --- a device opened (#device=...): the same grid and type as the page
-
   let shownDetail = "";
-
-  /** A titled block of the page's grid, its body the nodes given. */
   function block(title, ...body) {
     const sec = el("section", "block");
     sec.append(el("h2", "", title));
@@ -5990,8 +4803,6 @@ function start() {
     sec.append(b);
     return sec;
   }
-
-  /** A list of facts, `[{label, value, href?, node?, problem?}]`. */
   function facts(rows) {
     const dl = el("dl", "facts");
     for (const r of rows) {
@@ -6010,8 +4821,6 @@ function start() {
     }
     return dl;
   }
-
-  /** A table: `head` the column titles ("#" before one makes it a number), `rows` arrays of cells. */
   function grid(label, head, rows) {
     const wrap = el("div", "device-table");
     const t = el("table", "grid");
@@ -6044,8 +4853,6 @@ function start() {
     wrap.append(t);
     return wrap;
   }
-
-  /** A text field that applies on Enter or when left; Escape puts back what the engine has. */
   function field(value, label, edit, data, disabledWhy) {
     const i = el("input", "edit");
     i.type = "text";
@@ -6061,7 +4868,6 @@ function start() {
     }
     return i;
   }
-
   function checkbox(on, label, edit, data, disabledWhy) {
     const c = el("input");
     c.type = "checkbox";
@@ -6075,18 +4881,8 @@ function start() {
     }
     return c;
   }
-
-  /** Locked: every control that writes is held back, and says so. */
   const LOCKED_WHY = "Locked: unlock to edit";
-
-  /** Every device known, as the core reads them (for the location's suggestions and question). */
   const peersJson = () => JSON.stringify(network.snapshots().map(peerSnapshot));
-
-  /**
-   * The Location field: the engine's location, or what is being typed; under it the locations
-   * in use while it is typed (the core's locationSuggest), and the core's question when what was
-   * typed is very nearly one of them.
-   */
   function locationField(d, why) {
     const wrap = el("div", "loc-field");
     const editing = locEdit && locEdit.key === d.id ? locEdit : null;
@@ -6119,8 +4915,6 @@ function start() {
     }
     return wrap;
   }
-
-  /** The locations in use for what is typed in the Location field `t`; none drawn when none. */
   function suggestLocations(t) {
     const list = t.parentElement.querySelector("ul.suggest");
     if (!needRest()) return;
@@ -6145,7 +4939,6 @@ function start() {
     t.setAttribute("aria-expanded", items.length ? "true" : "false");
     t.removeAttribute("aria-activedescendant");
   }
-
   function closeSuggest(t) {
     const list = t.parentElement && t.parentElement.querySelector("ul.suggest");
     if (list) {
@@ -6155,8 +4948,6 @@ function start() {
     t.setAttribute("aria-expanded", "false");
     t.removeAttribute("aria-activedescendant");
   }
-
-  /** Up or Down (`by`) through the suggestions: the one at is marked, and Enter takes it. */
   function moveSuggest(t, by) {
     const list = t.parentElement.querySelector("ul.suggest");
     const items = [...list.children];
@@ -6167,7 +4958,6 @@ function start() {
     t.setAttribute("aria-activedescendant", items[next].id);
     return true;
   }
-
   function engineView(d) {
     const asked = pickAsked?.key === d.id ? pickAsked : null;
     const held = mode === "locked" ? LOCKED_WHY : "";
@@ -6182,7 +4972,6 @@ function start() {
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
     parts.push(block("Device", ...intro));
-
     const sendRows = d.sends.map((x) => {
       const ch = el("select");
       ch.dataset.edit = "send-ch";
@@ -6208,7 +4997,6 @@ function start() {
         again.title = op;
       }
       addr.append(again);
-      // Its pick: the input each of its channels carries, one select a channel.
       const pick = el("span", "picks-inline");
       x.inputs.forEach((input, i) => {
         const k = i + 1;
@@ -6250,8 +5038,6 @@ function start() {
       ];
     });
     const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)];
-    // A new send, of channels picked from the inputs: its name, how many, and the first input
-    // (the rest follow it; each is picked again above).
     if (d.inputs.length) {
       const form = el("p", "new-send");
       const name = field(newSend.name, "New send name", "new-send-name", {}, op);
@@ -6280,8 +5066,6 @@ function start() {
       sendParts.push(form);
     }
     parts.push(block("Sends", ...sendParts));
-
-    // The second path (ST 2022-7): its address and Remove, or a field to give one.
     const path2 = (x) => {
       if (x.path2) {
         const cell = el("span", x.path2.problem ? "problem" : "");
@@ -6314,8 +5098,6 @@ function start() {
       checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
       { text: x.words, problem: x.problem },
     ]);
-    // A receive that plays another unit than it is known by: the engine's sentence and, where
-    // it can be changed, the button that accepts it.
     const replaced = d.receives
       .filter((x) => x.settle)
       .map((x) => {
@@ -6330,10 +5112,6 @@ function start() {
         ...replaced,
       ),
     );
-
-    // How many: a virtual sound card's set by an admin (0 to 64; a route on one taken away is
-    // kept, missing); a hardware device's fixed. A channel's name: an admin's (SetPortName),
-    // kept in the engine's patch.
     const ports = (all, dir) => {
       const list = dir === "out" ? cardOutputs(all) : all;
       const what = dir === "out" ? "outputs" : "inputs";
@@ -6352,7 +5130,6 @@ function start() {
         }
         count = { label: "Count", node: sel };
       } else count = { label: "Count", value: d.ready ? `${list.length} (hardware)` : NONE };
-      // One column a kind of channel (Jack, App), as the core groups them.
       const split = el("div", "split");
       for (const g of dir === "out" ? d.outputGroups : d.inputGroups) {
         const col = el("div");
@@ -6368,9 +5145,7 @@ function start() {
       }
       return [facts([count]), ...(split.children.length ? [split] : [])];
     };
-    // The mockups' order: the device, its inputs and outputs, then its sends and receives.
     parts.splice(1, 0, block("Inputs", ...ports(d.inputs, "in")), block("Outputs", ...ports(d.outputs, "out")));
-
     const role = el("select");
     role.dataset.edit = "clock-role";
     role.setAttribute("aria-label", `${d.name} clock role`);
@@ -6381,7 +5156,6 @@ function start() {
       role.title = admin || "this engine's clock is not read yet";
     }
     parts.push(block("Clock", facts([{ label: "Role", node: role }, ...d.clock.rows])));
-
     const hist = el("ul", "events");
     hist.setAttribute("aria-label", "History, newest first");
     for (const h of d.history) {
@@ -6392,7 +5166,6 @@ function start() {
     parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
     return parts;
   }
-
   function hostView(d) {
     const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
     const none = el("p", "empty", d.dante ? DANTE_ONLY : NONE);
@@ -6401,7 +5174,6 @@ function start() {
       block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : none),
     ];
   }
-
   function clockView(v, identity) {
     const c = v.clocks.find((x) => x.key === `clock:${identity}`);
     return [
@@ -6412,8 +5184,6 @@ function start() {
       ),
     ];
   }
-
-  /** The device the address opens, drawn in place of the page; false when none is open. */
   function drawDevice(v) {
     const route = deviceRoute(location.hash);
     const key = route && route.kind === "engine" ? route.id : "";
@@ -6432,16 +5202,13 @@ function start() {
       if (ui.device.firstChild) ui.device.replaceChildren();
       return;
     }
-    // Nor is a button under a press: its click would be lost.
     if (!moved && down?.held && down.at.closest("#device :is(button, a, label, [type=checkbox])")) return;
-    // A field being edited is not replaced under the person.
     const active = document.activeElement;
     if (moved && active && ui.device.contains(active)) active.blur();
     else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
     let name = route.id;
     let parts;
     if (route.kind === "engine" && !needRest(queueDraw)) {
-      // The device page is in the module's second part: loaded when one is first opened.
       parts = [block("Device", el("p", "empty", restWords("view")))];
     } else if (route.kind === "engine") {
       const d = JSON.parse(v.core.devicePage(route.id));
@@ -6463,25 +5230,18 @@ function start() {
     const focusOf = (x) => [x.dataset.edit ?? x.dataset.focus, x.dataset.id, x.dataset.k].join();
     const focusKey = !moved && active && ui.device.contains(active) && focusOf(active);
     ui.device.replaceChildren(crumb, ...parts);
-    // Each edit acts on the engine drawn, whatever the address says by the time it is made.
     ui.device.dataset.engine = key;
     if (focusKey) {
       const again = [...ui.device.querySelectorAll("[data-edit], [data-focus]")].find((x) => focusOf(x) === focusKey);
       if (again) again.focus();
     }
   }
-
-  /** The device view's new send, as far as it is filled in (kept across draws). */
   let newSend = { name: "", channels: 2, from: 1 };
-
-  /** The engine the device view was drawn for, or "". */
   const openEngine = () => ui.device.dataset.engine ?? "";
-
   function deviceEdit(t) {
     const key = openEngine();
     if (!key) return;
     const id = Number(t.dataset.id);
-    // An engine's view is drawn only with the module's second part loaded (drawDevice).
     if (!needRest()) return;
     const d = view && JSON.parse(view.core.devicePage(key));
     if (!d || !d.id) return;
@@ -6496,7 +5256,6 @@ function start() {
         return;
       }
       case "location": {
-        // Once a text: the change its leaving raises after a suggestion was taken is the same one.
         if (t.dataset.done) return;
         t.dataset.done = "1";
         closeSuggest(t);
@@ -6506,7 +5265,6 @@ function start() {
           locEdit = null;
           return;
         }
-        // Very nearly a location in use: asked first, and nothing is written until answered.
         const q = JSON.parse(core.locationQuestion(peersJson(), key, typed));
         if (q && q.ask) {
           locEdit = { key, typed, question: q };
@@ -6516,7 +5274,6 @@ function start() {
           return;
         }
         locEdit = null;
-        // Refused: leaving the field again tries again.
         const write = network.setLocation(key, text).catch((err) => {
           delete t.dataset.done;
           throw err;
@@ -6526,7 +5283,6 @@ function start() {
       }
       case "send-name": {
         if (t.value === t.dataset.was) return;
-        // A send's name is its stream's name, by which subscriptions find it.
         const name = t.value;
         ask(
           `Rename ${t.dataset.was} to ${name}? What receives it by name goes silent until pointed at the new name.`,
@@ -6554,7 +5310,6 @@ function start() {
           t.value = t.dataset.was;
           t.blur();
         };
-        // Any new count changes the stream's format: receivers join it again.
         if (n < was) {
           const which = n + 1 === was ? `channel ${was}` : `channels ${n + 1} to ${was}`;
           ask(`Drop ${which} of ${s ? s.name : "this send"}? What receives ${n + 1 === was ? "it" : "them"} goes silent.`, go, "Drop", keepIt);
@@ -6602,14 +5357,12 @@ function start() {
         const k = Number(t.dataset.k);
         const input = Number(t.value);
         const s = d.sends.find((x) => x.id === id);
-        // In Edit nothing changes the sound without a word, but what for sure nobody hears.
         const sure = s?.silent && network.notes().notOpened === 0;
         if (mode === "edit" && s && !sure) {
           const was = s.inputs[k - 1]?.index;
           pickAsked = input === was ? null : { key, who: engineId(network.peer(key)?.snapshot()), id, k, input, name: s.name, was };
           t.blur();
           draw();
-          // After this key: an Enter that picked is no answer.
           setTimeout(() => ui.device.querySelector("button[data-edit='pick-cancel']")?.focus(), 0);
           return;
         }
@@ -6650,7 +5403,6 @@ function start() {
           t.value = "";
           t.blur();
         };
-        // A second path joins the stream again (a fade); one in no set is made again.
         const q = t.dataset.set
           ? `Add a second path for ${name} at ${address}? It joins the stream again: a short fade.`
           : `Add a second path for ${name} at ${address}? It is made again to take one: its outputs drop out briefly.`;
@@ -6665,7 +5417,6 @@ function start() {
       default:
     }
   }
-
   ui.device.addEventListener("change", (ev) => {
     const t = ev.target.closest("[data-edit]");
     if (t && t.tagName !== "BUTTON") deviceEdit(t);
@@ -6674,7 +5425,6 @@ function start() {
     const t = ev.target;
     if (!(t instanceof HTMLInputElement) || t.dataset.edit !== "location") return;
     delete t.dataset.done;
-    // Typed again: the question asked of the last text goes.
     if (locEdit && locEdit.question) {
       locEdit = null;
       t.parentElement.querySelector(".dup")?.remove();
@@ -6682,15 +5432,12 @@ function start() {
     }
     suggestLocations(t);
   });
-  /** The device page drawn anew, the focus on its Location field (drawing first: a focused field is not drawn over). */
   function focusLocation() {
     draw();
     ui.device.querySelector("input[data-edit='location']")?.focus();
   }
-
   ui.device.addEventListener("keydown", (ev) => {
     const t = ev.target;
-    // Escape on the question: closed unanswered (Keep: nothing written), the page stays open.
     if (ev.key === "Escape" && pickAsked && t instanceof Element && t.closest(".picks-inline")) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -6715,7 +5462,6 @@ function start() {
       if (ev.key === "Enter") {
         const at = open && list.querySelector("li[aria-selected='true'] button");
         if (at) t.value = at.dataset.text;
-        // Taken here, not left to the change its leaving raises (which a value set by a script may not).
         deviceEdit(t);
         t.blur();
         return;
@@ -6740,11 +5486,9 @@ function start() {
       t.blur();
     }
   });
-  // A suggestion is taken without leaving the field first (which would write what was typed).
   ui.device.addEventListener("mousedown", (ev) => {
     if (ev.target.closest("ul.suggest")) ev.preventDefault();
   });
-  /** The question about a send's input answered; the focus goes back to its select. */
   function answerPick(yes) {
     const q = pickAsked;
     pickAsked = null;
@@ -6753,11 +5497,9 @@ function start() {
       ui.device.querySelector(`select[data-edit="send-pick"][data-id="${q.id}"][data-k="${q.k}"]`)?.focus();
     };
     if (!yes) return back();
-    // Planned in its turn: not on another device, nor over another's change meanwhile.
     const plan = (p) => (pickStands(q, p) ? pickPlan(p, q.id, q.k, q.input) : { error: SINCE });
     act(`${q.name} channel ${q.k}`, network.edit(q.key, plan, "an input"), back);
   }
-
   ui.device.addEventListener("click", (ev) => {
     const said = ev.target.closest(".picks-inline button");
     if (said && pickAsked) return answerPick(said.dataset.edit === "pick-change");
@@ -6777,7 +5519,6 @@ function start() {
       locEdit = null;
       const text = answer.dataset.edit === "loc-take" ? e.question.text : JSON.parse(core.locationParse(e.typed)).text;
       const d = view && JSON.parse(view.core.devicePage(key));
-      // Answered: the focus goes back to the field asked about, once it is drawn anew.
       act(`${d && d.name ? d.name : "engine"} location`, network.setLocation(key, text), focusLocation);
       return;
     }
@@ -6836,17 +5577,10 @@ function start() {
     if (traced !== null || listOpen) closeTrace();
     else if (deviceRoute(location.hash)) location.hash = "";
   });
-
-  // --- drawing
-
-  // The matrix of the device in focus (RouteView.focus), freed with the draw after.
   let lastFocused = null;
   let focus = kept("anyway-route-focus") ?? "";
   let focusSig = "";
-
-  /** The Focus select: All devices, then every device of the matrix in its order; the matrix drawn is the focused one. */
   function drawFocus(v) {
-    // The devices and their order are the core's (view::fold::devices).
     const devices = JSON.parse(v.core.devices()).map((d) => [d.key, d.name]);
     const at = readFocus(focus, devices.map((d) => d[0]));
     const sig = JSON.stringify([devices, at]);
@@ -6870,10 +5604,6 @@ function start() {
     keep("anyway-route-focus", focus);
     queueDraw();
   });
-
-  // --- the signal tree (RouteView.tree): drawn as the core returns it
-
-  /** What the tree keeps, in this browser: Problems only, and the device "From here" ("" when off). */
   let treeOptions = (() => {
     try {
       const v = JSON.parse(kept("anyway-route-tree") || "{}");
@@ -6882,12 +5612,9 @@ function start() {
       return { problemsOnly: false, fromHere: "" };
     }
   })();
-  // The device the select shows while "From here" is off.
   let treeDevice = treeOptions.fromHere;
   let treeSig = "";
   const keepTree = () => keep("anyway-route-tree", JSON.stringify(treeOptions));
-
-  /** A step's state: the core's square and words ("after a problem" has no square). */
   function stateOf(step, square) {
     const s = el("span", "");
     if (square) {
@@ -6925,8 +5652,6 @@ function start() {
     return c;
   };
   const blank = () => td("");
-
-  /** The desktop tree's rows. */
   function treeRows(t) {
     const rows = [];
     const prefix = (loc, place) => [loc, place].filter(Boolean).join(" / ");
@@ -6963,7 +5688,6 @@ function start() {
       );
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]]) {
         for (const ln of lines) {
-          // Only a receive counts lost and late (as on the phone); a send's cells are blank, as on its root.
           const counts = ln.step.kind === "receive" ? [td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late))] : [blank(), blank()];
           rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td(ln.step.mark === "problem" ? "problem" : "", stateOf(ln.step, ln.square)), ...counts, blank()]));
         }
@@ -7013,8 +5737,6 @@ function start() {
     }
     return rows;
   }
-
-  /** The phone's list. */
   function treeItems(t) {
     const items = [];
     const li = (cls, ...kids) => {
@@ -7029,7 +5751,6 @@ function start() {
     };
     const line = (name, tail, step, square, clock = true) => {
       const counts = step.kind === "receive" ? ` · ${countOf(step.lost)} lost · ${countOf(step.late)} late` : "";
-      // Red only on the state of the first bad step; its counts and clock stay muted.
       const second = el("span", "v");
       const state = stateOf(step, square);
       if (step.mark === "problem") state.className = "problem";
@@ -7061,9 +5782,6 @@ function start() {
     for (const l of t.locations) {
       items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
       for (const r of l.roots) {
-        // As the mockup: an open root sits flush; a folded one (or one nothing receives) has "▸".
-        // A root says its state alone; its clock is on each receive's line. A root that folds is
-        // its own fold button, the whole line: a tap folds it, and a tap on it folded opens it.
         const row = el("span", "row");
         const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false);
         if (r.branches.length || r.folded) {
@@ -7071,7 +5789,6 @@ function start() {
           b.type = "button";
           b.dataset.fold = `t:${r.key}`;
           b.setAttribute("aria-expanded", r.folded ? "false" : "true");
-          // Named by its device and its send, as two roots of one device differ.
           b.setAttribute("aria-label", `${r.folded ? "Unfold" : "Fold"} ${r.deviceName} · ${r.name}`);
           if (r.folded) parts[0].prepend(el("span", "g", "▸ "));
           b.append(...parts);
@@ -7091,13 +5808,19 @@ function start() {
     }
     return items;
   }
-
   function drawTree(v) {
     const on = !deviceRoute(location.hash) && tabOf(location.hash) === "tree";
     if (!on) return;
+    if (!needRest(queueDraw)) {
+      const td = el("td", "quiet", restWords("view"));
+      const tr = el("tr");
+      tr.append(td);
+      ui.tree.replaceChildren(tr);
+      [ui.tree.hidden, ui.ptree.hidden, treeSig] = [false, true, ""];
+      return;
+    }
     const devices = JSON.parse(v.core.devices());
     const keys = devices.map((d) => d.key);
-    // A device that is gone: "From here" is off until it returns.
     const here = treeOptions.fromHere && keys.includes(treeOptions.fromHere) ? treeOptions.fromHere : "";
     if (!treeDevice || !keys.includes(treeDevice)) treeDevice = keys[0] ?? "";
     const small = phoneQ.matches;
@@ -7181,21 +5904,15 @@ function start() {
       if (fold) toggleFold(fold.dataset.fold);
     });
   }
-
   function draw() {
     if (!network) return;
-    // Where everything stands before this draw, and after it: what it moved is the draw's.
     look();
     drawAll();
     look(true);
     drawnAt = performance.now();
   }
-
-  /** The page's own device has been read once. */
   let homeSeen = false;
-  /** Kept from draw to draw (ListCache). */
   let listCache = null;
-  /** The engines whose newer lists the core is given, one between two frames; then a draw. */
   let toGive = [];
   function giveLists(peers) {
     const idle = toGive.length === 0;
@@ -7210,7 +5927,6 @@ function start() {
     else queueSoon();
   }
   function drawAll() {
-    // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
     view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, home: network.homeKey, lists: (listCache ??= new ListCache()), later: giveLists });
     if (last && last.core) last.core.free();
@@ -7221,8 +5937,6 @@ function start() {
     const small = phoneQ.matches;
     const columns = columnsOf(view);
     const rowList = rowsOf(view);
-    // Nothing to press until the page's own device is read: it stands first, and its columns
-    // would come in before the others. Not waited for when its link fails.
     const own = network.peer(network.homeKey);
     homeSeen ||= !own || own.isAnyway === false || ["waiting", "closed"].includes(own.link.state) || view.receives.some((d) => d.key === network.homeKey && d.ready);
     const empty = view.receives.length === 0 || !homeSeen;
@@ -7254,14 +5968,12 @@ function start() {
         active && active.dataset
           ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
-      // Where it stood when this draw began (draw's first look).
       const anchor = anchorNow(stood ? stood.grid : gridPlaces(ui.matrix, gridOf()));
       buildMatrix(view, columns, rowList);
       keepAnchor(anchor);
       shape = sig;
       if (at && (at.row || at.fold)) {
         const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
-        // Not scrolled to: the matrix stays where it was, and what has the focus may be far off.
         if (again && again !== document.activeElement) again.focus({ preventScroll: true });
       }
     }
@@ -7270,6 +5982,7 @@ function start() {
     drawLock();
     drawTrace();
     drawOrphans(view);
+    drawLines(view);
     drawClocks(view);
     drawAlerts(view);
     drawEvents(view);
@@ -7286,28 +5999,18 @@ function start() {
     const servedBy = network.peer(network.homeKey);
     const link = servedBy ? servedBy.link : { state: "connecting" };
     ui.link.dataset.state = link.state;
-    // The engine came back (started again, updated perhaps): does it still serve this page?
     const live = link.state === "live";
     if (live && !homeWasLive) checkServed();
     homeWasLive = live;
     drawLink(view, link);
   }
-
-  // --- the link sign: the connected device's name, a dot or a cross, and the details
-
-  /** What only the page knows of each device's link (linkDevices). */
   const linkSeen = new Map();
-  /** The connected device's name and device ID, as last read while its link was live. */
   let linkWas = { name: "", id: "" };
-  /** Whether they were read on this connection. */
   let linkLive = false;
-
   function drawLink(v, link) {
     const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
-    // Just stopped or asleep: the sign keeps what it last said, and says that it checks.
     const checking = network.checking && linkSum !== null;
     const sum = checking ? linkSum : linkSummary([...linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened), ...network.goneDevices()]);
-    // A name is text, as the device chose it: never markup.
     const name = sum.name || location.host;
     ui.link.dataset.sign = sum.state;
     text(ui.linkWho, name);
@@ -7321,9 +6024,6 @@ function start() {
     text(ui.behindShow, sum.show);
     const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";
     if (document.title !== title) document.title = title;
-    // Another engine answers at the page's address (a name handed on), whatever it is called:
-    // said once, when this connection's device ID is read. An engine that has none is told by
-    // its name.
     const home = network.peer(network.homeKey);
     if (link.state === "live" && sum.name && home) {
       const aid = home.deviceInfo && home.deviceInfo !== home.infoBefore ? home.deviceInfo.aid : "";
@@ -7339,9 +6039,7 @@ function start() {
     linkSum = sum;
     if (!ui.linkPanel.hidden) drawLinkPanel(sum);
   }
-
   let linkSum = null;
-  /** The details as last built, and when: built again only when something in them changed. */
   let linkSig = "";
   let linkBuiltAt = -Infinity;
   let linkKeys = "";
@@ -7349,7 +6047,6 @@ function start() {
     const sig = JSON.stringify([sum.count, sum.devices]);
     const keys = JSON.stringify(sum.devices.map((d) => [d.name, d.gone]));
     if (sig === linkSig && ui.linkPanel.childElementCount) return;
-    // Another line, not only another word in one: what stood under the pointer may be another now.
     if (keys !== linkKeys) linkBuiltAt = performance.now();
     linkKeys = keys;
     linkSig = sig;
@@ -7358,7 +6055,6 @@ function start() {
       const li = el("li");
       li.dataset.state = d.state;
       li.title = d.text;
-      // The name gives way, never its state.
       li.append(el("bdi", "", d.name), el("span", "", ` \u00b7 ${d.said}${d.connected ? " \u00b7 connected" : ""}`));
       if (d.gone) li.append(removeButton(sum.remove, `${sum.remove}: ${d.name}`, d.gone));
       list.append(li);
@@ -7367,16 +6063,13 @@ function start() {
     if (sum.removeAll) head.append(removeButton(sum.removeAll, sum.removeAll, null));
     ui.linkPanel.replaceChildren(head, list);
   }
-  /** Takes a device that is gone off the list, or all of them; the words are the core's. */
   function removeButton(words, label, id) {
     const b = el("button", "text", words);
     b.type = "button";
     b.setAttribute("aria-label", label);
     b.addEventListener("click", (ev) => {
-      // A line that came or went a moment ago has moved the others under the pointer.
       if (ev.detail !== 0 && performance.now() - linkBuiltAt < PRESS_SETTLE_MS) return say(MOVED_PAGE);
       network.forget(id);
-      // The button goes with its line.
       ui.linkSign.focus();
     });
     return b;
@@ -7399,14 +6092,12 @@ function start() {
       ui.linkSign.focus();
     }
   });
-  // A press outside closes it and does nothing else: what lies under takes no press.
   let linkSwallow = false;
   document.addEventListener(
     "pointerdown",
     (ev) => {
       linkSwallow = false;
       if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
-      // The second press of a double one on Show, which has scrolled away, closes nothing.
       if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;
       ev.preventDefault();
@@ -7417,7 +6108,6 @@ function start() {
   document.addEventListener(
     "click",
     (ev) => {
-      // A press that became a drag has no click: a key's click after it is no part of it.
       const swallow = linkSwallow && ev.detail !== 0;
       linkSwallow = false;
       if (!swallow) return;
@@ -7426,17 +6116,9 @@ function start() {
     },
     true,
   );
-
-  // What the engine says it serves (/version.json: its version and the ID of its page): read
-  // when the page loads, and again each time the engine that served it comes back. A page
-  // whose own ID (PAGE_ID) is another is said, with a button (staleNote), at the first answer
-  // already: a page loaded while the engine was being updated may be the old one. A page with
-  // no ID (not built by scripts/page.sh) goes by the first answer instead. An engine or a host
-  // that serves no such file is not checked.
   let served = null;
   let homeWasLive = false;
   let partsAreStale = false;
-  /** The page's files are of two builds (PARTS_NOTE): said until the page is reloaded. */
   function partsStale() {
     if (partsAreStale) return;
     partsAreStale = true;
@@ -7458,7 +6140,6 @@ function start() {
   }
   checkServed();
   $("stale-reload").addEventListener("click", () => location.reload());
-
   document.addEventListener("visibilitychange", () => {
     followLevels();
     if (!document.hidden && network) {
@@ -7467,14 +6148,9 @@ function start() {
     }
   });
   for (const q of [phoneQ, narrowQ]) if (typeof q.addEventListener === "function") q.addEventListener("change", screenChanged);
-  // "last heard" and the retry countdown age even when nothing is raised.
   setInterval(() => queueDraw(), 5000);
-
   import("./anyway_control_web.js")
     .then(async (glue) => {
-      // This file, the glue and the module's first part are of one build, or nothing is
-      // started: the glue is checked before the module is fetched, and the module is compiled
-      // and its exports read before it is instantiated, so nothing of another build ever runs.
       const firstPart = glueFault(PAGE_ID, glue) === "" ? await WebAssembly.compileStreaming(fetch("anyway_control_web_bg.wasm")) : null;
       if (firstPart === null || pairFault(PAGE_ID, WebAssembly.Module.exports(firstPart).map((e) => e.name)) !== "") {
         partsStale();
@@ -7484,9 +6160,6 @@ function start() {
         return;
       }
       const first = await glue.default({ module_or_path: firstPart });
-      // The module's second part, instantiated against the first's exports when a screen that
-      // needs it is first opened (needRest), and only when it is of the same build: checked
-      // before it is linked, and its imports are named by the build besides.
       useCore(glue, async () => {
         const part = await inTime(REST_FETCH_MS, async (signal) => {
           const r = await fetch("anyway_control_web_rest.wasm", { signal });
@@ -7494,7 +6167,6 @@ function start() {
           return WebAssembly.compileStreaming(r);
         });
         const fault = pairFault(PAGE_ID, Object.keys(first), WebAssembly.Module.imports(part));
-        // Said above the tabs at once, whatever view is open; the view asked for says it too.
         if (fault !== "") {
           partsStale();
           throw stalePage(fault);
@@ -7511,10 +6183,8 @@ function start() {
       try {
         edits = sessionStorage.getItem("anyway-route-edits") ?? "";
       } catch {
-        // none kept
       }
       lock = new glue.Lock(edits, clockNow());
-      // A take that failed, not seen before the reload, is first in it: the list opens again.
       listOpen = /^[^\x06]+\x07/.test(edits);
       const named = extraEngines(location.search);
       network = new Network({
@@ -7536,7 +6206,6 @@ function start() {
       say(`Cannot start: the control engine did not load (${String((e && e.message) || e).slice(0, 120)})`);
     });
 }
-
 if (typeof document !== "undefined" && document.documentElement && document.documentElement.dataset.page === "routing") {
   start();
 }

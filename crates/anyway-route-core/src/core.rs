@@ -30,13 +30,16 @@ use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
 use crate::running::{audio_of, channels_used, NewlyHeld, Running};
 use crate::send_state::{
-    Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
-    SendRules, SendState,
+    Announced, ClockChange, DeviceState, LineRoutes, LinkKind, PtpState, SendAction, SendMachine,
+    SendReport, SendRules, SendState,
 };
 use crate::speakers::{self, SpeakersWere};
 use crate::store::{Loaded, Mode, Store, OLDER_KEPT};
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
+
+pub(crate) mod lines;
+pub use lines::{LineNow, LinesNow};
 
 /// Why an edit was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,12 +75,15 @@ pub enum Refused {
         free: u64,
         most: u64,
     },
+    /// A change to the Dante lines; nothing was changed.
+    Line(crate::dante::document::LineError),
 }
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refused::Patch(e) => e.fmt(f),
+            Refused::Line(e) => e.fmt(f),
             Refused::NotSaved(why) => write!(f, "the patch could not be saved: {why}"),
             Refused::CannotServe => write!(
                 f,
@@ -119,6 +125,17 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+impl Refused {
+    /// Its words, with the private parts marked where they are known.
+    fn line(&self) -> Line {
+        match self {
+            Refused::Line(e) => e.line(),
+            Refused::Pinned => Line::ours(&self.to_string()).at(Level::Warn),
+            _ => entry!(Warn, Control, "{}", line::other(self)),
+        }
+    }
+}
+
 impl From<PatchError> for Refused {
     fn from(e: PatchError) -> Refused {
         Refused::Patch(e)
@@ -155,6 +172,8 @@ pub enum Notice {
     Event(u64),
     /// The names of the outputs or the inputs changed.
     Ports,
+    /// The Dante lines, or the state of one, changed (see `Core::lines`).
+    Lines,
 }
 
 /// What a new patch is made of when there is no patch file yet.
@@ -315,6 +334,17 @@ pub struct Core {
     found_generation: u32,
     /// The SAP directory as last told (`sap_directory`).
     sap: SapDirectory,
+    /// The Dante lines; None until the program carries them (`carry_lines`).
+    lines: Option<Box<lines::Lines>>,
+    /// The lines sent, by their sends' IDs.
+    line_names: BTreeMap<u32, String>,
+    /// The subscriptions held for them, and what the resolver said of those.
+    line_sources: BTreeMap<u32, String>,
+    /// What the runner was last told of each line's channels.
+    line_routes: BTreeMap<u32, Vec<Option<(u32, u16)>>>,
+    /// The resolver they are in; None while there is none.
+    line_resolver: Option<Box<Resolver>>,
+    source_acts: Vec<Action>,
 }
 
 /// The capability bits of an engine: sends and receives AES67, follows streams by name, has
@@ -895,6 +925,12 @@ impl Core {
             seen_generation: 0,
             found_generation: 0,
             sap: SapDirectory::default(),
+            lines: None,
+            line_names: BTreeMap::new(),
+            line_sources: BTreeMap::new(),
+            line_routes: BTreeMap::new(),
+            line_resolver: None,
+            source_acts: Vec::new(),
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
         match mode {
@@ -967,11 +1003,24 @@ impl Core {
     fn apply_sends(&mut self, unix_ms: u64, acts: Vec<SendAction>) {
         for act in acts {
             match act {
-                SendAction::Changed { id, .. } => self.notices.push(Notice::SendStatus(id)),
+                SendAction::Changed { id, .. } => match self.line_names.get(&id).cloned() {
+                    Some(_) => self.notices.push(Notice::Lines),
+                    None => self.notices.push(Notice::SendStatus(id)),
+                },
                 SendAction::Say { id, line } => self.say(unix_ms, id, line),
                 SendAction::Device { .. } => {
                     self.face_states = face_states(self.sends.device_states());
                     self.notices.push(Notice::Device);
+                }
+                SendAction::Open { spec } => {
+                    let line = spec.id;
+                    self.send_actions.push(SendAction::Open { spec });
+                    // A line begins with silence: what it carries is told at once.
+                    let channels = self.line_routes.get(&line).cloned();
+                    let channels = channels.filter(|c| c.iter().any(Option::is_some));
+                    self.send_actions.extend(
+                        channels.map(|c| SendAction::Routes(LineRoutes { line, channels: c })),
+                    );
                 }
                 for_runner => self.send_actions.push(for_runner),
             }
@@ -1303,7 +1352,7 @@ impl Core {
 
     /// The announcements (discovery's keys) that may describe what subscription `id` receives.
     pub fn described_by(&self, id: u32) -> Vec<&str> {
-        self.resolver.described_by(id)
+        self.resolver_of(id).described_by(id)
     }
 
     /// The streams subscription `id` is joined on now: its first path's, and its second's if
@@ -1315,7 +1364,30 @@ impl Core {
         &anyway_stream_proto::sdp::StreamInfo,
         Option<&anyway_stream_proto::sdp::StreamInfo>,
     )> {
-        self.resolver.joined(id)
+        self.resolver_of(id).joined(id)
+    }
+
+    /// The resolver this subscription is in.
+    fn resolver_of(&self, id: u32) -> &Resolver {
+        let lines = self.line_resolver.as_deref();
+        lines
+            .filter(|_| self.line_sources.contains_key(&id))
+            .unwrap_or(&self.resolver)
+    }
+
+    /// The same for the resolver of the Dante lines' sources, where there is one. What it says of the
+    /// engine as a whole, the other has said.
+    fn on_lines(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        f: impl FnOnce(&mut Resolver) -> Vec<Action>,
+    ) {
+        if let Some(r) = self.line_resolver.as_mut() {
+            let mut acts = f(r);
+            acts.retain(|a| !matches!(a, Action::Say { id: 0, .. }));
+            self.apply(now_ms, unix_ms, acts);
+        }
     }
 
     /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
@@ -1324,6 +1396,15 @@ impl Core {
         let mut shown = Vec::new();
         for act in acts {
             match act {
+                Action::Remember { id, .. }
+                | Action::RememberSecond { id, .. }
+                | Action::FollowName { id }
+                | Action::Changed { id, .. }
+                | Action::Say { id, .. }
+                    if self.line_sources.contains_key(&id) =>
+                {
+                    self.source_acts.push(act)
+                }
                 Action::Remember {
                     id,
                     sdp,
@@ -1415,8 +1496,10 @@ impl Core {
         let mut told = Vec::new();
         for s in &self.patch.subscriptions {
             let state = self.states.get(&s.id);
-            let taken = state.and_then(|st| not_played(&s.name, st));
-            let replaced = state.and_then(|st| st.replaced.clone());
+            let taken = state
+                .and_then(|st| not_played(&s.name, st))
+                .map(String::from);
+            let replaced = state.and_then(|st| st.replaced.clone()).map(String::from);
             let shared = state.and_then(|st| st.shared.as_ref()).map(|other| {
                 let name = &s.name;
                 format!("{other} is announced at the address {name} plays from; if {name} stops, it is not played again until one of them has another address")
@@ -1741,7 +1824,7 @@ impl Core {
     /// The group is one no send uses and no stream announced on the network uses.
     pub fn add_send(&mut self, now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
         let mut copy = self.patch.clone();
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         let send = make_send(&copy, s, &announced, &mut || (self.random)());
         let id = send.id;
         copy.add_send(send)?;
@@ -1750,6 +1833,14 @@ impl Core {
         self.upsert_send(now_ms, unix_ms, id);
         self.sends_changed();
         Ok(id)
+    }
+
+    /// The groups a new send must not take: those announced, and those of the Dante lines, announced
+    /// or not.
+    fn taken_groups(&self) -> BTreeSet<Ipv4Addr> {
+        let mut all = self.sends.announced_groups();
+        all.extend(self.line_groups());
+        all
     }
 
     /// Adds a send to the unicast address and port `to`, for the AES70 session whose peer is
@@ -1945,6 +2036,11 @@ impl Core {
         if on && self.is_held(id) {
             return Err(self.still_held(unix_ms, id));
         }
+        // Only a patch file that was changed by hand has one there: a Dante receiver listens.
+        let group = self.patch.send(id).filter(|_| on).map(|s| s.group);
+        if let Some(g) = group.filter(|g| self.line_groups().contains(g)) {
+            return Err(PatchError::BadGroup(g).into());
+        }
         let what = if on {
             RouteChange::Enabled
         } else {
@@ -1981,7 +2077,7 @@ impl Core {
             Some(s) if s.is_unicast() => return Err(PatchError::BadGroup(s.group).into()),
             Some(_) => {}
         }
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         let group = self.patch.pick_group(&announced, &mut || (self.random)());
         self.edit_send(now_ms, unix_ms, (id, RouteChange::SourceSet), |s| {
             s.group = group
@@ -2020,6 +2116,7 @@ impl Core {
         let moved = (current.group, current.port) != (group, port);
         if moved
             && (!sendable_group(group)
+                || self.line_groups().contains(&group)
                 || self
                     .patch
                     .sends
@@ -2667,7 +2764,7 @@ impl Core {
             name_up_to(&mut copy.inputs, c.inputs, "In");
         }
         copy.version = copy.file_version();
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         // The virtual card given settles the default send (a patch that has decided it keeps
         // its decision).
         let mut lines =
@@ -2981,7 +3078,7 @@ impl Core {
         let mut copy = self.patch.clone();
         let count = names.len();
         copy.inputs = names;
-        let announced = self.sends.announced_groups();
+        let announced = self.taken_groups();
         let lines = settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
         if copy == self.patch {
             return Ok(());
@@ -3040,6 +3137,9 @@ impl Core {
     }
 
     pub fn found(&mut self, now_ms: u64, unix_ms: u64, sighting: Sighting) {
+        if self.line_resolver.is_some() {
+            self.on_lines(now_ms, unix_ms, |r| r.found(now_ms, sighting.clone()));
+        }
         let acts = self.resolver.found(now_ms, sighting);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -3057,6 +3157,7 @@ impl Core {
 
     /// The announcement with this key (see Sighting) went.
     pub fn lost(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
+        self.on_lines(now_ms, unix_ms, |r| r.lost(now_ms, key));
         let acts = self.resolver.lost(now_ms, key);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -3068,18 +3169,29 @@ impl Core {
             }
         }
         self.audio.insert(id, report.audio_bytes);
-        if report.change_waits {
+        if report.change_waits && !self.line_sources.contains_key(&id) {
             self.change_waits.insert(id);
         } else {
             self.change_waits.remove(&id);
+        }
+        if self.line_sources.contains_key(&id) {
+            self.line_source_report(id, &report);
+            return self.on_lines(now_ms, unix_ms, |r| r.report(now_ms, id, report));
         }
         let acts = self.resolver.report(now_ms, id, report);
         self.apply(now_ms, unix_ms, acts);
     }
 
     /// What a subscription's session and player count now (give it before the pass's report):
-    /// a dropout that ended is said.
+    /// a dropout that ended is said. Of a Dante line's source too, which has no player: what is
+    /// played of it is what the lines put on the network.
     pub fn sample(&mut self, now_ms: u64, unix_ms: u64, id: u32, sample: &Sample) {
+        if self.line_sources.contains_key(&id) {
+            for line in self.dropouts.sample(now_ms, unix_ms, id, sample) {
+                self.say(unix_ms, id, numbers(&line).at(Level::Warn));
+            }
+            return;
+        }
         if self.patch.get(id).is_none() {
             return;
         }
@@ -3107,6 +3219,7 @@ impl Core {
         if !self.remember_waiting.is_empty() {
             self.save_remembered(now_ms, unix_ms);
         }
+        self.lines_stopping(now_ms, unix_ms);
         for (id, line) in self.dropouts.stop(now_ms, unix_ms) {
             self.say(unix_ms, id, numbers(&line));
         }
@@ -3114,14 +3227,15 @@ impl Core {
     }
 
     pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {
+        self.on_lines(now_ms, unix_ms, |r| r.tick(now_ms));
         let acts = self.resolver.tick(now_ms);
         self.apply(now_ms, unix_ms, acts);
         // A stop the rate limit held back is said once its time is up.
-        let patch = &self.patch;
+        let (patch, sources) = (&self.patch, &self.line_sources);
         let name = |id: u32| {
-            patch
-                .get(id)
-                .map_or_else(|| format!("stream {id}"), |s| s.name.clone())
+            let own = patch.get(id).map(|s| &s.name);
+            let its = own.or_else(|| sources.get(&id));
+            its.map_or_else(|| format!("stream {id}"), String::clone)
         };
         for (id, line) in self.dropouts.tick(now_ms, unix_ms, &name) {
             // The engine's own line names the streams.
@@ -3134,6 +3248,7 @@ impl Core {
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
         self.look_at_outputs(now_ms, unix_ms);
+        self.follow_lines(now_ms, unix_ms);
         self.health_tick(now_ms, unix_ms);
     }
 
@@ -3181,16 +3296,18 @@ impl Core {
     fn take_change(&mut self, unix_ms: u64, change: Change) {
         match change {
             Change::Raised(a) => {
-                self.say(unix_ms, a.endpoint, a.line("alert: "));
+                let about = a.about();
+                self.say(unix_ms, about, a.line("alert: "));
                 let kind = Kind::AlertRaised { text: a.text };
-                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.log(unix_ms, about, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
             }
             Change::Cleared(a) => {
+                let about = a.about();
                 let line = a.line("alert cleared: ").at(Level::Info);
-                self.say(unix_ms, a.endpoint, line);
+                self.say(unix_ms, about, line);
                 let kind = Kind::AlertCleared { text: a.text };
-                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.log(unix_ms, about, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
             }
             Change::LeaderChanged { from, to } => {
@@ -3373,10 +3490,23 @@ impl Core {
         self.say(unix_ms, 0, line);
     }
 
-    /// A history line; 0 is the engine.
+    /// A history line; 0 is the engine. One of a Dante line, or of a line's source, whose IDs are the
+    /// runner's and this core's alone, is the engine's and begins with the name.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<Line>) {
+        let line: Line = line.into();
+        let of = self.line_names.get(&id).map(|n| ("", n));
+        let of = of.or_else(|| Some(("for the Dante lines, ", self.line_sources.get(&id)?)));
+        if let Some((what, name)) = of {
+            let line = entry!(Info, Stream, "{}{}: ", what, line::name(name)).then(line);
+            let line = match line.area {
+                // Nobody has filed it.
+                Area::Engine => line.of(Area::Stream),
+                _ => line,
+            };
+            return self.say(unix_ms, 0, line);
+        }
         if let Some(held) = &mut self.held_back {
-            held.lines.push((unix_ms, id, line.into()));
+            held.lines.push((unix_ms, id, line));
             return;
         }
         if let Some(e) = self.history.add(unix_ms, id, line) {
@@ -3507,7 +3637,7 @@ impl Core {
     /// Whose packets a subscription's session takes, per path.
     #[cfg(test)]
     pub fn resolver_takes(&self, id: u32) -> [Option<Ipv4Addr>; 2] {
-        self.resolver.takes(id)
+        self.resolver_of(id).takes(id)
     }
 
     /// The address its streams are sent from, once its identity is set: a stream of its own that
@@ -3515,7 +3645,14 @@ impl Core {
     pub fn set_own_address(&mut self, address: Ipv4Addr) {
         self.own_address = Some(address);
         let own = self.own_device().map(|(at, id)| (at, [id].into()));
-        self.resolver.set_devices(own.collect());
+        self.set_devices(own.collect());
+    }
+
+    fn set_devices(&mut self, devices: crate::network::Devices) {
+        if let Some(r) = &mut self.line_resolver {
+            r.set_devices(devices.clone());
+        }
+        self.resolver.set_devices(devices);
     }
 
     fn own_device(&self) -> impl Iterator<Item = (Ipv4Addr, String)> + use<> {
@@ -3538,7 +3675,7 @@ impl Core {
         for (at, id) in self.own_device() {
             devices.entry(at).or_default().insert(id);
         }
-        self.resolver.set_devices(devices);
+        self.set_devices(devices);
         // Those that state this device's ID: the engine is never in its own list. Two systems
         // from one image, which only a person can tell from one another.
         let own = self.identity.aid;
@@ -3841,6 +3978,13 @@ impl Core {
     /// What the received audio of all streams takes now, in bytes, as the engine read it.
     pub fn set_audio_held(&mut self, bytes: u64) {
         self.audio_held = bytes;
+    }
+
+    /// The most it may take: the patch's streams, and those of the Dante lines this engine sends.
+    pub fn audio_limit(&self) -> u64 {
+        let profile = self.patch.profile;
+        let lines = self.sends_lines().then(|| profile.line_audio_bytes());
+        profile.audio_bytes() + lines.unwrap_or(0)
     }
 
     pub fn audio_held(&self) -> u64 {
@@ -4234,45 +4378,50 @@ fn make_send(
 
 /// Why a subscription is silent though somebody sends to its address, or has it (the resolver's
 /// rules 20 and 21). What a person can do about it ends the text.
-fn not_played(name: &str, state: &State) -> Option<String> {
+fn not_played(name: &str, state: &State) -> Option<Line> {
     use crate::health::{SAME_BY_ID, SAME_BY_SESSION, SAME_DEVICE};
     use crate::resolve::{Renamed, Stranger};
+    let name = &line::name(name);
     if let Some(other) = &state.taken {
+        let other = line::name(other);
         return Some(match state.untold {
             true => {
-                let text = format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told");
+                let text = entry!(Error, Stream, "{} fell silent, and its address was {}'s before: which of them sends there now cannot be told", name, other);
                 match state.again {
-                    true => format!("{text}. {ROUTE_AGAIN}"),
-                    false => format!("{text}: not played"),
+                    true => entry!(Error, Stream, "{}. {}", text, ROUTE_AGAIN),
+                    false => entry!(Error, Stream, "{}: not played", text),
                 }
             }
             false => {
-                let gone = format!("{name} is gone; its address is now used by {other}");
-                match state.renamed {
-                    None => gone,
-                    Some(Renamed::SameDevice) => {
-                        format!("{gone}{SAME_BY_ID}. {SAME_DEVICE}")
-                    }
-                    Some(Renamed::SameSession) => {
-                        format!("{gone}{SAME_BY_SESSION}. {SAME_DEVICE}")
-                    }
-                    Some(Renamed::Unknown) => format!("{gone}. {SAME_DEVICE}"),
-                }
+                let gone = entry!(
+                    Error,
+                    Stream,
+                    "{} is gone; its address is now used by {}",
+                    name,
+                    other
+                );
+                let same = match state.renamed {
+                    None => return Some(gone),
+                    Some(Renamed::SameDevice) => SAME_BY_ID,
+                    Some(Renamed::SameSession) => SAME_BY_SESSION,
+                    Some(Renamed::Unknown) => "",
+                };
+                entry!(Error, Stream, "{}{}. {}", gone, same, SAME_DEVICE)
             }
         });
     }
     if let Some((group, port)) = state.announced_at {
-        return Some(format!("{name} is announced at {group}:{port} now, and nothing is received at the address it was set to. {ROUTE_AGAIN}"));
+        return Some(entry!(Error, Stream, "{} is announced at {}:{} now, and nothing is received at the address it was set to. {}", name, group, port, ROUTE_AGAIN));
     }
     Some(match state.stranger.as_ref()? {
-        Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. {ROUTE_AGAIN}", crate::resolve::NEWCOMER_MS / 1000),
-        Stranger::Moved(a) => format!("{name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device (its address may have changed): not played. {ROUTE_AGAIN}"),
-        Stranger::Left(a) => format!("{a} sends to {name}'s address, but the device that sent {name} is found at another address: not played. {ROUTE_AGAIN}"),
-        Stranger::Another(a) => format!("{a} sends to {name}'s address, but it is another device than the one that sent {name}: not played. {ROUTE_AGAIN}"),
-        Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
-        Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
-        Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told: not played"),
-        Stranger::Contested(other) => format!("{name} and {other} are both announced at one address, and nothing tells which of them sends: not played"),
+        Stranger::NotYet(a) => entry!(Error, Stream, "{} sends to {}'s address, and nothing says yet that it is {}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. {}", a, name, name, crate::resolve::NEWCOMER_MS / 1000, ROUTE_AGAIN),
+        Stranger::Moved(a) => entry!(Error, Stream, "{} is announced from another address, {}, which sends, and nothing tells whether it is the same device (its address may have changed): not played. {}", name, a, ROUTE_AGAIN),
+        Stranger::Left(a) => entry!(Error, Stream, "{} sends to {}'s address, but the device that sent {} is found at another address: not played. {}", a, name, name, ROUTE_AGAIN),
+        Stranger::Another(a) => entry!(Error, Stream, "{} sends to {}'s address, but it is another device than the one that sent {}: not played. {}", a, name, name, ROUTE_AGAIN),
+        Stranger::Elsewhere(a) => entry!(Error, Stream, "{} sends to {}'s address, and nothing says that it is {}: not played", a, name, name),
+        Stranger::Several(a) => entry!(Error, Stream, "{} and others send to {}'s address, and nothing tells which of them is {}: none is played", a, name, name),
+        Stranger::Before(other) => entry!(Error, Stream, "{}'s address was {}'s before: which of them sends there now cannot be told: not played", name, line::name(other)),
+        Stranger::Contested(other) => entry!(Error, Stream, "{} and {} are both announced at one address, and nothing tells which of them sends: not played", name, line::name(other)),
     })
 }
 

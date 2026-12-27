@@ -10,6 +10,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [service.md](service.md): running it as a service (systemd, launchd, read-only and pinned, small devices).
 - [virtual-card.md](virtual-card.md): the engine's own sound card (`--card virtual`): PipeWire on Linux, what macOS needs, Windows.
 - [patch-file.md](patch-file.md): the patch file.
+- [dante-lines-file.md](dante-lines-file.md): the file of the Dante lines.
 - [aes70.md](aes70.md): the AES70 face, its connections, health and alerts, and the provisional rules.
 - [metrics.md](metrics.md): the Prometheus endpoint (`--metrics`), every metric, who may read it, and [example alert rules](prometheus-alerts.yml).
 - [aes70-numbers.md](aes70-numbers.md): the numbers of the AES70 objects and where each member went.

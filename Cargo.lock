@@ -153,8 +153,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-client"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47b0af3c8ad3d503debd0deba7831e16a0d26291c7526682068779591dfc5021"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -163,8 +162,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-device"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72be4b0168c41112911cd6b212ed7c46e5dc8c7345421196c69973d3d7f39acf"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -173,8 +171,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-discovery"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "482d9b12b5b7c8b58acd13d4c28400eb048d3fd2ed476b2a9bff5c471b041079"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-control-device",
  "anyway-control-model",
@@ -186,8 +183,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-face"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a4da7c40931523718d73183cfc7e3d43471eb4c504ff5926b827f5d36ee54bf"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-control-device",
  "anyway-control-discovery",
@@ -197,14 +193,12 @@ dependencies = [
 [[package]]
 name = "anyway-control-model"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a06291a02d23035703f1a4d886d975d7bf31c4bf50c560787789b2a6ea2c3155"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 
 [[package]]
 name = "anyway-control-net"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9487a3338de92b5c7af80a7aba4254462c080058358b36b3f3eeb932eb46a40"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -220,8 +214,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-nmos"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3e5ee0e7f87ec059d15f0bd4dabefcca39e8d7df3f7853bf9d3bbedddb3f740"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-http",
  "futures-util",
@@ -235,8 +228,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-ocp1"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d82948a93f25c3e0848aaef59be3b8a7f1f556a337989523b4572e6f04a67214"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-control-model",
 ]
@@ -244,8 +236,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-web"
 version = "0.1.0-beta.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5b9cb4ad4447344a14b4d47a532e763740f68a2a51fce725935641748bfc275"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=95096c15a78879e7ab4d3a8aff727c9b8154c491#95096c15a78879e7ab4d3a8aff727c9b8154c491"
 dependencies = [
  "anyway-control-client",
  "wasm-bindgen",
@@ -299,6 +290,7 @@ dependencies = [
  "anyway-stream",
  "anyway-stream-audio",
  "pipewire",
+ "socket2",
  "tokio",
 ]
 
@@ -319,6 +311,7 @@ dependencies = [
  "ctrlc",
  "if-addrs 0.13.4",
  "libc",
+ "page-gzip",
  "qrcodegen",
  "rqrr",
  "serde",
@@ -1360,6 +1353,14 @@ dependencies = [
  "bindgen",
  "cc",
  "system-deps",
+]
+
+[[package]]
+name = "lines-lab"
+version = "0.1.0-beta.7"
+dependencies = [
+ "anyway-route-core",
+ "anyway-stream",
 ]
 
 [[package]]
