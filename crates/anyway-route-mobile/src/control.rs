@@ -886,6 +886,12 @@ impl Control {
                         .await
                         .map(|_| ()),
                     model::Call::Delete { id } => app.delete_endpoint(id).await,
+                    // The phone reads no Dante lines yet, so it draws none.
+                    model::Call::DanteRoute { .. } => {
+                        let reason = "a Dante line is changed on the page".to_string();
+                        outcome = Err(CoreError::Refused { reason });
+                        break;
+                    }
                     model::Call::Start { id } => {
                         app.apply_endpoint_command(id, OcaMediaStreamEndpointCommand::Start)
                             .await

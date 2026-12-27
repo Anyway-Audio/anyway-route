@@ -8,7 +8,8 @@
 # anyway-control-web's WebAssembly module and its wasm-bindgen glue
 # (anyway_control_web_bg.wasm, anyway_control_web.js; --target web), built
 # from tools/anyway-route-page; and a gzipped copy of each (name.gz,
-# tools/page-gzip), which the engine sends to a browser that takes gzip. Prints each file's size.
+# tools/page-gzip), which the engine sends to a browser that takes gzip. page.mjs is written
+# without its comments (tools/page-gzip). Prints each file's size.
 #
 # The module is split in two (docs/design/page-delivery.md): what the page
 # needs to open (anyway_control_web_bg.wasm, the first load), and the code
@@ -58,11 +59,12 @@ here="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
 NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
-# The module's exports that are not part of the first load: the device page, the trace, the
+# The module's exports that are not part of the first load: the device page, the trace, the signal
+# tree, the panel of the Dante lines, the
 # list of what waits for TAKE and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
 # calling one before the page has loaded that part traps (page.mjs: REST_EXPORTS, needRest).
 # Moving a name here is a change to the page as well: page.mjs must load the rest before it.
-REST_EXPORTS=(lock_list routeview_devicePage routeview_traceView locationParse locationQuestion locationSuggest)
+REST_EXPORTS=(lock_list routeview_devicePage routeview_linesPanel routeview_traceView routeview_tree locationParse locationQuestion locationSuggest)
 # The Binaryen release the module is split with: another version gives other bytes.
 binaryen_version=133
 # The toolchain the page is built with: the workspace's rust-version, so that
@@ -86,8 +88,9 @@ wasm_gzip_max=346000
 # every screen fetches. Splitting must not hide growth in the part loaded later.
 # Lowered from 400,000 with the first load's (341,428 then, and 12,000); 359,000 since 2026-12-25,
 # as above (344,536 before, 357,147 with them). 368,000 since 2026-12-25, as above (358,830 before,
-# 360,908 with it). 376,000 since 2026-12-26, as above (367,605 before, 371,770 with them).
-wasm_total_gzip_max=376000
+# 360,908 with it). 376,000 since 2026-12-26, as above (367,605 before, 371,770 with them). 388,000
+# since 2026-12-26: the Dante lines (372,215 before, 381,388 with them).
+wasm_total_gzip_max=388000
 # The most page.mjs may weigh, gzipped (page.mjs.gz as built into the program): it is in the
 # first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
 # so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when
@@ -95,6 +98,7 @@ wasm_total_gzip_max=376000
 # Raised from 80,000 to 88,000 on 2026-12-22 (the press guard took it to 74,567; the link
 # sign and the levels follow): the limit that counts is the first load's. 83,211 since 2026-12-23
 # (zopfli). 84,611 since 2026-12-25, when the module took over the reading of answers (87,157 before).
+# Since 2026-12-26 the page is built without its comments.
 page_mjs_gzip_max=88000
 
 mode=build
@@ -370,7 +374,11 @@ fi
 mkdir -p -- "$out"
 for n in "${NAMES[@]}"; do rm -f -- "$out/$n" "$out/$n.gz"; done
 cp -- page/page.css page/favicon.svg "$out/"
-sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" page/page.mjs >"$out/page.mjs"
+# The workspace's own tool: page.mjs without its comments (31,000 bytes of its gzip copy), and the
+# gzip copies below.
+CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
+"$target_dir/release/page-gzip" --no-comments page/page.mjs |
+    sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" >"$out/page.mjs"
 sed "s/^<meta name=\"anyway-page\" content=\"\">\$/<meta name=\"anyway-page\" content=\"$page_id\">/" page/index.html >"$out/index.html"
 cp -- "$split/first.wasm" "$out/anyway_control_web_bg.wasm"
 cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
@@ -388,7 +396,6 @@ size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
 # The gzip copies: the workspace's own tool, so that they are the same bytes on every Linux
 # machine (tried with glibc and musl). Not tried on a Mac: zopfli weighs with the system's own
 # log2, which may differ in its last bit; --check on Linux is the reference.
-CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
 "$target_dir/release/page-gzip" "${NAMES[@]/#/$out/}"
 printf '%-28s %10s %10s\n' file raw gzip
 for n in "${NAMES[@]}"; do

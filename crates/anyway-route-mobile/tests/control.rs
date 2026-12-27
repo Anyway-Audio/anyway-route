@@ -15,7 +15,7 @@ use anyway_route::core::control::{self, Clock, Listen};
 use anyway_route::core::core::{lock, Core, NewPatch, NewSend, Shared};
 use anyway_route::core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
-use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
+use anyway_route::core::send_state::{Feed, LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route::core::store::{Mode, Store};
 use anyway_route::sink::TestSink;
 use anyway_route_mobile::{
@@ -537,7 +537,14 @@ fn a_pick_right_after_one_that_timed_out_knows_what_that_one_did() {
         core.set_feed(id.clone(), 2, Some(option.clone())),
         Err(CoreError::Unreachable)
     );
-    core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
+    // Where the phone was reading a change as the engine stood still, that read times out too, and it
+    // connects again: until then it refuses, and makes nothing.
+    until("the pick is made", || {
+        match core.set_feed(id.clone(), 1, Some(option.clone())) {
+            Err(CoreError::Unreachable) => false,
+            done => done.map(|()| true).unwrap(),
+        }
+    });
     holder.join().unwrap();
     let shown = core.device(id.clone()).unwrap().outputs;
     let current = |k: usize| shown[k].current.as_ref();
@@ -1286,6 +1293,9 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
             for action in actions {
                 match action {
                     SendAction::Open { spec } => {
+                        let Feed::Inputs(sources) = &spec.feed else {
+                            panic!("no Dante line is made here");
+                        };
                         let sdp = format!(
                             "v=0\r\no=- {sid} 0 IN IP4 198.51.100.1\r\ns={name}\r\nc=IN IP4 {group}\r\n\
                              t=0 0\r\nm=audio {port} RTP/AVP 98\r\na=rtpmap:98 L24/48000/{ch}\r\n\
@@ -1294,13 +1304,13 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
                             name = spec.name,
                             group = spec.group,
                             port = spec.port,
-                            ch = spec.sources.len(),
+                            ch = sources.len(),
                         );
                         seen.lock().unwrap().opens.push((
                             spec.id,
                             spec.group,
                             spec.port,
-                            spec.sources.clone(),
+                            sources.clone(),
                         ));
                         lock(&core).send_report(
                             now,
@@ -1312,6 +1322,7 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
                                 failed: 0,
                                 resyncs: 0,
                                 source_gaps: 0,
+                                late: 0,
                                 sdp: Some(sdp),
                                 died: None,
                                 generation: spec.generation,

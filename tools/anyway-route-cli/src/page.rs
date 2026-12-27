@@ -835,6 +835,8 @@ version = "9.0.0"
             include_bytes!("../page/index.html"),
         )])
         .expect("the page built has its build's ID");
+        // As scripts/page.sh builds it: without its comments.
+        let module = page_gzip::without_comments(include_str!("../../../page/page.mjs"));
         let with_id = |source: &[u8]| {
             std::str::from_utf8(source)
                 .unwrap()
@@ -862,7 +864,7 @@ version = "9.0.0"
             (
                 "page.mjs",
                 include_bytes!("../page/page.mjs"),
-                include_bytes!("../../../page/page.mjs"),
+                module.as_bytes(),
             ),
             (
                 "favicon.svg",

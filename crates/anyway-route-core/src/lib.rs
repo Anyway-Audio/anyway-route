@@ -9,9 +9,13 @@
 //! anyway-control-net it serves on. Without it the crate builds for `wasm32-unknown-unknown`:
 //! the routing page runs [`view`] in its WebAssembly module.
 
+// An output that is full or that nobody reads must neither end the engine nor hold it.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 #[cfg(feature = "engine")]
 pub mod control;
 pub mod core;
+pub mod dante;
 pub mod dropouts;
 pub mod event_log;
 pub mod guards;
@@ -20,12 +24,14 @@ pub mod history;
 pub mod ident;
 pub mod labels;
 pub mod levels;
+pub mod line;
 pub mod metrics;
 pub mod network;
 pub mod nmos;
 pub mod patch;
 pub mod profile;
 pub mod reach;
+pub mod read;
 pub mod resolve;
 pub mod running;
 #[cfg(test)]
@@ -35,3 +41,4 @@ pub mod speakers;
 pub mod store;
 pub mod unit;
 pub mod view;
+pub mod words;

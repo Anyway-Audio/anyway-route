@@ -14,7 +14,7 @@ use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, ports_of, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
+    display_name, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
 
 /// Locked (a tap only looks), Edit (a tap plans) or Direct (a tap changes at once).
@@ -223,13 +223,7 @@ pub(super) fn receive_words(devices: &[Device], device: &str, output: u16) -> St
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
     let out_name = receiver
-        .and_then(|d| {
-            ports_of(d)
-                .0
-                .into_iter()
-                .find(|p| p.index == output)
-                .map(|p| p.name)
-        })
+        .and_then(|d| super::lines::port(d, output).map(|p| p.name))
         .unwrap_or_else(|| format!("Out {output}"));
     format!("{name} {out_name}")
 }

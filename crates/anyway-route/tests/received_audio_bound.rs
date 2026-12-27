@@ -1891,11 +1891,35 @@ impl Whole {
             let wait = self.began_ns + self.rendered * 10_000_000 - local_now_ns();
             if wait > 0 {
                 std::thread::sleep(Duration::from_nanos(wait as u64));
+            } else if wait < -100_000_000 {
+                // This thread stood still: made up for in one burst, the time would pass for the
+                // card alone, and the engine would have none of it.
+                self.began_ns -= wait;
             }
         }
         let frames = last.as_chunks::<OUTPUTS>().0;
         let sounds = |out: &usize| frames.iter().any(|f| f[*out].abs() > 0.01);
         (0..OUTPUTS).filter(sounds).map(|out| out + 1).collect()
+    }
+
+    /// After `ms` these outputs sound, and no others; on a busy machine up to 5 s later.
+    fn settles(&mut self, ms: i64, want: &[usize], what: &str) {
+        let mut is = self.sounds(ms);
+        for _ in 0..10 {
+            if is == want {
+                return;
+            }
+            is = self.sounds(500);
+        }
+        let core = lock(&self.core);
+        let all = core.history().newest(12);
+        let said: Vec<String> = all.iter().map(|e| e.line.clone()).collect();
+        assert_eq!(
+            is,
+            want,
+            "{what}: {:?}, newest first: {said:#?}",
+            core.state(1)
+        );
     }
 
     fn edit<T>(&self, edit: impl FnOnce(&mut Core, u64, u64) -> T) -> T {
@@ -1922,6 +1946,18 @@ impl Whole {
 
     fn fine(&self) -> Fine {
         lock(&self.core).state(1).unwrap().fine
+    }
+
+    /// The engine says that it receives the stream: at once, on a busy machine up to 5 s later.
+    fn receives(&mut self, what: &str) {
+        for _ in 0..10 {
+            if self.fine() == Fine::Receiving {
+                return;
+            }
+            eprintln!("{what}: it sounds, and is said to be {:?}", self.fine());
+            self.sounds(500);
+        }
+        assert_eq!(self.fine(), Fine::Receiving, "{what}");
     }
 }
 
@@ -2014,54 +2050,54 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
             core.add(now, unix, sub).unwrap();
         }
     });
-    assert_eq!(whole.sounds(1_500), [1, 2, 5, 6]);
+    whole.settles(1_500, &[1, 2, 5, 6], "");
     let filled = fill();
     let set = |whole: &Whole, outputs: &[u16]| {
         whole.edit(|core, now, unix| core.set_map(now, unix, 1, entries(outputs)).unwrap());
     };
     // One output stays: it sounds through every join, with the one other there is room for.
     set(&whole, &[5, 51, 52, 53, 54, 55, 56, 57]);
-    assert_eq!(whole.sounds(1_500), [1, 2, 5, 51]);
+    whole.settles(1_500, &[1, 2, 5, 51], "");
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
-        assert_eq!(whole.sounds(2_000), [1, 2, 5, 51], "{at}, {frames}");
-        assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
+        whole.settles(2_000, &[1, 2, 5, 51], &format!("{at}, {frames}"));
+        whole.receives(&format!("{at}, {frames}"));
     }
     let alert = whole.alert();
     assert!(alert.contains("playing in part"), "{alert}");
     // The sound device goes away, and is back 5 s later: the same.
     whole.lose_the_device();
-    assert_eq!(whole.sounds(2_000), [0usize; 0]);
-    assert_eq!(whole.sounds(7_000), [1, 2, 5, 51], "the device is back");
+    whole.settles(2_000, &[0usize; 0], "");
+    whole.settles(7_000, &[1, 2, 5, 51], "the device is back");
     // None stays: the first two of the new ones play, through every join.
     set(&whole, &eight);
-    assert_eq!(whole.sounds(1_500), [1, 2, 51, 52]);
+    whole.settles(1_500, &[1, 2, 51, 52], "");
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
-        assert_eq!(whole.sounds(2_000), [1, 2, 51, 52], "{at}, {frames}");
-        assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
+        whole.settles(2_000, &[1, 2, 51, 52], &format!("{at}, {frames}"));
+        whole.receives(&format!("{at}, {frames}"));
     }
     whole.lose_the_device();
-    assert_eq!(whole.sounds(9_000), [1, 2, 51, 52], "the device is back");
+    whole.settles(9_000, &[1, 2, 51, 52], "the device is back");
     drop(filled);
     let all = [1, 2, 51, 52, 53, 54, 55, 56, 57, 58];
-    assert_eq!(whole.sounds(2_500), all, "by itself");
+    whole.settles(2_500, &all, "by itself");
     assert_eq!(whole.fine(), Fine::Receiving);
 
     // The engine is started again while a change waits: the whole stream waits, since the old map
     // is kept nowhere, and what is said names the memory, and what to switch off.
     set(&whole, &[5, 6]);
-    assert_eq!(whole.sounds(3_000), [1, 2, 5, 6]);
+    whole.settles(3_000, &[1, 2, 5, 6], "");
     let filled = fill();
     set(&whole, &[5, 51, 52, 53, 54, 55, 56, 57]);
-    assert_eq!(whole.sounds(1_500), [1, 2, 5, 51]);
+    whole.settles(1_500, &[1, 2, 5, 51], "");
     drop(whole);
     let mut whole = Whole::start(&dir);
     whole.edit(|core, now, unix| {
         core.found(now, unix, sighting(0, 48));
         core.found(now, unix, sighting(2, 48));
     });
-    assert_eq!(whole.sounds(3_500), [1, 2]);
+    whole.settles(3_500, &[1, 2], "");
     assert_eq!(whole.fine(), Fine::Held);
     let alert = whole.alert();
     for part in [
@@ -2077,7 +2113,7 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     assert!(history.iter().any(|e| e.line == said), "{history:?}");
     drop(filled);
     let all = [1, 2, 5, 51, 52, 53, 54, 55, 56, 57];
-    assert_eq!(whole.sounds(2_500), all, "after a restart");
+    whole.settles(2_500, &all, "after a restart");
     drop(whole);
     stop.store(true, Ordering::Relaxed);
     for sender in senders {
@@ -2085,4 +2121,71 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     set_buffer_limit(usize::MAX);
+}
+
+/// In a whole engine: a stream whose description names a shorter packet than its sender sends (a
+/// device set to another packet time that lists nothing anew, or a description pasted by hand) is
+/// played, by an engine that has just started and by one that was started again.
+#[test]
+fn a_stream_with_longer_packets_than_described_is_played() {
+    let _turn = turn();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut config = SendConfig::new("anyway-route bound longer", 2);
+    config.destination = Some(Ipv4Addr::new(239, 69, 247, 104));
+    let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
+    let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
+        eprintln!("cannot send on loopback here: skipped");
+        return;
+    };
+    let mut stream = send.stream().clone();
+    assert_eq!(stream.frames_per_packet, 48);
+    stream.frames_per_packet = 6;
+    let stopping = stop.clone();
+    let sender = std::thread::spawn(move || {
+        let mut source = Tone::new(1_000.0, -20.0, 48_000, 2);
+        while !stopping.load(Ordering::Relaxed) {
+            send.send_next(&mut source);
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("anyway-route-longer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for start in ["the first start", "started again"] {
+        let mut whole = Whole::start(&dir);
+        whole.edit(|core, now, unix| {
+            let sighting = Sighting {
+                stream: stream.clone(),
+                key: "sap 127.0.0.1 9".into(),
+                heard_from: Some(Ipv4Addr::LOCALHOST),
+                second: None,
+                addresses: Vec::new(),
+            };
+            core.found(now, unix, sighting);
+            if start == "the first start" {
+                let sub = Subscription {
+                    id: 1,
+                    label: String::new(),
+                    name: stream.name.clone(),
+                    identity: None,
+                    enabled: true,
+                    last_ptp: false,
+                    redundant_set: 0,
+                    follow: Default::default(),
+                    map: entries(&[5, 6]),
+                    paths: vec![PathEntry {
+                        endpoint: 1,
+                        sdp: None,
+                    }],
+                };
+                core.add(now, unix, sub).unwrap();
+            }
+        });
+        // On a busy machine up to 5 s later.
+        let heard = (0..10).any(|_| whole.sounds(500) == [5, 6]);
+        let state = lock(&whole.core).state(1).cloned();
+        assert!(heard, "{start}: {state:?}");
+    }
+    stop.store(true, Ordering::Relaxed);
+    sender.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

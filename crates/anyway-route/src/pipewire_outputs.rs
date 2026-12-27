@@ -379,9 +379,7 @@ impl Graph {
     fn publish(&mut self, shared: &Mutex<Seen>) {
         if let Some((_, metadata, _)) = &self.metadata {
             for (stream, key) in std::mem::take(&mut self.moved) {
-                eprintln!(
-                    "a sound stream of the engine was moved to another output by a program: the move is taken back (route to that output on the page)"
-                );
+                seen(shared).told.moved = true;
                 metadata.set_property(stream, &key, None, None);
             }
         }

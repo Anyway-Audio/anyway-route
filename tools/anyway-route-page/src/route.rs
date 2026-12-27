@@ -82,6 +82,19 @@ fn plan_value(plan: &Plan) -> Value {
                         json!({ "method": "AddEndpoint", "args": [endpoint_json(endpoint), "Running"] })
                     }
                     Call::Delete { id } => json!({ "method": "DeleteEndpoint", "args": [id] }),
+                    Call::DanteRoute {
+                        uid,
+                        channel,
+                        source,
+                    } => json!({
+                        "method": "SetDanteRoute",
+                        "args": [peer::hex(uid), channel, {
+                            "stream": source.stream,
+                            "origin": source.origin,
+                            "session": source.session.to_string(),
+                            "channel": source.channel,
+                        }],
+                    }),
                     Call::Start { id } => {
                         json!({ "method": "ApplyEndpointCommand", "args": [id, "Start"] })
                     }
@@ -978,6 +991,12 @@ impl RouteView {
         })
     }
 
+    pub(crate) fn lines_panel_json(&self, home: &str) -> String {
+        self.on(|_| {
+            crate::out::value(view::lines::panel(&self.devices, home)).map_err(|e| e.to_string())
+        })
+    }
+
     pub(crate) fn clocks_json(&self, options: &str) -> String {
         self.on(|_| {
             let o = peer::read_with(options, peer::record::<ClockOptions>)?;
@@ -1101,6 +1120,12 @@ impl RouteView {
     /// then the clocks no engine is; `options` as for `alerts`.
     pub fn clocks(&self, options: &str) -> String {
         self.clocks_json(options)
+    }
+
+    /// The panel of the Dante lines (`lines::Panel`), for a page of engine `home`.
+    #[wasm_bindgen(js_name = linesPanel)]
+    pub fn lines_panel(&self, home: &str) -> String {
+        self.lines_panel_json(home)
     }
 
     /// Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.

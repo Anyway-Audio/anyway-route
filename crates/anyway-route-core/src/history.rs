@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The event history: the newest thousand events in memory, each also appended to a log file if
-//! there is one. The ring is the device core's (`anyway_control_face::History`), which the face
-//! serves as AnywayDevice's GetHistory; each line carries who made it (its `Source`: the
-//! session's for an edit over AES70, the engine's own otherwise). The log is kept under
-//! LOG_LIMIT by starting it afresh, the full one renamed with a ".1" suffix (replacing an older
-//! one). A log that cannot be written is said once and left; the history goes on in memory.
+//! The event history: the newest thousand events in memory. The ring is the device core's
+//! (`anyway_control_face::History`), which the face serves as AnywayDevice's GetHistory; each line
+//! carries who made it (its `Source`: the session's for an edit over AES70, the engine's own
+//! otherwise). Each is also handed to the program's log, if there is one ([`Sink`]), which
+//! outlives this history and writes in its own time.
 
-use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use anyway_control_device::model::OcaTime;
 use anyway_control_face::{FaceTime, HistoryLine, Source, TimeSource};
 
+use crate::entry;
+use crate::line::{id, name, person, Level, Line, Sink};
+
 pub const HISTORY_LEN: usize = 1000;
-/// The log file is started afresh, the full one kept as `<log>.1`, before it would pass this.
-pub const LOG_LIMIT: u64 = 1 << 20;
 
 /// One line, as the engine reads it back.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,10 +61,9 @@ pub fn face_time(mono_ms: u64, unix_ms: u64) -> FaceTime {
 
 pub struct History {
     ring: anyway_control_face::History,
-    file: Option<File>,
-    /// The log's path, and how long it is.
-    path: Option<PathBuf>,
-    written: u64,
+    log: Option<Arc<dyn Sink>>,
+    /// The numbers of the lines that tell of a fault or need attention, as far as the ring goes.
+    urgent: VecDeque<u64>,
     /// The last line kept for each subscription (0 = the engine), so that one repeated back to
     /// back is kept once.
     /// Each subscription's last line, and who made it.
@@ -76,7 +73,7 @@ pub struct History {
 }
 
 /// "YYYY-MM-DDTHH:MM:SS.mmmZ" from unix milliseconds.
-pub(crate) fn rfc3339(unix_ms: u64) -> String {
+pub fn rfc3339(unix_ms: u64) -> String {
     let ms = unix_ms % 1000;
     let secs = unix_ms / 1000;
     let days = (secs / 86_400) as i64;
@@ -100,46 +97,14 @@ pub(crate) fn rfc3339(unix_ms: u64) -> String {
 }
 
 impl History {
-    pub fn new(log: Option<&Path>) -> History {
-        let mut h = History {
+    pub fn new(log: Option<Arc<dyn Sink>>) -> History {
+        History {
             ring: anyway_control_face::History::new(HISTORY_LEN),
-            file: None,
-            path: None,
-            written: 0,
+            log,
+            urgent: VecDeque::new(),
             last: BTreeMap::new(),
             source: Source::device(),
-        };
-        if let Some(p) = log {
-            // On a first run the patch file's folder, where the log goes by default, is not
-            // made yet (the store makes it at the first save): make it here.
-            if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            match OpenOptions::new().create(true).append(true).open(p) {
-                Ok(f) => {
-                    h.written = f.metadata().map_or(0, |m| m.len());
-                    h.file = Some(f);
-                    h.path = Some(p.to_path_buf());
-                }
-                Err(e) => {
-                    h.push(
-                        0,
-                        0,
-                        format!(
-                            "the log file {} cannot be opened ({e}); logging is off",
-                            p.display()
-                        ),
-                    );
-                }
-            }
         }
-        h
-    }
-
-    fn push(&mut self, unix_ms: u64, subscription: u32, line: String) {
-        let source = self.source.clone();
-        self.ring
-            .push(face_time(0, unix_ms), subscription, line, source);
     }
 
     /// Who the lines added from now on are made by (`Source::device()`: the engine itself).
@@ -158,59 +123,44 @@ impl History {
         &mut self,
         unix_ms: u64,
         subscription: u32,
-        line: impl Into<String>,
+        line: impl Into<Line>,
     ) -> Option<&HistoryLine> {
-        // Text from the network (a stream's name) must not reach a terminal, a log line or a
-        // controller as a control character: it could forge lines or move the cursor.
-        let line: String = line
-            .into()
-            .chars()
-            .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
-            .collect();
+        let line: Line = line.into();
         if self
             .last
             .get(&subscription)
-            .is_some_and(|(who, last)| *who == self.source && *last == line)
+            .is_some_and(|(who, last)| *who == self.source && line == **last)
         {
             return None;
         }
         self.last
-            .insert(subscription, (self.source.clone(), line.clone()));
-        let text = format!(
-            "{} [{subscription}] {line}{}\n",
-            rfc3339(unix_ms),
-            by(&self.source)
-        );
-        if let Err(e) = self.write(text.as_bytes()) {
-            self.file = None;
-            self.push(
-                unix_ms,
-                0,
-                format!("the log file cannot be written ({e}); logging is off"),
-            );
+            .insert(subscription, (self.source.clone(), line.to_string()));
+        let source = self.source.clone();
+        let (level, text) = (line.level, line.to_string());
+        if let Some(log) = &self.log {
+            log.line(subscription, by(line, &source));
         }
-        self.push(unix_ms, subscription, line);
+        self.ring
+            .push(face_time(0, unix_ms), subscription, text, source);
+        if level != Level::Info {
+            self.urgent.push_back(self.last_seq());
+            if self.urgent.len() > HISTORY_LEN {
+                self.urgent.pop_front();
+            }
+        }
         self.ring.lines().next_back()
     }
 
-    /// Appends to the log, starting it afresh first if this would take it past LOG_LIMIT.
-    fn write(&mut self, text: &[u8]) -> std::io::Result<()> {
-        let (Some(path), true) = (self.path.as_ref(), self.file.is_some()) else {
-            return Ok(());
-        };
-        let len = text.len() as u64;
-        if self.written > 0 && self.written + len > LOG_LIMIT {
-            let mut old = path.clone().into_os_string();
-            old.push(".1");
-            std::fs::rename(path, &old)?;
-            self.file = Some(OpenOptions::new().create(true).append(true).open(path)?);
-            self.written = 0;
+    /// Hands a line to the program's log alone, with who made it.
+    pub fn log_only(&self, id: u32, line: Line) {
+        if let Some(log) = &self.log {
+            log.line(id, by(line, &self.source));
         }
-        if let Some(f) = self.file.as_mut() {
-            f.write_all(text)?;
-        }
-        self.written += len;
-        Ok(())
+    }
+
+    /// Whether the line of this number tells of a fault or needs attention.
+    pub fn is_urgent(&self, seq: u64) -> bool {
+        self.urgent.binary_search(&seq).is_ok()
     }
 
     /// The number of the newest line; 0 with none.
@@ -234,38 +184,44 @@ impl History {
     }
 }
 
-/// Who made a line, as the log file says it after the line: nothing for the engine itself;
-/// else ` (by <name or kind> <principal> via <transport> from <peer>)`, the parts it has.
-/// Text from the network (a session's name) is sanitised as the line is.
-fn by(source: &Source) -> String {
+/// The line with who made it, as the log says it: nothing for the engine itself; else
+/// ` (by <name or kind> <principal> via <transport> from <peer>)`, the parts it has. What somebody
+/// did is work, however many lines it takes.
+fn by(line: Line, source: &Source) -> Line {
     if *source == Source::device() {
-        return String::new();
+        return line;
     }
-    let clean = |t: &str| -> String {
-        t.chars()
-            .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
-            .collect()
-    };
-    let mut parts = vec![if source.name.is_empty() {
-        format!("a source of kind {}", source.kind)
+    let who = if source.name.is_empty() {
+        entry!(Info, Engine, "a source of kind {}", source.kind)
     } else {
-        format!("\"{}\"", clean(&source.name))
-    }];
-    if !source.principal.is_empty() {
-        parts.push(clean(&source.principal));
-    }
-    if source.via != 0 {
-        parts.push(format!("via {}", source.via));
-    }
-    if !source.peer.is_empty() {
-        parts.push(format!("from {}", clean(&source.peer)));
-    }
-    format!(" (by {})", parts.join(" "))
+        entry!(Info, Engine, "\"{}\"", person(&source.name))
+    };
+    let principal = Some(&source.principal).filter(|p| !p.is_empty());
+    let principal = principal.map(|p| entry!(Info, Engine, " {}", id(p)));
+    let via = (source.via != 0).then(|| entry!(Info, Engine, " via {}", source.via));
+    let from = Some(&source.peer).filter(|p| !p.is_empty()).map(|p| {
+        // The port says nothing of who it is, and is another each time.
+        match p.parse::<std::net::SocketAddr>() {
+            Ok(peer) => entry!(Info, Engine, " from {}", peer),
+            Err(_) => entry!(Info, Engine, " from {}", name(p)),
+        }
+    });
+    line.followed_by(entry!(
+        Info,
+        Engine,
+        " (by {}{}{}{})",
+        who,
+        principal,
+        via,
+        from
+    ))
+    .of_work()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::line::Kind;
 
     #[test]
     fn it_keeps_the_newest_thousand() {
@@ -296,50 +252,19 @@ mod tests {
         assert!(h.since(got[1].seq).is_empty());
     }
 
-    #[test]
-    fn a_log_that_cannot_be_written_does_not_stop_it() {
-        // A folder cannot be opened as a log file.
-        let d = std::env::temp_dir().join(format!("anyway-route-hist-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let mut h = History::new(Some(&d));
-        h.add(1, 0, "still works");
-        let lines: Vec<String> = h.since(0).into_iter().map(|e| e.line).collect();
-        assert!(lines.iter().any(|l| l.contains("log")), "{lines:?}");
-        assert!(lines.iter().any(|l| l == "still works"));
-        std::fs::remove_dir_all(&d).unwrap();
-    }
+    #[derive(Default)]
+    struct Kept(std::sync::Mutex<Vec<(u32, Line)>>);
 
-    #[test]
-    fn a_log_in_a_folder_not_made_yet_is_written() {
-        let d = std::env::temp_dir().join(format!("anyway-route-hist-new-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let f = d.join("first-run/patch.log");
-        let mut h = History::new(Some(&f));
-        h.add(1_700_000_000_123, 0, "first");
-        assert_eq!(
-            std::fs::read_to_string(&f).unwrap(),
-            "2023-11-14T22:13:20.123Z [0] first\n"
-        );
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn the_log_gets_one_line_per_event() {
-        let f = std::env::temp_dir().join(format!("anyway-route-hist-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&f);
-        let mut h = History::new(Some(&f));
-        h.add(1_700_000_000_123, 7, "hello");
-        let text = std::fs::read_to_string(&f).unwrap();
-        assert_eq!(text, "2023-11-14T22:13:20.123Z [7] hello\n");
-        std::fs::remove_file(&f).unwrap();
+    impl Sink for Kept {
+        fn line(&self, id: u32, line: Line) {
+            self.0.lock().unwrap().push((id, line));
+        }
     }
 
     #[test]
     fn the_same_line_by_another_source_is_kept_and_the_log_says_who() {
-        let f =
-            std::env::temp_dir().join(format!("anyway-route-hist-who-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&f);
-        let mut h = History::new(Some(&f));
+        let log = Arc::new(Kept::default());
+        let mut h = History::new(Some(log.clone()));
         assert!(h.add(1_700_000_000_123, 7, "disabled").is_some());
         // The same words by the same source: one line.
         assert!(h.add(1_700_000_000_124, 7, "disabled").is_none());
@@ -353,33 +278,44 @@ mod tests {
         });
         assert!(h.add(1_700_000_000_125, 7, "disabled").is_some());
         assert!(h.add(1_700_000_000_126, 7, "disabled").is_none());
-        let text = std::fs::read_to_string(&f).unwrap();
+        let kept = log.0.lock().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0], (7, "disabled".into()));
+        let line = &kept[1].1;
         assert_eq!(
-            text,
-            "2023-11-14T22:13:20.123Z [7] disabled\n\
-             2023-11-14T22:13:20.125Z [7] disabled \
-             (by \"desk\u{FFFD}x\" 00112233aabbccdd via 1 from 192.0.2.9:50000)\n"
+            *line,
+            "disabled (by \"desk\u{FFFD}x\" 00112233aabbccdd via 1 from 192.0.2.9:50000)"
         );
-        std::fs::remove_file(&f).unwrap();
+        let marked = line.marks().iter().map(|m| (m.kind, &line[m.start..m.end]));
+        assert_eq!(
+            marked.collect::<Vec<_>>(),
+            [
+                (Kind::Person, "desk\u{FFFD}x"),
+                (Kind::Id, "00112233aabbccdd"),
+                (Kind::Address, "192.0.2.9")
+            ]
+        );
+    }
+
+    #[test]
+    fn it_knows_which_lines_are_urgent() {
+        let mut h = History::new(None);
+        let calm = h.add(1, 1, "receiving").unwrap().seq;
+        let line = entry!(Warn, Stream, "missing");
+        let urgent = h.add(2, 1, line).unwrap().seq;
+        assert!(h.is_urgent(urgent) && !h.is_urgent(calm));
     }
 
     #[test]
     fn control_characters_in_a_line_are_replaced() {
-        let f =
-            std::env::temp_dir().join(format!("anyway-route-hist-ctl-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&f);
-        let mut h = History::new(Some(&f));
+        let mut h = History::new(None);
         let stored = h
-            .add(1, 3, "renamed to a\nb\x1b[31mc\u{85}")
+            .add(1, 3, "renamed to a\nb\x1b[31mc\u{85}".to_string())
             .unwrap()
             .line
             .clone();
         assert_eq!(stored, "renamed to a\u{FFFD}b\u{FFFD}[31mc\u{FFFD}");
         assert_eq!(h.since(0)[0].line, stored);
-        let text = std::fs::read_to_string(&f).unwrap();
-        assert_eq!(text.lines().count(), 1, "{text:?}");
-        assert!(!text.contains('\x1b'));
-        std::fs::remove_file(&f).unwrap();
     }
 
     #[test]
@@ -408,69 +344,6 @@ mod tests {
                 (1, "failed: socket closed"),
             ]
         );
-    }
-
-    fn scratch(tag: &str) -> std::path::PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("anyway-route-hist-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn the_log_is_rotated_once_it_would_pass_a_mebibyte() {
-        let d = scratch("rotate");
-        let log = d.join("patch.log");
-        let old = d.join("patch.log.1");
-        let mut h = History::new(Some(&log));
-        let line = "x".repeat(1000);
-        // About 1.07 MB of lines: one rotation.
-        for i in 0..1030u64 {
-            h.add(i, (i % 7) as u32 + 1, format!("{i} {line}"));
-        }
-        let rotated = std::fs::metadata(&old).expect("rotated").len();
-        let current = std::fs::metadata(&log).unwrap().len();
-        assert!(
-            rotated <= LOG_LIMIT && rotated > LOG_LIMIT - 2_000,
-            "{rotated}"
-        );
-        assert!(current < 100_000, "{current}");
-        let first_new = std::fs::read_to_string(&log).unwrap();
-        // Again: the older copy is replaced, never more than two files.
-        for i in 0..1030u64 {
-            h.add(i, (i % 7) as u32 + 1, format!("again {i} {line}"));
-        }
-        let replaced = std::fs::read_to_string(&old).unwrap();
-        assert!(
-            replaced.starts_with(&first_new[..20]),
-            "the .1 is the file before"
-        );
-        let names: Vec<_> = std::fs::read_dir(&d).unwrap().collect();
-        assert_eq!(names.len(), 2);
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_log_that_cannot_be_rotated_is_said_once_and_the_history_goes_on() {
-        let d = scratch("stuck");
-        let log = d.join("patch.log");
-        // A folder where the older copy goes: the full log cannot be renamed onto it.
-        std::fs::create_dir_all(d.join("patch.log.1").join("in the way")).unwrap();
-        let mut h = History::new(Some(&log));
-        let line = "y".repeat(1000);
-        // Past the limit at about the 1045th line, and well past it after.
-        for i in 0..1100u64 {
-            h.add(i, 1, format!("{i} {line}"));
-        }
-        let said: Vec<_> = h
-            .since(0)
-            .into_iter()
-            .filter(|e| e.line.contains("log"))
-            .collect();
-        assert_eq!(said.len(), 1, "{:?}", said);
-        assert!(h.newest(1)[0].line.starts_with("1099 "));
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

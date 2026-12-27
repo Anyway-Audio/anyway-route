@@ -1,0 +1,99 @@
+The sentences the engine sends with a number (src/words.rs): number, key, places, the
+sentence, an example, the translator's note.
+From the first release whose engine answers GetAlertDetails these never change: what a
+number means, the order of its details, their kind, whether one is a list, the unit and
+the sign. The wording, the key, the note and how a value is written may change.
+Durations are nanoseconds; for a jump of the leader's time, new minus old.
+How a value is written today: a number shown to fewer digits than it holds is rounded to
+the nearest on its f64 value, and an exact half goes to the even digit (ms1, s0, min0,
+d1); us0 alone sends an exact half away from zero. A decimal travels in thousandths, at
+most 1.5 of them off, and is meant to be shown with one decimal.
+
+1000 alert_clock_unlocked
+  the PTP clock is not locked
+  the PTP clock is not locked
+  note: Locked: the engine's time follows the leader's.
+
+1001 alert_clock_leader_changed
+  0 from: 2 literal
+  1 to: 2 literal
+  the PTP leader changed: from {from} to {to}
+  the PTP leader changed: from 00-1D-C1-FF-FE-12-34-56 to AC-DE-48-FF-FE-00-00-01
+  note: The leader is the clock every device takes its time from.
+
+1002 alert_clock_leader_thrashing
+  0 changes: 3 count
+  1 span: 4 duration, min0
+  2 clocks: 2 literal, a list
+  PTP leader thrashing: {changes} changes in {span}, between {clocks}
+  PTP leader thrashing: 3 changes in 10 min, between 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01
+  note: Clocks take the lead from one another again and again. Three changes or more.
+
+1003 alert_clock_master_contested
+  0 master: 2 literal
+  PTP leader contested: another host sends as it: {master}: one numbering with two contents, or two at once; the time may be pulled
+  PTP leader contested: another host sends as it: 00-1D-C1-FF-FE-12-34-56/1: one numbering with two contents, or two at once; the time may be pulled
+  note: Somebody sends in the leader's name: its packets have one number and two contents, or two senders send at once. {master} is a clock and its port.
+
+1004 alert_clock_leader_stepped
+  0 by: 4 duration, ms1
+  1 leader: 2 literal
+  PTP leader's time jumped: by {by}, same leader {leader}
+  PTP leader's time jumped: by -120.5 ms, same leader 00-1D-C1-FF-FE-12-34-56
+  note: The leader stayed, and its time moved at once, forward or back.
+
+1005 alert_clock_leader_stepped_several
+  0 by: 4 duration, ms1
+  1 leader: 2 literal
+  2 count: 3 count
+  3 last: 4 duration, ms1
+  4 last_leader: 2 literal
+  PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} steps; last {last}, leader {last_leader})
+  PTP leader's time jumped: by 200.0 ms, leader 00-1D-C1-FF-FE-12-34-56 (the largest of 2 steps; last 1.5 ms, leader AC-DE-48-FF-FE-00-00-01)
+  note: As alert_clock_leader_stepped, more than once: the largest jump, how many, and the last. Two or more.
+
+1006 alert_clock_path_delay_jumped
+  0 from: 4 duration, us0
+  1 to: 4 duration, us0
+  2 leader: 2 literal
+  PTP path delay jumped: {from} to {to}, leader {leader}
+  PTP path delay jumped: 25 µs to 2025 µs, leader 00-1D-C1-FF-FE-12-34-56
+  note: How long a packet takes from the leader to here moved at once.
+
+1007 alert_clock_path_delay_jumped_several
+  0 from: 4 duration, us0
+  1 to: 4 duration, us0
+  2 leader: 2 literal
+  3 count: 3 count
+  4 low: 4 duration, us0
+  5 high: 4 duration, us0
+  PTP path delay jumped: {from} to {to}, leader {leader} ({count} changes, between {low} and {high})
+  PTP path delay jumped: 2025 µs to 400 µs, leader 00-1D-C1-FF-FE-12-34-56 (2 changes, between 400 µs and 2025 µs)
+  note: As alert_clock_path_delay_jumped, more than once: the newest change, how many, and the shortest and longest delay moved to. Two or more.
+
+1008 alert_clock_sync_rate
+  0 rate: 5 decimal, d1
+  1 stated: 5 decimal, d1
+  PTP traffic beyond what the leader states: Syncs from the leader at {rate} a second, {stated} stated
+  PTP traffic beyond what the leader states: Syncs from the leader at 64.0 a second, 8.0 stated
+  note: Sync is a PTP message, not translated. The leader says how many it sends a second, and more arrive.
+
+1009 alert_clock_management_refused
+  0 count: 3 count
+  1 span: 4 duration, s0
+  PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span}
+  PTP traffic beyond what the leader states: 300 management messages refused for their rate in 10 s
+  note: Management messages are a kind of PTP message. One or more.
+
+1010 alert_clock_step_held
+  0 by: 4 duration, ms1
+  1 domain: 2 literal
+  PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by {by}, domain {domain}
+  PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by 200.0 ms, domain 0
+  note: --ptp-max-step is an option of the program, not translated. {domain} is a PTP domain's number.
+
+1011 alert_clock_leader_refused
+  0 clocks: 2 literal, a list
+  PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}
+  PTP leader refused: not in the trusted-leader list, so it is not followed: 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01
+  note: The trusted-leader list names the clocks that may lead. {clocks} are the ones refused, one or more.

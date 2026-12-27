@@ -30,6 +30,26 @@
 //! 2022-7); while nobody is heard on the first, it is decided as the first's would be, but an
 //! unknown one only where its own name is announced.
 
+//!
+//! The other half of the question, for a group that is this engine's own: who may *send* on a Dante
+//! line's group ([`line`]). Its receiver plays whatever comes to the address, so nobody else is to
+//! send there:
+//!
+//! | Heard there, steady, not from this engine | Not sent yet | Just opened (the first 3 s) | Sent |
+//! |---|---|---|---|
+//! | nobody | is sent | goes on; settled once alone for 1.5 s | goes on |
+//! | another device (its packets have another SSRC) | is not started, and it is said who sends | gives way: that one was there first, and was not heard yet | goes on, and it is said: were it stopped, its receiver would play the other device alone |
+//! | this very line, from another computer (the line's SSRC) | stands by, unless that one has sent nothing but silence for 3 s where this one has audio | of two that opened together the lower address goes on; one still there after 3 s was first | goes on; both still there after 6 s (a network that was cut), the lower address goes on |
+//!
+//! **The audio decides before the address.** Of two computers that both send the line, one gives way
+//! after 0.3 s if the other's packets have audio on every channel where its own have, and on one more:
+//! the packets of both are heard, and compared ([`Sound`]). So the one whose port is deaf to a source
+//! never keeps the line from the one that hears it. Two that are both silent wait 2 s for their sources
+//! before the address decides.
+//!
+//! Listening tells what announcements cannot: a sender that announces nothing, and a second
+//! computer with this one's own lines (a copied folder), whose announcement reads as this one's.
+
 use std::net::Ipv4Addr;
 
 use anyway_stream_proto::sdp::StreamInfo;
@@ -55,11 +75,10 @@ pub struct Heard {
 }
 
 impl Heard {
-    /// Whether it sends a stream of this packet time, not a stray packet: a fifth or more of the
-    /// packets a window holds, and three at least.
-    pub fn is_steady(&self, packet_time_us: u64) -> bool {
-        let whole = LISTEN_MS * 1_000 / packet_time_us.max(1);
-        u64::from(self.packets) >= (whole / 5).max(3)
+    /// Whether it sends a stream, not a stray packet: three packets in a window. Not measured by
+    /// the packet time of its description: that may be out of date, or not be given at all.
+    pub fn is_steady(&self) -> bool {
+        self.packets >= 3
     }
 
     /// Whether these are the packets of the sender that sent `before`, `ms` earlier, which has sent
@@ -309,6 +328,131 @@ pub fn second(
     (g.bare || is_told(g, a) || (g.own.is_some() && heard[0].is_empty())).then_some(a)
 }
 
+/// How long a line that has opened may still give way: whoever sent there before may be heard only
+/// now, as a switch takes its time to pass a group on.
+pub const LINE_SETTLE_MS: u64 = 3_000;
+/// Alone for this long after it opened, it is settled.
+pub const LINE_ALONE_MS: u64 = 1_500;
+/// How long two computers that are both settled send one line side by side before the one of the
+/// higher address gives way. Longer than [`LINE_SETTLE_MS`]: one that has just opened gives way first.
+pub const LINE_BESIDE_MS: u64 = 6_000;
+
+/// How long the other computer's packets have had more audio than this one's before that counts: what
+/// begins to sound does so in two windows of listening.
+pub const LINE_LESS_MS: u64 = 300;
+/// How long two that opened together and are both silent wait for their sources.
+pub const LINE_SILENT_START_MS: u64 = 2_000;
+/// How long the one that sends has been silent on every channel while this computer, which stands by, has
+/// audio for one, before this one sends the line too, and the other gives way.
+pub const LINE_COVERS_MS: u64 = 3_000;
+
+/// One sender heard in a window on a Dante line's group, with what its packets carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineHeard {
+    pub heard: Heard,
+    /// The channels that were not digital silence throughout, a bit each, the first the lowest.
+    pub sounds: u8,
+    /// How long after the time of its first sample its newest packet was read, in frames: the least in
+    /// the window. None where this engine has no clock to tell.
+    pub age: Option<i32>,
+}
+
+impl LineHeard {
+    /// Whether it sends a line steadily: a fifth of the packets of a window, whose packet time is known,
+    /// 1 ms, whoever sends it.
+    pub fn is_steady(&self) -> bool {
+        u64::from(self.heard.packets) >= LISTEN_MS / 5
+    }
+}
+
+/// What this computer has for a line, beside what another one sends of it at the same time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    /// Neither has more than the other: both silent, both with audio on the same channels, or each with
+    /// some that the other has not. Or it is not known.
+    Alike { silent: bool },
+    /// The other one has audio on every channel where this one has, and on one more, for this long.
+    Less(u64),
+    /// The other way round; and whether the other is silent on every channel.
+    More { ms: u64, silent: bool },
+}
+
+/// Where a Dante line of this engine stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// It is not sent.
+    Waits,
+    /// It was opened this long ago, and is not settled.
+    New(u64),
+    /// It is sent, and another computer has sent it too for this long (0: none does).
+    Settled(u64),
+}
+
+/// A Dante line's group.
+#[derive(Clone, Copy)]
+pub struct LineGroup<'a> {
+    /// This engine's own addresses, first the one the line leaves from: what comes from there is
+    /// its own.
+    pub ours: &'a [Ipv4Addr],
+    /// The SSRC of the line's packets, the same whichever computer makes them.
+    pub ssrc: u32,
+    pub stands: Stands,
+    /// Several computers may carry it, and which of them does is told by what they send. Else what
+    /// another one sends is nobody's word: the SSRC is in every packet, for all to copy.
+    pub several: bool,
+    /// Beside each other computer that sends it.
+    pub sound: &'a dyn Fn(Ipv4Addr) -> Sound,
+}
+
+/// Who sends on a Dante line's group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnLine {
+    /// This engine alone may.
+    Ours,
+    /// This device did before: the line is not started, or stopped again.
+    Taken(Ipv4Addr),
+    /// This device came to a line that is sent: it goes on, and that is said.
+    Intruder(Ipv4Addr),
+    /// This computer sends the line, and this engine stands by.
+    Standby(Ipv4Addr),
+    /// This computer sends the line too, and it is not told yet who goes on.
+    Beside(Ipv4Addr),
+}
+
+/// Whether a line may be sent, of the steady senders `heard` on its group.
+pub fn line(g: LineGroup<'_>, heard: &[Heard]) -> OnLine {
+    let others = || heard.iter().filter(|h| !g.ours.contains(&h.from));
+    // Of several the same one each time, so that what is said does not change at every look.
+    let stranger = others().filter(|h| h.ssrc != g.ssrc).map(|h| h.from).min();
+    let copies = || {
+        let all = others().filter(|h| h.ssrc == g.ssrc);
+        all.map(|h| h.from)
+    };
+    let copy = copies().min();
+    let lower = |a: Ipv4Addr| g.ours.first().is_none_or(|own| a < *own);
+    // Whether the line is to be left to this computer.
+    let first = |a: &Ipv4Addr| match ((g.sound)(*a), g.stands) {
+        // One that is sent stays. Of two that open together, which a copied disk makes, one does.
+        (_, Stands::Settled(_)) if !g.several => false,
+        (_, Stands::New(_)) if !g.several => lower(*a),
+        (Sound::Less(ms), _) if ms >= LINE_LESS_MS => true,
+        (Sound::More { ms, silent }, Stands::Waits) => !silent || ms < LINE_COVERS_MS,
+        (_, Stands::Waits) => true,
+        (Sound::More { .. } | Sound::Less(_), _) => false,
+        (Sound::Alike { silent }, Stands::New(ms)) => {
+            ms >= LINE_SETTLE_MS || (lower(*a) && (!silent || ms >= LINE_SILENT_START_MS))
+        }
+        (Sound::Alike { .. }, Stands::Settled(ms)) => lower(*a) && ms >= LINE_BESIDE_MS,
+    };
+    let first = copies().filter(first).min();
+    match (g.stands, stranger, first) {
+        (Stands::Waits | Stands::New(_), Some(a), _) => OnLine::Taken(a),
+        (_, _, Some(a)) => OnLine::Standby(a),
+        (Stands::Settled(_), Some(a), None) => OnLine::Intruder(a),
+        (_, None, None) => copy.map_or(OnLine::Ours, OnLine::Beside),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +608,114 @@ mod tests {
         assert_eq!(first(&taken, &steady(&[5])), vox());
     }
 
+    #[test]
+    fn the_table_of_a_line() {
+        use OnLine::{Beside, Intruder, Ours, Standby, Taken};
+        use Stands::{New, Settled, Waits};
+        const LINE: u32 = 77;
+        type Row<'a> = (&'a str, Stands, Vec<(u8, u32)>, OnLine);
+        let ours = [at(10), at(11)];
+        // `c`: this line from another computer.
+        let c = |from: u8| (from, LINE);
+        let x = |from: u8| (from, 5);
+        #[rustfmt::skip]
+        let rows: Vec<Row<'_>> = vec![
+            ("nobody, before", Waits, vec![], Ours),
+            ("nobody, just opened", New(0), vec![], Ours),
+            ("nobody, while sent", Settled(0), vec![], Ours),
+            ("its own packets, before", Waits, vec![c(10)], Ours),
+            ("its own packets, while sent", Settled(0), vec![c(10)], Ours),
+            ("its own from its second address", Settled(0), vec![c(11), c(10)], Ours),
+            ("a device, before", Waits, vec![x(9)], Taken(at(9))),
+            ("a device beside its own, before", Waits, vec![c(10), x(9)], Taken(at(9))),
+            ("a device, just opened: it was first", New(100), vec![c(10), x(12)], Taken(at(12))),
+            ("a device, while sent", Settled(0), vec![c(10), x(9)], Intruder(at(9))),
+            ("a device alone, while sent", Settled(0), vec![x(9)], Intruder(at(9))),
+            ("two devices: the same one each time", Settled(0), vec![x(12), x(9), c(10)], Intruder(at(9))),
+            ("two devices, in another order", Settled(0), vec![x(9), c(10), x(12)], Intruder(at(9))),
+            ("another computer, before", Waits, vec![c(12)], Standby(at(12))),
+            ("opened together, the other is lower", New(100), vec![c(9)], Standby(at(9))),
+            ("opened together, the other is higher", New(100), vec![c(12)], Beside(at(12))),
+            ("it is still there: it was first", New(3_000), vec![c(12)], Standby(at(12))),
+            ("a cut network joined", Settled(5_999), vec![c(9)], Beside(at(9))),
+            ("and still, the other is lower", Settled(6_000), vec![c(9)], Standby(at(9))),
+            ("and still, the other is higher", Settled(60_000), vec![c(12)], Beside(at(12))),
+            ("a computer and a device, before", Waits, vec![c(12), x(9)], Taken(at(9))),
+            ("both, while sent", Settled(0), vec![c(12), x(9)], Intruder(at(9))),
+            ("both, and the computer is lower", Settled(6_000), vec![c(8), x(9)], Standby(at(8))),
+        ];
+        for (what, stands, heard, want) in rows {
+            let from: Vec<u8> = heard.iter().map(|h| h.0).collect();
+            let mut all = steady(&from);
+            all.iter_mut().zip(&heard).for_each(|(h, w)| h.ssrc = w.1);
+            let g = LineGroup {
+                ours: &ours,
+                ssrc: LINE,
+                stands,
+                several: true,
+                sound: &|_| Sound::Alike { silent: false },
+            };
+            assert_eq!(line(g, &all), want, "{what}");
+        }
+    }
+
+    /// Of two computers that send one line, or of which one stands by, the one that has the audio.
+    #[test]
+    fn the_audio_decides_before_the_address() {
+        use OnLine::{Beside, Standby};
+        use Sound::{Alike, Less, More};
+        use Stands::{New, Settled, Waits};
+        const LINE: u32 = 77;
+        let both = Alike { silent: false };
+        let none = Alike { silent: true };
+        let more = |ms| More { ms, silent: true };
+        let some = |ms| More { ms, silent: false };
+        #[rustfmt::skip]
+        let rows: Vec<(&str, Stands, Sound, u8, OnLine)> = vec![
+            ("it has no audio, and the lower one has", New(300), Less(300), 9, Standby(at(9))),
+            ("nor does it wait for the higher one's address", New(300), Less(300), 12, Standby(at(12))),
+            ("for a moment only", New(100), Less(200), 9, Beside(at(9))),
+            ("the lower one has none", New(2_900), more(0), 9, Beside(at(9))),
+            ("and still has none", New(9_000), more(6_000), 9, Beside(at(9))),
+            ("the lower one lacks a channel", New(2_900), some(500), 9, Beside(at(9))),
+            ("both silent: the sources are waited for", New(1_900), none, 9, Beside(at(9))),
+            ("both silent still", New(2_000), none, 9, Standby(at(9))),
+            ("both silent, the other is higher", New(2_900), none, 12, Beside(at(12))),
+            ("both sound: at once", New(0), both, 9, Standby(at(9))),
+            ("a cut network joined, silent here", Settled(300), Less(300), 12, Standby(at(12))),
+            ("and silent there", Settled(60_000), more(60_000), 9, Beside(at(9))),
+            ("it stands by, and the one that sends has all", Waits, both, 9, Standby(at(9))),
+            ("or none has anything", Waits, none, 12, Standby(at(12))),
+            ("the one that sends is silent for a moment", Waits, more(2_900), 9, Standby(at(9))),
+            ("and for good: it sends too", Waits, more(3_000), 9, Beside(at(9))),
+            ("the one that sends lacks a channel: it is said", Waits, some(60_000), 9, Standby(at(9))),
+        ];
+        for (what, stands, sound, other, want) in rows {
+            let mut all = steady(&[other]);
+            all[0].ssrc = LINE;
+            let g = LineGroup {
+                ours: &[at(10)],
+                ssrc: LINE,
+                stands,
+                several: true,
+                sound: &|_| sound,
+            };
+            assert_eq!(line(g, &all), want, "{what}");
+        }
+        // Of three, the one that has the audio, whatever the lowest one does.
+        let sound = |a| if a == at(12) { both } else { more(9_000) };
+        let mut all = steady(&[9, 12]);
+        all.iter_mut().for_each(|h| h.ssrc = LINE);
+        let g = LineGroup {
+            ours: &[at(10)],
+            ssrc: LINE,
+            stands: Waits,
+            several: true,
+            sound: &sound,
+        };
+        assert_eq!(line(g, &all), Standby(at(12)));
+    }
+
     /// What confirms a sender, each alone: time and having played do not.
     #[test]
     fn who_is_certain() {
@@ -560,10 +812,7 @@ mod tests {
             packets,
             ..sends(1, 1, 0)
         };
-        assert!(of(20).is_steady(1_000) && !of(19).is_steady(1_000));
-        assert!(of(5).is_steady(4_000) && !of(4).is_steady(4_000));
-        assert!(of(160).is_steady(125) && !of(159).is_steady(125));
-        assert!(!of(2).is_steady(20_000) && of(3).is_steady(20_000));
+        assert!(!of(2).is_steady() && of(3).is_steady());
     }
 
     #[test]

@@ -23,6 +23,7 @@ fn ops(plan: &Plan) -> Vec<(&'static str, String)> {
             Call::Add { .. } => ("AddEndpoint", "new".to_string()),
             Call::Delete { id } => ("DeleteEndpoint", id.to_string()),
             Call::Start { id } => ("ApplyEndpointCommand", id.to_string()),
+            Call::DanteRoute { channel, .. } => ("SetDanteRoute", channel.to_string()),
         })
         .collect()
 }

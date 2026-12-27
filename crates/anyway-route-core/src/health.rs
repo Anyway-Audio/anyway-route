@@ -56,15 +56,23 @@
 //!   it one late packet more is a gap; 2 ms, two packets, is a clear margin again, and the gap
 //!   between them keeps a link that sits at the edge from raising and clearing by turns.
 //!
+//! **What an alert says.** Its English, always; and for the clock's alerts the message's number and
+//! details it was made from ([`crate::words`]), for a screen in another language. The two are set
+//! together, and only when the English changes: a step of 1.50001 ms after one of 1.5 ms reads the
+//! same, so it is no change.
+//!
 //! **Cost.** Each subscription keeps HISTORY_POINTS points of 32 bytes (about 9.4 KiB); the
 //! clock keeps HISTORY_POINTS of 80 bytes (about 23.4 KiB) once. A point is taken once a second,
 //! and costs one step for each subscription.
 
+use crate::entry;
+use crate::line::{self, Area, Line};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dropouts::Counts;
 use crate::network::{ClockRole, ClockState};
 use crate::resolve::{Fine, Flags};
+use crate::words::Said;
 
 /// How often a point is taken.
 pub const SAMPLE_MS: u64 = 1_000;
@@ -279,6 +287,29 @@ pub enum AlertKind {
     /// What is routed to a sound output plays on another device of its name, as that one is gone
     /// (a spare), until a person has it otherwise.
     SparePlays,
+    /// Another device sends to a Dante line's address: the line is not started beside it, or goes on.
+    LineAddressShared,
+    /// Another unit answers to the name of a Dante line's receiver: it has no subscription to the
+    /// line unless a person made one.
+    LineReceiver,
+    /// A channel of a Dante line has a source and is silent: that is missing, or not told to be its
+    /// own.
+    LineSilent,
+    /// A Dante line's source is not timed by the PTP leader the line is timed by.
+    LineOtherClock,
+    /// Another system on the network announces a line of the same name.
+    LineNameTaken,
+    /// The file of the Dante lines was damaged, or is a newer program's.
+    LinesFile,
+    /// The source a Dante line carries may be another device than the one chosen.
+    LineSource,
+    /// A document given by another computer took Dante lines away.
+    LinesTakenAway,
+    /// A Dante line, or who carries them, was changed on two computers that were apart: one version
+    /// holds, the other waits.
+    LineVersions,
+    /// A channel of a Dante line loses audio all the time: late, or lost on the way.
+    LineLoses,
 }
 
 /// How the name of a sound output ends that was found by its name alone, and is not the device it
@@ -304,7 +335,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 38] = [
+    pub const ALL: [AlertKind; 48] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -343,6 +374,16 @@ impl AlertKind {
         AlertKind::OutputFailed,
         AlertKind::PatchNotSaved,
         AlertKind::SparePlays,
+        AlertKind::LineAddressShared,
+        AlertKind::LineReceiver,
+        AlertKind::LineSilent,
+        AlertKind::LineOtherClock,
+        AlertKind::LineNameTaken,
+        AlertKind::LinesFile,
+        AlertKind::LineSource,
+        AlertKind::LinesTakenAway,
+        AlertKind::LineVersions,
+        AlertKind::LineLoses,
     ];
 
     pub fn number(self) -> u8 {
@@ -385,7 +426,27 @@ impl AlertKind {
             AlertKind::OutputFailed => 36,
             AlertKind::PatchNotSaved => 37,
             AlertKind::SparePlays => 38,
+            AlertKind::LineAddressShared => 39,
+            AlertKind::LineReceiver => 40,
+            AlertKind::LineSilent => 41,
+            AlertKind::LineOtherClock => 42,
+            AlertKind::LineNameTaken => 43,
+            AlertKind::LinesFile => 44,
+            AlertKind::LineSource => 45,
+            AlertKind::LinesTakenAway => 46,
+            AlertKind::LineVersions => 47,
+            AlertKind::LineLoses => 48,
         }
+    }
+
+    /// Whether it is about the Dante lines: about the engine, then, though several may stand.
+    pub fn is_of_lines(self) -> bool {
+        AlertKind::is_number_of_lines(self.number())
+    }
+
+    /// The same by a kind's number, as a controller reads it.
+    pub fn is_number_of_lines(kind: u8) -> bool {
+        (39..=48).contains(&kind)
     }
 
     /// Its name, as /metrics labels it.
@@ -429,6 +490,16 @@ impl AlertKind {
             AlertKind::OutputFailed => "output_failed",
             AlertKind::PatchNotSaved => "patch_not_saved",
             AlertKind::SparePlays => "spare_plays",
+            AlertKind::LineAddressShared => "line_address_shared",
+            AlertKind::LineReceiver => "line_receiver",
+            AlertKind::LineSilent => "line_silent",
+            AlertKind::LineOtherClock => "line_other_clock",
+            AlertKind::LineNameTaken => "line_name_taken",
+            AlertKind::LinesFile => "lines_file",
+            AlertKind::LineSource => "line_source",
+            AlertKind::LinesTakenAway => "lines_taken_away",
+            AlertKind::LineVersions => "line_versions",
+            AlertKind::LineLoses => "line_loses",
         }
     }
 
@@ -445,10 +516,86 @@ impl AlertKind {
             | AlertKind::SoundGivenUp
             | AlertKind::OutputAway
             | AlertKind::OutputFailed
-            | AlertKind::PatchNotSaved => Level::Fail,
+            | AlertKind::PatchNotSaved
+            | AlertKind::LineAddressShared
+            | AlertKind::LineSilent
+            | AlertKind::LineOtherClock
+            | AlertKind::LineLoses
+            | AlertKind::LinesFile
+            | AlertKind::LinesTakenAway => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned | AlertKind::SparePlays => Level::Info,
             _ => Level::Warn,
+        }
+    }
+
+    /// A line about it at the level and in the area that the log has for it.
+    pub(crate) fn filed(self, line: Line) -> Line {
+        let level = match self.level() {
+            Level::Fail => line::Level::Error,
+            Level::Warn => line::Level::Warn,
+            Level::Info => line::Level::Info,
+        };
+        line.at(level).of(self.area())
+    }
+
+    /// What one that stands says by now, in place of what it said.
+    pub(crate) fn told_again(self, line: Line) -> Line {
+        self.filed(line).of_kind("says now: ", self.words())
+    }
+
+    /// Where the log files it.
+    fn area(self) -> Area {
+        match self {
+            AlertKind::ClockUnlocked
+            | AlertKind::LeaderChanged
+            | AlertKind::SyncLost
+            | AlertKind::LeaderThrashing
+            | AlertKind::MasterContested
+            | AlertKind::LeaderStepped
+            | AlertKind::PathDelayJumped
+            | AlertKind::ClockRoleChanged
+            | AlertKind::PtpExcessTraffic
+            | AlertKind::StepHeld
+            | AlertKind::LeaderRefused
+            | AlertKind::LineOtherClock => Area::Clock,
+            AlertKind::PatchRecovered
+            | AlertKind::PatchUnreadable
+            | AlertKind::PatchEdited
+            | AlertKind::PatchNotSaved
+            | AlertKind::ChangesNotKept
+            | AlertKind::Pinned
+            | AlertKind::LinesFile
+            | AlertKind::LinesTakenAway
+            | AlertKind::LineVersions => Area::File,
+            AlertKind::StreamsSeenFull
+            | AlertKind::DevicesFoundFull
+            | AlertKind::KeysNotAnnounced
+            | AlertKind::SameDeviceId
+            | AlertKind::LineNameTaken => Area::Discovery,
+            AlertKind::OtherSystem
+            | AlertKind::SystemDomain
+            | AlertKind::SlowHeartbeat
+            | AlertKind::RegistryRefuses => Area::Control,
+            AlertKind::SoundGivenUp
+            | AlertKind::OutputAway
+            | AlertKind::OutputFailed
+            | AlertKind::SparePlays => Area::Sound,
+            // Each is named, so that a new one is not filed here by chance.
+            AlertKind::Silence
+            | AlertKind::Resyncing
+            | AlertKind::MarginLow
+            | AlertKind::AddressTaken
+            | AlertKind::UnitReplaced
+            | AlertKind::AddressShared
+            | AlertKind::PatchOverProfile
+            | AlertKind::MayBeAnother
+            | AlertKind::ChannelsMissing
+            | AlertKind::LineAddressShared
+            | AlertKind::LineReceiver
+            | AlertKind::LineSilent
+            | AlertKind::LineSource
+            | AlertKind::LineLoses => Area::Stream,
         }
     }
 
@@ -508,6 +655,16 @@ impl AlertKind {
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
             AlertKind::MayBeAnother => "another device may be playing",
+            AlertKind::LineAddressShared => "another device sends to a Dante line's address",
+            AlertKind::LineReceiver => "another unit answers to the name of a Dante line's receiver",
+            AlertKind::LineSilent => "a Dante line is silent",
+            AlertKind::LineOtherClock => "a Dante line's source is on another clock",
+            AlertKind::LineNameTaken => "two Dante lines have one name",
+            AlertKind::LinesFile => "the file of the Dante lines",
+            AlertKind::LineSource => "a Dante line may carry another device",
+            AlertKind::LinesTakenAway => "Dante lines were taken away",
+            AlertKind::LineVersions => "two versions of a Dante line",
+            AlertKind::LineLoses => "a Dante line loses audio",
             AlertKind::ChannelsMissing => "channels not sent",
             AlertKind::OutputAway => "silent",
             AlertKind::OutputFailed => "silent, could not be opened",
@@ -556,11 +713,97 @@ pub struct Alert {
     pub since_unix_ms: u64,
     /// For people.
     pub text: String,
+    /// What `text` was made from; `None` for an alert whose sentence has no number yet.
+    pub said: Option<Said>,
+    /// `text` with its private parts marked, where no `said` has them.
+    pub marked: Option<Line>,
+}
+
+/// What an alert says: its English, and what that was made from.
+#[derive(Clone, Debug)]
+struct Says {
+    text: String,
+    said: Option<Said>,
+    marked: Option<Line>,
+}
+
+impl Says {
+    /// A sentence of the table's.
+    fn numbered(kind: AlertKind, said: Said) -> Says {
+        match said.english() {
+            Some(text) => Says {
+                text,
+                said: Some(said),
+                marked: None,
+            },
+            // Not reached: the constructors fill every place. The headline alone is still true.
+            None => Says::plain(kind, ""),
+        }
+    }
+
+    /// A sentence without a number yet: the kind's words, and `detail` if there is one.
+    fn plain(kind: AlertKind, detail: &str) -> Says {
+        let mut text = kind.words().to_string();
+        if !detail.is_empty() {
+            text = format!("{text}: {detail}");
+        }
+        Says {
+            text,
+            said: None,
+            marked: None,
+        }
+    }
+
+    /// The same, of a `detail` that knows its private parts.
+    fn marked(kind: AlertKind, detail: Line) -> Says {
+        let line = entry!(Info, Engine, "{}: {}", kind.words(), detail);
+        Says {
+            text: line.to_string(),
+            said: None,
+            marked: Some(line),
+        }
+    }
 }
 
 impl Alert {
+    /// Says `says` from now on; whether that reads otherwise than before. While the text is the
+    /// same the alert is the same, its details too.
+    fn say(&mut self, says: Says) -> bool {
+        let news = self.text != says.text;
+        if news {
+            self.text = says.text;
+            (self.said, self.marked) = (says.said, says.marked);
+        }
+        news
+    }
+
     pub fn level(&self) -> Level {
         self.kind.level()
+    }
+
+    /// The endpoint a controller is told: a Dante line has none (`endpoint` tells its alerts apart).
+    pub fn about(&self) -> u32 {
+        match self.kind.is_of_lines() {
+            true => 0,
+            false => self.endpoint,
+        }
+    }
+
+    /// As the log keeps it, after `before`. Of a sentence with no number yet the kind's own words
+    /// are shown, and the rest, which may name anybody, is private as a whole; a Dante line's
+    /// knows its private parts.
+    pub fn line(&self, before: &'static str) -> Line {
+        let said = self.said.as_ref().and_then(Said::line);
+        let line = said.or_else(|| self.marked.clone()).unwrap_or_else(|| {
+            let words = self.kind.words();
+            match self.text.strip_prefix(words) {
+                Some(rest) => entry!(Info, Engine, "{}{}", words, line::other(rest)),
+                None => self.text.clone().into(),
+            }
+        });
+        let line = entry!(Info, Engine, "{}{}", before, line);
+        // Each alert is a kind of its own, whatever its sentence was made from.
+        self.kind.filed(line).of_kind(before, self.kind.words())
     }
 }
 
@@ -625,19 +868,24 @@ pub enum ClockEvent {
 impl ClockEvent {
     /// Its words for people, as its alert says it.
     pub fn text(&self) -> String {
-        let (kind, detail) = self.alert();
-        format!("{}: {detail}", kind.words())
+        let (kind, said) = self.alert();
+        Says::numbered(kind, said).text
     }
 
-    fn alert(&self) -> (AlertKind, String) {
+    /// The same as a line: the clocks' identities marked.
+    pub fn line(&self) -> Line {
+        let line = self.alert().1.line().unwrap_or_else(|| self.text().into());
+        line.at(line::Level::Warn).of(Area::Clock)
+    }
+
+    fn alert(&self) -> (AlertKind, Said) {
         match self {
-            ClockEvent::Contested { master } => (
-                AlertKind::MasterContested,
-                format!("{master}: one numbering with two contents, or two at once; the time may be pulled"),
-            ),
+            ClockEvent::Contested { master } => {
+                (AlertKind::MasterContested, Said::master_contested(master))
+            }
             ClockEvent::Stepped { leader, by_ns } => (
                 AlertKind::LeaderStepped,
-                format!("by {} ms, same leader {leader}", ms_text(*by_ns)),
+                Said::leader_stepped(*by_ns, leader),
             ),
             ClockEvent::PathDelayChanged {
                 leader,
@@ -645,24 +893,10 @@ impl ClockEvent {
                 to_ns,
             } => (
                 AlertKind::PathDelayJumped,
-                format!(
-                    "{} µs to {} µs, leader {leader}",
-                    us_text(*from_ns),
-                    us_text(*to_ns)
-                ),
+                Said::path_delay_jumped(*from_ns, *to_ns, leader),
             ),
         }
     }
-}
-
-/// Nanoseconds as whole microseconds, rounded (half away from zero), not cut toward zero.
-fn us_text(ns: i64) -> String {
-    format!("{}", (ns as f64 / 1e3).round() as i64)
-}
-
-/// Nanoseconds as milliseconds with one decimal.
-fn ms_text(ns: i64) -> String {
-    format!("{:.1}", ns as f64 / 1e6)
 }
 
 /// The path-delay changes said while the PathDelayJumped alert stands.
@@ -975,7 +1209,10 @@ impl Health {
             CLOCK_UNLOCKED_RAISE_MS,
             CLOCK_UNLOCKED_CLEAR_MS,
         ) {
-            Some(true) => self.raise(AlertKind::ClockUnlocked, 0, unix_ms, String::new(), out),
+            Some(true) => {
+                let says = Says::numbered(AlertKind::ClockUnlocked, Said::unlocked());
+                self.raise(AlertKind::ClockUnlocked, 0, unix_ms, says, out);
+            }
             Some(false) => self.clear(AlertKind::ClockUnlocked, 0, out),
             None => {}
         }
@@ -987,21 +1224,11 @@ impl Health {
                 self.leader_changes += 1;
                 self.leader_changed_ms = Some(now_ms);
                 out.push(Change::LeaderChanged { from, to: Some(to) });
-                let text = format!(
-                    "from {} to {}",
-                    from.map(|f| identity_text(&f)).unwrap_or_default(),
-                    identity_text(&to)
-                );
-                if let Some(a) = self
-                    .alerts
-                    .iter_mut()
-                    .find(|a| a.kind == AlertKind::LeaderChanged)
-                {
-                    // Still raised: it says the newest change and holds again.
-                    a.text = format!("{}: {text}", AlertKind::LeaderChanged.words());
-                } else {
-                    self.raise(AlertKind::LeaderChanged, 0, unix_ms, text, out);
-                }
+                let from = from.map(|f| identity_text(&f)).unwrap_or_default();
+                let said = Said::leader_changed(&from, &identity_text(&to));
+                // Still raised: it says the newest change and holds again.
+                let says = Says::numbered(AlertKind::LeaderChanged, said);
+                self.raise_or_say(AlertKind::LeaderChanged, unix_ms, says, out);
             }
             if self.leader.is_some_and(|from| from != to) {
                 self.thrashing(now_ms, unix_ms, self.leader, to, out);
@@ -1122,7 +1349,7 @@ impl Health {
         }
         for (kind, up) in steps {
             if up {
-                self.raise(kind, l.id, unix_ms, String::new(), out);
+                self.raise(kind, l.id, unix_ms, Says::plain(kind, ""), out);
             } else {
                 self.clear(kind, l.id, out);
             }
@@ -1133,7 +1360,7 @@ impl Health {
     /// patch file's alerts, which no point clears.
     pub fn stand(&mut self, kind: AlertKind, unix_ms: u64, detail: String) -> Change {
         let mut out = Vec::with_capacity(1);
-        self.raise(kind, 0, unix_ms, detail, &mut out);
+        self.raise(kind, 0, unix_ms, Says::plain(kind, &detail), &mut out);
         out.remove(0)
     }
 
@@ -1160,20 +1387,39 @@ impl Health {
         unix_ms: u64,
         detail: String,
     ) -> (Vec<Change>, bool) {
+        let says = on.then(|| Says::plain(kind, &detail));
+        self.hold_saying(kind, endpoint, unix_ms, says)
+    }
+
+    /// The same, of a `detail` that knows its private parts; None: it does not hold.
+    pub(crate) fn hold_marked(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        unix_ms: u64,
+        detail: Option<Line>,
+    ) -> (Vec<Change>, bool) {
+        let says = detail.map(|d| Says::marked(kind, d));
+        self.hold_saying(kind, endpoint, unix_ms, says)
+    }
+
+    fn hold_saying(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        unix_ms: u64,
+        says: Option<Says>,
+    ) -> (Vec<Change>, bool) {
         let mut out = Vec::new();
-        let text = format!("{}: {detail}", kind.words());
         let standing = self
             .alerts
             .iter_mut()
             .find(|a| a.kind == kind && a.endpoint == endpoint);
-        match (on, standing) {
-            (true, None) => self.raise(kind, endpoint, unix_ms, detail, &mut out),
-            (true, Some(a)) if a.text != text => {
-                a.text = text;
-                return (out, true);
-            }
-            (false, Some(_)) => self.clear(kind, endpoint, &mut out),
-            _ => {}
+        match (says, standing) {
+            (Some(says), None) => self.raise(kind, endpoint, unix_ms, says, &mut out),
+            (Some(says), Some(a)) => return (out, a.say(says)),
+            (None, Some(_)) => self.clear(kind, endpoint, &mut out),
+            (None, None) => {}
         }
         (out, false)
     }
@@ -1213,33 +1459,21 @@ impl Health {
                 clocks.push(text);
             }
         }
-        let detail = format!(
-            "{changes} changes in {} min, between {}",
-            THRASHING_SPAN_MS / 60_000,
-            clocks.join(", ")
-        );
-        self.raise_or_say(AlertKind::LeaderThrashing, unix_ms, detail, out);
+        let said = Said::leader_thrashing(changes as u64, THRASHING_SPAN_MS, &clocks);
+        let says = Says::numbered(AlertKind::LeaderThrashing, said);
+        self.raise_or_say(AlertKind::LeaderThrashing, unix_ms, says, out);
     }
 
-    /// Raises `kind` about the engine, or, while it stands, says `detail` in its text.
-    fn raise_or_say(
-        &mut self,
-        kind: AlertKind,
-        unix_ms: u64,
-        detail: String,
-        out: &mut Vec<Change>,
-    ) {
-        let text = format!("{}: {detail}", kind.words());
+    /// Raises `kind` about the engine, or, while it stands, `says` is what it says now.
+    fn raise_or_say(&mut self, kind: AlertKind, unix_ms: u64, says: Says, out: &mut Vec<Change>) {
         if let Some(a) = self
             .alerts
             .iter_mut()
             .find(|a| a.kind == kind && a.endpoint == 0)
         {
-            if a.text != text {
-                a.text = text;
-            }
+            a.say(says);
         } else {
-            self.raise(kind, 0, unix_ms, detail, out);
+            self.raise(kind, 0, unix_ms, says, out);
         }
     }
 
@@ -1250,10 +1484,10 @@ impl Health {
         kind: AlertKind,
         hold_ms: u64,
         unix_ms: u64,
-        detail: String,
+        says: Says,
     ) -> Vec<Change> {
         let mut out = Vec::new();
-        self.raise_or_say(kind, unix_ms, detail, &mut out);
+        self.raise_or_say(kind, unix_ms, says, &mut out);
         self.held.insert(kind, (hold_ms, None));
         out
     }
@@ -1280,7 +1514,7 @@ impl Health {
     /// largest step, how many there were and the last, so a large step followed by a small one
     /// (a relock just over the slew limit) still reads as the large one.
     pub fn clock_event(&mut self, unix_ms: u64, event: &ClockEvent) -> Vec<Change> {
-        let (kind, mut detail) = event.alert();
+        let (kind, mut said) = event.alert();
         if let ClockEvent::Stepped { leader, by_ns } = event {
             if !self.standing(kind) {
                 self.steps = None;
@@ -1296,15 +1530,20 @@ impl Health {
             };
             let count = count + 1;
             if count > 1 {
-                detail = format!(
-                    "by {} ms, leader {largest_leader} (the largest of {count} steps; last {} ms, leader {leader})",
-                    ms_text(largest),
-                    ms_text(*by_ns)
+                said = Said::leader_stepped_several(
+                    (largest, &largest_leader),
+                    count,
+                    (*by_ns, leader),
                 );
             }
             self.steps = Some((largest, largest_leader, *by_ns, count));
         }
-        if let ClockEvent::PathDelayChanged { from_ns, to_ns, .. } = event {
+        if let ClockEvent::PathDelayChanged {
+            leader,
+            from_ns,
+            to_ns,
+        } = event
+        {
             let news = self.is_news(event);
             if !self.standing(kind) {
                 self.path = None;
@@ -1324,15 +1563,15 @@ impl Health {
                 p.logged_high_ns = p.logged_high_ns.max(*from_ns).max(*to_ns);
             }
             if p.count > 1 {
-                detail = format!(
-                    "{detail} ({} changes, between {} µs and {} µs)",
+                said = Said::path_delay_jumped_several(
+                    (*from_ns, *to_ns),
+                    leader,
                     p.count,
-                    us_text(p.low_ns),
-                    us_text(p.high_ns)
+                    (p.low_ns, p.high_ns),
                 );
             }
         }
-        self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, detail)
+        self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, Says::numbered(kind, said))
     }
 
     /// What the PTP clock counts now (`None` while no clock runs), read each pass (ER 1009 5.4
@@ -1397,29 +1636,20 @@ impl Health {
         let stated = stated_rate(log);
         self.sync_ratio = stated.map(|stated| rate / stated);
         let refused = p.management_rate_limited - w.limited;
-        let detail = match (self.sync_ratio, stated) {
-            (Some(ratio), Some(stated)) if ratio > PTP_EXCESS_RATIO => Some(format!(
-                "Syncs from the leader at {rate:.1} a second, {stated:.1} stated"
-            )),
-            _ if refused > 0 => Some(format!(
-                "{refused} management messages refused for their rate in {seconds:.0} s"
-            )),
+        let said = match (self.sync_ratio, stated) {
+            (Some(ratio), Some(stated)) if ratio > PTP_EXCESS_RATIO => {
+                Some(Said::sync_rate(rate, stated))
+            }
+            _ if refused > 0 => Some(Said::management_refused(refused, span_ms)),
             _ => None,
         };
-        let bad = detail.is_some();
-        match self.excess.step(now_ms, Some(bad), 0, PTP_EXCESS_CLEAR_MS) {
-            Some(true) => self.raise_or_say(
-                AlertKind::PtpExcessTraffic,
-                unix_ms,
-                detail.unwrap_or_default(),
-                &mut out,
-            ),
-            Some(false) => self.clear(AlertKind::PtpExcessTraffic, 0, &mut out),
-            None => {
-                if let (true, Some(detail)) = (self.excess.raised, detail) {
-                    self.raise_or_say(AlertKind::PtpExcessTraffic, unix_ms, detail, &mut out);
-                }
-            }
+        let bad = said.is_some();
+        let turned = self.excess.step(now_ms, Some(bad), 0, PTP_EXCESS_CLEAR_MS);
+        if turned == Some(false) {
+            self.clear(AlertKind::PtpExcessTraffic, 0, &mut out);
+        } else if let (true, Some(said)) = (self.excess.raised, said) {
+            let says = Says::numbered(AlertKind::PtpExcessTraffic, said);
+            self.raise_or_say(AlertKind::PtpExcessTraffic, unix_ms, says, &mut out);
         }
         out
     }
@@ -1443,16 +1673,15 @@ impl Health {
             }
         }
         for &(domain, by_ns) in held {
-            let detail = format!("by {} ms, domain {domain}", ms_text(by_ns));
-            let text = format!("{}: {detail}", AlertKind::StepHeld.words());
+            let says = Says::numbered(AlertKind::StepHeld, Said::step_held(by_ns, domain));
             match self.held_steps.get(&domain) {
                 Some(seq) => {
                     if let Some(a) = self.alerts.iter_mut().find(|a| a.seq == *seq) {
-                        a.text = text;
+                        a.say(says);
                     }
                 }
                 None => {
-                    self.raise(AlertKind::StepHeld, 0, unix_ms, detail, &mut out);
+                    self.raise(AlertKind::StepHeld, 0, unix_ms, says, &mut out);
                     self.held_steps.insert(domain, self.next_seq - 1);
                 }
             }
@@ -1469,16 +1698,12 @@ impl Health {
             self.clear(AlertKind::LeaderRefused, 0, &mut out);
             return out;
         }
-        let detail = refused.join(", ");
-        let text = format!("{}: {detail}", AlertKind::LeaderRefused.words());
-        match self
-            .alerts
-            .iter_mut()
-            .find(|a| a.kind == AlertKind::LeaderRefused && a.endpoint == 0)
-        {
-            Some(a) => a.text = text,
-            None => self.raise(AlertKind::LeaderRefused, 0, unix_ms, detail, &mut out),
-        }
+        let kind = AlertKind::LeaderRefused;
+        let says = match Said::leader_refused(refused) {
+            Some(said) => Says::numbered(kind, said),
+            None => Says::plain(kind, &refused.join(", ")),
+        };
+        self.raise_or_say(kind, unix_ms, says, &mut out);
         out
     }
 
@@ -1531,7 +1756,7 @@ impl Health {
             AlertKind::ClockRoleChanged,
             ROLE_CHANGED_HOLD_MS,
             unix_ms,
-            detail,
+            Says::plain(AlertKind::ClockRoleChanged, &detail),
         )
     }
 
@@ -1540,20 +1765,17 @@ impl Health {
         kind: AlertKind,
         endpoint: u32,
         unix_ms: u64,
-        detail: String,
+        says: Says,
         out: &mut Vec<Change>,
     ) {
-        let text = if detail.is_empty() {
-            kind.words().to_string()
-        } else {
-            format!("{}: {detail}", kind.words())
-        };
         let alert = Alert {
             seq: self.next_seq,
             kind,
             endpoint,
             since_unix_ms: unix_ms,
-            text,
+            text: says.text,
+            said: says.said,
+            marked: says.marked,
         };
         self.next_seq += 1;
         *self.raised.entry(kind).or_default() += 1;

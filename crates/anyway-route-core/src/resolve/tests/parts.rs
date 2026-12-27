@@ -1151,10 +1151,7 @@ fn an_edit_forgets_only_what_it_changes() {
         sub.lines.clear();
         sub.update(&patch);
         assert_eq!(sub.state.flags, Flags::default(), "{flag}");
-        assert_eq!(
-            sub.lines.contains(&"second path removed".to_string()),
-            flag < 3
-        );
+        assert_eq!(sub.lines.contains(&"second path removed".into()), flag < 3);
         assert_eq!(sub.path_down.is_none(), flag < 3);
     }
 }
@@ -2309,7 +2306,7 @@ fn which_name_plays_at_an_address_is_said_when_it_changes() {
     let mut weigh = |ms: u64, sources: &[Source]| {
         sub.lines.clear();
         weigh_unit(&mut sub, sources, &found(&[]), ms, &mut Vec::new());
-        sub.lines.join("; ")
+        Line::joined(std::mem::take(&mut sub.lines)).to_string()
     };
     let vox = || announced(of("Vox", 9, GROUP), 1);
     let line = "played by its address: Vox is announced there";
