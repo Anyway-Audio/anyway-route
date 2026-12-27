@@ -21,6 +21,8 @@ anyway-route-core = { path = "../crates/anyway-route-core" }
 # The phone's core, for the pairing code's parser (it brings the engine with it).
 anyway-route-mobile = { path = "../crates/anyway-route-mobile" }
 toml = "1"
+# The checker of the sentences, and what reads a translator's file.
+words = { path = "../tools/words" }
 
 [workspace]
 
@@ -70,6 +72,13 @@ bench = false
 [[bin]]
 name = "dante_file"
 path = "fuzz_targets/dante_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sentence"
+path = "fuzz_targets/sentence.rs"
 test = false
 doc = false
 bench = false
