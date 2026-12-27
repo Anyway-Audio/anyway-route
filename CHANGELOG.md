@@ -111,6 +111,12 @@ Known limits:
   came. The same held for a program that gives no packet time and sends packets of more than 5 ms.
   Now who sends is told by the packets that come, whatever the description says of their length.
 
+### Fixed: an output that went for a moment, several times in a row, was silent for up to a minute
+
+- On Linux with an older PipeWire (0.3.65, as in Debian 12), an output that is gone for an instant ends its
+  stream, and the engine opened it again after 5 s, then 10, 20, 40 and at most 60 s when it happened again
+  soon after. Now it is 5 s each time.
+
 ### Fixed: an output that cannot be written ended the engine, or kept a hung one alive
 
 - With the output on a full disk the engine ended at its next line; with one that nobody read it stood
