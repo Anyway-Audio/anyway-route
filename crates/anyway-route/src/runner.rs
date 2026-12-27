@@ -3461,11 +3461,7 @@ pub(crate) mod tests {
         let ask = |stream| Action::Beside { id: 1, stream };
         let hears = |r: &Report, n| {
             let w = r.beside.as_ref().filter(|w| w.number >= n);
-            w.is_some_and(|w| {
-                w.heard
-                    .iter()
-                    .any(|h| h.from == interface && h.is_steady(1_000))
-            })
+            w.is_some_and(|w| w.heard.iter().any(|h| h.from == interface && h.is_steady()))
         };
         let there = Some(beside.stream.clone());
         runner.apply(&ask(there), None).unwrap();
@@ -3514,7 +3510,7 @@ pub(crate) mod tests {
         };
         let mut card = Card::new(&sink, 2);
         let steady = |r: &Report| -> Vec<Ipv4Addr> {
-            let heard = r.look.paths[0].iter().filter(|h| h.is_steady(1_000));
+            let heard = r.look.paths[0].iter().filter(|h| h.is_steady());
             heard.map(|h| h.from).collect()
         };
         runner.apply(&with(true, false, None), map.clone()).unwrap();

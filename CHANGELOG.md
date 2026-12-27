@@ -53,6 +53,13 @@ listed at its end.
   the computer's clock set, and once an hour how things stand.
 - **Changed:** `patch.log` is not written any more. An old one is left alone.
 
+### Fixed: silence for good from a sender whose packets are longer than its description says
+
+- A stream described with packets of 0.125 ms and sent in packets of 1 ms was not played by a new
+  subscription, after a start of the engine, or after a silence. It said "missing", though the packets
+  came. The same held for a program that gives no packet time and sends packets of more than 5 ms.
+  Now who sends is told by the packets that come, whatever the description says of their length.
+
 ### Fixed: an output that cannot be written ended the engine, or kept a hung one alive
 
 - With the output on a full disk the engine ended at its next line; with one that nobody read it stood
