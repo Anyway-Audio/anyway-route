@@ -216,6 +216,21 @@ fn handle(to: To) -> Option<File> {
     owned.ok().map(File::from)
 }
 
+/// How long the file is that `f` is a handle on; None for what is no file.
+fn file_len(f: &File) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
+        // Windows' metadata calls a pipe a file too.
+        // SAFETY: asks about a handle that `f` holds open.
+        if unsafe { GetFileType(f.as_raw_handle()) } != FILE_TYPE_DISK {
+            return None;
+        }
+    }
+    f.metadata().ok().filter(|m| m.is_file()).map(|m| m.len())
+}
+
 static OUTPUT: OnceLock<Output> = OnceLock::new();
 static LOG: OnceLock<PathBuf> = OnceLock::new();
 
@@ -229,10 +244,7 @@ fn output() -> &'static Output {
             // Asked for on this thread: the question too may wait for a pipe.
             let files = files.get_or_insert_with(|| [To::Out, To::Err].map(handle));
             let file = files[to as usize].as_ref();
-            let len = file
-                .and_then(|f| f.metadata().ok())
-                .filter(|m| m.is_file())
-                .map(|m| m.len());
+            let len = file.and_then(file_len);
             let line = match len {
                 None => Some(line.to_string()),
                 Some(len) => {
