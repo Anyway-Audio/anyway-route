@@ -125,9 +125,38 @@ that both have the same version.
 **With one computer,** as in every release, none of that holds: what another one sends is nobody's word, as
 the SSRC is in every packet. A line that is sent stays, whoever sends beside it (alert 39). One that is
 found sent when the engine starts waits until that has stopped. So after a power cut an old computer that
-still has the lines, and is up first, sends them: a known limit. The page's **Carry them on this
-computer** tells it to stop where the page reaches it; else switch it off. Of two with a copied disk that
-start within 3 s of each other the one of the lower address sends.
+still has the lines, and is up first, sends them, with its old routes; so it does after a restart of the
+other one, or a loss of its clock: a known limit. Switch it off, and the other one starts by itself. If the
+two did not hear each other when they started, or the network was cut between them, both send until one is
+switched off, and both say so (alert 39). Of two with a copied disk that start within 3 s of each other the
+one of the lower address sends.
+
+Where the page reaches two computers that have the lines, it offers one button, for the one that sends them
+now: **Carry them on** it. The other is told to give them up, and the question names each line and route
+that it has otherwise. One that stands by is never offered, as its copy may be an old one.
+
+## A copy for another computer
+
+The file is the only way back to the same addresses when the computer that carries the lines is gone. No
+engine passes it on: a person copies it.
+
+1. On the other computer Anyway Route has run once already, so that it has a `device-id` of its own.
+   Without that file it takes the first computer's ID from the copy.
+2. Stop Anyway Route there.
+3. Copy `dante.toml` from beside the first computer's [patch file](patch-file.md) to beside the other
+   one's. The first may run on: the file is always whole.
+4. Start it again. It sends nothing: its page says who carries the lines.
+
+Do it again after each change of the lines. **The copy sends what it has:** a line made since is not in it,
+and a channel routed otherwise since goes back to its old source. The page lists what the copy has before
+it sends it, and what it has read of the other computer if it was open when that one went.
+
+When the first computer is gone, press **Carry them on this computer** under Dante lines on the page of the
+one with the copy. It is refused while the lines are still heard, and for the first 35 s after a start.
+
+**Without a copy** the lines are made anew. Another computer can add its first line once the old ones are not
+announced any more, five minutes after the last word of the one that is gone. The new lines have new
+addresses, and every receiver is subscribed again in Dante Controller.
 
 ## Reading and writing
 

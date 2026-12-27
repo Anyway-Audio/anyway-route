@@ -618,7 +618,7 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
             continue;
         }
         note = match same {
-            true if sending(x) > 0 && sending(d) > 0 => format!("{} sends the same lines as {}, and one computer is to", x.name, d.name),
+            true if sending(x) > 0 && sending(d) > 0 => format!("{} sends lines of the same system beside {}, and one computer is to", x.name, d.name),
             true if sending(d) > 0 => format!("{} has the same lines too and stands by: after a power cut it may be the one that sends them. Switch it off, or have it give them up", x.name),
             true => format!("{} and {} have the same lines, and one computer is to: switch the other one off", d.name, x.name),
             false => format!("{} and {} each carry Dante lines of their own, and one computer is to: remove those of one, then add them on the other", d.name, x.name),

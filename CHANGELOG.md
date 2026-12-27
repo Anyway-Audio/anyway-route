@@ -24,15 +24,27 @@ listed at its end.
 - An engine with no lines does nothing new. Over AES70: AnywayEngine class version 5, methods 3.19 to
   3.27 ([docs/aes70.md](docs/aes70.md)); the file is `dante.toml` ([docs/dante-lines-file.md](docs/dante-lines-file.md)).
 - **One computer carries the lines.** A line added on a second one is refused while the first one's are
-  announced, with its address. Where the computer that carried them is gone, **Carry them on this
-  computer** under Dante lines brings them back at the same addresses: nothing changes in Dante Controller.
+  announced, with its address.
+- **Keep a copy of `dante.toml`:** it is the way back when that computer is gone. On another computer that
+  has the copy, **Carry them on this computer** under Dante lines brings the lines back at the same
+  addresses, with the routes of the copy, which the page lists first: nothing changes in Dante Controller.
+  [How to make one](docs/dante-lines-file.md#a-copy-for-another-computer): copy the file, by hand, after
+  each change of the lines. **Without a copy** the lines are made anew, five minutes after the computer
+  went, at new addresses, and every receiver is subscribed again.
 - **Known limits:**
   - Never tried with a real Dante device. The steps for Dante Controller are from Audinate's guide.
   - Only 48 kHz sources timed by the same PTP leader.
   - A change of source has a gap: 2 to 7 ms where a line has the new source already, else 47 to 210 ms
     (measured between network namespaces; a switch may add its own time).
-  - Where an old computer still has the lines, the one that is up first after a power cut sends them. The
-    other says so, and whom to switch off.
+  - Where an old computer still has the lines, it may send them, with its old routes, after a power cut, a
+    restart or a loss of the clock of the one that is to: whoever sends first goes on. The other says so,
+    and whom to switch off (alert 39). When the old one is back, the page offers to have it give them up.
+  - If two computers with the lines did not hear each other when they started, or the network was cut
+    between them, both send until one is switched off; both say so (alert 39).
+  - A source behind a gateway that gets another address is silent until a person says that it is the right
+    one.
+  - Any announcement named "Anyway Out", also an old one, keeps another computer from adding its first line
+    for as long as it stands: five minutes after its last word.
 - **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
   where there is one. To give a copied disk an ID of its own, delete both
   ([docs/aes70.md](docs/aes70.md), alert 25).

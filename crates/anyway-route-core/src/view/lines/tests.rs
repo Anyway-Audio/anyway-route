@@ -550,7 +550,7 @@ fn the_lines_can_be_carried_here_when_their_computer_is_gone() {
     assert_eq!(p.carry.stop, ["booth:1"]);
     assert_eq!(
         p.note,
-        "Booth sends the same lines as Rack, and one computer is to"
+        "Booth sends lines of the same system beside Rack, and one computer is to"
     );
     // Two computers with lines of their own: all are listed, each asked of its own engine.
     b.dante.as_mut().unwrap().system = [2; 16];
@@ -592,7 +592,10 @@ fn a_computer_that_comes_back_is_not_offered_its_old_copy() {
         let two = &mut b.dante.as_mut().unwrap().lines;
         two.pop();
         two[0].channels[0].source = source(1);
-        two.push(line(7, "Truck"));
+        two.push(DanteLineEntry {
+            state: dante_line::NOT_OUR_TURN,
+            ..line(7, "Truck")
+        });
         r.dante.as_mut().unwrap().lines[0].channels[0].source = source(2);
         let p = panel(&[b.clone(), r.clone()], home);
         assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2), "{home}");
