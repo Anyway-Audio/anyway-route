@@ -106,7 +106,7 @@ fnv64 6904aba6981d315e crates/anyway-route-core/src/view/tree/tests.rs
 fnv64 60fd918ebf11ffc4 crates/anyway-route-core/src/view/version.rs
 fnv64 7dd7a8735d85c063 crates/anyway-route-core/src/words.rs
 fnv64 370bad07cab1f6f7 crates/anyway-route-core/src/words/messages.txt
-fnv64 933ae824ec2fc949 crates/anyway-route-core/src/words/reader.rs
+fnv64 7b46715100d827da crates/anyway-route-core/src/words/reader.rs
 fnv64 182d7af44bd6e7a0 crates/anyway-route-core/src/words/reader_tests.rs
 fnv64 0a1049ba5ecc5527 crates/anyway-route-core/src/words/table.rs
 fnv64 d40c2a1b587beb72 crates/anyway-route-core/src/words/tests.rs
