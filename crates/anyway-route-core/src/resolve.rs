@@ -2557,8 +2557,7 @@ impl Sub {
         let Some((stream, source)) = self.its_place(sources) else {
             return;
         };
-        let time = stream.packet_time_us();
-        let steady = window.heard.iter().filter(|h| h.is_steady(time));
+        let steady = window.heard.iter().filter(|h| h.is_steady());
         let steady: Vec<Heard> = steady.copied().collect();
         let mut there = group(self, sources, 0, address(&stream), stream.source, now);
         // What plays says nothing of who sends there.
@@ -3385,10 +3384,8 @@ fn settle(
     let multicast = at.0.is_multicast();
     let twice = paths[1].is_some_and(|s| s.destination.is_multicast());
     let frames = j.stream.frames_per_packet;
-    let steady = |list: &[Heard]| -> Vec<Heard> {
-        let time = j.stream.packet_time_us();
-        list.iter().filter(|h| h.is_steady(time)).copied().collect()
-    };
+    let steady =
+        |list: &[Heard]| -> Vec<Heard> { list.iter().filter(|h| h.is_steady()).copied().collect() };
     let look = look.filter(|l| l.number != 0 && l.number != j.look && !joined_now);
     // Nothing comes from whom it was told to take: the session stays with that one for as long as
     // it would be played if it sent again, and who sends is listened to beside it.

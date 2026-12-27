@@ -55,11 +55,10 @@ pub struct Heard {
 }
 
 impl Heard {
-    /// Whether it sends a stream of this packet time, not a stray packet: a fifth or more of the
-    /// packets a window holds, and three at least.
-    pub fn is_steady(&self, packet_time_us: u64) -> bool {
-        let whole = LISTEN_MS * 1_000 / packet_time_us.max(1);
-        u64::from(self.packets) >= (whole / 5).max(3)
+    /// Whether it sends a stream, not a stray packet: three packets in a window. Not measured by
+    /// the packet time of its description: that may be out of date, or not be given at all.
+    pub fn is_steady(&self) -> bool {
+        self.packets >= 3
     }
 
     /// Whether these are the packets of the sender that sent `before`, `ms` earlier, which has sent
@@ -560,22 +559,7 @@ mod tests {
             packets,
             ..sends(1, 1, 0)
         };
-        for described in [125, 1_000, 4_000, 20_000] {
-            assert!(!of(2).is_steady(described) && of(3).is_steady(described));
-        }
-    }
-
-    #[test]
-    fn a_sender_with_longer_packets_than_described_is_one() {
-        // In a window: 1 ms described as 125 us; and 7.6 ms, as programs that fill a packet to an
-        // Ethernet frame send, with no packet time in the description, which is read as 1 ms.
-        for (packets, described) in [(100, 125), (13, 1_000)] {
-            let heard = Heard {
-                packets,
-                ..sends(1, 1, 0)
-            };
-            assert!(heard.is_steady(described), "{packets}, {described}");
-        }
+        assert!(!of(2).is_steady() && of(3).is_steady());
     }
 
     #[test]
