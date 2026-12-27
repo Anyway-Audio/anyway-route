@@ -91,6 +91,8 @@ struct SourceSub {
     unit: Option<String>,
     /// It was known by a description when the subscription was made.
     described: bool,
+    /// And is received by it: a gateway announces it.
+    by_sdp: bool,
 }
 
 /// What a computer that does not carry the lines hears of one.
@@ -820,20 +822,23 @@ impl Core {
             Some(s) => self.another_picked(uid, channel, s)?,
             None => (false, Vec::new()),
         };
-        let moved_to = source.as_ref().and_then(|s| {
-            let l = self.lines.as_ref()?;
-            match self.moved_to(l, &s.stream).as_slice() {
-                [one] => Some(one.to_sdp()),
-                _ => None,
-            }
-        });
+        let its = source.as_ref().zip(self.lines.as_ref());
+        let moved_to = its.map(|(s, l)| self.moved_to(l, &s.stream));
+        let moved_to = moved_to.unwrap_or_default();
+        let several = moved_to.len() > 1;
+        let moved_to = moved_to.first().filter(|_| !several).map(|s| s.to_sdp());
         let mut again = false;
         let changed = self.edit_lines(now_ms, unix_ms, |doc, own| {
             let had = doc.line(uid).and_then(|l| l.route(channel));
             let had = had.map(|r| (r.stream.clone(), r.from));
             again = given.is_some_and(|s| had == Some((s.stream, s.from)));
             let had = doc.audio_bytes();
+            let unit = source.as_ref().and_then(|s| doc.known_of(&s.stream).0);
             let changed = doc.set_route(own, uid, channel, source.clone(), most)?;
+            // Which of several is meant is not said by that: nothing is forgotten for it.
+            if let Some((s, unit)) = source.as_ref().zip(unit).filter(|_| again && several) {
+                doc.learn_source(&s.stream, Some(&unit), None);
+            }
             match doc.audio_bytes() {
                 needs if needs > audio.max(had) => {
                     let most = audio;
@@ -873,7 +878,7 @@ impl Core {
                 self.end_source(now_ms, unix_ms, s.id);
                 self.follow_lines(now_ms, unix_ms);
             }
-        } else if let Some(id) = sources.get(&name).map(|s| s.id) {
+        } else if let Some(id) = sources.get(&name).filter(|_| !several).map(|s| s.id) {
             self.keep_unit(now_ms, &name, id);
             self.on_lines(now_ms, unix_ms, |r| r.accept(now_ms, id));
         }
@@ -888,8 +893,13 @@ impl Core {
         let Some(mut l) = self.lines.take() else {
             return;
         };
-        let unit = l.sources.get(name).and_then(|s| s.unit.clone());
-        if let Some((unit, doc)) = unit.filter(|_| plays).zip(l.doc.as_mut()) {
+        let its = l.sources.get(name);
+        let unit = its.and_then(|s| s.unit.clone()).filter(|_| plays);
+        // One that a gateway announces is known by its description, silent or not.
+        let sdp = || l.doc.as_ref().and_then(|d| d.known_of(name).1);
+        let by_sdp = || sdp().filter(|_| !plays && its.is_some_and(|s| s.by_sdp));
+        let unit = unit.or_else(|| unit_described(None, &by_sdp()?));
+        if let Some((unit, doc)) = unit.zip(l.doc.as_mut()) {
             if doc.learn_source(name, Some(&unit), None) {
                 (l.unsaved, l.saved_ms) = (true, None);
                 self.save_learned(&mut l, now_ms);
@@ -2232,6 +2242,7 @@ impl Core {
                 id,
                 unit,
                 described,
+                by_sdp: follow == Follow::Sdp,
             };
             l.sources.insert(name.to_string(), source);
             l.clocks.insert(id, SourceClock::default());

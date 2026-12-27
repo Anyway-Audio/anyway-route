@@ -18,9 +18,12 @@ fn pick(r: &mut Rig, uid: Id, channel: u16, unit: usize) {
     r.take();
 }
 
+/// What the first line's two channels carry.
 fn on(r: &Rig) -> Vec<Option<(usize, u16)>> {
     let line = r.open.keys().next();
-    line.map_or(Vec::new(), |id| r.audio(*id))
+    let mut on = line.map_or(Vec::new(), |id| r.audio(*id));
+    on.resize(2, None);
+    on
 }
 
 /// The button, as the page sends it: what the engine says that the channel has.
@@ -133,6 +136,79 @@ fn a_moved_device_behind_a_gateway_plays_after_one_press() {
             r.run(60_000);
             assert_eq!(on(&r)[0], Some((0, 1)), "{tag}, after a power cut");
         }
+    }
+}
+
+/// The same with the namesake there, and nobody picks: the same source given again says nothing of which
+/// one is meant, and forgets nothing; after a power cut whoever plays is said to be another.
+#[test]
+fn a_namesake_never_takes_the_place_of_a_moved_device_without_a_word() {
+    for given in [false, true] {
+        let behind = Unit {
+            by: Some(77),
+            ..Unit::new("Mic", 2)
+        };
+        let mut r = Rig::new("fourth-unsaid", &[behind, Unit::new("Mic", 1)]);
+        let uid = r.add(9);
+        pick(&mut r, uid, 1, 0);
+        r.run(10_000);
+        let key = r.units[0].key();
+        r.withdraw(&key);
+        let u = &mut r.units[0];
+        (u.session, u.group, u.host) = (77, 50, 51);
+        r.announce(0);
+        r.run(60_000);
+        assert_eq!(on(&r)[0], None);
+        let known = doc_of(&r).known_of("Mic");
+        if given {
+            press(&mut r, uid, 1);
+            r.run(10_000);
+        }
+        assert_eq!((on(&r)[0], doc_of(&r).known_of("Mic")), (None, known));
+        r.restart_as_killed();
+        r.run(60_000);
+        let said = r.alert(AlertKind::LineSource);
+        assert!(
+            on(&r)[0].is_none_or(|a| a.0 == 0) || said.is_some(),
+            "given {given}: {:?}",
+            r.channel(uid, 1)
+        );
+    }
+}
+
+/// Another device in the place of one behind a gateway, accepted by a person: it is the one after a power
+/// cut too.
+#[test]
+fn an_accepted_device_behind_a_gateway_is_the_one_after_a_power_cut() {
+    for wait in [100, 5_000] {
+        let behind = Unit {
+            by: Some(77),
+            ..Unit::new("Mic", 2)
+        };
+        let mut r = Rig::new("fourth-accepted", &[behind]);
+        let uid = r.add(9);
+        pick(&mut r, uid, 1, 0);
+        r.run(10_000);
+        r.units[0].on = false;
+        r.quiet = true;
+        r.run(5_000);
+        r.units.push(Unit {
+            group: 2,
+            ..Unit::new("Unsaid", 7)
+        });
+        r.run(6_000);
+        assert_eq!(on(&r)[0], None, "{:?}", r.channel(uid, 1));
+        assert!(r.c.lines().unwrap().lines[0].acceptable[0]);
+        press(&mut r, uid, 1);
+        r.run(2_000);
+        assert_eq!(on(&r)[0], Some((1, 1)));
+        r.run(wait);
+        r.restart_as_killed();
+        // Nobody says what it is called, then as before.
+        let key = r.units[1].key();
+        r.withdraw(&key);
+        r.run(60_000);
+        assert_eq!(on(&r)[0], Some((1, 1)), "{:?}", r.channel(uid, 1));
     }
 }
 
