@@ -84,7 +84,7 @@ pub enum Plural {
 
 impl Plural {
     pub fn form(self, n: u64) -> Form {
-        let millions = n != 0 && n % 1_000_000 == 0;
+        let millions = n != 0 && n.is_multiple_of(1_000_000);
         match (self, n) {
             (Plural::Same, _) => Form::Other,
             (Plural::Arabic, 0) => Form::Zero,
