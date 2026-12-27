@@ -1764,7 +1764,7 @@ impl Held {
             media: session.media(),
             offset,
             channels: usize::from(self.stream.channels),
-            has: session.used_channels(),
+            has: (!self.idle).then(|| session.used_channels()),
             running_late: session.running_late(),
         };
         #[cfg(test)]
@@ -2404,6 +2404,7 @@ impl Runner {
                 session_number: held.session_number,
                 replaced: held.replaced,
                 plays: held.plays,
+                idle: held.idle,
                 domain: held.domain,
                 second: held.second,
                 started_ns: now_ns,

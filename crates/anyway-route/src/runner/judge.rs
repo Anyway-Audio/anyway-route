@@ -800,7 +800,9 @@ impl Judge {
                     )
                 };
                 all.push(format!(
-                    "  {k} {id} block {b}: newest {:?}; earlier {:?}",
+                    "  {k} {id} session {} has {:?} block {b}: newest {:?}; earlier {:?}",
+                    h.session_number,
+                    h.session.as_ref().map(|s| s.used_channels()),
                     p.feed.as_ref().map(f),
                     p.earlier
                         .iter()

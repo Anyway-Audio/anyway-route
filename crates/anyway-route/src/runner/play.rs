@@ -51,8 +51,8 @@ pub(super) struct Source {
     pub media: MediaClock,
     pub offset: LinkOffset,
     pub channels: usize,
-    /// Those that the session has memory for now.
-    pub has: ChannelSet,
+    /// Those that the session has memory for now; None: it gave all of it back, and nothing of it is heard.
+    pub has: Option<ChannelSet>,
     pub running_late: Arc<AtomicU32>,
 }
 
@@ -450,7 +450,7 @@ impl Play {
         // outputs from it.
         let newest = self.feeds().map(|f| f.number).max();
         let sessions = Sessions {
-            newest: Some((source.session, source.has)),
+            newest: source.has.map(|has| (source.session, has)),
             ..Sessions::default()
         };
         self.trim(sink, table, map, &sessions, now_ns);

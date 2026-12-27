@@ -137,7 +137,7 @@ impl Rig {
             media: self.sim.media(),
             offset: LinkOffset::automatic(RATE, 480),
             channels: 2,
-            has: ChannelSet::of([0, 1]),
+            has: Some(ChannelSet::of([0, 1])),
             running_late: self.sim.running_late(),
         };
         let now_ns = self.sim.now_ns();
