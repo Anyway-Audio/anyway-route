@@ -864,6 +864,9 @@ impl Sink for PanickySink {
     fn remove(&mut self, id: FeedId) {
         self.sink.remove(id)
     }
+    fn remove_unheard(&mut self, id: FeedId) -> bool {
+        self.sink.remove_unheard(id)
+    }
     fn collect(&mut self) {
         self.sink.collect()
     }
@@ -893,6 +896,9 @@ impl Sink for NoticeSink {
     }
     fn remove(&mut self, id: FeedId) {
         self.sink.remove(id)
+    }
+    fn remove_unheard(&mut self, id: FeedId) -> bool {
+        self.sink.remove_unheard(id)
     }
     fn collect(&mut self) {
         self.sink.collect()
@@ -2833,6 +2839,9 @@ impl Sink for Stuck {
     }
     fn remove(&mut self, id: FeedId) {
         self.0.remove(id)
+    }
+    fn remove_unheard(&mut self, id: FeedId) -> bool {
+        self.0.remove_unheard(id)
     }
     fn collect(&mut self) {
         while !self.1.load(Ordering::Relaxed) {

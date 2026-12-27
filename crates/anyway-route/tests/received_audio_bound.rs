@@ -313,7 +313,7 @@ fn a_stream_joined_again_waits_for_all_it_had() {
 }
 
 /// An output given another channel, with room: the memory of the channel it had is kept for as
-/// long as the feed that plays it does, and goes with it. (Given back a pass too early, the
+/// long as the feed that has it may be heard, and goes with it. (Given back a pass too early, the
 /// output was silent for 180 ms.)
 #[test]
 fn a_replaced_channel_keeps_its_memory_until_its_feed_goes() {
@@ -323,18 +323,18 @@ fn a_replaced_channel_keeps_its_memory_until_its_feed_goes() {
         eprintln!("{e}: skipped");
         return;
     }
-    rig.run(100);
+    rig.run(400);
     let (one, two) = (audio_bytes(48_000, 1), audio_bytes(48_000, 2));
     assert_eq!(rig.report(1).audio_bytes, one);
     let change = Action::Refeed { id: 1 };
-    rig.runner.apply(&change, on([1])).unwrap();
-    // Nobody sends, so the new feed never sounds and the old one stays for its 2 s.
-    for _ in 0..10 {
+    for channel in [1, 2, 3, 0] {
+        rig.runner.apply(&change, on([channel])).unwrap();
+        // Nobody sends, so nobody has heard the feed before: it is taken back, and until the card has
+        // said so it may begin.
         assert_eq!(rig.report(1).audio_bytes, two);
         rig.run(100);
+        assert_eq!(rig.report(1).audio_bytes, one);
     }
-    rig.run(1_500);
-    assert_eq!(rig.report(1).audio_bytes, one);
     rig.runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
