@@ -708,10 +708,9 @@ fn all_lines_fail(tag: &str, small: bool, lines: u32, streams: u32) {
         }
     }
     let bytes: usize = all.iter().map(|l| l.len() + APART).sum();
-    assert!(
-        bytes < 256 << 10,
-        "{bytes}: they fit though nothing is written meanwhile"
-    );
+    // They fit though nothing is written meanwhile.
+    let room = if small { 64 << 10 } else { 256 << 10 };
+    assert!(bytes < room, "{bytes}");
     for l in &all {
         log.line(0, l.clone());
     }
