@@ -138,7 +138,7 @@ struct Out {
     raw: f32,
     run: u64,
     /// Heard, by its stream sending whole: may not fall silent before the choice.
-    hold: bool,
+    hold: Option<usize>,
     quiet_from: Option<u64>,
     bad: Option<(&'static str, u64, String)>,
     told_bad: Option<u64>,
@@ -257,7 +257,7 @@ impl J {
             now: Some(None),
             raw: 0.0,
             run: 0,
-            hold: false,
+            hold: None,
             quiet_from: None,
             bad: None,
             told_bad: None,
@@ -469,7 +469,7 @@ impl J {
                     // What was heard before may be the same, and go yet.
                     if !soon || !out.prior.contains(&id) {
                         out.came = true;
-                        out.hold = false;
+                        out.hold = None;
                     }
                     None
                 } else if soon {
@@ -572,6 +572,19 @@ impl J {
         self.mind_full();
         self.full = self.f < self.full_at + 300 * MS && self.full_at > 0;
         let still = self.r.still_heard(now);
+        for out in &mut self.outs {
+            // It rests on the stream that is heard, or was last: for as long as that one sends whole.
+            if let (Some(_), Some(Some(id))) = (out.hold, out.now) {
+                out.hold = Some(id.0);
+            }
+            out.hold = out
+                .hold
+                .filter(|n| w(|w| w.s[*n].whole + 9_600 <= w.s[*n].next));
+            // What fell silent while the mixer was full gave way for want of room.
+            if self.full && out.now == Some(None) {
+                out.hold = None;
+            }
+        }
         for o in 0..self.outs.len() {
             let (c, _) = self.at(o);
             let (there, stands, up) = (self.cards[c].there, self.cards[c].stands, self.cards[c].up);
@@ -591,10 +604,6 @@ impl J {
             }
             if t.no_room && !self.full {
                 self.lasts("TABLE no room without need", o, format!("output {o}"));
-            }
-            // What fell silent while the mixer was full gave way for want of room.
-            if self.full && out.now == Some(None) {
-                self.outs[o].hold = false;
             }
             // Judged only in peace.
             if out.run < 80 * MS || self.f < out.since + SOON + self.every {
@@ -653,7 +662,14 @@ impl J {
                             self.lasts("TABLE heard, and silent", o, format!("output {o}: {id:?}"));
                         }
                     }
-                    if !told.is_empty() && out.run > 2_200 * MS {
+                    // The stream sends whole, or has sent nothing: for longer than what it was may be told.
+                    let long = |n: &usize| {
+                        w(|w| {
+                            let s = &w.s[*n];
+                            s.next > s.whole.min(s.any) + 2_200 * MS as i64
+                        })
+                    };
+                    if told.iter().any(long) && out.run > 2_200 * MS {
                         self.lasts("TOLD and silent", o, format!("output {o} told {told:?}"));
                     }
                 }
@@ -679,21 +695,13 @@ impl J {
                         ),
                     );
                 }
-                if out.hold && !self.full && out.now == Some(None) {
+                if out.hold.is_some() && !self.full && out.now == Some(None) {
                     self.find(
                         "fell silent before the choice",
                         0,
                         format!("output {o} wants {id:?}"),
                     );
-                    self.outs[o].hold = false;
-                }
-            }
-        }
-        // What the hold rests on: the stream heard sends whole.
-        for o in 0..self.outs.len() {
-            if let (true, Some(Some(id))) = (self.outs[o].hold, self.outs[o].now) {
-                if w(|w| w.s[id.0].whole + 9_600 > w.s[id.0].next) {
-                    self.outs[o].hold = false;
+                    self.outs[o].hold = None;
                 }
             }
         }
@@ -807,12 +815,12 @@ impl J {
             if let Some(Some(id)) = o.now {
                 o.prior.insert(id);
             }
-            o.hold = !(up || listens)
-                && to.is_some()
-                && was.is_some()
-                && matches!(o.now, Some(Some(_)))
-                && o.run > 60 * MS
-                && !soon;
+            o.hold = match o.now {
+                Some(Some(id)) if to.is_some() && was.is_some() && o.run > 60 * MS => {
+                    (!up && !listens && !soon).then_some(id.0)
+                }
+                _ => None,
+            };
             (o.want, o.since, o.came) = (*to, f, false);
         }
         let used: BTreeSet<usize> = self.outs.iter().filter_map(|o| Some(o.want?.0)).collect();
@@ -923,7 +931,7 @@ impl J {
         for o in 0..self.outs.len() {
             if self.at(o).0 == c {
                 let o = &mut self.outs[o];
-                (o.hold, o.now, o.raw, o.run) = (false, Some(None), 0.0, 1);
+                (o.hold, o.now, o.raw, o.run) = (None, Some(None), 0.0, 1);
             }
         }
         self.edited = self.f;
@@ -976,7 +984,7 @@ impl J {
         }
         for o in 0..self.outs.len() {
             if self.at(o).0 == c {
-                self.outs[o].hold = false;
+                self.outs[o].hold = None;
             }
         }
     }
