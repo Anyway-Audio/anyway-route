@@ -26,6 +26,8 @@
 //! Names go in as they are: nothing here cleans them, so what is made here is set as text on a
 //! screen, never as HTML.
 
+pub mod reader;
+
 use crate::entry;
 use crate::line::{self, Line};
 
