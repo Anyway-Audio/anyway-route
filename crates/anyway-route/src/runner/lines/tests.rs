@@ -157,7 +157,8 @@ impl Lab {
             let mut s = SendSession::open(interface, config, Some(gm.clone()), model).unwrap();
             streams.push(s.stream().clone());
             let (stop, late) = (stop.clone(), LATE.with_borrow(Arc::clone));
-            std::thread::spawn(move || {
+            let source = std::thread::Builder::new().name(format!("source {n}"));
+            let source = source.spawn(move || {
                 // In real time where the system lets it, as the line's own thread: a Mac wakes any other late.
                 promote_current_thread(1_000_000, 100_000);
                 let mut pattern = Pattern(n);
@@ -165,6 +166,7 @@ impl Lab {
                     late.packet(s.send_next(&mut pattern).late_ns);
                 }
             });
+            source.unwrap();
         }
         let sink = TestSink::new(2, 48_000);
         let mut runner = Runner::new(interface, Box::new(move || Ok(Box::new(sink.clone()))));
@@ -255,6 +257,14 @@ impl Lab {
                 let packet = (word(0) as u16, word(4), frames.collect());
                 self.heard.push(packet);
             }
+        }
+    }
+
+    /// Passes until `ms` have gone by, on a machine whose pauses last longer too: for what the lines do by time.
+    fn run_for(&mut self, ms: u64) {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(ms) {
+            self.run(10);
         }
     }
 
@@ -354,45 +364,47 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
 /// one is sent on until the new one can be, however the join goes, but not for ever.
 #[test]
 fn a_change_to_a_source_not_received_yet_leaves_no_hole() {
-    let Some(mut lab) = Lab::new(42_374, 90) else {
-        return;
-    };
-    let mut now = 1;
-    lab.join(now, false);
-    lab.route(Some((1, 1)), None);
-    lab.run(700);
-    for listens_ms in [0, 100, 400, 1_500] {
-        let next = 3 - now;
-        lab.heard.clear();
-        lab.runner.end_line_source(u32::from(now));
-        assert!(!lab.runner.has_line_source(u32::from(now)));
-        lab.route(Some((u32::from(next), 1)), None);
-        // Until it is known who sends it.
-        lab.run(listens_ms);
-        lab.join(next, false);
+    judged(|| {
+        let Some(mut lab) = Lab::new(42_374, 90) else {
+            return;
+        };
+        let mut now = 1;
+        lab.join(now, false);
+        lab.route(Some((1, 1)), None);
         lab.run(700);
-        lab.no_packet_is_lost();
-        let all = lab.heard.len();
-        let (old, silent, _) = lab.count(0, (now, 1));
-        let new = lab.count(0, (next, 1)).0;
-        println!("measured: joined after {listens_ms} ms: {silent} ms silent, {old} old, {new} new of {all}");
-        assert!(silent <= all / 100, "{silent} of {all} silent");
-        assert!(
-            old + new + 1 + all / 50 >= all && new > 500,
-            "{old} {new} of {all}"
-        );
-        now = next;
-    }
-    // Nobody sends the next: the one before goes after 2 s, and with it what was held for it.
-    lab.runner.end_line_source(u32::from(now));
-    lab.route(Some((77, 1)), None);
-    lab.run(1_000);
-    assert_eq!(lab.runner.lines.going.len(), 1);
-    lab.run(1_300);
-    assert_eq!(lab.runner.lines.going.len(), 0);
-    lab.heard.clear();
-    lab.run(200);
-    assert_eq!(lab.count(0, (now, 1)).1, lab.heard.len());
+        for listens_ms in [0, 100, 400, 1_500] {
+            let next = 3 - now;
+            lab.heard.clear();
+            lab.runner.end_line_source(u32::from(now));
+            assert!(!lab.runner.has_line_source(u32::from(now)));
+            lab.route(Some((u32::from(next), 1)), None);
+            // Until it is known who sends it: for less than the 2 s for which the one before is kept.
+            lab.run_for(listens_ms);
+            lab.join(next, false);
+            lab.run(700);
+            lab.no_packet_is_lost();
+            let all = lab.heard.len();
+            let (old, silent, _) = lab.count(0, (now, 1));
+            let new = lab.count(0, (next, 1)).0;
+            println!("measured: joined after {listens_ms} ms: {silent} ms silent, {old} old, {new} new of {all}");
+            assert!(silent <= all / 100, "{silent} of {all} silent");
+            assert!(
+                old + new + 1 + all / 50 >= all && new > 500,
+                "{old} {new} of {all}"
+            );
+            now = next;
+        }
+        // Nobody sends the next: the one before goes after 2 s, and with it what was held for it.
+        lab.runner.end_line_source(u32::from(now));
+        lab.route(Some((77, 1)), None);
+        lab.run_for(1_000);
+        assert_eq!(lab.runner.lines.going.len(), 1);
+        lab.run_for(1_300);
+        assert_eq!(lab.runner.lines.going.len(), 0);
+        lab.heard.clear();
+        lab.run(200);
+        assert_eq!(lab.count(0, (now, 1)).1, lab.heard.len());
+    });
 }
 
 /// A session that takes the place of another (a second path that came back, a lock that did): the one
@@ -685,26 +697,28 @@ fn an_ear_tells_what_a_lines_packets_carry_and_how_old_they_are() {
 /// source is chosen: what is sent of the first goes on until the second is there.
 #[test]
 fn a_change_of_source_just_after_its_session_was_replaced_has_no_hole() {
-    let Some(mut lab) = Lab::new(43_374, 96) else {
-        return;
-    };
-    let mut now = 1u8;
-    lab.join(now, false);
-    lab.route(Some((1, 1)), None);
-    lab.run(700);
-    for after in [0, 10, 20] {
-        let next = 3 - now;
-        lab.heard.clear();
-        lab.join(now, true);
-        lab.run(after);
-        lab.runner.end_line_source(u32::from(now));
-        lab.route(Some((u32::from(next), 1)), None);
-        lab.run(400);
-        lab.join(next, false);
+    judged(|| {
+        let Some(mut lab) = Lab::new(43_374, 96) else {
+            return;
+        };
+        let mut now = 1u8;
+        lab.join(now, false);
+        lab.route(Some((1, 1)), None);
         lab.run(700);
-        let (_, silent, _) = lab.count(0, (now, 1));
-        let all = lab.heard.len();
-        assert!(silent <= all / 100, "{after} ms after: {silent} of {all}");
-        now = next;
-    }
+        for after in [0, 10, 20] {
+            let next = 3 - now;
+            lab.heard.clear();
+            lab.join(now, true);
+            lab.run(after);
+            lab.runner.end_line_source(u32::from(now));
+            lab.route(Some((u32::from(next), 1)), None);
+            lab.run(400);
+            lab.join(next, false);
+            lab.run(700);
+            let (_, silent, _) = lab.count(0, (now, 1));
+            let all = lab.heard.len();
+            assert!(silent <= all / 100, "{after} ms after: {silent} of {all}");
+            now = next;
+        }
+    });
 }
