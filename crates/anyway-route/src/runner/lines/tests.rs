@@ -431,7 +431,7 @@ fn the_picked_sources_address_is_listened_to_beside_what_a_line_plays() {
     let [one] = heard.heard[..] else {
         panic!("{heard:?}");
     };
-    assert!(one.from == lab.interface && one.is_steady(1_000));
+    assert!(one.from == lab.interface && one.is_steady());
     assert!(lab.count(0, (1, 1)).0 > lab.heard.len() * 9 / 10);
     // It goes on over a new join, ends when it is not asked any more, and with the source.
     lab.join(1, false);

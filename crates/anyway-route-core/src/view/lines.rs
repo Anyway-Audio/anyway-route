@@ -319,7 +319,7 @@ pub struct Right {
     pub from: u16,
 }
 
-/// Which computer can be told to carry the lines alone ([`carry`]).
+/// Which computer can be told to carry the lines alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Carry {
