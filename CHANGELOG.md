@@ -7,7 +7,43 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
-## Unreleased
+## 0.1.0-beta.8 (2026-12-27)
+
+What a user notices first:
+
+- **A Dante device in AES67 mode can be a destination.** Add it once under **Dante lines** on the routing
+  page, subscribe it once in Dante Controller, and from then on choose what it plays in the matrix. Tried
+  with a receiver we wrote ourselves, **not yet with a real Dante device.**
+- **`anyway-route report`** makes one text file about a fault, with codes in place of names and addresses.
+  The engine's log survives a crash. Nothing is sent anywhere.
+- **A full disk no longer ends the engine,** nor does an output that nobody reads.
+- **Silence for good is mended** where a sender's packets are longer than its description says.
+- **The page opens with some 30,000 bytes less.**
+
+Before the update:
+
+- **Update all computers together,** as with every beta. An engine and a page of 0.1.0-beta.7 work beside
+  this version; only the Dante lines are not there.
+- **Nothing new is switched on.** With no Dante line made, nothing more is sent or asked for on the network.
+- **The log has a new name.** `patch.log` is not written any more: the log is `patch.engine.log` in the same
+  folder. A script that read the old one, or the program's output in a file, has to be changed.
+- **The patch file stays as it is** (version 6 at most). To go back to 0.1.0-beta.7, install it; it reads the same
+  patch file. It leaves the Dante lines alone: they are silent until this version runs again.
+
+Known limits:
+
+- **No real Dante device has been tried.** The steps for Dante Controller are from Audinate's guide.
+- **Dante lines take 48 kHz sources timed by the same PTP leader** and nothing else, and one computer carries
+  them all. More below.
+- **A log of what happened, not of what was heard:** a fault in a sound card or in another device is not in
+  the report.
+- **On a virtual machine under load, with 64 audio threads at real-time priority,** about one packet in a
+  hundred left up to 18 ms late, too late for a Dante receiver; at ordinary priority none did. The
+  sends of 0.1.0-beta.7 are held up there in the same way. Not yet looked at on a real computer.
+- **After the whole computer stood still for a moment** (heavy overload) sound was not back within 5 s in
+  some runs of a test, as in 0.1.0-beta.7.
+- **Those of 0.1.0-beta.7 stand:** no sound output was tried on a real Mac or Windows computer, a pair whose
+  first path comes in another format is silent, and the others listed there.
 
 ### New: Dante lines
 
@@ -31,8 +67,7 @@ listed at its end.
   [How to make one](docs/dante-lines-file.md#a-copy-for-another-computer): copy the file, by hand, after
   each change of the lines. **Without a copy** the lines are made anew, five minutes after the computer
   went, at new addresses, and every receiver is subscribed again.
-- **Known limits:**
-  - Never tried with a real Dante device. The steps for Dante Controller are from Audinate's guide.
+- **Known limits of the lines:**
   - Only 48 kHz sources timed by the same PTP leader.
   - A change of source has a gap: 2 to 7 ms where a line has the new source already, else 47 to 210 ms
     (measured between network namespaces; a switch may add its own time).
@@ -82,6 +117,13 @@ listed at its end.
   address and why the program ends. The events are in the log beside the patch file;
   while none is written (`--read-only`, `--pinned`, a full disk) they go into the file.
 - One connection from another network ended control and the page the same way.
+
+### Changed: on Anyway Control 0.1.0-beta.14
+
+- A controller, or a page, that was there all the time could be closed for silence when the engine had been
+  busy with another one's long command. Now only its own silence counts.
+- The standing alerts have numbers and details for controllers in other languages later (GetAlertDetails);
+  this engine does not answer it yet. Every sentence stays as it was.
 
 ## 0.1.0-beta.7 (2026-12-26)
 
