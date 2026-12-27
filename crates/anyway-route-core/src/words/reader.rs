@@ -193,9 +193,41 @@ pub struct Sentence<'a> {
     rest: &'a str,
 }
 
+/// A name and what follows it, spaces around it left out.
+fn name(text: &str) -> Result<(&str, &str), Broken> {
+    let text = text.trim_ascii_start();
+    let ours = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_');
+    let end = text.bytes().position(|b| !ours(b)).ok_or(Broken::Brace)?;
+    let (name, after) = text.split_at(end);
+    match name.bytes().next() {
+        Some(b'a'..=b'z') => Ok((name, after.trim_ascii_start())),
+        _ => Err(Broken::Name),
+    }
+}
+
 impl<'a> Sentence<'a> {
-    pub fn of(_text: &'a str) -> Result<Sentence<'a>, Broken> {
-        Err(Broken::Unknown)
+    pub fn of(text: &'a str) -> Result<Sentence<'a>, Broken> {
+        let plain = Sentence {
+            count: None,
+            rest: text,
+        };
+        let Some(inside) = text.strip_prefix('{') else {
+            return Ok(plain);
+        };
+        let (count, after) = name(inside)?;
+        let Some(after) = after.strip_prefix(',') else {
+            return Ok(plain);
+        };
+        let rest = after
+            .trim_ascii_start()
+            .strip_prefix("plural")
+            .and_then(|r| r.trim_ascii_start().strip_prefix(','))
+            .and_then(|r| r.strip_suffix('}'))
+            .ok_or(Broken::Plural)?;
+        Ok(Sentence {
+            count: Some(count),
+            rest,
+        })
     }
 
     /// Its branches; a sentence without a plural has one, for no case.
@@ -213,33 +245,136 @@ pub struct Branches<'a> {
     rest: Option<&'a str>,
 }
 
+/// One branch of a plural, and what follows it.
+fn branch(text: &str) -> Result<(Case, &str, &str), Broken> {
+    let end = text
+        .bytes()
+        .position(|b| b == b'{' || b.is_ascii_whitespace());
+    let (word, after) = text.split_at(end.unwrap_or(text.len()));
+    let case = match word.strip_prefix('=') {
+        Some(n) if n.bytes().all(|b| b.is_ascii_digit()) => n.parse().ok().map(Case::Exactly),
+        Some(_) => None,
+        None => {
+            let form = Form::ALL.iter().find(|(_, name)| *name == word);
+            form.map(|(form, _)| Case::Form(*form))
+        }
+    };
+    let case = case.ok_or(Broken::Form)?;
+    let inside = after.trim_ascii_start().strip_prefix('{');
+    let inside = inside.ok_or(Broken::Brace)?;
+    let mut open = 1usize;
+    let end = inside.bytes().position(|b| {
+        match b {
+            b'{' => open += 1,
+            b'}' => open -= 1,
+            _ => {}
+        }
+        open == 0
+    });
+    let end = end.ok_or(Broken::Brace)?;
+    Ok((case, &inside[..end], &inside[end + 1..]))
+}
+
 impl<'a> Iterator for Branches<'a> {
     type Item = Result<(Option<Case>, &'a str), Broken>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        None
+        let rest = self.rest.take()?;
+        if !self.plural {
+            return Some(Ok((None, rest)));
+        }
+        let rest = rest.trim_ascii_start();
+        if rest.is_empty() {
+            return None;
+        }
+        Some(branch(rest).map(|(case, inside, after)| {
+            self.rest = Some(after);
+            (Some(case), inside)
+        }))
     }
 }
 
 /// Gives a branch (or a sentence without a plural) to `put`, piece by piece. `count` is what the
 /// plural around it counts, which `#` stands for. `put` answers None to end it.
 pub fn parts<'a>(
-    _branch: &'a str,
-    _count: Option<&'a str>,
-    _put: &mut dyn FnMut(Part<'a>) -> Option<()>,
+    branch: &'a str,
+    count: Option<&'a str>,
+    put: &mut dyn FnMut(Part<'a>) -> Option<()>,
 ) -> Result<(), Broken> {
-    Err(Broken::Unknown)
+    let mut rest = branch;
+    loop {
+        let stops = |b: u8| matches!(b, b'{' | b'}' | b'\'') || b == b'#' && count.is_some();
+        let at = rest.bytes().position(stops).unwrap_or(rest.len());
+        let (before, from) = rest.split_at(at);
+        let mut chars = from.chars();
+        let stop = chars.next();
+        let mut after = chars.as_str();
+        // An apostrophe is text, and two are one.
+        let text = match stop {
+            Some('\'') => &rest[..at + 1],
+            _ => before,
+        };
+        if !text.is_empty() {
+            put(Part::Text(text)).ok_or(Broken::Unknown)?;
+        }
+        let place = match stop {
+            None => return Ok(()),
+            Some('\'') => {
+                match (after.chars().next(), count) {
+                    (Some('\''), _) => after = &after[1..],
+                    // After a branch comes its brace.
+                    (Some('{' | '}'), _) | (Some('#') | None, Some(_)) => {
+                        return Err(Broken::Apostrophe)
+                    }
+                    _ => {}
+                }
+                None
+            }
+            Some('#') => count,
+            Some('{') => {
+                let (name, end) = name(after)?;
+                after = match end.strip_prefix('}') {
+                    Some(after) => after,
+                    None if end.starts_with(',') => return Err(Broken::Plural),
+                    None => return Err(Broken::Name),
+                };
+                Some(name)
+            }
+            Some(_) => return Err(Broken::Brace),
+        };
+        if let Some(name) = place {
+            put(Part::Place(name)).ok_or(Broken::Unknown)?;
+        }
+        rest = after;
+    }
 }
 
 /// Gives a sentence to `put` piece by piece, in the plural form of the number `count` answers for
 /// a name. What was put before an error is to be thrown away.
 pub fn read<'a>(
-    _text: &'a str,
-    _plural: Plural,
-    _count: &dyn Fn(&str) -> Option<i64>,
-    _put: &mut dyn FnMut(Part<'a>) -> Option<()>,
+    text: &'a str,
+    plural: Plural,
+    count: &dyn Fn(&str) -> Option<i64>,
+    put: &mut dyn FnMut(Part<'a>) -> Option<()>,
 ) -> Result<(), Broken> {
-    Err(Broken::Unknown)
+    let sentence = Sentence::of(text)?;
+    let Some(name) = sentence.count else {
+        return parts(text, None, put);
+    };
+    let n = count(name).ok_or(Broken::Unknown)?;
+    let form = plural.form(n.unsigned_abs());
+    let (mut exact, mut by_form, mut other) = (None, None, None);
+    for branch in sentence.branches() {
+        let (case, inside) = branch?;
+        match case {
+            Some(Case::Exactly(m)) if m == n => exact = Some(inside),
+            Some(Case::Form(Form::Other)) => other = Some(inside),
+            Some(Case::Form(f)) if f == form => by_form = Some(inside),
+            _ => {}
+        }
+    }
+    let other = other.ok_or(Broken::Other)?;
+    parts(exact.or(by_form).unwrap_or(other), Some(name), put)
 }
 
 #[cfg(test)]

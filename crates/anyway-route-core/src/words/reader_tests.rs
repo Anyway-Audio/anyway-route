@@ -90,8 +90,14 @@ fn what_is_not_ours_is_refused() {
         ("{n, select, other {b}}", Broken::Plural),
         ("{n, selectordinal, other {b}}", Broken::Plural),
         ("{n, plural, offset:1 other {b}}", Broken::Form),
-        ("{n, plural, other {{n, plural, other {b}}}}", Broken::Plural),
-        ("{n, plural, other {a {to, select, other {b}}}}", Broken::Plural),
+        (
+            "{n, plural, other {{n, plural, other {b}}}}",
+            Broken::Plural,
+        ),
+        (
+            "{n, plural, other {a {to, select, other {b}}}}",
+            Broken::Plural,
+        ),
         ("{n, plural}", Broken::Plural),
         ("{n, plural,}", Broken::Other),
         ("{n, plural, one {b}}", Broken::Other),
@@ -115,10 +121,7 @@ fn what_is_not_ours_is_refused() {
     // What the caller does not have.
     let put = &mut |_: Part| Some(());
     let one = "{n, plural, one {a} other {b}}";
-    assert_eq!(
-        read(one, Plural::One, &|_| None, put),
-        Err(Broken::Unknown)
-    );
+    assert_eq!(read(one, Plural::One, &|_| None, put), Err(Broken::Unknown));
     assert_eq!(
         read("{by}", Plural::One, &|_| None, &mut |_| None),
         Err(Broken::Unknown)
@@ -129,7 +132,9 @@ fn what_is_not_ours_is_refused() {
 #[test]
 fn the_plural_table() {
     use Form::*;
-    let numbers = [0u64, 1, 2, 3, 10, 11, 99, 100, 101, 102, 103, 111, 1_000_000];
+    let numbers = [
+        0u64, 1, 2, 3, 10, 11, 99, 100, 101, 102, 103, 111, 1_000_000,
+    ];
     let forms = |tag_: &str| numbers.map(|n| tag(tag_).form(n));
     let one = |zero, million| {
         let mut all = [Other; 13];
@@ -173,8 +178,16 @@ fn forms_asked_for_are_the_forms_there_are() {
         }
         for (form, _) in Form::ALL {
             let met = of[form as usize];
-            assert_eq!(l.plural.forms().contains(&form) || l.plural.may_lack(form), met > 0);
-            assert_eq!(l.plural.is_one_number(Case::Form(form)), met == 1, "{}", l.tag);
+            assert_eq!(
+                l.plural.forms().contains(&form) || l.plural.may_lack(form),
+                met > 0
+            );
+            assert_eq!(
+                l.plural.is_one_number(Case::Form(form)),
+                met == 1,
+                "{}",
+                l.tag
+            );
         }
     }
 }
