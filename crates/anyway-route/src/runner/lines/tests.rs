@@ -273,9 +273,10 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
     let of = |s, c| lab.count(0, (s, c)).0;
     let whole = of(1, 1) + of(1, 2) + of(2, 1) + of(2, 2);
     let silent = lab.count(0, (1, 1)).1;
-    // A change is a fade over one packet.
-    assert!(whole + 101 + all / 10 >= all, "{whole} of {all} whole");
-    assert!(silent <= all / 10, "{silent} of {all} silent");
+    // A change is a fade over one packet, and no more: the next tap was taken a shift before.
+    println!("measured: {whole} of {all} whole, {silent} silent, 100 changes");
+    assert!(whole + 101 + all / 50 >= all, "{whole} of {all} whole");
+    assert!(silent <= all / 50, "{silent} of {all} silent");
     assert!(
         lab.count(1, (2, 1)).0 > all * 9 / 10,
         "the other is untouched"
@@ -286,6 +287,51 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
     lab.heard.clear();
     lab.run(300);
     assert_eq!(lab.count(0, (1, 1)).1, lab.heard.len());
+}
+
+/// Another source is chosen, which nobody receives yet, and no line needs the one before any more: that
+/// one is sent on until the new one can be, however the join goes, but not for ever.
+#[test]
+fn a_change_to_a_source_not_received_yet_leaves_no_hole() {
+    let Some(mut lab) = Lab::new(42_334, 40) else {
+        return;
+    };
+    let mut now = 1;
+    lab.join(now, false);
+    lab.route(Some((1, 1)), None);
+    lab.run(700);
+    for listens_ms in [0, 100, 400, 1_500] {
+        let next = 3 - now;
+        lab.heard.clear();
+        lab.runner.end_line_source(u32::from(now));
+        assert!(!lab.runner.has_line_source(u32::from(now)));
+        lab.route(Some((u32::from(next), 1)), None);
+        // Until it is known who sends it.
+        lab.run(listens_ms);
+        lab.join(next, false);
+        lab.run(700);
+        lab.no_packet_is_lost();
+        let all = lab.heard.len();
+        let (old, silent, _) = lab.count(0, (now, 1));
+        let new = lab.count(0, (next, 1)).0;
+        println!("measured: joined after {listens_ms} ms: {silent} ms silent, {old} old, {new} new of {all}");
+        assert!(silent <= all / 100, "{silent} of {all} silent");
+        assert!(
+            old + new + 1 + all / 50 >= all && new > 500,
+            "{old} {new} of {all}"
+        );
+        now = next;
+    }
+    // Nobody sends the next: the one before goes after 2 s, and with it what was held for it.
+    lab.runner.end_line_source(u32::from(now));
+    lab.route(Some((77, 1)), None);
+    lab.run(1_000);
+    assert_eq!(lab.runner.lines.going.len(), 1);
+    lab.run(1_300);
+    assert_eq!(lab.runner.lines.going.len(), 0);
+    lab.heard.clear();
+    lab.run(200);
+    assert_eq!(lab.count(0, (now, 1)).1, lab.heard.len());
 }
 
 /// A session that takes the place of another (a second path that came back, a lock that did): the one

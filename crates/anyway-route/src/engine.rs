@@ -1436,10 +1436,17 @@ impl Pass {
     }
 
     /// A Join, Leave or Watch for a source of the Dante lines, which carry `used` of it.
-    fn apply_line_source(&mut self, action: &Action, used: &[u16]) {
+    /// `chosen`: a line still carries it.
+    fn apply_line_source(&mut self, action: &Action, used: &[u16], chosen: bool) {
         let (id, used) = (action_id(action), channel_set(used));
         let runner = &mut self.runner;
-        let applied = catch_unwind(AssertUnwindSafe(|| runner.apply_line(action, used)));
+        let applied = catch_unwind(AssertUnwindSafe(|| match action {
+            Action::Leave { id } if !chosen => {
+                runner.end_line_source(*id);
+                Ok(())
+            }
+            _ => runner.apply_line(action, used),
+        }));
         let applied = applied.unwrap_or_else(|panic| {
             let fault = panic_text(panic.as_ref());
             let why = format!("the engine recovered from a fault: {fault}");
@@ -1527,8 +1534,9 @@ impl Pass {
                 .into_iter()
                 .filter_map(|action| {
                     let id = action_id(&action);
-                    if core.is_line_source(id) || self.runner.has_line_source(id) {
-                        for_lines.push((core.line_source_channels(id), action));
+                    let chosen = core.is_line_source(id);
+                    if chosen || self.runner.has_line_source(id) {
+                        for_lines.push((core.line_source_channels(id), action, chosen));
                         return None;
                     }
                     Some(action)
@@ -1548,8 +1556,8 @@ impl Pass {
 
         self.at(Part::Receives);
         // The lines' first, at a start too: the memory they have is their own.
-        for (used, action) in for_lines {
-            self.apply_line_source(&action, &used);
+        for (used, action, chosen) in for_lines {
+            self.apply_line_source(&action, &used, chosen);
         }
         for (action, map) in actions {
             let id = action_id(&action);
