@@ -1070,7 +1070,7 @@ fn one(seed: u64, steps: u64) -> J {
         .and_then(|k| k.parse().ok())
         .unwrap_or(seed % 5);
     // 0 small, 1 cards pulled and standing, 2 full mixer, 3 two controllers, 4 all of it.
-    let full = kind == 2 || kind == 4 && seed % 3 == 0;
+    let full = kind == 2 || kind == 4 && seed.is_multiple_of(3);
     let (outs, streams) = if full {
         ([[40, 64, 64][(seed / 11 % 3) as usize], 3], 78)
     } else {
