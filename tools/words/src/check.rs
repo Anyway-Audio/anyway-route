@@ -287,6 +287,11 @@ fn sentence(text: &str, about: &About, plural: Plural, english: Option<&str>) ->
         if long > room {
             fault(format!("{long} characters, and there is room for {room}"));
         }
+        for option in options(branch) {
+            if !english.is_none_or(|e| has(e, option)) {
+                fault(format!("{option}: an option that is not in the English"));
+            }
+        }
         for address in addresses(branch) {
             if !english.is_some_and(|e| e.contains(address)) {
                 fault(format!("{address}: an address that is not in the English"));
@@ -324,6 +329,9 @@ fn characters(text: &str) -> Vec<String> {
     for c in text.chars() {
         let bad = match c {
             '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => true,
+            // Not seen, and no language of ours needs them.
+            '\u{ad}' | '\u{2060}'..='\u{2065}' | '\u{206a}'..='\u{206f}' => true,
+            '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}' => true,
             c => c.is_control(),
         };
         if bad {
@@ -351,6 +359,13 @@ fn has(text: &str, keep: &str) -> bool {
         let (before, after) = (&text[..at], &text[at + keep.len()..]);
         !keep.starts_with('-') || !before.ends_with(part) && !after.starts_with(part)
     })
+}
+
+/// The options of a program in it, with a value given to one (`--ptp-max-step=0`): what a person may type.
+fn options(text: &str) -> impl Iterator<Item = &str> {
+    let words = text.split(|c: char| !(c.is_ascii_graphic()) || "(){},;:\"'".contains(c));
+    let words = words.map(|w| w.trim_end_matches(['.', '!', '?']));
+    words.filter(|w| w.starts_with("--") && w.len() > 2)
 }
 
 /// What a program could take for a web, mail or network address.

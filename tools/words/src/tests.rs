@@ -172,6 +172,8 @@ fn what_a_translation_may_not_do() {
         "z. B. ",
         "100 % & ",
         "Nr. 5.2 ",
+        "a -- b ",
+        "(--ptp-max). ",
     ] {
         assert_eq!(faults("de", &good(fine)), [""; 0], "{fine:?}");
     }
@@ -190,6 +192,11 @@ fn what_a_translation_may_not_do() {
         ("\u{85}", "U+0085"),
         ("\u{2028}", "U+2028"),
         ("\u{feff}", "U+FEFF"),
+        ("\u{ad}", "U+00AD"),
+        ("\u{2060}", "U+2060"),
+        ("\u{e0041}", "U+E0041"),
+        ("--no-serve ", "--no-serve: an option"),
+        ("(--ptp-max=0) ", "--ptp-max=0: an option"),
         (" ", "a space at an end"),
         ("{ who} ", "to be written as"),
         ("# ", "to be written as"),
