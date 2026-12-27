@@ -357,6 +357,14 @@ pub struct LineHeard {
     pub age: Option<i32>,
 }
 
+impl LineHeard {
+    /// Whether it sends a line steadily: a fifth of the packets of a window, whose packet time is known,
+    /// 1 ms, whoever sends it.
+    pub fn is_steady(&self) -> bool {
+        u64::from(self.heard.packets) >= LISTEN_MS / 5
+    }
+}
+
 /// What this computer has for a line, beside what another one sends of it at the same time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {

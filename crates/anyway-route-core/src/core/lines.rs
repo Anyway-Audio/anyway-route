@@ -37,8 +37,7 @@ use crate::line::{Line as Words, Marked};
 use crate::patch::PathEntry;
 use crate::resolve::{LineHeard, OnLine, StreamClockWhy};
 use crate::send_state::{
-    Backs, Carried, Goes, LineWhy, Listening, SendClock, LINE_PACKET_US, LINE_WATCH_MS,
-    NOT_CARRIED_MS, OPENING,
+    Backs, Carried, Goes, LineWhy, Listening, SendClock, LINE_WATCH_MS, NOT_CARRIED_MS, OPENING,
 };
 use crate::unit::Unit;
 
@@ -1794,7 +1793,7 @@ impl Core {
         let own = self.own_address;
         let watched = self.lines.iter_mut().flat_map(|l| l.watched.values_mut());
         if let Some(w) = watched.into_iter().find(|w| w.id == id) {
-            let its = |h: &&LineHeard| h.heard.ssrc == w.ssrc && h.heard.is_steady(LINE_PACKET_US);
+            let its = |h: &&LineHeard| h.heard.ssrc == w.ssrc && h.is_steady();
             let from = heard.iter().filter(its).map(|h| h.heard.from);
             let from = from.filter(|a| Some(*a) != own).min();
             let sent = from.is_some();

@@ -154,8 +154,6 @@ const WHOLE_SPANS: u32 = 3;
 pub const LINE_WATCH_MS: u64 = 5_000;
 /// S10: why a line that nothing stops is not sent yet.
 pub(crate) const OPENING: &str = "it is being opened";
-/// S10: the packet time of a line, and of whoever sends there steadily.
-pub(crate) const LINE_PACKET_US: u64 = 1_000;
 /// S4: the most announcements held.
 pub const MAX_ANNOUNCED: usize = 1024;
 
@@ -880,7 +878,7 @@ impl LineSend {
             return;
         };
         (self.looked, self.window_ms, self.deaf) = (true, now, false);
-        let all = all.iter().filter(|h| h.heard.is_steady(LINE_PACKET_US));
+        let all = all.iter().filter(|h| h.is_steady());
         let all: Vec<LineHeard> = all.copied().collect();
         self.compare(now, ours, ssrc, &all, sources);
         let steady: Vec<Heard> = all.iter().map(|h| h.heard).collect();
