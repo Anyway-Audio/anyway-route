@@ -668,17 +668,27 @@ fn in_a_storm_of_one_alert_each_other_one_is_still_told() {
     assert!(count.contains("silence: no packets"), "{count}");
 }
 
-/// The alerts of the most Dante lines, all at once: each line's own three, raised and over again, at the
+/// The alerts of the most Dante lines that an engine takes, 16 or on a small device 4, all at once: each line's own three, raised and over again, at the
 /// length that eight silent channels make them; and what each of their sources says.
 #[test]
 fn sixteen_dante_lines_that_fail_at_once_are_all_told() {
-    let (d, t) = (Dir::new("dante"), Hands::new());
-    let log = d.open(&t);
+    all_lines_fail("dante", false, 16, 64);
+    all_lines_fail("dante-small", true, 4, 8);
+}
+
+/// `streams`: those of the lines and those of the patch.
+fn all_lines_fail(tag: &str, small: bool, lines: u32, streams: u32) {
+    let (d, t) = (Dir::new(tag), Hands::new());
+    let (log, trouble) = Log::open(Options {
+        small,
+        ..d.options(&t)
+    });
+    assert_eq!(trouble, None);
     log.flush(SOON);
     t.go(flood::STARTING_MS);
     let long = "channel 1: Stage box of the choir is not announced; ".repeat(16);
     let mut all = Vec::new();
-    for n in 1..=16 {
+    for n in 1..=lines {
         for kind in [
             AlertKind::LineSilent,
             AlertKind::LineAddressShared,
@@ -691,7 +701,7 @@ fn sixteen_dante_lines_that_fail_at_once_are_all_told() {
     }
     // Without words of a form, as dropouts are said: told apart by their own, not by what a line
     // puts before them.
-    for n in 0..64 {
+    for n in 0..streams {
         let before = || line_of!(Info, Stream, "for the Dante lines, {}: ", name(n));
         for own in ["stopped receiving after 3 s", "receives again, 2 s without"] {
             all.push(before().then(Line::from(own.to_string())));
