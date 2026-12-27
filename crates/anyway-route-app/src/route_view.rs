@@ -14,7 +14,8 @@ use anyway_route_core::view::status::{Status, StatusKind};
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
-    alerts, device_page, fold, location, lock, sample, trace, trace_view, tree, Device,
+    address_host, alerts, dante_found, dante_key, device_page, display_name, fold, location, lock,
+    sample, trace, trace_view, tree, Device,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -261,7 +262,42 @@ impl RouteView {
 
     /// Why device `id` has no page (`device_page::NoPage`); None when it has one.
     pub fn no_page(&self, id: String) -> Option<String> {
+        if let Some(words) = self.of_dante(&id) {
+            let kind = device_page::NoPageKind::Dante;
+            return Some(to_json(&device_page::NoPage { kind, words }));
+        }
         device_page::no_page(&self.devices, &id).map(|p| to_json(&p))
+    }
+
+    /// What to say of `id` where it is a Dante line's column, or a Dante device that an engine which
+    /// does Dante lines has found; None for any other.
+    fn of_dante(&self, id: &str) -> Option<String> {
+        let mut columns = self.matrix.receives.iter().flat_map(|l| &l.devices);
+        let is_line = |b: &matrix::ColBlock| b.kind == matrix::BlockKind::Line;
+        if let Some(d) = columns.find(|d| d.key == id && d.blocks.iter().any(is_line)) {
+            return Some(crate::words::on_a_line(&d.name));
+        }
+        let name = dante_found(&self.devices)
+            .into_iter()
+            .find(|x| x.id == id)?;
+        let name = display_name(&name.name);
+        let (mut can, mut has) = (false, false);
+        for d in self.devices.iter().filter(|d| d.reachable) {
+            let Some(lines) = &d.dante else { continue };
+            can = true;
+            let its = d
+                .devices_found
+                .iter()
+                .filter(|f| f.aid != [0; 16] && dante_key(address_host(&f.address)) == id);
+            for f in its {
+                has |= lines.lines.iter().any(|l| l.receiver.device_id == f.aid);
+            }
+        }
+        match (can, has) {
+            (_, true) => Some(crate::words::on_a_line(&name)),
+            (true, false) => Some(crate::words::no_line(&name)),
+            (false, false) => None,
+        }
     }
 }
 

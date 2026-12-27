@@ -167,7 +167,17 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
             sdp: None,
         });
     }
-    let (mut r, _) = Resolver::new(std::slice::from_ref(&patch), true, 0);
+    // In one network of four only a Dante line uses it (rule 27): no output, no sound device.
+    // By the seed itself, so that the networks of the other seeds stay what they were. (Not where a
+    // person changes the outputs.)
+    let line = seed % 4 == 1 && !edits;
+    if line {
+        patch.map.clear();
+    }
+    let (mut r, _) = Resolver::new(std::slice::from_ref(&patch), !line, 0);
+    if line {
+        r.set_for_lines(0, true);
+    }
     let mut dir: BTreeMap<String, (StreamInfo, u64)> = BTreeMap::new();
     let mut log: Vec<String> = Vec::new();
     let (mut now, mut session) = (0u64, 1_000u64);
@@ -303,9 +313,13 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                     dir.clear();
                     // It knows no more than the patch says.
                     named.clear();
-                    let (q, a) = Resolver::new(std::slice::from_ref(&patch), true, now);
+                    let (q, a) = Resolver::new(std::slice::from_ref(&patch), !line, now);
                     r = q;
                     take(a, &mut patch, &mut log, now);
+                    if line {
+                        let a = r.set_for_lines(now, true);
+                        take(a, &mut patch, &mut log, now);
+                    }
                     had = None;
                     for u in &mut units {
                         u.next = now + rng.below(u.period);

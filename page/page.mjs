@@ -302,6 +302,8 @@ export const ENGINE = Object.freeze({
   eventsCleared: { name: "GetEventsCleared", method: 11, propertyName: "EventsCleared", property: "3.7" },
   // Class version 4: which sound device each output port is of.
   outputGroups: { name: "GetOutputGroups", method: 17, propertyName: "OutputGroups", property: "3.11" },
+  // Class version 5: the Dante lines. 16 are the most an engine sends; its generation alone is raised.
+  danteLines: { name: "GetDanteLines", method: 19, propertyName: "DanteLines", property: "3.12", params: pageParams(0, 16), inputs: 2, generation: true },
   metricsUrl: { name: "GetMetricsURL", method: 12, propertyName: "MetricsURL", property: "3.8" },
 });
 
@@ -310,6 +312,12 @@ export const ENGINE_CALLS = Object.freeze({
   acknowledgeAlert: { name: "AcknowledgeAlert", method: 8 },
   clearEvents: { name: "ClearEvents", method: 10 },
   moveSpeakers: { name: "MoveSpeakers", method: 18 },
+  addDanteLine: { name: "AddDanteLine", method: 20, inputs: 2 },
+  removeDanteLine: { name: "RemoveDanteLine", method: 21 },
+  setDanteRoute: { name: "SetDanteRoute", method: 22, inputs: 3 },
+  acceptDanteReceiver: { name: "AcceptDanteReceiver", method: 23 },
+  setDanteDelay: { name: "SetDanteDelay", method: 24 },
+  setDanteChain: { name: "SetDanteChain", method: 25, inputs: 1 },
 });
 
 /** An OCP.1 string: its count of characters (code points), then its UTF-8 bytes. */
@@ -320,6 +328,25 @@ export function stringBytes(text) {
   out[0] = count >> 8;
   out[1] = count & 0xff;
   out.set(utf8, 2);
+  return out;
+}
+
+/** Inputs one after the other: `[letter, value]`, `a` an ID of 32 hex digits, `h` a u16, `Q` a u64, `s` a string. */
+export function inputBytes(...parts) {
+  const all = parts.map(([kind, v]) => {
+    if (kind === "s") return stringBytes(v);
+    if (kind === "a") return Uint8Array.from({ length: 16 }, (_, i) => parseInt(v.slice(2 * i, 2 * i + 2), 16));
+    const n = new Uint8Array(kind === "Q" ? 8 : 2);
+    if (kind === "Q") new DataView(n.buffer).setBigUint64(0, BigInt(v));
+    else new DataView(n.buffer).setUint16(0, v);
+    return n;
+  });
+  const out = new Uint8Array(all.reduce((n, b) => n + b.length, 0));
+  let at = 0;
+  for (const b of all) {
+    out.set(b, at);
+    at += b.length;
+  }
   return out;
 }
 
@@ -373,7 +400,7 @@ export function decodePropertyChanged(data, table) {
   if (!(data?.length > 3)) throw new Error("no property");
   const id = `${(data[0] << 8) | data[1]}.${(data[2] << 8) | data[3]}`;
   for (const [key, m] of Object.entries(table)) {
-    if (m.property === id) return { id, key, value: decodeAnswer(data.slice(4), m.paged ? "generation" : key) };
+    if (m.property === id) return { id, key, value: decodeAnswer(data.slice(4), m.paged || m.generation ? "generation" : key) };
   }
   return { id, key: null, value: null };
 }
@@ -793,15 +820,19 @@ export function buildView(
     .flatMap((l) => l.devices)
     .map((d) => {
       const p = peerOf.get(d.key);
+      // A Dante line's: of the engine that carries it.
+      const line = !p && d.blocks[0]?.kind === "line";
+      const its = line ? peerOf.get(d.blocks[0].channels[0].target.device) : p;
       return {
         key: d.key,
+        line,
         name: d.name,
         place: d.place,
         located: d.located,
         served: Boolean(p && p.served),
         reachable: d.reachable,
         ready: d.ready,
-        pending: (p && p.pending) ?? "",
+        pending: (its && its.pending) ?? "",
         error: (p && p.error) ?? "",
         orphans: d.orphans,
         notes: d.notes,
@@ -1565,6 +1596,15 @@ export function refusalText(error) {
 // ---------------------------------------------------------------------
 // The routing core (anyway-route-core, in the page's WebAssembly module: tools/anyway-route-page).
 
+/**
+ * Whether a location's name, in capitals of some 9 px, stands on end: it does not fit over so few
+ * columns of 24 px, and has more room (120 px) upwards.
+ */
+export function nameOnEnd(name, columns) {
+  const room = columns * 24 - 20;
+  return room < 120 && [...name].length * 9 > room;
+}
+
 /** The WebAssembly module's exports, once loaded (useCore). */
 let core = null;
 
@@ -1575,7 +1615,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["lock_list", "routeview_devicePage", "routeview_traceView", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "routeview_devicePage", "routeview_linesPanel", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -1779,6 +1819,7 @@ export function peerSnapshot(p) {
     sendStates: p.sendStates,
     streamsSeen: p.streamsSeen,
     devicesFound: p.devicesFound,
+    danteLines: p.danteLines ?? undefined,
     alerts: p.alerts,
     health: p.health,
     clock: p.clock,
@@ -2000,6 +2041,7 @@ export class Peer {
     this.sendStates = null;
     this.streamsSeen = null;
     this.devicesFound = null;
+    this.danteLines = null;
     this.clock = null;
     this.alerts = null;
     this.health = null;
@@ -2210,7 +2252,7 @@ export class Peer {
         try {
           const d = decodePropertyChanged(c.data, table);
           if (!d.key || d.key === "webUrl") return false;
-          if (table[d.key].paged) {
+          if (table[d.key].paged || table[d.key].generation) {
             // Only the generation is raised: the list is read again when it moved.
             if (this.generations.get(d.key) !== d.value) this.readMember(d.key);
             return false;
@@ -2513,6 +2555,8 @@ export class Peer {
     this.readMember("clock");
     this.readMember("health");
     this.readMember("events");
+    // The seconds until a line can be added are never raised.
+    if (this.danteLines?.wait) this.readMember("danteLines");
     if (this.wantDetail) {
       this.readMember("clockHistory");
       // Its uptime is never raised: read while a view shows it.
@@ -2580,7 +2624,7 @@ export class Peer {
       return;
     }
     const params = m.params ?? new Uint8Array(0);
-    this.ask(ono, m, m.params ? 1 : 0, params, key, (v, bytes) => this.took(key, v, [bytes]));
+    this.ask(ono, m, m.inputs ?? (m.params ? 1 : 0), params, key, (v, bytes) => this.took(key, v, [bytes]));
   }
 
   /**
@@ -2818,6 +2862,20 @@ export class Peer {
     return this.callEngine(ENGINE_CALLS.moveSpeakers, 1, stringBytes(id), () => {}, "outputGroups");
   }
 
+  /** A change of the Dante lines (class version 5); they are read again after it. */
+  changeLines(m, ...inputs) {
+    return this.callEngine(ENGINE_CALLS[m], ENGINE_CALLS[m].inputs ?? inputs.length, inputBytes(...inputs), () => this.readMember("danteLines"), "danteLines");
+  }
+
+  /** One call of a plan: the transport object's, but for a Dante line's channel. */
+  callOp({ method, args }) {
+    if (method !== "SetDanteRoute") return this.call(method, args);
+    const [uid, channel, s] = args;
+    const source = [["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.channel]];
+    const bytes = inputBytes(["a", uid], ["h", channel], ...source);
+    return this.callEngine(ENGINE_CALLS.setDanteRoute, 3, bytes, () => this.readMember("danteLines"), "danteLines");
+  }
+
   /**
    * The transport object's SetPortName: output (`output` true) or input `index` named `name`,
    * kept in the engine's patch. The ports are raised to every controller.
@@ -2900,6 +2958,7 @@ export class Peer {
       acknowledgedAlerts: this.acknowledgedAlerts,
       eventsCleared: this.eventsCleared,
       devicesFound: this.devicesFound,
+      danteLines: this.danteLines,
       unsupported: [...this.unsupported],
       rises: this.rises,
       counterReads: this.counterReads,
@@ -3193,7 +3252,7 @@ export class Network {
       const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
       for (const op of plan.ops) {
         sent = true;
-        await peer.call(op.method, op.args);
+        await peer.callOp(op);
       }
       // The next plan is made from endpoints that show all this one did, whenever their change
       // comes (before the last answer or after it). If they do not in time, none is made.
@@ -3351,6 +3410,47 @@ export class Network {
     await this.reach(key).moveSpeakers(id).catch((err) => {
       throw / answered /.test(err?.message) ? new Error("this has changed since; look again") : err;
     });
+  }
+
+  /**
+   * A change of the Dante lines on engine `key`, which says why it refuses one in its history: that is
+   * what a person is told.
+   */
+  async changeLines(key, m, ...inputs) {
+    const peer = this.reach(key);
+    const before = peer.history?.[0]?.seq ?? 0;
+    try {
+      await peer.changeLines(m, ...inputs);
+    } catch (err) {
+      // Given up, or its connection went: it may have been carried out.
+      if (/^(no answer|the connection is closed|the page closed)/.test(err?.message)) {
+        if (peer.reachable) peer.readMember("danteLines");
+        throw new Error("No answer: maybe made. Look before you press again.");
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      if (m === "removeDanteLine" && !peer.danteLines?.lines.some((l) => l.uid === inputs[0][1])) throw new Error("it is gone already");
+      const said = (peer.history ?? []).find((l) => BigInt(l.seq) > BigInt(before) && /Dante line|delay to Dante/.test(l.line));
+      throw said ? new Error(said.line.slice(said.line.indexOf(": ") + 2)) : err;
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /**
+   * Engine `c.engine` carries the lines from here on (lines.rs, Carry): those that send them are told to
+   * stop first, and it is asked until it hears them no more, for 40 s at most.
+   */
+  async carryLines(c) {
+    const to = [["h", 1], ["a", c.deviceId]];
+    for (const key of c.stop) await this.changeLines(key, "setDanteChain", ...to);
+    for (const from = Date.now(); ; ) {
+      try {
+        return await this.changeLines(c.engine, "setDanteChain", ...to);
+      } catch (err) {
+        if (!c.stop.length || Date.now() - from > 40000 || !/ sends them/.test(err.message)) throw err;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
   }
 
   /** Clears engine `key`'s events for every controller (ClearEvents): its log is kept. */
@@ -3579,6 +3679,9 @@ function start() {
     behind: $("behind"),
     behindText: $("behind-text"),
     behindShow: $("behind-show"),
+    lines: $("lines"),
+    linesBody: $("lines-body"),
+    linesKey: $("lines-key"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -4388,6 +4491,7 @@ function start() {
       lh.scope = "colgroup";
       if (v.byLocation) {
         lh.title = first.loc.name;
+        lh.classList.toggle("onend", nameOnEnd(first.loc.name, inLoc.length));
         lh.append(foldButton(`c:${first.loc.key}`, first.loc.name, first.loc.name));
       }
       h0.append(lh);
@@ -4411,7 +4515,7 @@ function start() {
           h3.append(b);
           continue;
         }
-        th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key), d.place, d.located)));
+        th.append(headName(...deviceHead(`c:${d.key}`, d.name, d.line ? "#lines" : deviceHash("engine", d.key), d.place, d.located)));
         h1.append(th);
         if (c0.fold && !c0.more) {
           const a = withEdge(el("th", "blk"), c0);
@@ -5453,6 +5557,12 @@ function start() {
       toggleFold(fold.dataset.fold);
       return;
     }
+    const line = ev.target.closest('a.dev[href="#lines"]');
+    if (line) {
+      ev.preventDefault();
+      showLine(line.closest("th").dataset.engine);
+      return;
+    }
     // A pointer's press on a crosspoint acts at its release (below); a key's click acts here.
     const b = ev.target.closest("button.x");
     if (b) return ev.detail === 0 ? clickCell(b) : undefined;
@@ -5960,15 +6070,176 @@ function start() {
     );
   });
 
+  // --- the Dante lines: a list under the matrix, and what to do in Dante Controller once
+
+  /** The line whose steps are shown (its UID), and what is being filled in. */
+  let lineOpen = "";
+  const lineForm = { receiver: "", channels: 2 };
+  let linesShown = "";
+  /** The lines there were when one was added. */
+  let linesBefore = null;
+
+  /** Opens the panel on the line that column device `key` is. */
+  function showLine(key) {
+    const number = Number(key.slice(key.lastIndexOf(" ") + 1));
+    ui.lines.open = true;
+    lineOpen = `#${number}`;
+    draw();
+    ui.lines.scrollIntoView({ block: "nearest" });
+  }
+
+  function picker(label, options, value, change) {
+    const l = el("label", "field", label);
+    const s = el("select");
+    for (const [v, words] of options) s.append(new Option(words, v, false, String(v) === String(value)));
+    s.addEventListener("change", () => change(s.value));
+    s.dataset.focus = `pick ${label}`;
+    l.append(s);
+    return l;
+  }
+
+  function drawLines(v) {
+    // Nothing of it for a person without Dante.
+    const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
+    ui.lines.hidden = !able;
+    ui.linesKey.hidden = !v.receives.some((d) => d.line);
+    if (!able || !ui.lines.open) return;
+    if (!needRest(queueDraw)) {
+      text(ui.linesBody, restWords("view"));
+      linesShown = "";
+      return;
+    }
+    const p = JSON.parse(v.core.linesPanel(network.homeKey));
+    const free = mode !== "locked";
+    if (lineOpen.startsWith("#")) lineOpen = p.rows.find((r) => `#${r.number}` === lineOpen)?.uid ?? "";
+    // The one just added, once it has come: what to do for it stands open.
+    const added = linesBefore && p.rows.find((r) => !linesBefore.has(r.uid));
+    if (added) [lineOpen, linesBefore] = [added.uid, null];
+    if (!p.receivers.some((r) => r.deviceId === lineForm.receiver)) lineForm.receiver = p.receivers[0]?.deviceId ?? "";
+    // Nothing of it is drawn again while it says the same: a list a person has open stays open.
+    const sig = JSON.stringify([p, free, lineOpen, lineForm]);
+    if (sig === linesShown) return;
+    linesShown = sig;
+    const change = (what, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs));
+    const parts = [];
+    // `focus` tells it from the others when all is drawn again.
+    const button = (words, focus, reachable, press, cls = "small") => {
+      const b = el("button", cls, words);
+      b.type = "button";
+      b.dataset.focus = focus;
+      b.disabled = !free || !reachable;
+      if (!free) b.title = LOCKED_WHY;
+      b.addEventListener("click", press);
+      return b;
+    };
+    if (p.rows.length) {
+      const list = el("div", "lines");
+      const role = (x, r) => (x.setAttribute("role", r), x);
+      role(list, "table").setAttribute("aria-label", "Dante lines");
+      const head = role(el("div", "ln head"), "row");
+      head.append(...["", "Receiver", "Name in Dante", "Address", "Channels", "State", ""].map((x) => role(el("span", "", x), "columnheader")));
+      list.append(head);
+      for (const r of p.rows) {
+        const row = role(el("div", "ln"), "row");
+        const name = el("button", "text");
+        name.type = "button";
+        name.dataset.focus = `name ${r.uid}`;
+        name.textContent = r.receiver;
+        name.setAttribute("aria-expanded", String(lineOpen === r.uid));
+        name.title = `What to do in Dante Controller for ${r.receiver}`;
+        name.addEventListener("click", () => {
+          lineOpen = lineOpen === r.uid ? "" : r.uid;
+          queueDraw();
+        });
+        const state = el("span", r.bad ? "bad" : "quiet", r.state);
+        if (r.accept) {
+          state.append(" ", button("It is the replacement", `accept ${r.uid}`, r.reachable, () => change(`${r.name}: ${r.receiver} accepted`, r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept])));
+        }
+        // Another device in a source's place: the source given again as it is.
+        for (const s of r.right) {
+          const b = button("It is the right one", `right ${r.uid} ${s.channel}`, r.reachable, () => change(`${r.name}: ${s.stream} accepted`, r.engine, "setDanteRoute", ["a", r.uid], ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
+          b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
+          state.append(" ", b);
+        }
+        const gone = button("Remove", `remove ${r.uid}`, r.reachable, () => ask(r.standby ? `Remove ${r.name} from this computer? The one that sends it goes on: nothing changes for ${r.receiver}.` : `Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
+        gone.setAttribute("aria-label", `Remove ${r.name}, ${r.receiver}`);
+        const cells = [el("span", "quiet", String(r.number)), el("span"), el("span", "", r.name), el("span", "", r.address), el("span", "", r.channels), state, el("span")];
+        cells[1].append(name);
+        cells[6].append(gone);
+        row.append(...cells.map((x) => role(x, "cell")));
+        list.append(row);
+        if (lineOpen === r.uid) {
+          const box = role(el("div", "once"), "row");
+          const all = role(el("div"), "cell");
+          const ol = el("ol");
+          for (const s of r.steps) ol.append(el("li", "", s));
+          all.append(el("p", "cap", `Once, in Dante Controller, for ${r.receiver}`), ol, el("p", "quiet", "From then on choose what it plays here, in the matrix. The address never changes."));
+          box.append(all);
+          list.append(box);
+        }
+      }
+      parts.push(list);
+    }
+    if (p.note) parts.push(el("p", "bad", p.note));
+    if (p.carry.engine) {
+      const c = p.carry;
+      const here = c.engine === network.homeKey;
+      const ends = el("p");
+      ends.append(button(here ? "Carry them on this computer" : `Carry them on ${c.name}`, "carry", true, () => ask(c.question, () => act(`Dante lines carried by ${c.name}`, network.carryLines(c)), "Carry")));
+      parts.push(ends);
+    }
+    const add = el("div", "add");
+    if (p.whyNot) add.append(el("p", "quiet", p.whyNot));
+    else {
+      const to = p.receivers.map((r) => [r.deviceId, r.name]);
+      add.append(
+        picker("Add a receiver", to, lineForm.receiver, (x) => (lineForm.receiver = x)),
+        picker("Channels", [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n]), lineForm.channels, (x) => (lineForm.channels = Number(x))),
+        button("Add", "add", true, () => {
+          const r = p.receivers.find((x) => x.deviceId === lineForm.receiver);
+          if (!r) return;
+          linesBefore = new Set(p.rows.map((x) => x.uid));
+          change(`Dante line for ${r.name}`, p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
+        }),
+      );
+    }
+    parts.push(add);
+    if (p.rows.length) {
+      const foot = el("p", "quiet", `Carried by ${p.carrier}. Delay to Dante: `);
+      p.delaysMs.forEach((ms, i) => {
+        if (i) foot.append(" · ");
+        if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));
+        else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(`Every Dante line gets a delay of ${ms} ms, with a short gap.`, () => change(`delay to Dante ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
+      });
+      parts.push(foot, el("p", "quiet", `Should ${p.carrier} fail, another computer can send them at the same addresses, by a copy of its dante.toml made before; without one they are made anew and subscribed again.`));
+    } else if (!p.whyNot) {
+      parts.push(el("p", "quiet", `${p.carrier} will carry them: it has to stay on.`));
+    }
+    // Drawn again, what had the keyboard has it still; where that is gone, its line, else the panel.
+    const had = ui.linesBody.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
+    ui.linesBody.replaceChildren(...parts);
+    if (had) linesFocus(had);
+  }
+
+  function linesFocus(had) {
+    const all = [...ui.linesBody.querySelectorAll("[data-focus]")];
+    const on = (k) => all.find((x) => x.dataset.focus === k && !x.disabled);
+    (on(had) ?? on(`name ${had.split(" ")[1]}`) ?? ui.lines.querySelector("summary")).focus({ preventScroll: true });
+  }
+  ui.lines.addEventListener("toggle", () => queueDraw());
+
   /** A question before something that interrupts audio; `yes` names the button that goes on. */
   function ask(question, go, yes = "Remove", no = () => {}) {
     const dialog = ui.dialog;
+    const from = ui.linesBody.contains(document.activeElement) ? document.activeElement : null;
     if (dialog && typeof dialog.showModal === "function") {
       text(ui.dialogText, question);
       text(ui.dialogYes, yes);
       dialog.returnValue = "";
       dialog.onclose = () => {
         dialog.onclose = null;
+        // Drawn again meanwhile: the button that asked is another one now, or gone.
+        if (from && !from.isConnected) linesFocus(from.dataset.focus);
         if (dialog.returnValue === "remove") go();
         else no();
       };
@@ -7095,6 +7366,15 @@ function start() {
   function drawTree(v) {
     const on = !deviceRoute(location.hash) && tabOf(location.hash) === "tree";
     if (!on) return;
+    if (!needRest(queueDraw)) {
+      // Opened before the module's second part has come: what the trace says then, in its place.
+      const td = el("td", "quiet", restWords("view"));
+      const tr = el("tr");
+      tr.append(td);
+      ui.tree.replaceChildren(tr);
+      [ui.tree.hidden, ui.ptree.hidden, treeSig] = [false, true, ""];
+      return;
+    }
     const devices = JSON.parse(v.core.devices());
     const keys = devices.map((d) => d.key);
     // A device that is gone: "From here" is off until it returns.
@@ -7270,6 +7550,7 @@ function start() {
     drawLock();
     drawTrace();
     drawOrphans(view);
+    drawLines(view);
     drawClocks(view);
     drawAlerts(view);
     drawEvents(view);

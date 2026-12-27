@@ -17,8 +17,7 @@ use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, drawn, ports_of, route_planned, sends_of, subscriptions_of, Device,
-    OcaIODirection, Plan,
+    display_name, drawn, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
 #[cfg(feature = "phone")]
 use std::collections::BTreeMap;
@@ -253,13 +252,7 @@ fn receive_names(devices: &[Device], device: &str, output: u16) -> (String, Stri
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
     let out_name = receiver
-        .and_then(|d| {
-            ports_of(d)
-                .0
-                .into_iter()
-                .find(|p| p.index == output)
-                .map(|p| p.name)
-        })
+        .and_then(|d| super::lines::port(d, output).map(|p| p.name))
         .unwrap_or_else(|| format!("Out {output}"));
     (name, out_name)
 }

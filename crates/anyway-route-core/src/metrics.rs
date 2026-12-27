@@ -255,7 +255,7 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
         sends,
         card: core.card(),
         healthy: !health.alerts().iter().any(|a| a.level() == Level::Fail),
-        audio_bytes: [core.audio_held(), core.patch().profile.audio_bytes()],
+        audio_bytes: [core.audio_held(), core.audio_limit()],
         announced: [
             core.streams_seen_count() as u64,
             core.patch().profile.announced() as u64,

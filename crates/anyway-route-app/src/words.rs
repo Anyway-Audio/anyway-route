@@ -201,6 +201,15 @@ pub const NO_ANSWER: &str = "No answer";
 /// The engine said of a change that was not the phone's, just as the phone made one: which of
 /// the two holds is for the person to see.
 pub const SOMEBODY: &str = "Somebody changed this at the same moment. Look.";
+
+/// Of a Dante device that a Dante line is for. What an app cannot do yet, and where it is done.
+pub fn on_a_line(name: &str) -> String {
+    format!("What {name} is sent is chosen in the matrix. Its Dante line is set up on the routing page, under Dante lines.")
+}
+/// Of a Dante device that no Dante line is for.
+pub fn no_line(name: &str) -> String {
+    format!("To send to {name}, add a Dante line for it on the routing page, under Dante lines.")
+}
 /// An engine kept from before, or typed, that has not answered since the app started.
 pub const NOT_YET: &str = "has not answered yet";
 /// An engine whose address another device has now.

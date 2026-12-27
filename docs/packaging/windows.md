@@ -59,7 +59,7 @@ the full MSI that goes too, and a note says so (above).
 
 The program's output (with the line `web: http://<address>:8080/ (the routing page by
 address ...)`) goes to `%LOCALAPPDATA%\Anyway Route\output.log`, replaced at each start; its
-history log is `%APPDATA%\Anyway Route\patch.log`, as before.
+log is `%APPDATA%\Anyway Route\patch.engine.log`.
 
 ## Why a scheduled task, not a Windows service
 

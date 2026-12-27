@@ -9,8 +9,8 @@
 //! ([`crate::listen_timing`]).
 //!
 //! The engine keeps its patch in memory only (its store, in `state_dir`, is never written) and
-//! writes its history to `listen-history.log` in `state_dir`; while it listens a line of counts
-//! for each receive goes to `listen-stats.csv` there once a second.
+//! writes its log ([`anyway_route::log`]) to `listen.engine.log` in `state_dir`, one for as long as
+//! the app runs, from the first listening on; while it listens a line of counts for each receive goes to `listen-stats.csv` there once a second.
 //!
 //! No PTP: see `ptp_never`, the one place that keeps the engine off it.
 
@@ -18,12 +18,14 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyway_route::discover::{Discover, DiscoveryStart};
 use anyway_route::engine::{Clock, Engine, EngineOptions};
+use anyway_route::log::mark::How;
+use anyway_route::log::{self, Log};
 use anyway_route::runner::{PtpPolicy, Runner};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::Sink;
@@ -47,8 +49,11 @@ use crate::listen_timing::{
     self, shared_timeline, told_lateness, FollowClock, ListenTiming, LATE_EVERY, REPAIR_AFTER,
 };
 
+/// What the log's files are named after: `listen.engine.log`, and `listen.engine.1.log`, the full
+/// one before it.
+const LOG_STEM: &str = "listen";
 /// The file names in `state_dir`.
-pub const HISTORY_FILE: &str = "listen-history.log";
+pub const LOG_FILE: &str = "listen.engine.log";
 pub const STATS_FILE: &str = "listen-stats.csv";
 const STORE_FILE: &str = "listen-patch.toml";
 
@@ -56,6 +61,17 @@ const STORE_FILE: &str = "listen-patch.toml";
 pub const STATS_HEADER: &str = "unix_ms,stream,state,received,lost,late,duplicated,reordered,\
 dropouts,underrun_frames,resyncs,jitter_ms,longest_dropout_ms,delay_ms,margin_ms,\
 rate_correction_ppm";
+
+/// How long the app waits for its log's disk.
+const LOG_WAIT: Duration = Duration::from_secs(1);
+
+struct LogTime(Clock);
+
+impl log::Time for LogTime {
+    fn now(&self) -> (u64, u64) {
+        self.0.now()
+    }
+}
 
 // ---------------------------------------------------------------------
 // The sound output: one seam.
@@ -749,6 +765,7 @@ pub struct Listener {
     running: Mutex<Option<Arc<Running>>>,
     /// One change at a time: two at once could both start an engine.
     turn: Mutex<()>,
+    log: OnceLock<Log>,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -767,8 +784,27 @@ impl Listener {
             can_multicast: Arc::new(AtomicBool::new(true)),
             running: Mutex::new(None),
             turn: Mutex::new(()),
+            log: OnceLock::new(),
             changed,
         }
+    }
+
+    /// The log, opened when it is first asked for. It writes by a thread of its own: a disk that
+    /// hangs holds no listening up.
+    fn log(&self) -> &Log {
+        self.log.get_or_init(|| {
+            let (log, _) = Log::open(log::Options {
+                folder: Some(self.state_dir.clone()),
+                state: None,
+                stem: LOG_STEM.to_string(),
+                small: true,
+                version: env!("CARGO_PKG_VERSION"),
+                boot: None,
+                time: Arc::new(LogTime(Clock::new())),
+                panics: |_| {},
+            });
+            log
+        })
     }
 
     fn running(&self) -> Option<Arc<Running>> {
@@ -940,9 +976,11 @@ impl Listener {
         let interface = (self.here)();
         let mut runner = Runner::new(interface, opener);
         let rules = ptp_never(&mut runner);
+        let log = self.log();
+        log.engine_starts();
         let core = Core::open_with(
             Store::at(self.state_dir.join(STORE_FILE)).with_mode(Mode::ReadOnly),
-            Some(&self.state_dir.join(HISTORY_FILE)),
+            Some(Arc::new(log.clone())),
             NewPatch {
                 card: None,
                 name: "Phone".to_string(),
@@ -1141,7 +1179,7 @@ impl Listener {
     }
 
     /// The files to share: the counts (written now as well, so that they are current) and the
-    /// history, those that exist.
+    /// log, those that exist.
     pub fn export_files(&self) -> Vec<String> {
         let report = self.report();
         if !report.is_empty() {
@@ -1152,9 +1190,12 @@ impl Listener {
                 }
             }
         }
-        [STATS_FILE, HISTORY_FILE]
-            .iter()
-            .map(|n| self.state_dir.join(n))
+        if let Some(log) = self.log.get() {
+            log.flush(LOG_WAIT);
+        }
+        let names = log::names(&self.state_dir, LOG_STEM);
+        [self.state_dir.join(STATS_FILE), names.old, names.log]
+            .into_iter()
             .filter(|p| p.exists())
             .filter_map(|p| std::path::absolute(&p).ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -1165,6 +1206,10 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop();
+        if let Some(log) = self.log.get() {
+            // Its thread ends with it, and lets go of the file.
+            log.end(How::Stopped, "".into(), LOG_WAIT);
+        }
     }
 }
 

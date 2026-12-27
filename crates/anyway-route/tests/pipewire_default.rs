@@ -250,7 +250,21 @@ impl Drop for Player {
     }
 }
 
-/// Checks the run is on the private PipeWire of scripts/test-pipewire-card.sh.
+/// Takes away what a test that failed left behind: its nodes stay when it ends, and the tests after
+/// it would find outputs they did not make.
+fn nothing_left() {
+    let (out, mut id) = (tool("pw-cli", &["ls", "Node"]), "");
+    for line in out.lines().map(str::trim) {
+        if let Some((n, _)) = line.strip_prefix("id ").and_then(|l| l.split_once(',')) {
+            id = n;
+        } else if line.starts_with("node.name = \"test.") {
+            gone(id);
+        }
+    }
+}
+
+/// Checks the run is on the private PipeWire of scripts/test-pipewire-card.sh, with no node of
+/// another test.
 fn on_the_private_pipewire() {
     let private = std::env::var("ANYWAY_ROUTE_PRIVATE_PIPEWIRE")
         .expect("run by scripts/test-pipewire-card.sh, on a private PipeWire");
@@ -268,6 +282,7 @@ fn on_the_private_pipewire() {
         Some(private.as_str()),
         "not the private PipeWire"
     );
+    nothing_left();
 }
 
 #[test]

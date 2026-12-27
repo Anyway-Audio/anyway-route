@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Added: Dante lines in the apps
+
+- A Dante line is a Receive column on the iPhone as on the routing page, routed in Direct and by Take.
+  Its crosspoints are grey ("sent on"), never white: what a Dante device plays is not reported. Where a
+  line is set up is said on the Dante device's page: on the routing page, under **Dante lines**. The
+  desktop app shows the engine's own page, with all of it.
+- **Changed:** the iPhone app keeps one log of its listening, `listen.engine.log`, in two files of 1 MiB at
+  most, in the engine's form. `listen-history.log` is not written any more; an old one is left alone.
+
 ### Added: packages of the desktop app
 
 - `anyway` for Linux (deb, rpm, pacman; x86-64 and arm64) and a macOS installer with choices (App,
@@ -110,6 +119,135 @@ listed at its end.
 - **No device takes another's place on the phone for what it says of itself.** One found that
   claims the device ID of one the person added is listed beside it, and a line says so; so are
   two of the person's own that answer at once with one ID (cards cloned from one image).
+
+## 0.1.0-beta.8 (2026-12-27)
+
+What a user notices first:
+
+- **A Dante device in AES67 mode can be a destination.** Add it once under **Dante lines** on the routing
+  page, subscribe it once in Dante Controller, and from then on choose what it plays in the matrix. Tried
+  with a receiver we wrote ourselves, **not yet with a real Dante device.**
+- **`anyway-route report`** makes one text file about a fault, with codes in place of names and addresses.
+  The engine's log survives a crash. Nothing is sent anywhere.
+- **A full disk no longer ends the engine,** nor does an output that nobody reads.
+- **Silence for good is mended** where a sender's packets are longer than its description says.
+- **The page opens with some 30,000 bytes less.**
+
+Before the update:
+
+- **Update all computers together,** as with every beta. An engine and a page of 0.1.0-beta.7 work beside
+  this version; only the Dante lines are not there.
+- **Nothing new is switched on.** With no Dante line made, nothing more is sent or asked for on the network.
+- **The log has a new name.** `patch.log` is not written any more: the log is `patch.engine.log` in the same
+  folder. A script that read the old one, or the program's output in a file, has to be changed.
+- **The patch file stays as it is** (version 6 at most). To go back to 0.1.0-beta.7, install it; it reads the same
+  patch file. It leaves the Dante lines alone: they are silent until this version runs again.
+
+Known limits:
+
+- **No real Dante device has been tried.** The steps for Dante Controller are from Audinate's guide.
+- **Dante lines take 48 kHz sources timed by the same PTP leader** and nothing else, and one computer carries
+  them all. More below.
+- **A log of what happened, not of what was heard:** a fault in a sound card or in another device is not in
+  the report.
+- **Late packets under load, not measured on a real computer:** on a virtual machine with 32 streams received,
+  16 sent and 16 Dante lines, and the engine at real-time priority, about one packet in a hundred of the lines
+  left up to 18 ms late, too late for a Dante receiver. At ordinary priority hardly any did. The sends of
+  0.1.0-beta.7 wake up late there in the same way.
+- **Dante lines were not tried on a real Mac.** On a hosted virtual one, over loopback, 15,000 packets of a
+  line all left within 0.6 ms of their time; with several engines at once about one in 200 was later, by up to
+  16 ms.
+- **After the whole computer stood still for a moment** (heavy overload) sound was not back within 5 s in
+  some runs of a test, as in 0.1.0-beta.7.
+- **Those of 0.1.0-beta.7 stand:** no sound output was tried on a real Mac or Windows computer, a pair whose
+  first path comes in another format is silent, and the others listed there.
+
+### New: Dante lines
+
+- **A Dante device in AES67 mode can be a destination.** Under the matrix, **Dante lines**: choose the
+  device, press Add, and subscribe it once in Dante Controller as the page says. From then on it is a
+  Receive column like any other, and what it plays is chosen in the matrix, with Take or Direct. The
+  address of its line never changes, also after a restart. Up to 16 lines of 1 to 8 channels.
+- **What a Dante device plays is not reported,** so its crosspoints are grey, never white: "sent on". Red
+  is a source that is missing, late or on another clock, with the reason.
+- **5 or 10 ms** from the source to the Dante device's output, for all lines. A source with packets of
+  4 ms needs 10; the page says so.
+- **After a power cut a line goes back to the device that was picked,** not to another of its name that
+  was up first.
+- An engine with no lines does nothing new. Over AES70: AnywayEngine class version 5, methods 3.19 to
+  3.27 ([docs/aes70.md](docs/aes70.md)); the file is `dante.toml` ([docs/dante-lines-file.md](docs/dante-lines-file.md)).
+- **One computer carries the lines.** A line added on a second one is refused while the first one's are
+  announced, with its address.
+- **Keep a copy of `dante.toml`:** it is the way back when that computer is gone. On another computer that
+  has the copy, **Carry them on this computer** under Dante lines brings the lines back at the same
+  addresses, with the routes of the copy, which the page lists first: nothing changes in Dante Controller.
+  [How to make one](docs/dante-lines-file.md#a-copy-for-another-computer): copy the file, by hand, after
+  each change of the lines. **Without a copy** the lines are made anew, five minutes after the computer
+  went, at new addresses, and every receiver is subscribed again.
+- **Known limits of the lines:**
+  - Only 48 kHz sources timed by the same PTP leader.
+  - A change of source has a gap: 2 to 7 ms where a line has the new source already, else 47 to 210 ms
+    (measured between network namespaces; a switch may add its own time).
+  - Where an old computer still has the lines, it may send them, with its old routes, after a power cut, a
+    restart or a loss of the clock of the one that is to: whoever sends first goes on. The other says so,
+    and whom to switch off (alert 39). When the old one is back, the page offers to have it give them up.
+  - If two computers with the lines did not hear each other when they started, or the network was cut
+    between them, both send until one is switched off; both say so (alert 39).
+  - A source behind a gateway that gets another address is silent until a person says that it is the right
+    one.
+  - Any announcement named "Anyway Out", also an old one, keeps another computer from adding its first line
+    for as long as it stands: five minutes after its last word.
+- **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
+  where there is one. To give a copied disk an ID of its own, delete both
+  ([docs/aes70.md](docs/aes70.md), alert 25).
+
+### Changed
+
+- **The page is some 30,000 bytes lighter to open:** it is served without its comments, and the Signal
+  tree's code comes a moment later, or when it is opened.
+
+### Added: a log that survives a crash, and a report to hand over
+
+- The program keeps one log, `patch.engine.log`, in two files of 4 MiB at most. Each line is in it at once,
+  also when the program is killed the next moment. The next start says how the run before ended: stopped,
+  ended with an error, by the watchdog or by a fault, or without a word.
+- `anyway-route report` makes one text file about a fault, also when the engine does not start. Names and
+  addresses are replaced by codes; what they stand for is in a second file that stays with you.
+- New in the log: an address that changed, a slow disk, memory and real-time priority asked for and refused,
+  the computer's clock set, and once an hour how things stand.
+- **Changed:** `patch.log` is not written any more. An old one is left alone.
+
+### Fixed: silence for good from a sender whose packets are longer than its description says
+
+- A stream described with packets of 0.125 ms and sent in packets of 1 ms was not played by a new
+  subscription, after a start of the engine, or after a silence. It said "missing", though the packets
+  came. The same held for a program that gives no packet time and sends packets of more than 5 ms.
+  Now who sends is told by the packets that come, whatever the description says of their length.
+
+### Fixed: an output that went for a moment, several times in a row, was silent for up to a minute
+
+- On Linux with an older PipeWire (0.3.65, as in Debian 12), an output that is gone for an instant ends its
+  stream, and the engine opened it again after 5 s, then 10, 20, 40 and at most 60 s when it happened again
+  soon after. Now it is 5 s each time.
+
+### Fixed: an output that cannot be written ended the engine, or kept a hung one alive
+
+- With the output on a full disk the engine ended at its next line; with one that nobody read it stood
+  still, and the watchdog could not end it. Now what cannot be printed is left out, and counted. On a Mac
+  both could come from one full disk.
+- **Changed:** when the output goes to a file, as on a Mac and with the Windows installer, the file gets
+  the start lines, alerts and faults, no longer every event. From 4 MB on it gets only the routing page's
+  address and why the program ends. The events are in the log beside the patch file;
+  while none is written (`--read-only`, `--pinned`, a full disk) they go into the file.
+- One connection from another network ended control and the page the same way.
+
+### Changed: on Anyway Control 0.1.0-beta.14
+
+- A controller, or a page, that was there all the time could be closed for silence when the engine had been
+  busy with another one's long command. Now only its own silence counts. On Windows the runtime looks three
+  times before it judges silence, as one look can miss bytes that are waiting.
+- The standing alerts have numbers and details for controllers in other languages later (GetAlertDetails);
+  this engine does not answer it yet. Every sentence stays as it was.
 
 ## 0.1.0-beta.7 (2026-12-26)
 

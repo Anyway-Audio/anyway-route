@@ -441,6 +441,7 @@ With `--no-announce` or `--discovery sap` none is looked for.
 
 ## Not done (plainly)
 
+- **Dante lines** are no NMOS Senders.
 - **No TLS** (BCP-003-01) and **no authorization** (IS-10, BCP-003-02): anyone who can reach the
   port from an allowed network can read the node and patch the engine over IS-05, as with AES70
   today. Registries that ask for HTTPS or authorization are skipped.

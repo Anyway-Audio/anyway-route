@@ -40,9 +40,9 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "anyway-control-client"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47b0af3c8ad3d503debd0deba7831e16a0d26291c7526682068779591dfc5021"
+checksum = "ae1dc7dc73f6afdff28928548955f70a014670b98891b26a3676c6995aacbb77"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -50,9 +50,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-device"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72be4b0168c41112911cd6b212ed7c46e5dc8c7345421196c69973d3d7f39acf"
+checksum = "08c7f6601ac0e7a6bcc7cbbe8ff1356d07d8e9c2a990286e60bf4beafbdf4912"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -60,9 +60,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-discovery"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "482d9b12b5b7c8b58acd13d4c28400eb048d3fd2ed476b2a9bff5c471b041079"
+checksum = "427f5355ff3b894c3ab20bfe907a4d48d891c6c1798462e0ab00aff8c576049c"
 dependencies = [
  "anyway-control-model",
  "anyway-dns",
@@ -71,9 +71,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-face"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a4da7c40931523718d73183cfc7e3d43471eb4c504ff5926b827f5d36ee54bf"
+checksum = "89be989d85c2163d038efb75a8e6ad2d49046984ef716f3cba1e4236493d73cf"
 dependencies = [
  "anyway-control-device",
  "anyway-control-discovery",
@@ -82,15 +82,15 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-model"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a06291a02d23035703f1a4d886d975d7bf31c4bf50c560787789b2a6ea2c3155"
+checksum = "9b5851388713ae765a8b54582b7245a22de4cf094df1653abcae753446515066"
 
 [[package]]
 name = "anyway-control-net"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9487a3338de92b5c7af80a7aba4254462c080058358b36b3f3eeb932eb46a40"
+checksum = "426d413e797f6cbc7cec7c8d61468c2185315957648361a0aab0b1bf8a9e3831"
 dependencies = [
  "anyway-control-client",
  "tokio",
@@ -98,9 +98,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-nmos"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3e5ee0e7f87ec059d15f0bd4dabefcca39e8d7df3f7853bf9d3bbedddb3f740"
+checksum = "a2a07ecb971a48de63dcaa8385cc23ec6c58bbcf4d2d40b831e1baafa87f4fc7"
 dependencies = [
  "serde",
  "serde_json",
@@ -109,16 +109,16 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-ocp1"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d82948a93f25c3e0848aaef59be3b8a7f1f556a337989523b4572e6f04a67214"
+checksum = "a0c1cb6cafa18c849a1c387cb14def624f0dede1805fdbc47d9f0b3004e63276"
 dependencies = [
  "anyway-control-model",
 ]
 
 [[package]]
 name = "anyway-desktop"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.8"
 dependencies = [
  "anyway-route-app",
  "anyway-route-core",
@@ -147,9 +147,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0bbd18f426c4b1aff37f49ef99d52875fa9f66fc3a6141c5cd11a3161cdd5ec"
+checksum = "4c6961c5838c78b6d5d2d7d155eb68097ad786ab54a3cc5abf6d4080c22b2445"
 dependencies = [
  "if-addrs",
  "libc",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-app"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.8"
 dependencies = [
  "anyway-control-client",
  "anyway-control-discovery",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.8"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",

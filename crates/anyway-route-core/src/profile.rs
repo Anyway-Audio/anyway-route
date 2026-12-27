@@ -46,10 +46,26 @@ impl Profile {
         self.of(MAX_SENDS, 4)
     }
 
+    /// Dante lines the engine carries, beside the patch's sends.
+    pub fn lines(self) -> usize {
+        self.of(16, 4)
+    }
+
+    /// Streams received for Dante lines alone, beside the patch's.
+    pub fn line_sources(self) -> usize {
+        self.of(MAX_SUBSCRIPTIONS, 4)
+    }
+
     /// The memory received audio takes at most, all streams together, in bytes. What counts is
     /// what the streams' channels *used here* take ([`audio_bytes`]), not all they announce.
     pub fn audio_bytes(self) -> u64 {
         self.of(128 << 20, 8 << 20)
+    }
+
+    /// The same for the streams received for Dante lines: a share of its own, so that neither they nor
+    /// the patch's take the other's room.
+    pub fn line_audio_bytes(self) -> u64 {
+        self.of(64 << 20, 8 << 20)
     }
 
     /// Announced streams held, to follow a name by and to draw.
@@ -75,6 +91,12 @@ impl Profile {
     /// What waits for one controller that reads slowly, in bytes; past it its session ends.
     pub fn session_queue_bytes(self) -> usize {
         self.of(1 << 20, 256 << 10)
+    }
+
+    /// The Dante lines' document as it is passed on, in bytes: half of what a session queues, so that
+    /// a computer that has one can give it.
+    pub fn document_bytes(self) -> usize {
+        self.session_queue_bytes() / 2
     }
 }
 

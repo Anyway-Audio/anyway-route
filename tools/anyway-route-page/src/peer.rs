@@ -20,9 +20,10 @@ use anyway_control_device::model::{
 };
 use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
-    FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry, OutputGroupEntry, SendStateEntry,
-    SourceEntry, StateEntry, StreamSeenEntry, WireTime,
+    AlertEntry, ClockEntry, ClockPointEntry, DanteCarrierEntry, DanteChannelEntry, DanteLineEntry,
+    DanteLinesEntry, DanteReceiverEntry, DanteSourceEntry, DeviceClockEntry, DeviceInfoEntry,
+    DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry,
+    OutputGroupEntry, SendStateEntry, SourceEntry, StateEntry, StreamSeenEntry, WireTime,
 };
 use anyway_route_core::view::status::{CounterEntry, CounterRead};
 use anyway_route_core::view::{new_subscription, Access, Device};
@@ -445,6 +446,7 @@ struct Snapshot {
     send_states: Vec<SendStateEntry>,
     streams_seen: Vec<StreamSeenEntry>,
     devices_found: Vec<FoundDeviceEntry>,
+    dante: Option<DanteLinesEntry>,
     alerts: Vec<AlertEntry>,
     health: Option<HealthEntry>,
     clock: Option<Clock>,
@@ -641,6 +643,47 @@ members!(lenient OutputGroupEntry {
     "next" => next: text,
     "nextId" => next_id: text,
 });
+members!(lenient DanteSourceEntry {
+    "stream" => stream: text,
+    "origin" => origin: text,
+    "session" => session: num,
+    "channel" => channel: num,
+});
+members!(lenient DanteChannelEntry {
+    "source" => source: |v| any(v, record::<DanteSourceEntry>),
+    "state" => state: num,
+    "text" => text: text,
+});
+members!(lenient DanteReceiverEntry {
+    "deviceId" => device_id: aid,
+    "name" => name: text,
+});
+members!(lenient DanteLineEntry {
+    "uid" => uid: aid,
+    "number" => number: num,
+    "name" => name: text,
+    "group" => group: text,
+    "channels" => channels: |v| list(v, record::<DanteChannelEntry>),
+    "receiver" => receiver: |v| any(v, record::<DanteReceiverEntry>),
+    "receiverState" => receiver_state: num,
+    "heard" => heard: aid,
+    "state" => state: num,
+    "text" => text: text,
+});
+members!(lenient DanteCarrierEntry {
+    "deviceId" => device_id: aid,
+    "name" => name: text,
+    "state" => state: num,
+});
+members!(lenient DanteLinesEntry {
+    "system" => system: aid,
+    "delay" => delay_ms: num,
+    "chain" => chain: |v| list(v, record::<DanteCarrierEntry>),
+    "maxLines" => max_lines: num,
+    "wait" => wait: num,
+    "lines" => lines: |v| list(v, record::<DanteLineEntry>),
+    "text" => text: text,
+});
 members!(lenient DeviceStateEntry { "code" => code: num, "text" => text: text });
 members!(lenient CounterRead as "CounterReadIn", {
     "at" => at_ms: num,
@@ -669,6 +712,7 @@ members!(lenient Snapshot {
     "sendStates" => send_states: |v| list(v, record::<SendStateEntry>),
     "streamsSeen" => streams_seen: |v| list(v, record::<StreamSeenEntry>),
     "devicesFound" => devices_found: |v| list(v, record::<FoundDeviceEntry>),
+    "danteLines" => dante: |v| opt(v, record::<DanteLinesEntry>),
     "alerts" => alerts: |v| list(v, record::<AlertEntry>),
     "health" => health: |v| opt(v, record::<HealthEntry>),
     "clock" => clock: |v| opt(v, record::<Clock>),
@@ -688,6 +732,8 @@ members!(lenient Snapshot {
 });
 
 impl Snapshot {
+    // Built with the apps in one workspace, a device has a field more, which the page never sets.
+    #[allow(clippy::needless_update)]
     fn model(self) -> Device {
         Device {
             id: self.id,
@@ -718,6 +764,7 @@ impl Snapshot {
             send_states: self.send_states,
             streams_seen: self.streams_seen,
             devices_found: self.devices_found,
+            dante: self.dante,
             alerts: self.alerts,
             health: self.health,
             clock: self.clock.map(|c| DeviceClockEntry {
@@ -765,8 +812,14 @@ impl Snapshot {
             history: self.history,
             clock_history: self.clock_history,
             unsupported: self.unsupported,
+            ..Device::default()
         }
     }
+}
+
+/// A device ID, or a line's, as the page writes one.
+pub(crate) fn hex(id: &[u8; 16]) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// JSON text as a `Value`.

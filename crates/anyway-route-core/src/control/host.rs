@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use anyway_control_face::numbers::{caps, clock_role};
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, ClockPointEntry, EventEntry, FoundDeviceEntry, HealthEntry,
-    LinkHealthEntry, OutputGroupEntry, StreamSeenEntry, WireTime,
+    AlertEntry, ClockEntry, ClockPointEntry, DanteLinesEntry, EventEntry, FoundDeviceEntry,
+    HealthEntry, LinkHealthEntry, OutputGroupEntry, StreamSeenEntry, WireTime,
 };
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
@@ -26,6 +26,7 @@ use anyway_control_face::{
 };
 use anyway_stream_proto::sdp::Sdp;
 
+use super::dante;
 use crate::core::outputs::OutputState;
 use crate::core::{lock, Core, NewSend, Notice, Refused, Shared};
 use crate::event_log::{LogEvent, EVENT_LOG_VERSION};
@@ -98,6 +99,7 @@ pub fn refused(e: Refused) -> FaceRefused {
         Refused::Pinned => FaceRefused::Locked,
         // A pin the engine could not honour: it runs no clock that may serve.
         Refused::CannotServe => FaceRefused::NotImplemented,
+        Refused::Line(e) => dante::refused(e),
         // The face checks a list before the core sees it: only the engine's own code gets here.
         Refused::BadLeaders(_) => FaceRefused::BadText,
         // A hardware device's ports (the face answers InvalidRequest before this: the device
@@ -348,7 +350,7 @@ pub fn clock_settings(c: &ClockState, pin: ClockPin) -> ClockSettings {
     }
 }
 
-fn wire_time(unix_ms: u64) -> WireTime {
+pub(super) fn wire_time(unix_ms: u64) -> WireTime {
     face_time(0, unix_ms).into()
 }
 
@@ -357,7 +359,7 @@ pub fn alert_entry(a: &Alert) -> AlertEntry {
         seq: a.seq,
         kind: a.kind.number(),
         level: a.level().number(),
-        endpoint: a.endpoint,
+        endpoint: a.about(),
         since: wire_time(a.since_unix_ms),
         text: a.text.clone(),
     }
@@ -410,6 +412,9 @@ pub(crate) fn edit(
     let (now_ms, unix_ms) = (now.mono_ms, now.epoch_ms());
     let r: Result<Applied, Refused> = {
         let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
+        if let Some(r) = dante::edit(core, now_ms, unix_ms, &change) {
+            return r.map_err(refused);
+        }
         match change {
             Change::Rename(name) => done(core.set_name(unix_ms, name)),
             Change::SetDeviceRole(l) => done(core.set_location(unix_ms, l)),
@@ -748,6 +753,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
                 Notice::Alerts => &[FaceNotice::Alerts],
                 Notice::Event(_) => &[FaceNotice::Event],
                 Notice::Ports => &[FaceNotice::Ports],
+                Notice::Lines => &[FaceNotice::DanteLines],
             };
             for m in more {
                 if !out.contains(m) {
@@ -930,6 +936,14 @@ impl EngineFacts for EngineHost<'_> {
     /// The step the engine read as held on its clocks (the engine's own domain's first).
     fn step_held(&self) -> Option<i64> {
         self.core.step_held()
+    }
+
+    fn dante_lines(&self) -> Option<DanteLinesEntry> {
+        dante::lines(self.core, self.now.mono_ms)
+    }
+
+    fn dante_document(&self) -> Option<Vec<u8>> {
+        dante::document(self.core)
     }
 
     fn output_groups(&self, out: &mut Vec<OutputGroupEntry>) {

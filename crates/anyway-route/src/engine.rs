@@ -20,16 +20,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::backoff::Backoff;
 use crate::deaf::{Guard, Reading, TimedBy};
 use crate::input_gaps::OutputErrors;
+use crate::line_relays::Relays;
 use crate::outputs::Outputs;
 use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::dropouts::Sample;
+use anyway_route_core::entry;
+use anyway_route_core::line::{self, Area, Level, Line};
 use anyway_route_core::metrics::CardCounts;
 use anyway_route_core::network::{
     ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
 };
-use anyway_route_core::resolve::{Action, Sighting, RETRY_MS};
+use anyway_route_core::resolve::{Action, Report, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
-    Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
-    SendRules, SendSpec,
+    Announced, ClockChange, Close, LineRoutes, LinkKind, PtpState, SendAction, SendClock,
+    SendReport, SendRules, SendSpec,
 };
 use anyway_route_core::store::{LockError, StoreLock};
 use anyway_stream::browse::{Browser, Lookup, StreamEvent};
@@ -41,7 +45,7 @@ use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 
 use crate::discover::{Discover, DiscoveryStart};
-use crate::runner::Runner;
+use crate::runner::{channel_set, Runner};
 use crate::send_runner::{panic_text, SendPath};
 
 pub struct EngineOptions {
@@ -603,7 +607,7 @@ struct Pass {
     /// The last grandmaster the sends followed, to tell a change.
     grandmaster: Option<ClockIdentity>,
     /// The last line said about the input device, and about the send domain's clock service.
-    source_said: Option<String>,
+    source_said: Option<Line>,
     output_errors: OutputErrors,
     /// What the core was last told of the sound devices.
     card_counts: CardCounts,
@@ -624,12 +628,12 @@ struct Pass {
     #[cfg(test)]
     fault_each_pass: bool,
     /// The last discovery error said, so that each is said once.
-    browse_said: Option<String>,
+    browse_said: Option<Line>,
     /// When to look at the sound device next, and how long to wait after the next miss.
     device_at_ms: u64,
     device_backoff: Backoff,
     /// The last device error said.
-    device_said: Option<String>,
+    device_said: Option<Line>,
     /// The sink's last notice said (not fatal: a virtual card that refused a resize).
     notice_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
@@ -637,7 +641,7 @@ struct Pass {
     /// The computer's other sound outputs, where the engine plays on them.
     outputs: Option<Outputs>,
     /// The last error said for each subscription's join.
-    join_said: BTreeMap<u32, String>,
+    join_said: BTreeMap<u32, Line>,
     events: Vec<StreamEvent>,
     /// The grandmasters streams announced from elsewhere are timed by.
     timed_by: TimedBy,
@@ -651,6 +655,10 @@ struct Pass {
     /// The core's trusted-leader list as last given to the clocks, by its generation; None
     /// before the first pass.
     guards_given: Option<u64>,
+    /// What the open Dante lines carry.
+    relays: Relays,
+    /// What a line is to carry whose open waits for the clock.
+    held_routes: BTreeMap<u32, LineRoutes>,
 }
 
 impl Pass {
@@ -664,13 +672,13 @@ impl Pass {
     }
 
     /// An engine history line (subscription 0).
-    fn say(&self, line: String) {
+    fn say(&self, line: impl Into<Line>) {
         lock(&self.core).say(unix_ms(), 0, line);
     }
 
     /// Says a line from the runner about a subscription, unless it is the last one said for it
     /// since an action for it last went through cleanly.
-    fn say_for(&mut self, id: u32, line: String) {
+    fn say_for(&mut self, id: u32, line: Line) {
         if self.join_said.get(&id) != Some(&line) {
             lock(&self.core).say(unix_ms(), id, line.clone());
             self.join_said.insert(id, line);
@@ -678,8 +686,8 @@ impl Pass {
     }
 
     /// Says a discovery error unless it was the last one said.
-    fn say_browse(&mut self, line: String) {
-        if self.browse_said.as_deref() != Some(line.as_str()) {
+    fn say_browse(&mut self, line: Line) {
+        if self.browse_said.as_ref() != Some(&line) {
             self.say(line.clone());
             self.browse_said = Some(line);
         }
@@ -707,13 +715,24 @@ impl Pass {
             match started {
                 Ok(browser) => {
                     if let Some(why) = browser.ravenna_unavailable() {
-                        let line = format!("RAVENNA sessions are not looked for: {why}");
+                        let why = line::other(why);
+                        let line = entry!(
+                            Info,
+                            Discovery,
+                            "RAVENNA sessions are not looked for: {}",
+                            why
+                        );
                         self.say_browse(line);
                     }
                     self.browser = Some(browser);
                 }
                 Err(e) => {
-                    self.say_browse(format!("discovery could not start: {e}"));
+                    self.say_browse(entry!(
+                        Error,
+                        Discovery,
+                        "discovery could not start: {}",
+                        line::other(e)
+                    ));
                     self.browse_at_ms = self.now_ms() + RETRY_MS;
                 }
             }
@@ -731,7 +750,7 @@ impl Pass {
                 }
             });
         if let Err(e) = polled {
-            self.say_browse(format!("discovery: {e}"));
+            self.say_browse(entry!(Warn, Discovery, "discovery: {}", line::other(e)));
         }
         // The SAP directory's drops: the streams-seen alert stands while they are outstanding
         // (its raising and clearing are history lines).
@@ -771,10 +790,16 @@ impl Pass {
             if let Some(opened) = remade {
                 let line = if opened {
                     let n = self.runner.outputs().unwrap_or(want);
-                    format!("virtual card made again: {n} outputs")
+                    entry!(Info, Sound, "virtual card made again: {} outputs", n)
                 } else {
                     let why = self.runner.device_error().unwrap_or("").to_string();
-                    format!("virtual card made again with {want} outputs: {why}")
+                    entry!(
+                        Error,
+                        Sound,
+                        "virtual card made again with {} outputs: {}",
+                        want,
+                        line::other(why)
+                    )
                 };
                 self.device_said = Some(line.clone());
                 let now = self.now_ms();
@@ -788,7 +813,8 @@ impl Pass {
         let notice = self.runner.notice();
         if notice != self.notice_said {
             if let Some(line) = &notice {
-                lock(&self.core).say(unix_ms(), 0, line.clone());
+                let line = Line::from(line.clone()).of(Area::Sound).at(Level::Warn);
+                lock(&self.core).say(unix_ms(), 0, line);
             }
             self.notice_said = notice;
         }
@@ -797,7 +823,7 @@ impl Pass {
             // A device that was there is asked for soon.
             self.device_backoff.reset();
             self.device_at_ms = now + RETRY_MS;
-            let line = format!("output device lost: {why}");
+            let line = entry!(Error, Sound, "output device lost: {}", line::other(why));
             self.device_said = Some(line.clone());
             let mut core = lock(&self.core);
             core.say(unix_ms(), 0, line);
@@ -817,15 +843,20 @@ impl Pass {
             let again = if self.device_lost { " again" } else { "" };
             self.device_lost = false;
             line = Some(match self.runner.outputs() {
-                Some(n) => format!("output device opened{again}: {n} outputs"),
-                None => format!("output device opened{again}"),
+                Some(n) => entry!(Info, Sound, "output device opened{}: {} outputs", again, n),
+                None => entry!(Info, Sound, "output device opened{}", again),
             });
         } else if let Some(why) = self
             .runner
             .device_error()
             .filter(|_| !self.runner.device_present())
         {
-            line = Some(format!("no output device: {why}"));
+            line = Some(entry!(
+                Error,
+                Sound,
+                "no output device: {}",
+                line::other(why)
+            ));
             if was_missing {
                 self.device_at_ms = now + self.device_backoff.wait_ms();
             }
@@ -847,7 +878,13 @@ impl Pass {
                         // A pinned patch is the file's alone: nothing is said at each open.
                         Ok(()) | Err(anyway_route_core::core::Refused::Pinned) => {}
                         Err(e) => {
-                            core.say(unix_ms(), 0, format!("the outputs could not be saved: {e}"))
+                            let line = entry!(
+                                Error,
+                                File,
+                                "the outputs could not be saved: {}",
+                                line::other(e)
+                            );
+                            core.say(unix_ms(), 0, line)
                         }
                     }
                 }
@@ -888,6 +925,7 @@ impl Pass {
             failed: 0,
             resyncs: 0,
             source_gaps: 0,
+            late: 0,
             sdp: None,
             died: Some(why),
             generation: spec.generation,
@@ -938,9 +976,13 @@ impl Pass {
             return;
         }
         for spec in held.into_values() {
+            let routes = self.held_routes.remove(&spec.id);
             let action = SendAction::Open { spec };
             if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.apply_send(&action))) {
                 self.mend(&action, panic_text(panic.as_ref()));
+            }
+            if let Some(routes) = routes {
+                self.relays.routes(&routes);
             }
         }
     }
@@ -968,14 +1010,25 @@ impl Pass {
                     },
                     SendClock::Own => None,
                 };
-                if let Err(why) = self.sends.open(spec, ptp) {
-                    self.send_died(spec, why);
+                match self.sends.open(spec, ptp) {
+                    Ok(()) => self.relays.opened(spec),
+                    Err(why) => self.send_died(spec, why),
                 }
             }
             SendAction::Close { id, how } => {
                 self.held_opens.remove(id);
+                self.held_routes.remove(id);
+                self.relays.closed(*id);
                 self.sends.close(*id, *how)
             }
+            SendAction::Routes(r) => match self.held_opens.contains_key(&r.line) {
+                // Its open waits for the clock: it is told these once it is open.
+                true => {
+                    self.held_routes.insert(r.line, r.clone());
+                }
+                false => self.relays.routes(r),
+            },
+            SendAction::Listen { id, at, how } => self.runner.listen_at_line(*id, *at, *how),
             _ => {}
         }
     }
@@ -984,19 +1037,33 @@ impl Pass {
     /// a Close is tried again as a withdrawal, the safe way down whatever the path holds now,
     /// and said. The machine already holds it closed, so nothing of it is left running unsaid.
     fn mend(&mut self, action: &SendAction, fault: String) {
-        let why = format!("the engine recovered from a fault: {fault}");
+        let fault = line::other(fault);
+        let why = entry!(
+            Error,
+            Engine,
+            "the engine recovered from a fault: {}",
+            fault
+        );
         match action {
             SendAction::Open { spec } => {
-                let _ = catch_unwind(AssertUnwindSafe(|| self.send_died(spec, why)));
+                let _ = catch_unwind(AssertUnwindSafe(|| self.send_died(spec, why.into())));
             }
             SendAction::Close { id, .. } => {
                 let sends = &mut self.sends;
                 let again = catch_unwind(AssertUnwindSafe(|| sends.close(*id, Close::Withdraw)));
                 let line = match again {
-                    Ok(()) => format!("{why}, while closing the send; it was withdrawn"),
-                    Err(panic) => format!(
-                        "{why}, while closing the send, and again withdrawing it: {}",
-                        panic_text(panic.as_ref())
+                    Ok(()) => entry!(
+                        Error,
+                        Engine,
+                        "{}, while closing the send; it was withdrawn",
+                        why
+                    ),
+                    Err(panic) => entry!(
+                        Error,
+                        Engine,
+                        "{}, while closing the send, and again withdrawing it: {}",
+                        why,
+                        line::other(panic_text(panic.as_ref()))
                     ),
                 };
                 lock(&self.core).say(unix_ms(), *id, line);
@@ -1006,8 +1073,8 @@ impl Pass {
     }
 
     /// Says a line about the input device unless it was the last one said.
-    fn say_source(&mut self, line: String) {
-        if self.source_said.as_deref() != Some(line.as_str()) {
+    fn say_source(&mut self, line: Line) {
+        if self.source_said.as_ref() != Some(&line) {
             self.say(line.clone());
             self.source_said = Some(line);
         }
@@ -1075,25 +1142,42 @@ impl Pass {
             }
             if let Some(why) = &check.lost {
                 self.source_lost = true;
-                self.say_source(format!("input device lost: {why}"));
+                self.say_source(entry!(
+                    Error,
+                    Sound,
+                    "input device lost: {}",
+                    line::other(why)
+                ));
                 lock(&self.core).send_source(now, unix_ms(), None);
                 self.source_told = Some(None);
             }
             if check.opened && remade {
                 let n = check.channels.unwrap_or(0);
-                self.say_source(format!("virtual card made again: {n} inputs"));
+                self.say_source(entry!(Info, Sound, "virtual card made again: {} inputs", n));
             } else if check.opened {
                 let again = if self.source_lost { " again" } else { "" };
                 self.source_lost = false;
                 let n = check.channels.unwrap_or(0);
                 if card_inputs.is_some() {
-                    self.say_source(format!("virtual card opened{again}: {n} inputs"));
+                    self.say_source(entry!(
+                        Info,
+                        Sound,
+                        "virtual card opened{}: {} inputs",
+                        again,
+                        n
+                    ));
                 } else {
-                    self.say_source(format!("input device opened{again}: {n} inputs"));
+                    self.say_source(entry!(
+                        Info,
+                        Sound,
+                        "input device opened{}: {} inputs",
+                        again,
+                        n
+                    ));
                 }
                 self.fill_empty_inputs(now, n);
             } else if let Some(why) = &check.error {
-                self.say_source(format!("no input device: {why}"));
+                self.say_source(entry!(Warn, Sound, "no input device: {}", line::other(why)));
             }
             if self.source_told != Some(check.channels) {
                 lock(&self.core).send_source(now, unix_ms(), check.channels);
@@ -1118,13 +1202,19 @@ impl Pass {
         if core.patch().inputs.is_empty() && n > 0 {
             let names = (1..=n).map(|k| format!("In {k}")).collect();
             if let Err(e) = core.set_inputs(now, unix_ms(), names) {
-                core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
+                let line = entry!(
+                    Error,
+                    File,
+                    "the inputs could not be saved: {}",
+                    line::other(e)
+                );
+                core.say(unix_ms(), 0, line);
             }
         }
     }
 
     /// The clock of the send domain: its service is started, to serve in the patch's clock
-    /// role, once the patch holds an enabled send or a pinned role (tried again every
+    /// role, once the patch holds an enabled send, there is a Dante line to send, or a role is pinned (tried again every
     /// RETRY_MS), and what it says goes to the core when it changes. A new grandmaster followed
     /// is a slew to the sends.
     fn check_send_clock(&mut self, due: bool) {
@@ -1138,7 +1228,9 @@ impl Pass {
         let (enabled, pin) = {
             let core = lock(&self.core);
             let patch = core.patch();
-            (patch.sends.iter().any(|s| s.enabled), core.clock_pin())
+            // A Dante line is timed as a send is, and lets the clock lead as a send does.
+            let sends = patch.sends.iter().any(|s| s.enabled) || core.sends_lines();
+            (sends, core.clock_pin())
         };
         let serves = enabled || !pin.is_auto();
         if !serves {
@@ -1166,7 +1258,7 @@ impl Pass {
         let lead = serves && !self.guard.kept();
         self.runner.keep_serving(lead.then_some(domain));
         if let Some(line) = self.runner.take_roles() {
-            self.say(line);
+            self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
         }
         if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
@@ -1185,7 +1277,13 @@ impl Pass {
                 }
                 Err(why) => {
                     if self.send_ptp_said.as_deref() != Some(why.as_str()) {
-                        self.say(format!("{why}; sends timed by PTP wait for it"));
+                        let line = entry!(
+                            Error,
+                            Clock,
+                            "{}; sends timed by PTP wait for it",
+                            line::other(&why)
+                        );
+                        self.say(line);
                         self.send_ptp_said = Some(why);
                     }
                 }
@@ -1248,7 +1346,7 @@ impl Pass {
         ) else {
             return;
         };
-        self.say(line);
+        self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
         // Started again at the next pass, in the role keep_serving gives then; the joins of its
         // domain are joined again on the new one. The sends timed by the old clock are told at
         // once that there is no lock (no hold), so that they close and let it go: it serves no
@@ -1272,7 +1370,7 @@ impl Pass {
     fn say_output_errors(&mut self) {
         let (now, count) = (self.now_ms(), self.runner.output_errors());
         if let Some(line) = self.output_errors.look(now, count) {
-            self.say(line);
+            self.say(entry!(Warn, Sound, "{}", line::Built(line)));
         }
         let (stops, ms) = self.sends.input_gaps();
         let counts = CardCounts {
@@ -1297,7 +1395,11 @@ impl Pass {
             return;
         }
         let (now, unix) = (self.now_ms(), unix_ms());
+        let carried = self.relays.carried(self.sends.as_mut());
         let mut core = lock(&self.core);
+        for (id, generation, channels) in &carried {
+            core.line_carries(now, *id, *generation, channels);
+        }
         for (id, report) in reports {
             core.send_report(now, unix, id, report);
         }
@@ -1324,13 +1426,71 @@ impl Pass {
                     .collect()
             });
             if let Some(line) = self.runner.set_trusted_leaders(ids) {
-                self.say(line);
+                self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
             }
             self.guards_given = Some(generation);
         }
         for (domain, by_ns) in accepts {
             self.runner.accept_step(domain, by_ns);
         }
+    }
+
+    /// A Join, Leave or Watch for a source of the Dante lines, which carry `used` of it.
+    fn apply_line_source(&mut self, action: &Action, used: &[u16]) {
+        let (id, used) = (action_id(action), channel_set(used));
+        let runner = &mut self.runner;
+        let applied = catch_unwind(AssertUnwindSafe(|| runner.apply_line(action, used)));
+        let applied = applied.unwrap_or_else(|panic| {
+            let fault = panic_text(panic.as_ref());
+            let why = format!("the engine recovered from a fault: {fault}");
+            runner.abandon_line(action, &why);
+            Err(why)
+        });
+        match applied {
+            Ok(()) => {
+                self.join_said.remove(&id);
+            }
+            Err(e) => self.say_for(id, Line::from(e).of(Area::Stream).at(Level::Error)),
+        }
+    }
+
+    /// The Dante lines' part of a pass: who is heard at their addresses, what their sources bring, and
+    /// what each channel of them carries. Nothing at all while there is no line.
+    fn follow_lines(&mut self) {
+        let now_ns = local_now_ns();
+        let windows = self.runner.line_windows(now_ns);
+        if !windows.is_empty() {
+            let (now, unix) = (self.now_ms(), unix_ms());
+            let mut core = lock(&self.core);
+            for (id, heard) in &windows {
+                // One that is sent is told by its own packets, among those heard.
+                let sources = match self.relays.is_open(*id) {
+                    true => 0,
+                    false => self.runner.line_sounds(core.line_carries_of(*id)),
+                };
+                core.line_heard(now, unix, *id, heard, sources);
+            }
+        }
+        let sources = self.runner.line_sources();
+        if !sources.is_empty() {
+            let used: Vec<Vec<u16>> = {
+                let core = lock(&self.core);
+                let all = sources.iter();
+                all.map(|id| core.line_source_channels(*id)).collect()
+            };
+            for (id, used) in sources.iter().zip(&used) {
+                self.runner.use_for_lines(*id, channel_set(used));
+            }
+        }
+        let mut samples = Vec::new();
+        let mut reports = Vec::new();
+        for (id, report, sample) in self.runner.line_reports(now_ns) {
+            samples.push((id, sample));
+            reports.push((id, report));
+        }
+        self.tell_reports(samples, reports);
+        self.relays
+            .step(&mut self.runner, self.sends.as_mut(), now_ns);
     }
 
     fn once(&mut self) {
@@ -1355,6 +1515,7 @@ impl Pass {
 
         self.at(Part::Decide);
         let (now, unix) = (self.now_ms(), unix_ms());
+        let mut for_lines = Vec::new();
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
             self.timed_by
@@ -1364,6 +1525,14 @@ impl Pass {
             let actions = core
                 .take_actions()
                 .into_iter()
+                .filter_map(|action| {
+                    let id = action_id(&action);
+                    if core.is_line_source(id) || self.runner.has_line_source(id) {
+                        for_lines.push((core.line_source_channels(id), action));
+                        return None;
+                    }
+                    Some(action)
+                })
                 .map(|action| {
                     let map = match &action {
                         Action::Join { id, .. } | Action::Refeed { id } => {
@@ -1378,6 +1547,10 @@ impl Pass {
         };
 
         self.at(Part::Receives);
+        // The lines' first, at a start too: the memory they have is their own.
+        for (used, action) in for_lines {
+            self.apply_line_source(&action, &used);
+        }
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;
@@ -1397,7 +1570,7 @@ impl Pass {
                 Ok(()) => {
                     self.join_said.remove(&id);
                 }
-                Err(e) => self.say_for(id, e),
+                Err(e) => self.say_for(id, Line::from(e).of(Area::Stream).at(Level::Error)),
             }
         }
 
@@ -1406,8 +1579,12 @@ impl Pass {
 
         self.at(Part::Reports);
         self.report();
+        self.follow_lines();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
+            self.say_for(id, line.into());
+        }
+        for (id, line) in self.runner.take_line_notes() {
             self.say_for(id, line);
         }
         self.at(Part::Feeds);
@@ -1467,6 +1644,10 @@ impl Pass {
     fn report(&mut self) {
         let reports = self.runner.reports(local_now_ns());
         let samples = self.runner.take_samples();
+        self.tell_reports(samples, reports);
+    }
+
+    fn tell_reports(&mut self, samples: Vec<(u32, Sample)>, reports: Vec<(u32, Report)>) {
         if !reports.is_empty() {
             let (now, unix) = (self.now_ms(), unix_ms());
             let mut core = lock(&self.core);
@@ -1476,8 +1657,9 @@ impl Pass {
             for (id, report) in reports {
                 // Its description is not that of what comes: read again, where that can be asked. (Of
                 // each listing: the one it follows may be one the device has given up.)
-                let misread = report.misread_ms.is_some();
-                let keys = if misread {
+                // Nor, for a Dante line, whose clock it follows after a change of leader.
+                let ask = report.misread_ms.is_some() || core.line_source_to_ask(now, id);
+                let keys = if ask {
                     core.described_by(id)
                 } else {
                     Vec::new()
@@ -1501,7 +1683,7 @@ impl Pass {
         let (now, present) = (self.now_ms(), self.runner.device_present());
         lock(&self.core).device(now, unix_ms(), present);
         if let Some(why) = self.runner.device_error().filter(|_| !present) {
-            let line = format!("no output device: {why}");
+            let line = entry!(Error, Sound, "no output device: {}", line::other(why));
             self.say(line.clone());
             self.device_said = Some(line);
         }
@@ -1511,9 +1693,11 @@ impl Pass {
             match catch_unwind(AssertUnwindSafe(|| self.once())) {
                 Ok(()) => beat.store(self.now_ms(), Ordering::Relaxed),
                 Err(panic) => {
-                    self.say(format!(
+                    self.say(entry!(
+                        Error,
+                        Engine,
                         "the engine recovered from a fault: {}",
-                        panic_text(panic.as_ref())
+                        line::other(panic_text(panic.as_ref()))
                     ));
                     std::thread::sleep(Duration::from_millis(self.options.tick_ms));
                 }
@@ -1521,9 +1705,11 @@ impl Pass {
         }
         // Every send is withdrawn, then the sound fades out.
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.sends.stop_all())) {
-            self.say(format!(
+            self.say(entry!(
+                Error,
+                Engine,
                 "the engine recovered from a fault while withdrawing the sends: {}",
-                panic_text(panic.as_ref())
+                line::other(panic_text(panic.as_ref()))
             ));
         }
         // The last counts, read without starting anything, then the final ones said, before
@@ -1540,9 +1726,11 @@ impl Pass {
             core.stopping(now, unix);
         }));
         if let Err(panic) = last {
-            self.say(format!(
+            self.say(entry!(
+                Error,
+                Engine,
                 "the engine recovered from a fault: {}",
-                panic_text(panic.as_ref())
+                line::other(panic_text(panic.as_ref()))
             ));
         }
         self.runner.stop_all();
@@ -1608,6 +1796,8 @@ impl Pass {
             send_ptp_last: std::sync::Weak::new(),
             ptp_watch: Default::default(),
             guards_given: None,
+            relays: Relays::default(),
+            held_routes: BTreeMap::new(),
         }
     }
 }
@@ -1672,11 +1862,17 @@ impl Engine {
             }
         };
         if let Some(said) = claim_said {
-            lock(&core).say(unix_ms(), 0, said);
+            let line = Line::from(said).of(Area::File).at(Level::Warn);
+            lock(&core).say(unix_ms(), 0, line);
         }
         // What the received audio of the whole program may take.
-        let most = lock(&core).patch().profile.audio_bytes();
+        let profile = lock(&core).patch().profile;
+        let most = profile.audio_bytes();
         anyway_stream::ring::set_buffer_limit(usize::try_from(most).unwrap_or(usize::MAX));
+        let mut runner = runner;
+        if lock(&core).lines().is_some() {
+            runner.give_lines_a_share(most, profile.line_audio_bytes());
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
@@ -1737,16 +1933,27 @@ fn ravenna_room() -> usize {
 /// What is said when the RAVENNA browse, which holds `sessions` now, becomes full, or has room
 /// again (a tenth of it, so that one session that comes and goes at the edge is not a line each
 /// time); `full` is what was last said.
-fn ravenna_line(full: &mut bool, sessions: usize) -> Option<String> {
+fn ravenna_line(full: &mut bool, sessions: usize) -> Option<Line> {
     let room = ravenna_room();
     let now = sessions >= if *full { room - room / 10 } else { room };
     if now == std::mem::replace(full, now) {
         return None;
     }
     Some(if now {
-        format!("RAVENNA: {sessions} sessions found, the most this engine holds: any more are not listed")
+        entry!(
+            Warn,
+            Discovery,
+            "RAVENNA: {} sessions found, the most this engine holds: any more are not listed",
+            sessions
+        )
     } else {
-        format!("RAVENNA: {sessions} sessions found, fewer than the {room} this engine holds again")
+        entry!(
+            Info,
+            Discovery,
+            "RAVENNA: {} sessions found, fewer than the {} this engine holds again",
+            sessions,
+            room
+        )
     })
 }
 
@@ -2485,6 +2692,7 @@ mod tests {
                         failed: 0,
                         resyncs: 0,
                         source_gaps: 0,
+                        late: 0,
                         sdp: Some("v=0".to_string()),
                         died: None,
                         generation: s.generation,
@@ -2910,7 +3118,7 @@ mod tests {
             (spec.session_id, spec.group, spec.port),
             (stored.session_id, stored.group, stored.port)
         );
-        assert_eq!(spec.sources, [1, 2]);
+        assert_eq!(spec.feed, crate::core::send_state::Feed::Inputs(vec![1, 2]));
         assert_eq!(spec.clock, SendClock::Own);
         assert_eq!(fake.fine(), SendFine::Opening);
         fake.path.world().sent = 5;

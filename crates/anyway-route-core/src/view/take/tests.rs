@@ -31,6 +31,7 @@ fn apply(d: &mut Device, calls: &[Call]) {
                 e.retain(|x| x.id_internal != *id);
                 d.states.retain(|s| s.endpoint != *id);
             }
+            Call::DanteRoute { .. } => panic!("no line here"),
             Call::Start { id } => {
                 for s in d.statuses.iter_mut().filter(|s| s.0 == *id) {
                     s.1.state = OcaMediaStreamEndpointState::Running;

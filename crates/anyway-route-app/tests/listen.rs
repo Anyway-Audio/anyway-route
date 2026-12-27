@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use anyway_route::discover;
 use anyway_route::sink::{Sink, TestSink};
 use anyway_route_app::listen::{
-    Ear, Listener, HISTORY_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
+    Ear, Listener, LOG_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
 };
 use anyway_route_app::listen_timing::{self, ListenTiming};
 use anyway_route_app::ListenStats;
@@ -712,7 +712,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     let rows: Vec<&str> = lines.collect();
     assert!(rows.len() >= 2, "{csv}");
     assert!(rows.iter().any(|r| r.contains("\"playing\"")), "{csv}");
-    let history = std::fs::read_to_string(dir.0.join(HISTORY_FILE)).unwrap();
+    let history = std::fs::read_to_string(dir.0.join(LOG_FILE)).unwrap();
     assert!(!history.is_empty());
 
     // Nothing patched: nothing plays.
@@ -930,9 +930,10 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
             udp_ports()
         );
     }
-    let history = std::fs::read_to_string(dir.0.join(HISTORY_FILE)).unwrap_or_default();
+    let history = std::fs::read_to_string(dir.0.join(LOG_FILE)).unwrap_or_default();
+    // The stream's own name is in it.
     assert!(
-        !history.contains("PTP"),
+        !history.replace("no PTP test", "").contains("PTP"),
         "the engine said something of PTP: {history}"
     );
     listener.stop();

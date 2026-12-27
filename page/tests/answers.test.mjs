@@ -4,7 +4,7 @@
 // The module's reading of the device core's answers (tools/anyway-route-page/src/answers.rs) held
 // against the page's own readers that it replaced (old-readers.mjs): on answers recorded from
 // two running engines (answers.json: 2026-12-25, among 30 simulated devices), on random ones, and on both cut short or
-// damaged (outputGroups is written by hand). node --test page/tests/   ANSWERS=<n>: how many random answers of each member.
+// damaged (outputGroups and danteLines are written by hand). node --test page/tests/   ANSWERS=<n>: how many random answers of each member.
 import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -46,7 +46,7 @@ const KIND = {
   a: () => one([Array(16).fill(0), bytes(16)]),
   t: () => [one([0, 0, 0, 1]), ...one([KIND.q(), [0, 0, 0, 0, 0, 0, 0, one([0, 36, 37, 38])], [0, 0, 0, 0, 0x65, ...bytes(3)]]), ...KIND.w(), one([0, 1, 2, 3])],
 };
-// Each member's values in order; a list in brackets.
+// Each member's values in order; a list in brackets, and one within another.
 const SHAPE = {
   deviceInfo: "hawwwwqthhhh",
   states: "[wbhssqf]",
@@ -65,6 +65,7 @@ const SHAPE = {
   acknowledgedAlerts: "[qs]",
   eventsCleared: "qt",
   outputGroups: "[hhbssbss]",
+  danteLines: "ah[asb]hhww[ahssh[ssqhbs]asstbaqbhs]s",
   metricsUrl: "s",
 };
 function made(shape) {
@@ -74,7 +75,8 @@ function made(shape) {
       out.push(...KIND[shape[i]]());
       continue;
     }
-    const end = shape.indexOf("]", i);
+    let end = i;
+    for (let open = 1; open > 0; ) open += { "[": 1, "]": -1 }[shape[++end]] ?? 0;
     const n = one([0, 1, 2, 5]);
     out.push(0, n);
     for (let k = 0; k < n; k++) out.push(...made(shape.slice(i + 1, end)));
@@ -139,8 +141,9 @@ test("a property raised is read as before", () => {
     for (const [key, m] of Object.entries(table)) {
       if (!m.property) continue;
       for (let i = 0; i < 40; i++) {
-        const b = m.paged ? KIND.w() : made(SHAPE[key]);
-        const value = m.paged ? new DataView(Uint8Array.from(b).buffer).getUint32(0) : READERS[key] && oldDecode(b, READERS[key]);
+        const generation = m.paged || m.generation;
+        const b = generation ? KIND.w() : made(SHAPE[key]);
+        const value = generation ? new DataView(Uint8Array.from(b).buffer).getUint32(0) : READERS[key] && oldDecode(b, READERS[key]);
         const data = [...m.property.split(".").flatMap((n) => [0, Number(n)]), ...b, 1];
         const d = decodePropertyChanged(i % 2 ? data : Uint8Array.from(data), table);
         assert.deepStrictEqual(d, { id: m.property, key, value });

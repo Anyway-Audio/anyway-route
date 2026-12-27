@@ -48,7 +48,7 @@ There is no Anyway Route sound card on Windows: `--card virtual` runs a card hea
 ## Update or remove
 
 - **Update:** download and open the newer `.msi` (it replaces the one installed), or run the two PowerShell lines again.
-- **See what it is doing:** open `%APPDATA%\Anyway Route\patch.log` in Notepad (the installer's copy also writes `%LOCALAPPDATA%\Anyway Route\output.log`).
+- **See what it is doing:** open `%APPDATA%\Anyway Route\patch.engine.log` in Notepad (the installer's copy also writes `%LOCALAPPDATA%\Anyway Route\output.log`).
 - **Remove it:** installer: Settings, Apps, **Anyway Route**, Uninstall. PowerShell: `powershell -ExecutionPolicy Bypass -File .\install-anyway-route.ps1 -Uninstall`. Your routing is kept in `%APPDATA%\Anyway Route`.
 
 More about the installer (what it changes, why a scheduled task): [packaging/windows.md](../packaging/windows.md).

@@ -40,6 +40,9 @@ use crate::levels::{LevelHub, Points, ReceivePoint};
 use crate::outputs::Outputs;
 use crate::sink::Sink;
 
+mod lines;
+pub use lines::channel_set;
+
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
 ///
 /// `Auto` (the default; only in a build with the feature `ptp`, on by default) is the engine as
@@ -412,6 +415,8 @@ pub struct Runner {
     level_hub: Option<Arc<LevelHub>>,
     /// The computer's other sound outputs, until the engine takes them (see set_outputs).
     outputs: Option<Outputs>,
+    /// What the Dante lines receive and hear.
+    lines: lines::LineSide,
 }
 
 /// The PTP domain a stream is timed in, if it names PTP; a stream that names traceable time
@@ -2177,6 +2182,21 @@ impl Held {
     }
 }
 
+/// The newest window of who sends where a subscription is listened for beside what it plays.
+fn window_beside(
+    all: &mut BTreeMap<u32, (StreamInfo, Ear)>,
+    id: u32,
+    interface: Ipv4Addr,
+    now_ns: i64,
+) -> Option<Window> {
+    let (stream, ear) = all.get_mut(&id)?;
+    ear.look([Some((interface, stream)), None], true, now_ns);
+    Some(Window {
+        number: ear.look.number,
+        heard: ear.look.paths[0].clone(),
+    })
+}
+
 impl Runner {
     /// Opens the sink at once; a sink that cannot be opened is tried again by check_device.
     pub fn new(interface: Ipv4Addr, open_sink: SinkOpener) -> Runner {
@@ -2215,6 +2235,7 @@ impl Runner {
             samples: Vec::new(),
             level_hub: None,
             outputs: None,
+            lines: Default::default(),
         };
         runner.open();
         runner
@@ -2458,7 +2479,7 @@ impl Runner {
         self.serve = domain;
         let wanted: BTreeMap<u8, Option<ClockPin>> =
             self.ptp.keys().map(|d| (*d, self.start_role(*d))).collect();
-        let joined: Vec<u8> = self.held.values().filter_map(|h| h.domain).collect();
+        let joined: Vec<u8> = self.domains_joined().collect();
         self.ptp.retain(|d, clock| {
             clock.started == wanted[d]
                 || Arc::strong_count(&clock.service) > 1
@@ -2487,6 +2508,7 @@ impl Runner {
             let left = self.left.remove(&id);
             self.hold_failed(id, &stream, why, want, left);
         }
+        self.lines_lose_clock(domain, why);
         true
     }
 
@@ -2504,7 +2526,13 @@ impl Runner {
             && clock.started != self.start_role(domain)
             && Arc::ptr_eq(&clock.service, held)
             && Arc::strong_count(held) == 2
-            && !self.held.values().any(|h| h.domain == Some(domain))
+            && !self.domains_joined().any(|d| d == domain)
+    }
+
+    /// The PTP domains of the joins held, the Dante lines' sources too.
+    fn domains_joined(&self) -> impl Iterator<Item = u8> + '_ {
+        let joins = self.held.values().chain(self.lines.joins());
+        joins.filter_map(|h| h.domain)
     }
 
     /// The clock role the serving domain's clock is in, from the patch; told at every pass,
@@ -2677,10 +2705,7 @@ impl Runner {
                 return Ok(());
             }
             Action::Beside { id, stream } => {
-                self.beside.remove(id);
-                if let Some(stream) = stream {
-                    self.beside.insert(*id, (stream.clone(), Ear::default()));
-                }
+                self.listen_beside(*id, stream.as_ref());
                 return Ok(());
             }
             Action::Refeed { id } => return self.refeed(*id, feed_map),
@@ -2841,6 +2866,13 @@ impl Runner {
         settle(&mut self.cards, held, &others_first, asked, local_now_ns())
     }
 
+    fn listen_beside(&mut self, id: u32, stream: Option<&StreamInfo>) {
+        self.beside.remove(&id);
+        if let Some(stream) = stream {
+            self.beside.insert(id, (stream.clone(), Ear::default()));
+        }
+    }
+
     /// After `apply` panicked on this action: leaves nothing the resolver cannot mend. A Join or
     /// Refeed becomes a failed join (reported, so the resolver joins it again); a Leave leaves.
     pub fn abandon(&mut self, action: &Action, why: String) {
@@ -2955,13 +2987,7 @@ impl Runner {
             }
             settle_outgoing(cards, held, now_ns);
             let (mut report, sample) = report(cards, held, ptp.as_deref(), now_ns);
-            if let Some((stream, ear)) = self.beside.get_mut(id) {
-                ear.look([Some((interfaces.first, stream)), None], true, now_ns);
-                report.beside = Some(Window {
-                    number: ear.look.number,
-                    heard: ear.look.paths[0].clone(),
-                });
-            }
+            report.beside = window_beside(&mut self.beside, *id, interfaces.first, now_ns);
             reports.push((*id, report));
             self.samples.push((*id, sample));
         }
@@ -3214,6 +3240,7 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.held.clear();
+        self.stop_lines();
         self.collect();
     }
 }
@@ -3434,11 +3461,7 @@ pub(crate) mod tests {
         let ask = |stream| Action::Beside { id: 1, stream };
         let hears = |r: &Report, n| {
             let w = r.beside.as_ref().filter(|w| w.number >= n);
-            w.is_some_and(|w| {
-                w.heard
-                    .iter()
-                    .any(|h| h.from == interface && h.is_steady(1_000))
-            })
+            w.is_some_and(|w| w.heard.iter().any(|h| h.from == interface && h.is_steady()))
         };
         let there = Some(beside.stream.clone());
         runner.apply(&ask(there), None).unwrap();
@@ -3487,7 +3510,7 @@ pub(crate) mod tests {
         };
         let mut card = Card::new(&sink, 2);
         let steady = |r: &Report| -> Vec<Ipv4Addr> {
-            let heard = r.look.paths[0].iter().filter(|h| h.is_steady(1_000));
+            let heard = r.look.paths[0].iter().filter(|h| h.is_steady());
             heard.map(|h| h.from).collect()
         };
         runner.apply(&with(true, false, None), map.clone()).unwrap();
@@ -6198,7 +6221,7 @@ pub(crate) mod tests {
 
     /// As loopback_ptp, on `port` and the next (each test its own, as tests run at once).
     #[cfg(feature = "ptp")]
-    fn loopback_ptp_on(asked: Arc<std::sync::Mutex<Vec<Serve>>>, port: u16) -> PtpStart {
+    pub(crate) fn loopback_ptp_on(asked: Arc<std::sync::Mutex<Vec<Serve>>>, port: u16) -> PtpStart {
         Box::new(move |_, config| {
             asked.lock().unwrap().push(config.serve);
             let network = anyway_stream::ptp_service::TestNetwork {

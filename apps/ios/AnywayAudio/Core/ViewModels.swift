@@ -154,7 +154,7 @@ enum RowKind: String, CoreWord {
 }
 
 enum BlockKind: String, CoreWord {
-    case outputs, jack, app, listen, unknown
+    case outputs, jack, app, listen, line, unknown
     static var fallback: BlockKind { .unknown }
 }
 

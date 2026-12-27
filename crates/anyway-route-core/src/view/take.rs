@@ -96,6 +96,15 @@ impl Known {
 /// is under way, or was cut short.
 pub(super) fn plays(k: &Known, d: &Device, output: u16) -> Vec<Plays> {
     let mut out = Vec::new();
+    if let Some((name, channel, destination)) = super::lines::plays(d, output) {
+        out.push(Plays {
+            name,
+            channel,
+            on: true,
+            destination,
+        });
+        return out;
+    }
     for s in k.subs(d) {
         for (channel, p) in &s.map {
             if is_output(p) && p.index == output {
@@ -253,6 +262,30 @@ pub(super) fn planned(
         grown: bool,
     }
     readable(d)?;
+    // Those of Dante lines are each a call of its own, and bring nothing else.
+    let mut on_lines = Vec::new();
+    let mut others: Vec<Line> = Vec::new();
+    for (output, to) in lines {
+        if super::lines::is_line(*output) {
+            on_lines.extend(super::lines::call(d, *output, to.as_ref())?);
+        } else {
+            others.push((*output, to.clone()));
+        }
+    }
+    if others.len() < lines.len() {
+        let (mut calls, also) = match others.is_empty() {
+            true => (Vec::new(), Vec::new()),
+            false => planned(k, d, &others)?,
+        };
+        let mut also = also.into_iter();
+        let mut of = |output: u16| match super::lines::is_line(output) {
+            true => Also::default(),
+            false => also.next().unwrap_or_default(),
+        };
+        let also = lines.iter().map(|x| of(x.0)).collect();
+        calls.append(&mut on_lines);
+        return Ok((calls, also));
+    }
     let (outputs, _) = ports_of(d);
     let there = |i: u16| outputs.iter().any(|o| o.index == i);
     for (output, to) in lines {
@@ -426,6 +459,22 @@ fn who(d: &Device) -> String {
     }
 }
 
+/// The same of what `output` is of: a Dante line's, the line too, as its number may be another's later.
+fn who_at(d: &Device, output: u16) -> String {
+    match super::lines::line_at(d, output) {
+        Some((l, _)) => [&who(d), LINE, &crate::ident::hex(&l.uid)].concat(),
+        None => who(d),
+    }
+}
+
+/// The device's part of it.
+fn device_of(who: &str) -> &str {
+    who.split_once(LINE).map_or(who, |x| x.0)
+}
+
+/// What stands between a device and its line in [`who_at`].
+const LINE: &str = "\u{2}";
+
 /// Why an edit does not stand.
 type Not = (Fit, String);
 
@@ -501,12 +550,16 @@ impl Edit {
         const NOT_SEEN: &str = " not seen";
         let mut e = self.clone();
         let d = read(devices, &self.device, &self.device_name)?;
-        e.who = who(d);
-        if !first && e.who != self.who {
+        e.who = who_at(d, self.output);
+        if !first && device_of(&e.who) != device_of(&self.who) {
             return not(Fit::Changed, &self.device_name, ANOTHER);
         }
-        if !ports_of(d).0.iter().any(|p| p.index == self.output) {
+        if super::lines::port(d, self.output).is_none() {
             return not(Fit::Gone, &self.receive(), NOT_SEEN);
+        }
+        // Another line has its number.
+        if !first && e.who != self.who {
+            return not(Fit::Changed, &self.receive(), " was removed");
         }
         // Said here, of this line alone: `planned` refuses all of a device's.
         if let Some(why) = unopened(d, self.output).filter(|_| self.on) {
@@ -932,7 +985,7 @@ impl Take {
         }
         for t in &mut self.last {
             let there = asked(devices, &t.edit.device);
-            let Some(d) = there.filter(|d| who(d) == t.edit.who) else {
+            let Some(d) = there.filter(|d| who_at(d, t.edit.output) == t.edit.who) else {
                 // Read again when it is back.
                 t.now = None;
                 t.silent = false;

@@ -11,6 +11,7 @@
 //! change the face checks and the core applies and saves before it is answered. See
 //! docs/aes70.md.
 
+mod dante;
 pub mod host;
 mod levels;
 
@@ -73,6 +74,7 @@ pub struct Face {
     pub cell: CoreCell,
     /// The meters, when the engine measures levels (see [`Face::with_levels`]).
     levels: Option<levels::LevelFace>,
+    refused: Box<dyn FnMut(String) + Send>,
 }
 
 impl Face {
@@ -80,6 +82,14 @@ impl Face {
     /// (anyway_control_face::meters). Nothing is measured until a controller watches.
     pub fn with_levels(mut self, source: Box<dyn crate::levels::LevelSource>) -> Face {
         self.levels = levels::LevelFace::build(&mut self.device, source);
+        self
+    }
+
+    /// Tells `say` of a connection from outside the local networks that was refused: at most
+    /// once in 10 s, on the server's own task, so it may not wait. Without it nothing is told.
+    /// (The server's own way is a line on stderr, which holds or ends it when that is stuck.)
+    pub fn with_refused(mut self, say: impl FnMut(String) + Send + 'static) -> Face {
+        self.refused = Box::new(say);
         self
     }
 }
@@ -155,6 +165,7 @@ pub fn build(core: Shared, clock: Clock) -> Face {
         objects,
         cell,
         levels: None,
+        refused: Box::new(|_| ()),
     }
 }
 
@@ -212,11 +223,14 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
         objects,
         cell,
         levels,
+        mut refused,
     } = face;
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
     // Open to everyone the peer filter lets in: secure control (`Server::secured`) is not
     // turned on yet, and the program's start line and docs/aes70.md say so.
-    let mut builder = Server::open_to_everyone(device).tcp(listen.tcp);
+    let mut builder = Server::open_to_everyone(device)
+        .tcp(listen.tcp)
+        .on_refused(move |r| refused(r.to_string()));
     if let Some((addr, options)) = listen.web {
         builder = builder.web(addr, options);
     }

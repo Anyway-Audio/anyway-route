@@ -320,6 +320,38 @@ export function readClockPoint(r) {
   };
 }
 
+/** The Dante lines (AnywayEngine GetDanteLines, class version 5), read by hand beside the module's layout. */
+export function readDanteLines(r) {
+  const source = () => ({ stream: r.string(), origin: r.string(), session: r.u64Text(), channel: r.u16() });
+  const line = () => ({
+    uid: readAid(r),
+    number: r.u16(),
+    name: r.string(),
+    group: r.string(),
+    port: r.u16(),
+    channels: r.list(() => ({ source: source(), state: r.u8(), text: r.string() })),
+    receiver: { deviceId: readAid(r), name: r.string(), model: r.string() },
+    paired: readTime(r),
+    receiverState: r.u8(),
+    heard: readAid(r),
+    changes: r.u64(),
+    state: r.u8(),
+    flags: r.u16(),
+    text: r.string(),
+  });
+  return {
+    system: readAid(r),
+    delay: r.u16(),
+    chain: r.list(() => ({ deviceId: readAid(r), name: r.string(), state: r.u8() })),
+    maxLines: r.u16(),
+    wait: r.u16(),
+    total: r.u32(),
+    generation: r.u32(),
+    lines: r.list(line),
+    text: r.string(),
+  };
+}
+
 /** A paged answer's three outputs, (total: u32, generation: u32, items), the items read by `item`. */
 export function readPage(item) {
   return (r) => ({ total: r.u32(), generation: r.u32(), items: r.list(item) });
@@ -350,5 +382,6 @@ export const READERS = {
   acknowledgedAlerts: (r) => r.list(readAcknowledged),
   eventsCleared: readEventsCleared,
   outputGroups: (r) => r.list(readOutputGroup),
+  danteLines: readDanteLines,
   metricsUrl: (r) => r.string(),
 };

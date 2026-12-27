@@ -21,17 +21,22 @@ use anyway_route_app::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
 };
 use anyway_route_core::control::{self, Clock, Listen};
-use anyway_route_core::core::{lock, Core, NewPatch, NewSend, Shared};
-use anyway_route_core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
+use anyway_route_core::core::{lock, Core, Identity, NewPatch, NewSend, Shared};
+use anyway_route_core::dante::document::{Id, Receiver};
+use anyway_route_core::network::{ClockState, FoundEngine, SeenStream, CAP_DANTE_FOUND};
 use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
-use anyway_route_core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
+use anyway_route_core::resolve::Sighting;
+use anyway_route_core::send_state::{Feed, LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route_core::store::{Mode, Store};
+use anyway_route_core::view::lines::output_of;
 use anyway_route_core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
 use anyway_route_core::view::streams::key_of;
 use anyway_route_core::view::Device;
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
-use anyway_stream::proto::sdp::StreamInfo;
+use anyway_stream::proto::pcm::Encoding;
+use anyway_stream::proto::ptp::ClockIdentity;
+use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 use anyway_stream::send_session::{SendConfig, SendSession, Tone};
 
 /// OcaMediaTransportApplication's GetEndpoints.
@@ -454,6 +459,222 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
     // In name order.
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["Alpha", "Bravo", "Stage box"]);
+}
+
+/// The Dante device a line is for in the tests here.
+const AMP: [u8; 16] = [2, 0, 0, 0xff, 0xfe, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// `face` hears two streams, "Desk : 1" and "Desk : 2", and has found two Dante devices.
+fn with_dante(face: &Face) {
+    let mut c = lock(&face.core);
+    c.set_clock(ClockState {
+        locked: true,
+        leader: Some("02-00-00-FF-FE-00-00-01".into()),
+        ..ClockState::default()
+    });
+    c.send_link(0, 0, LinkKind::Wired);
+    c.send_clock(0, 0, PtpState::Following);
+    let identity = Identity {
+        aid: [0x5a; 16],
+        caps: 0,
+    };
+    c.carry_lines(0, 0, identity, Ipv4Addr::new(192, 0, 2, 10));
+    for n in [1u8, 2] {
+        let origin = Ipv4Addr::new(192, 0, 2, 20 + n);
+        let stream = StreamInfo {
+            name: format!("Desk : {n}"),
+            origin,
+            session_id: n.into(),
+            session_version: 1,
+            destination: Ipv4Addr::new(239, 69, 20 + n, 1),
+            port: 5004,
+            ttl: 32,
+            payload_type: 97,
+            encoding: Encoding::L24,
+            sample_rate: 48_000,
+            channels: 2,
+            frames_per_packet: 48,
+            ref_clock: RefClock::Ptp {
+                grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]),
+                domain: 0,
+            },
+            media_clock_offset: Some(0),
+            source: None,
+        };
+        let seen = SeenStream {
+            name: stream.name.clone(),
+            origin,
+            session_id: n.into(),
+            host: origin.into(),
+            destination: Ipv4Addr::new(239, 69, 20 + n, 1),
+            port: 5004,
+            channels: 2,
+            encoding: "L24",
+            sample_rate: 48_000,
+            packet_time_us: 1_000,
+        };
+        let key = format!("sap {origin} {n}");
+        c.seen_announced(40_000, &key, vec![seen]);
+        let sighting = Sighting {
+            key,
+            heard_from: Some(origin),
+            second: None,
+            addresses: Vec::new(),
+            stream,
+        };
+        c.found(40_000, 41_000, sighting);
+    }
+    let found = |name: &str, address: &str, aid| FoundEngine {
+        addresses: Vec::new(),
+        name: name.into(),
+        ws_url: String::new(),
+        address: address.into(),
+        aid,
+        caps: CAP_DANTE_FOUND,
+    };
+    let mut other = AMP;
+    other[7] = 10;
+    let all = vec![
+        found("Left amp", "192.0.2.40", AMP),
+        found("Right amp", "192.0.2.41", other),
+    ];
+    c.set_engines(40_000, all);
+}
+
+fn with_line(face: &Face) -> Id {
+    let amp = Receiver {
+        device: Id(AMP),
+        name: "Left amp".into(),
+        model: String::new(),
+        paired_unix_ms: 0,
+    };
+    let mut c = lock(&face.core);
+    c.add_line(40_000, 41_000, amp, 2).unwrap()
+}
+
+/// What each channel of the engine's one line has, by its core.
+fn line_plays(face: &Face) -> Vec<(u16, String, u16)> {
+    let c = lock(&face.core);
+    let lines = c.lines().unwrap();
+    let routes = &lines.document.unwrap().lines[0].routes;
+    let of = |r: &anyway_route_core::dante::document::Route| (r.channel, r.stream.clone(), r.from);
+    routes.iter().map(of).collect()
+}
+
+/// A Dante line of an engine is a Receive column of the app, as of the page: routed in Direct and by
+/// TAKE, seen when somebody else routes it, and never said to play. Where one is set up is said.
+#[test]
+fn a_dante_line_is_a_column_that_routes_and_is_never_said_to_play() {
+    let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    let dir = Folder::new("dante-line");
+    let face = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    with_dante(&face);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let words = |id: &str| {
+        let said = core.route_view().no_page(id.to_string());
+        json(said.unwrap())["words"].as_str().unwrap().to_string()
+    };
+    let amp = "dante:192.0.2.40";
+    until("the Dante devices are read", || {
+        core.devices()
+            .iter()
+            .filter(|r| r.kind == DeviceKind::Dante)
+            .count()
+            == 2
+    });
+    let add =
+        "To send to Left amp, add a Dante line for it on the routing page, under Dante lines.";
+    assert_eq!(words(amp), add);
+
+    // Made on the page meanwhile: heard of, with nothing asked.
+    with_line(&face);
+    let cell = |stream: u8, channel: u16, of_line: u16| {
+        let to = format!("239.69.{}.1:5004", 20 + stream);
+        let row = row_key(&format!("Desk : {stream}"), &to, channel);
+        let col = col_key(&face.id(), output_of(1, of_line).unwrap());
+        (row, col)
+    };
+    let matrix = || json(core.route_view().matrix());
+    let status = |(row, col): &(String, String)| matrix()["routes"][row][col].clone();
+    let last = || {
+        matrix()["receives"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    };
+    until("the line is a column", || last()["key"] == "lines");
+    let device = last()["devices"][0].clone();
+    assert_eq!(device["name"], "Left amp");
+    assert_eq!(device["blocks"][0]["kind"], "line");
+    assert_eq!(device["blocks"][0]["channels"].as_array().unwrap().len(), 2);
+    let set_up = "What Left amp is sent is chosen in the matrix. Its Dante line is set up on the routing page, under Dante lines.";
+    assert_eq!(words(device["key"].as_str().unwrap()), set_up);
+    assert_eq!(words(amp), set_up);
+    assert!(words("dante:192.0.2.41").starts_with("To send to Right amp, add"));
+
+    // Direct: at once, and shown when the act is done.
+    let target = |(row, col): &(String, String)| {
+        serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string()
+    };
+    let one = cell(1, 2, 1);
+    let said = core.act_to("direct".into(), target(&one), true).unwrap();
+    assert!(!said.to_lowercase().contains("play"), "{said}");
+    assert_eq!(line_plays(&face), [(1, "Desk : 1".to_string(), 2)]);
+    let shown = status(&one);
+    // No runner sends here, and that is what is said.
+    assert_eq!(
+        (&shown["kind"], &shown["words"]),
+        (&"nosound".into(), &"Silent".into())
+    );
+    assert!(lock(&face.core).patch().subscriptions.is_empty());
+
+    // Somebody else gives it another source: the app follows.
+    let (two, now) = (cell(2, 1, 1), line_plays(&face));
+    let uid = lock(&face.core).lines().unwrap().document.unwrap().lines[0].uid;
+    let mut c = lock(&face.core);
+    let from = Some(Ipv4Addr::new(192, 0, 2, 22));
+    let source = c.line_source("Desk : 2", 1, from, 2).unwrap();
+    c.route_line(41_000, 42_000, uid, 1, Some(source)).unwrap();
+    drop(c);
+    assert_ne!(line_plays(&face), now);
+    until("the other source is shown", || {
+        status(&two).is_object() && status(&one).is_null()
+    });
+
+    // Off again, by the same press.
+    core.act_to("direct".into(), target(&two), false).unwrap();
+    assert_eq!(line_plays(&face), []);
+    assert!(status(&two).is_null());
+
+    // Edit: planned, and carried out by TAKE.
+    into_edit(&core);
+    let planned = cell(1, 1, 2);
+    press_edit(&core, target(&planned));
+    assert_eq!(line_plays(&face), []);
+    press_take(&core, "Take 1");
+    core.take();
+    assert_eq!(line_plays(&face), [(2, "Desk : 1".to_string(), 1)]);
+    assert!(status(&planned).is_object());
+
+    // Not reachable: grey, and still a column.
+    let id = face.id();
+    face.gone();
+    until("it is gone", || {
+        core.devices().iter().any(|r| r.id == id && !r.reachable)
+    });
+    // Its stream is known by name alone then.
+    let col = &planned.1;
+    let left = core.route_view().matrix();
+    let left = json(left)["routes"].clone();
+    let mut on = left
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|r| r.get(col));
+    assert_eq!(on.next().expect("its route")["kind"], "unknown");
 }
 
 /// A device an engine lists by a host name is not mirrored: the phone would resolve the name
@@ -3268,6 +3489,9 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
             for action in actions {
                 match action {
                     SendAction::Open { spec } => {
+                        let Feed::Inputs(sources) = &spec.feed else {
+                            panic!("no Dante line is made here");
+                        };
                         let sdp = format!(
                             "v=0\r\no=- {sid} 0 IN IP4 198.51.100.1\r\ns={name}\r\nc=IN IP4 {group}\r\n\
                              t=0 0\r\nm=audio {port} RTP/AVP 98\r\na=rtpmap:98 L24/48000/{ch}\r\n\
@@ -3276,13 +3500,13 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
                             name = spec.name,
                             group = spec.group,
                             port = spec.port,
-                            ch = spec.sources.len(),
+                            ch = sources.len(),
                         );
                         seen.lock().unwrap().opens.push((
                             spec.id,
                             spec.group,
                             spec.port,
-                            spec.sources.clone(),
+                            sources.clone(),
                         ));
                         lock(&core).send_report(
                             now,
@@ -3294,6 +3518,7 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
                                 failed: 0,
                                 resyncs: 0,
                                 source_gaps: 0,
+                                late: 0,
                                 sdp: Some(sdp),
                                 died: None,
                                 generation: spec.generation,
@@ -3663,7 +3888,7 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
     });
     // Until the send asked for again is played: the receive has joined its description (its
     // history says so), in place of the first, in the one listen engine (none stopped).
-    let history = dir.0.join("phone").join("listen-history.log");
+    let history = dir.0.join("phone").join("listen.engine.log");
     until("played from the send asked for again", || {
         std::fs::read_to_string(&history).is_ok_and(|h| {
             h.matches("joining the last known description").count() == 2
