@@ -465,6 +465,8 @@ jobs:
         run: scripts/privacy-scan.sh
       - name: Every source file carries the licence header
         run: scripts/check-licence-notice.sh
+      - name: The macOS card driver is pinned to the Anyway Stream release of Cargo.lock
+        run: scripts/check-stream-pin.sh
       - name: The fuzz runner hides a crashing input (its own tests)
         run: fuzz/test-run.sh
       - name: The CLA check's own tests
