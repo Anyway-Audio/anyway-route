@@ -325,7 +325,7 @@ fn a_file_gets_the_history_where_no_log_is_written() {
 /// A pipe is no file (Windows says of both that they are "a file"): whoever reads it gets every event.
 #[test]
 fn a_pipe_gets_the_history() {
-    let mut e = start(folder("pipe"), Stdio::piped(), Stdio::null(), &[]);
+    let mut e = start(folder("read-pipe"), Stdio::piped(), Stdio::null(), &[]);
     let out = std::io::BufReader::new(e.child.stdout.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

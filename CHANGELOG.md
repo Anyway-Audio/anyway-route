@@ -37,9 +37,10 @@ Known limits:
   them all. More below.
 - **A log of what happened, not of what was heard:** a fault in a sound card or in another device is not in
   the report.
-- **On a virtual machine under load, with 64 audio threads at real-time priority,** about one packet in a
-  hundred left up to 18 ms late, too late for a Dante receiver; at ordinary priority none did. The
-  sends of 0.1.0-beta.7 are held up there in the same way. Not yet looked at on a real computer.
+- **Late packets under load, not measured on a real computer:** on a virtual machine with 32 streams received,
+  16 sent and 16 Dante lines, and the engine at real-time priority, about one packet in a hundred of the lines
+  left up to 18 ms late, too late for a Dante receiver. At ordinary priority hardly any did. The sends of
+  0.1.0-beta.7 wake up late there in the same way.
 - **After the whole computer stood still for a moment** (heavy overload) sound was not back within 5 s in
   some runs of a test, as in 0.1.0-beta.7.
 - **Those of 0.1.0-beta.7 stand:** no sound output was tried on a real Mac or Windows computer, a pair whose
