@@ -4028,19 +4028,86 @@ pub(crate) mod tests {
     /// at 1.3 times its level: two feeds that start in one block swell to 1.25 for 10 ms (the
     /// mixer fades the first in and out at once), which is no click.
     fn broken(samples: &[f32]) -> Option<String> {
+        broken_but(samples, &Apart::default())
+    }
+
+    /// How far apart the feeds of subscription 1 played their stream, block by block. Where packets run late
+    /// by a changing amount, the time taken from them is corrected in a stream's first seconds: a feed that
+    /// plays steers there slowly, and a new one starts there. In the 5 ms in which they cross over a tone is
+    /// then added to itself a little later, and no audio is lost.
+    #[derive(Default)]
+    struct Apart(Vec<(usize, f64)>);
+
+    impl Apart {
+        /// After a block is rendered and before the runner is told: both feeds are there yet.
+        fn look(&mut self, runner: &Runner, card: &Card) {
+            let feeds = runner.held[&1].plays[&0].feeds();
+            let off: Vec<f64> = feeds.map(|f| f.stats.read().1).collect();
+            let most = off.iter().copied().fold(f64::MIN, f64::max);
+            let least = off.iter().copied().fold(f64::MAX, f64::min);
+            let ms = card.out.len() / card.channels / 48;
+            self.0.push((ms, (most - least).max(0.0)));
+        }
+
+        /// What is left of a 1 kHz tone in the middle of a fade at this ms, from how far apart the two were
+        /// in that block and the next: |1 + e^(i 2 pi f d)| / 2.
+        fn left(&self, ms: usize) -> f32 {
+            let near = self.0.iter().filter(|(at, _)| (ms..ms + 20).contains(at));
+            let apart = near.map(|(_, d)| *d).fold(0.0, f64::max);
+            (std::f64::consts::PI * apart.min(0.5)).cos() as f32
+        }
+    }
+
+    /// [`broken`], but for the dips that `apart` accounts for.
+    fn broken_but(samples: &[f32], apart: &Apart) -> Option<String> {
         let peak_level = 10f32.powf(LEVEL_DB as f32 / 20.0);
         let step = peak_level * std::f32::consts::TAU * 1000.0 / RATE as f32;
-        let low = |period: &[f32; 48]| peak(period) <= 0.9 * peak_level;
         let periods = samples.as_chunks::<48>().0;
-        if let Some(n) = periods.iter().position(low) {
-            let lasts = periods[n..].iter().take_while(|p| low(p)).count();
-            return Some(format!("{n} ms in, the tone is low for {lasts} ms"));
+        let low = |n: &usize| peak(&periods[*n]) <= 0.9 * peak_level * apart.left(*n);
+        if let Some(n) = (0..periods.len()).find(low) {
+            let lasts = (n..periods.len()).take_while(low).count();
+            let (is, left) = (peak(&periods[n]) / peak_level, apart.left(n));
+            return Some(format!(
+                "{n} ms in, the tone is low for {lasts} ms: {is:.2} of it, where {left:.2} is left"
+            ));
         }
         let moved = |pair: &[f32]| (pair[1] - pair[0]).abs();
+        let dip = |n: &usize| peak(&periods[*n]) <= 0.9 * peak_level;
+        if let Some(n) = (0..periods.len()).find(dip) {
+            let left = apart.left(n);
+            println!("measured: {n} ms in two feeds cross over, {left:.2} of the tone is left");
+        }
         let click = samples
             .windows(2)
             .position(|pair| moved(pair) >= 1.3 * step);
         click.map(|n| format!("a click at frame {n}"))
+    }
+
+    /// Two feeds that cross over a third of a ms apart: accounted for by that, and by nothing less; and a
+    /// hole is none of it.
+    #[test]
+    fn a_dip_is_allowed_for_by_how_far_apart_two_feeds_are() {
+        let level = 10f64.powf(LEVEL_DB / 20.0);
+        let tone = |n: f64| level * (n * std::f64::consts::TAU / 48.0).sin();
+        let crossed = |apart_ms: f64| -> Vec<f32> {
+            let of = |n: usize| {
+                let new = ((n as f64 - 4_800.0) / 240.0).clamp(0.0, 1.0);
+                let old = tone(n as f64 + apart_ms * 48.0);
+                (tone(n as f64) * new + old * (1.0 - new)) as f32
+            };
+            (0..9_600).map(of).collect()
+        };
+        let apart = |ms: f64| Apart((0..20).map(|b| (b * 10, ms)).collect());
+        assert_eq!(broken(&crossed(0.0)), None);
+        for ms in [0.2, 0.3, 0.4] {
+            let samples = crossed(ms);
+            assert!(broken(&samples).is_some());
+            assert!(broken_but(&samples, &apart(ms / 2.0)).is_some(), "{ms}");
+            assert_eq!(broken_but(&samples, &apart(ms)), None, "{ms}");
+        }
+        let mut hole = crossed(0.3);
+        hole[4_800..4_896].fill(0.0);
+        assert!(broken_but(&hole, &apart(0.3)).is_some());
     }
 
     fn whole(samples: &[f32], what: &str) {
@@ -4113,6 +4180,7 @@ pub(crate) mod tests {
         let before = packets(&runner, 1);
 
         let from = card.out.len();
+        let mut apart = Apart::default();
         let from_block = card.took_us.len();
         let began = Instant::now();
         let (mut made, mut most) = (0, 0);
@@ -4125,6 +4193,7 @@ pub(crate) mod tests {
                     .unwrap_or_else(|e| panic!("change {made}: {e}"));
             }
             card.run_blocks(1);
+            apart.look(&runner, &card);
             let now = &both(&mut runner)[0];
             assert_eq!(now.failed, None, "after change {made}");
             assert!(now.joined, "the session was stopped by change {made}");
@@ -4152,12 +4221,14 @@ pub(crate) mod tests {
                 sink.feeds()
             );
             card.run_blocks(1);
+            apart.look(&runner, &card);
             both(&mut runner);
             runner.collect();
         }
         card.run_blocks(20);
         let out = &card.out[from..];
-        if let Some(why) = broken(&Card::channel(out, 0, 3)) {
+        apart.0.iter_mut().for_each(|(ms, _)| *ms -= from / 3 / 48);
+        if let Some(why) = broken_but(&Card::channel(out, 0, 3), &apart) {
             let late = card.latest * 10;
             let unchanged = broken(&Card::channel(out, 2, 3));
             runner.stop_all();
@@ -4285,17 +4356,22 @@ pub(crate) mod tests {
             .all(|s| *s == 0.0));
 
         *refuse.lock().unwrap() = None;
+        let mut apart = Apart::default();
         let began = Instant::now();
         loop {
             assert!(began.elapsed() < DEADLINE, "the change was never made");
             report(&mut runner);
             runner.collect();
             let block = card.run_blocks(1).to_vec();
+            apart.look(&runner, &card);
             if sink.feeds() == 1 && peak(&Card::channel(&block, 1, 2)) > 0.05 {
                 break;
             }
         }
-        whole(&Card::channel(&card.out[from..], 0, 2), "output 1");
+        apart.0.iter_mut().for_each(|(ms, _)| *ms -= from / 2 / 48);
+        if let Some(why) = broken_but(&Card::channel(&card.out[from..], 0, 2), &apart) {
+            panic!("output 1: {why}");
+        }
         runner.stop_all();
         sender.stop();
     }
