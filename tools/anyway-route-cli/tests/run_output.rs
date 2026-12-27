@@ -322,6 +322,27 @@ fn a_file_gets_the_history_where_no_log_is_written() {
     }
 }
 
+/// A pipe is no file (Windows says of both that they are "a file"): whoever reads it gets every event.
+#[test]
+fn a_pipe_gets_the_history() {
+    let mut e = start(folder("pipe"), Stdio::piped(), Stdio::null(), &[]);
+    let out = std::io::BufReader::new(e.child.stdout.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(out).map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let began = Instant::now();
+    let mut seen = String::new();
+    while !seen.contains("ptp: never") {
+        assert!(began.elapsed() < Duration::from_secs(20), "{seen}");
+        if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
+            seen += &format!("{line}\n");
+        }
+    }
+}
+
 /// Needs a computer on another network: scripts/test-refused.sh.
 #[cfg(target_os = "linux")]
 #[test]
