@@ -26,7 +26,12 @@ a_restarted_engine_plays_before_discovery_speaks | macos=no-multicast windows=al
 no_device_then_a_device | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
 patched_over_tcp_and_heard | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
 a_fault_in_a_pass_is_said_and_the_engine_carries_on | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
-an_output_given_to_another_subscription_falls_silent_at_once | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
+an_output_given_to_a_stream_that_is_not_there_plays_on_and_that_is_said | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
+an_output_given_back_plays_the_channel_chosen_last | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
+a_dead_stream_that_was_replaced_is_let_go_of | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
+an_output_given_a_channel_that_its_stream_lacks_is_silent | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
+another_device_at_the_address_of_what_was_left_is_not_played | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
+a_namesake_that_has_not_come_is_told_from_the_one_heard | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
 a_busy_sink_takes_the_feed_on_a_later_report | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
 a_join_plays_the_tone_on_the_mapped_output_only | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there
 a_leave_fades_to_silence | macos=no-multicast windows=always | a stream sent to a multicast group out of loopback is heard there

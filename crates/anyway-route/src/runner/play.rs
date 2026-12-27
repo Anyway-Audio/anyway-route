@@ -51,7 +51,27 @@ pub(super) struct Source {
     pub media: MediaClock,
     pub offset: LinkOffset,
     pub channels: usize,
+    /// Those that the session has memory for now.
+    pub has: ChannelSet,
     pub running_late: Arc<AtomicU32>,
+}
+
+/// What is known of the sessions whose feeds are trimmed.
+#[derive(Default)]
+pub(super) struct Sessions {
+    /// Those that have brought nothing for long: they keep no output of another subscription's.
+    pub quiet: BTreeSet<u64>,
+    /// The newest, and the channels it has memory for: a feed that waited for another would not begin.
+    pub newest: Option<(u64, ChannelSet)>,
+}
+
+impl Sessions {
+    fn has(&self, feed: &Feed, channel: u16) -> bool {
+        let newest = self
+            .newest
+            .filter(|(number, _)| *number == feed.source.session);
+        newest.is_none_or(|(_, channels)| channels.has(channel))
+    }
 }
 
 impl Source {
@@ -314,14 +334,13 @@ impl Play {
 
     /// Lets go of the earlier feeds, as far as they are not heard any more or are not to be: an output that
     /// nobody is to play is silent at once, and the others of the feed go on by a new one, which begins in
-    /// the block in which the old one fades. `map`: what this subscription is to play. `quiet`: whether
-    /// a session has brought nothing for long: that keeps no output of another's. Whether one has gone.
+    /// the block in which the old one fades. `map`: what this subscription is to play. Whether one has gone.
     pub fn trim(
         &mut self,
         sink: &mut dyn Sink,
         table: &mut [Output],
         map: &[Option<u16>],
-        quiet: &dyn Fn(u64) -> bool,
+        sessions: &Sessions,
         now_ns: i64,
     ) -> bool {
         let had = self.earlier.len();
@@ -331,7 +350,7 @@ impl Play {
                 self.earlier.push(earlier);
                 continue;
             }
-            let others = !quiet(feed.source.session);
+            let others = !sessions.quiet.contains(&feed.source.session);
             let wanted = |o: &usize| {
                 let by = &table[*o];
                 map.get(*o).is_some_and(Option::is_some)
@@ -352,8 +371,13 @@ impl Play {
             if stay.len() < heard.len() {
                 let keeps = feed.map.iter().enumerate();
                 let keeps: Vec<_> = keeps
-                    .map(|(o, c)| c.filter(|_| stay.contains(&o)))
+                    .map(|(o, c)| c.filter(|c| stay.contains(&o) && sessions.has(feed, *c)))
                     .collect();
+                if !plays(&keeps) {
+                    feed.gives_back(table);
+                    self.fade(sink, earlier.feed, now_ns);
+                    continue;
+                }
                 // Without room it is tried again.
                 if let Ok(mut kept) = feed.source.add(sink, &keeps) {
                     kept.heard = true;
@@ -425,7 +449,11 @@ impl Play {
         // Before the new one is added, as what goes on in the place of one of these would else take the
         // outputs from it.
         let newest = self.feeds().map(|f| f.number).max();
-        self.trim(sink, table, map, &|_| false, now_ns);
+        let sessions = Sessions {
+            newest: Some((source.session, source.has)),
+            ..Sessions::default()
+        };
+        self.trim(sink, table, map, &sessions, now_ns);
         let back = |e: &Earlier| e.asked.is_none() && same(&e.feed) && !e.feed.has_lost(table);
         if let Some(at) = self.earlier.iter().position(back) {
             // What is heard is asked for again: only what was to come after it is taken back.
@@ -495,7 +523,7 @@ impl Play {
             }
             stays
         });
-        self.trim(sink, table, &[], &|_| false, now_ns);
+        self.trim(sink, table, &[], &Sessions::default(), now_ns);
         self.idle();
     }
 

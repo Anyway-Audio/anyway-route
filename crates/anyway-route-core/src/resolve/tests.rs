@@ -3633,13 +3633,18 @@ fn a_device_of_two_unicast_paths_is_joined_again_once_only_its_new_address_is_an
     }
     assert_eq!(stranger(&sim), Some(Stranger::NotIts(other)));
     sim.found(&moved, 99);
-    for _ in 0..30 {
-        assert!(joins(&look(&mut sim)).is_empty(), "both are announced");
+    // Rule 9 joins it again meanwhile, by the description that the first sender gave.
+    let origins =
+        |acts: &[Action]| -> Vec<Ipv4Addr> { joins(acts).iter().map(|s| s.origin).collect() };
+    let mut again = Vec::new();
+    for _ in 0..350 {
+        again.extend(origins(&look(&mut sim)));
     }
+    assert_eq!(again, [s.origin], "both are announced");
+    assert_eq!(stranger(&sim), Some(Stranger::NotIts(other)));
     sim.lost(10);
     let acts = look(&mut sim);
-    let origins: Vec<Ipv4Addr> = joins(&acts).iter().map(|s| s.origin).collect();
-    assert_eq!(origins, [other], "{acts:?}");
+    assert_eq!(origins(&acts), [other], "{acts:?}");
     assert_eq!(stranger(&sim), None);
     look(&mut sim);
     assert_eq!(stranger(&sim), None);

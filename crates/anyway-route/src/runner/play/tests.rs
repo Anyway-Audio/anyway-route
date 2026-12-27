@@ -115,8 +115,13 @@ impl Rig {
         let map = self.want.1.clone();
         self.play.look(&mut self.table);
         self.play.settle(&mut self.sink, &mut self.table, now_ns);
-        self.play
-            .trim(&mut self.sink, &mut self.table, &map, &|_| false, now_ns);
+        self.play.trim(
+            &mut self.sink,
+            &mut self.table,
+            &map,
+            &Sessions::default(),
+            now_ns,
+        );
     }
 
     fn drive(&mut self) {
@@ -132,6 +137,7 @@ impl Rig {
             media: self.sim.media(),
             offset: LinkOffset::automatic(RATE, 480),
             channels: 2,
+            has: ChannelSet::of([0, 1]),
             running_late: self.sim.running_late(),
         };
         let now_ns = self.sim.now_ns();

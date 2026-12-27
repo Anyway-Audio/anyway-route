@@ -1682,6 +1682,9 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         if waited < WAITED_MS {
             assert_eq!(silent_ms, [0; STORMING], "every {every_ms} ms");
         }
+        // A busy machine makes a hole as long as it held a thread off, and none longer.
+        let most_ms = silent_ms.iter().copied().max().unwrap_or(0) as u64;
+        assert!(most_ms <= waited, "{silent_ms:?} ms, {waited} ms waited");
     }
     stop.store(true, Ordering::Relaxed);
     for sender in senders {

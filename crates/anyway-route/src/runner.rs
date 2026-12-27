@@ -1351,12 +1351,15 @@ fn settle_feeds(cards: &mut Cards, held: &mut Held, now_ns: i64) {
 
 /// Lets go of what is not heard any more, or is not to be ([`Play::trim`]).
 fn trim_feeds(cards: &mut Cards, held: &mut Held, now_ns: i64) {
-    let quiet = held.quiet(now_ns);
-    let quiet = |session: u64| quiet.contains(&session);
+    let newest = held.session.as_ref().filter(|_| !held.idle);
+    let sessions = play::Sessions {
+        quiet: held.quiet(now_ns),
+        newest: newest.map(|s| (held.session_number, s.used_channels())),
+    };
     let mut gone = false;
     for (block, play) in &mut held.plays {
         if let Some((sink, table)) = cards.both(*block) {
-            gone |= play.trim(sink, table, part(&held.map, *block), &quiet, now_ns);
+            gone |= play.trim(sink, table, part(&held.map, *block), &sessions, now_ns);
         }
     }
     held.have_gone(gone);
@@ -1761,6 +1764,7 @@ impl Held {
             media: session.media(),
             offset,
             channels: usize::from(self.stream.channels),
+            has: session.used_channels(),
             running_late: session.running_late(),
         };
         #[cfg(test)]
@@ -2422,7 +2426,8 @@ impl Runner {
         }
         let wanted = wanted.into_iter().chain(std::iter::repeat(None));
         for (output, wanted) in table.iter_mut().zip(wanted) {
-            (output.wanted, output.no_room) = (wanted, false);
+            output.no_room &= output.wanted == wanted;
+            output.wanted = wanted;
         }
         self.chosen = chosen;
     }
@@ -2725,7 +2730,7 @@ impl Runner {
         }
         self.try_waiting(now_ns);
         self.look();
-        self.mind_given(now_ns);
+        self.trim_all(now_ns);
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
         let interfaces = self.interfaces();
@@ -2793,16 +2798,16 @@ impl Runner {
             reports.push((*id, report));
             self.samples.push((*id, sample));
         }
+        self.mind_room(now_ns);
         reports.sort_by_key(|(id, _)| *id);
         self.samples.sort_by_key(|(id, _)| *id);
         self.say_waits(now_ns);
         reports
     }
 
-    /// Lets go of what is not heard any more, or is not to be: what is still heard on an output given to
-    /// another stays until that one has begun there, but not where nobody is to play it, where its successor
-    /// finds no room beside it, in memory or in the mixer, or where its own stream has stopped.
-    fn mind_given(&mut self, now_ns: i64) {
+    /// Where what is to play an output has found no room in this pass, in memory or in the mixer, what is
+    /// heard there gives way: it would wait for that for ever.
+    fn mind_room(&mut self, now_ns: i64) {
         self.cards.3.iter_mut().for_each(|o| o.no_room = false);
         for held in self.held.values() {
             let nowhere = held.no_room.is_some() || held.waits.is_some();
@@ -2814,6 +2819,15 @@ impl Runner {
                 }
             }
         }
+        if self.cards.3.iter().any(|o| o.no_room) {
+            self.trim_all(now_ns);
+        }
+    }
+
+    /// Lets go of what is not heard any more, or is not to be: what is still heard on an output given to
+    /// another stays until that one has begun there, but not where nobody is to play it, where its successor
+    /// finds no room beside it ([`Runner::mind_room`]), or where its own stream has stopped.
+    fn trim_all(&mut self, now_ns: i64) {
         let left = self.leaving.iter_mut().map(|(_, h)| h);
         for held in self.held.values_mut().chain(left) {
             settle_feeds(&mut self.cards, held, now_ns);
