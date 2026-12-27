@@ -94,6 +94,9 @@ Known limits:
   16 sent and 16 Dante lines, and the engine at real-time priority, about one packet in a hundred of the lines
   left up to 18 ms late, too late for a Dante receiver. At ordinary priority hardly any did. The sends of
   0.1.0-beta.7 wake up late there in the same way.
+- **Dante lines were not tried on a real Mac.** On a hosted virtual one, over loopback, 15,000 packets of a
+  line all left within 0.6 ms of their time; with several engines at once about one in 200 was later, by up to
+  16 ms.
 - **After the whole computer stood still for a moment** (heavy overload) sound was not back within 5 s in
   some runs of a test, as in 0.1.0-beta.7.
 - **Those of 0.1.0-beta.7 stand:** no sound output was tried on a real Mac or Windows computer, a pair whose
@@ -160,6 +163,12 @@ Known limits:
   subscription, after a start of the engine, or after a silence. It said "missing", though the packets
   came. The same held for a program that gives no packet time and sends packets of more than 5 ms.
   Now who sends is told by the packets that come, whatever the description says of their length.
+
+### Fixed: an output that went for a moment, several times in a row, was silent for up to a minute
+
+- On Linux with an older PipeWire (0.3.65, as in Debian 12), an output that is gone for an instant ends its
+  stream, and the engine opened it again after 5 s, then 10, 20, 40 and at most 60 s when it happened again
+  soon after. Now it is 5 s each time.
 
 ### Fixed: an output that cannot be written ended the engine, or kept a hung one alive
 

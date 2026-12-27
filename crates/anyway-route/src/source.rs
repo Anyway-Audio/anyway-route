@@ -352,9 +352,14 @@ pub(crate) mod tests {
         assert_eq!(feed.source_gaps(), 0);
     }
 
-    /// How far behind the media clock each of 100 packets of `feed` arrived, in ms, sent on two
-    /// paths. The two carry the same packet, bit for bit.
-    fn behind_the_media_clock(interface: Ipv4Addr, feed: &mut dyn SendFeed) -> Vec<f64> {
+    /// How long after its timestamp each packet of these feeds arrived, in ms, less how late the
+    /// machine woke to send it: 400 packets of each, in turns packet by packet, as one stream on
+    /// two paths. The two paths carry the same packet, bit for bit. And how late the machine woke,
+    /// in ms, for all of them.
+    fn behind_their_timestamps(
+        interface: Ipv4Addr,
+        feeds: [&mut dyn SendFeed; 2],
+    ) -> ([Vec<f64>; 2], Vec<f64>) {
         let groups = [251, 252].map(|last| Ipv4Addr::new(239, 69, 251, last));
         let sockets = groups.map(|group| {
             let socket = net::open_receiver(group, 5251, interface, true).expect("a member");
@@ -375,11 +380,16 @@ pub(crate) mod tests {
             sample_rate: SAMPLE_RATE,
             offset: session.stream().media_clock_offset.unwrap_or(0),
         };
-        let mut behind = Vec::new();
-        while behind.len() < 100 {
-            if session.send_next(&mut *feed).resynced {
+        let (mut behind, mut woken) = ([Vec::new(), Vec::new()], Vec::new());
+        while woken.len() < 800 {
+            // 0, 1, 1, 0: neither is always the one after the other, nor the one sent as a
+            // block of the microphone's comes in.
+            let which = [0, 1, 1, 0][woken.len() % 4];
+            let sent = session.send_next(&mut *feeds[which]);
+            if sent.resynced {
                 continue;
             }
+            let late_ms = sent.late_ns as f64 / 1e6;
             let mut packets = [[0u8; 2048]; 2];
             let mut lengths = [0; 2];
             for leg in 0..2 {
@@ -388,19 +398,20 @@ pub(crate) mod tests {
                     let now = media.timestamp_at(model.ptp_ns(net::local_now_ns()));
                     let packet = RtpPacket::parse(&packets[0][..lengths[0]]).unwrap();
                     let frames = now.wrapping_sub(packet.header.timestamp) as i32;
-                    behind.push(f64::from(frames) / 48.0);
+                    behind[which].push(f64::from(frames) / 48.0 - late_ms);
                 }
             }
             assert_eq!(packets[0][..lengths[0]], packets[1][..lengths[1]]);
+            woken.push(late_ms);
         }
-        behind
+        (behind, woken)
     }
 
     /// On the network: a packet of captured audio arrives as soon after its timestamp as one of
     /// a tone does, so that a receiver with a short fixed delay can play it, and the same on both
-    /// paths of a stream sent twice. Weighed against the tone, not against a time of its own:
-    /// how late a computer wakes to send is its own (about 0.1 ms on most, over 1 ms on a rented
-    /// virtual Mac), and both are sent in turns, so that it is in both.
+    /// paths of a stream sent twice. How late a computer wakes to send is its own (about 0.1 ms on
+    /// most, 1.5 and 2 ms in one run on a rented virtual Mac), so it is measured for each packet
+    /// and taken off, and the two are sent in turns, packet by packet.
     #[test]
     fn a_captured_packet_arrives_as_soon_after_its_timestamp_as_a_tones_on_both_paths() {
         let Some(interface) = crate::discover::loopback() else {
@@ -409,20 +420,21 @@ pub(crate) mod tests {
         let mic = Mic::start();
         let mut from_card = captured(mic.reader.clone(), 2, SAMPLE_RATE, &[0, 1]).unwrap();
         let mut from_tone = ToneSource::new(2).packet_source(&[0, 1]).unwrap();
-        let (mut tone, mut card) = (Vec::new(), Vec::new());
-        for _ in 0..3 {
-            tone.extend(behind_the_media_clock(interface, &mut *from_tone));
-            card.extend(behind_the_media_clock(interface, &mut *from_card));
-        }
+        let (behind, woken) =
+            behind_their_timestamps(interface, [&mut *from_tone, &mut *from_card]);
         // The median: a machine that holds the test off makes single packets late.
-        let [tone, card] = [tone, card].map(|mut all| {
+        let median = |mut all: Vec<f64>| {
             all.sort_by(f64::total_cmp);
             all[all.len() / 2]
-        });
-        let said = format!("behind the media clock: a tone {tone:.2} ms, captured {card:.2} ms");
+        };
+        let ([tone, card], woken) = (behind.map(median), median(woken));
+        let said = format!(
+            "behind its timestamp: a tone {tone:.2} ms, captured {card:.2} ms; woken {woken:.2} ms late"
+        );
         eprintln!("{said}");
-        assert!((card - tone).abs() < 0.5, "{said}");
-        // Stamped as captured it was 26 ms, whatever a tone's was.
+        // Stamped as captured it was 25 ms more than a tone's.
+        assert!((card - tone).abs() < 0.25, "{said}");
+        // Nor are both: a packet leaves once its last frame is there, 1 ms after its first.
         assert!(card < 25.0, "{said}");
     }
 

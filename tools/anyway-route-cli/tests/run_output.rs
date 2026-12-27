@@ -12,15 +12,16 @@ use std::time::{Duration, Instant};
 
 /// A free loopback port in the range the engine takes (AES70-3-2024 8.4.3.1.1), given once.
 fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = 51_000 + (std::process::id() % 12_000) as u16;
-    loop {
-        let port = start + NEXT.fetch_add(1, Ordering::Relaxed);
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
+    use std::sync::{LazyLock, Mutex};
+    // All tried before the first program starts: on a Mac one that starts at that moment may
+    // inherit the socket that tries a port, and hold the port for as long as it runs.
+    static FREE: LazyLock<Mutex<Vec<u16>>> = LazyLock::new(|| {
+        let start = 51_000 + (std::process::id() % 12_000) as u16;
+        let free = |port: &u16| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok();
+        Mutex::new((start..).filter(free).take(64).collect())
+    });
+    let port = FREE.lock().unwrap().pop();
+    port.expect("no test program starts so many")
 }
 
 struct Engine {
@@ -313,10 +314,12 @@ fn a_file_gets_the_history_where_no_log_is_written() {
     let dir = folder("no-log");
     let file = dir.join("output.log");
     let (out, err) = append(&file);
-    let _e = start(dir, out, err, &["--read-only"]);
+    let mut e = start(dir, out, err, &["--read-only"]);
     let began = Instant::now();
     let text = || std::fs::read_to_string(&file).unwrap();
     while !text().contains("ptp: never") {
+        let ended = e.child.try_wait().unwrap();
+        assert!(ended.is_none(), "it ended: {ended:?}\n{}", text());
         assert!(began.elapsed() < Duration::from_secs(20), "{}", text());
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -336,6 +339,8 @@ fn a_pipe_gets_the_history() {
     let began = Instant::now();
     let mut seen = String::new();
     while !seen.contains("ptp: never") {
+        let ended = e.child.try_wait().unwrap();
+        assert!(ended.is_none(), "it ended: {ended:?}\n{seen}");
         assert!(began.elapsed() < Duration::from_secs(20), "{seen}");
         if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
             seen += &format!("{line}\n");

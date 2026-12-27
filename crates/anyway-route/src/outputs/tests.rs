@@ -233,12 +233,15 @@ struct Now {
     asked: Vec<Ask>,
     /// The outputs open now, by ID, with their blocks.
     open: Vec<(String, u8)>,
+    /// How often the sound of all that is open broke off.
+    broken: u32,
 }
 
 /// An open output of the made-up system, closed when dropped.
 struct Opened {
     sink: TestSink,
     is: (String, u8),
+    broken: u32,
     system: Fake,
 }
 
@@ -282,7 +285,7 @@ impl Sink for Opened {
     fn failed(&self) -> Option<String> {
         let now = self.system.now();
         let here = now.look.find(&self.is.0).is_some();
-        (!here).then(|| "unplugged".to_string())
+        (!here || now.broken != self.broken).then(|| "unplugged".to_string())
     }
     fn feeds(&self) -> usize {
         self.sink.feeds()
@@ -321,10 +324,12 @@ impl System for Fake {
             }
             let is = (ask.id.clone(), ask.block);
             now.open.push(is.clone());
+            let broken = now.broken;
             drop(now);
             Ok(Box::new(Opened {
                 sink: TestSink::new(usize::from(ask.channels), 48_000),
                 is,
+                broken,
                 system: system.clone(),
             }))
         })
@@ -618,6 +623,53 @@ fn an_output_that_does_not_open_holds_up_no_other() {
     r.run(61_000);
     assert_eq!(r.open().len(), 3);
     assert_eq!(r.alert(AlertKind::OutputFailed), None);
+}
+
+/// An output that is gone for a moment, too short for a look to find it away, again and again:
+/// its stream breaks off each time, and it is silent for the first wait each time, not for twice the
+/// last one. That it was away may be told before its stream breaks off, or after. One that breaks
+/// off and was never away is asked further and further apart.
+#[test]
+fn an_output_that_blinks_again_and_again_is_opened_as_soon_each_time() {
+    let away = |r: &Rig| r.system.now().told.went.push("laptop".into());
+    let silent_ms = |r: &mut Rig| {
+        let began = r.now_ms;
+        while r.open().is_empty() {
+            assert!(r.now_ms - began < 100_000, "silent for good");
+            r.run(50);
+        }
+        r.now_ms - began
+    };
+    for told_first in [true, false] {
+        let mut r = Rig::new("blinks", look(&["laptop"], "laptop"), false);
+        r.route(1, &[257]);
+        r.run(2_000);
+        for blink in 1..=8 {
+            if told_first {
+                away(&r);
+                r.run(50);
+            }
+            r.system.now().broken += 1;
+            r.run(50);
+            if !told_first {
+                away(&r);
+            }
+            let ms = silent_ms(&mut r);
+            assert!(ms <= 5_100, "blink {blink}, {told_first}: {ms} ms");
+            r.run(2_000);
+        }
+    }
+    let mut r = Rig::new("breaks", look(&["laptop"], "laptop"), false);
+    r.route(1, &[257]);
+    r.run(2_000);
+    let mut waits = Vec::new();
+    for _ in 0..6 {
+        r.system.now().broken += 1;
+        r.run(50);
+        waits.push(silent_ms(&mut r).div_ceil(5_000) * 5);
+        r.run(2_000);
+    }
+    assert_eq!(waits, [5, 10, 20, 40, 60, 60], "in seconds");
 }
 
 /// A system that never answers is asked by a few threads and no more, however often a person
