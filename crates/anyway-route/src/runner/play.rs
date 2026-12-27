@@ -15,7 +15,8 @@
 //! - A feed takes outputs only from those added before it. So what is heard on an output is the newest
 //!   feed that has begun there, and the others have lost it for good.
 //! - A feed that is not the newest of its subscription stays for as long as it is heard on an output that
-//!   anybody is to play, and on no other ([`Play::trim`]).
+//!   anybody is to play, and on no other ([`Play::trim`]). In a full mixer one at a time gives way to what
+//!   waits for its place and can begin (`Runner::gives_way`).
 //! - The newest that has lost an output of its map is added anew ([`Play::drive`]).
 
 use std::sync::Weak;
@@ -29,6 +30,10 @@ pub(super) const MOST_ASKED: usize = 2;
 /// How long the channels of a feed that was heard and is removed are kept at most, for its fade: it is
 /// 5 ms and a block of the device's, and known to be over when the mixer has let go of the feed.
 const FADES_NS: i64 = 250_000_000;
+
+/// How long what waits for room in a full mixer lets that come by itself, before an old feed gives way: a feed
+/// that was added begins after 200 ms at most if its stream is there, and what it takes the outputs from goes.
+const ROOM_NS: i64 = 250_000_000;
 
 /// One output of a sound device.
 #[derive(Clone, Copy, Debug, Default)]
@@ -228,6 +233,12 @@ pub(super) struct Play {
     pub feed: Option<Feed>,
     /// Those that are heard on some output yet, and at most [`MOST_ASKED`] asked back.
     pub earlier: Vec<Earlier>,
+    /// One of those that plays on where it is switched off, as the mixer has no room for one that plays on
+    /// its other outputs only: its number, and since when.
+    split: Option<(u64, i64)>,
+    /// Asked back and then removed, as nobody was to play their outputs, before the mixer has answered:
+    /// one may have taken them from what was heard there, which has lost them then.
+    removed: Vec<Feed>,
     /// Nothing is to be played here.
     silent: bool,
     /// What is asked for is not in the mixer yet: it is tried again at each report.
@@ -235,8 +246,8 @@ pub(super) struct Play {
     /// Somebody chose what is asked for, so a feed that waits gives way to it. What nobody asked for
     /// (more of a map, as there is memory again) waits until that one has begun.
     pub asked: bool,
-    /// The mixer was full when it was last tried.
-    full: bool,
+    /// Since when it has been tried, and the mixer was full.
+    full: Option<i64>,
     /// How often it was found full since the last report, each change counted once however often it was
     /// tried (see `Runner::say_waits`).
     pub mixer_full: u32,
@@ -276,7 +287,12 @@ impl Play {
         self.feeds_mut().find(|f| f.number == number)
     }
 
-    /// Every feed that is in the mixer, or may be.
+    /// Whether any feed is left, or the answer to one.
+    pub fn is_left(&self) -> bool {
+        self.feeds().chain(&self.removed).next().is_some()
+    }
+
+    /// Every feed that is to be in the mixer, or may be.
     pub fn feeds(&self) -> impl Iterator<Item = &Feed> {
         self.earlier.iter().map(|e| &e.feed).chain(&self.feed)
     }
@@ -316,6 +332,8 @@ impl Play {
     /// device, before anything is decided from the table.
     pub fn look(&mut self, table: &mut [Output]) {
         let new = |f: &Feed| !f.began && f.stats.start() == FeedStart::Began;
+        let removed = self.removed.iter().filter(|f| new(f));
+        removed.for_each(|f| f.has_begun(table));
         for earlier in self.earlier.iter_mut().filter(|e| new(&e.feed)) {
             // Asked back too late, if it was.
             earlier.asked = None;
@@ -336,6 +354,13 @@ impl Play {
     /// session may.
     pub fn settle(&mut self, sink: &mut dyn Sink, table: &mut [Output], now_ns: i64) -> bool {
         let had = self.feeds().count() + self.fading.len();
+        self.removed.retain(|f| {
+            let start = f.stats.start();
+            if start == FeedStart::Began {
+                f.has_begun(table);
+            }
+            start == FeedStart::Waiting
+        });
         for earlier in &mut self.earlier {
             if earlier.asked == Some(false) {
                 earlier.asked = Some(sink.remove_unheard(earlier.feed.id));
@@ -367,6 +392,7 @@ impl Play {
         now_ns: i64,
     ) -> bool {
         let had = self.earlier.len();
+        let split = self.split.take();
         for mut earlier in std::mem::take(&mut self.earlier) {
             let feed = &mut earlier.feed;
             if earlier.asked.is_some() {
@@ -402,12 +428,19 @@ impl Play {
                     continue;
                 }
                 // Without room it is tried again.
-                if let Ok(mut kept) = feed.source.add(sink, &keeps) {
-                    kept.heard = true;
-                    feed.gives_back(table);
-                    kept.goes_on(table);
-                    let old = std::mem::replace(feed, kept);
-                    self.fade(sink, old, now_ns);
+                match feed.source.add(sink, &keeps) {
+                    Ok(mut kept) => {
+                        kept.heard = true;
+                        feed.gives_back(table);
+                        kept.goes_on(table);
+                        let old = std::mem::replace(feed, kept);
+                        self.fade(sink, old, now_ns);
+                    }
+                    Err(AddError::Full) if self.split.is_none() => {
+                        let same = split.filter(|(number, _)| *number == feed.number);
+                        self.split = same.or(Some((feed.number, now_ns)));
+                    }
+                    Err(_) => {}
                 }
             }
             self.earlier.push(earlier);
@@ -415,9 +448,49 @@ impl Play {
         had != self.earlier.len()
     }
 
-    /// Whether the mixer has no room for what is asked for.
-    pub fn is_full(&self) -> bool {
-        self.pending && self.full
+    /// Whether what is asked for has waited for room in the mixer for as long as room may come by itself.
+    pub fn waits_for_room(&self, now_ns: i64) -> bool {
+        let long = |since: i64| now_ns.saturating_sub(since) >= ROOM_NS;
+        self.pending && self.full.is_some_and(long)
+    }
+
+    /// The feed that is heard where it is switched off, if that has waited as long for the room it takes to
+    /// play on without that output.
+    pub fn split_waits(&self, now_ns: i64) -> Option<u64> {
+        let long = |(_, since): &(u64, i64)| now_ns.saturating_sub(*since) >= ROOM_NS;
+        self.split.filter(long).map(|(number, _)| number)
+    }
+
+    /// How many places its feeds hold in the mixer, but for those that are asked back.
+    pub fn places(&self) -> usize {
+        let earlier = self.earlier.iter().filter(|e| e.asked.is_none());
+        earlier.count() + usize::from(self.feed.is_some())
+    }
+
+    /// The feeds before the newest that are heard.
+    pub fn old_ones(&self) -> impl Iterator<Item = &Feed> {
+        let heard = self.earlier.iter().filter(|e| e.asked.is_none());
+        heard.map(|e| &e.feed).filter(|f| f.heard)
+    }
+
+    /// The earlier feed of this number gives its place in the mixer to another. Whether it was here.
+    pub fn gives_way(
+        &mut self,
+        number: u64,
+        sink: &mut dyn Sink,
+        table: &mut [Output],
+        now_ns: i64,
+    ) -> bool {
+        let at = self.earlier.iter().position(|e| e.feed.number == number);
+        let Some(at) = at else {
+            return false;
+        };
+        self.count();
+        self.split = self.split.filter(|(split, _)| *split != number);
+        let feed = self.earlier.remove(at).feed;
+        feed.gives_back(table);
+        self.fade(sink, feed, now_ns);
+        true
     }
 
     /// Has `map` of `source` played here, whatever is heard or waits now: once more with the same it
@@ -438,7 +511,7 @@ impl Play {
         if matches!(driven, Ok(Driven::Waits)) {
             self.pending = true;
         } else {
-            (self.pending, self.asked, self.full) = (false, false, false);
+            (self.pending, self.asked, self.full) = (false, false, None);
         }
         driven
     }
@@ -459,7 +532,27 @@ impl Play {
             return Ok(Driven::Same);
         }
         self.asked |= lost;
+        // An output that nobody is to play is silent whoever comes first: that takes no room.
+        let stays = |f: &Feed| {
+            let mut heard = f.heard_on(table);
+            !f.heard
+                || heard
+                    .any(|o| map.get(o).is_some_and(Option::is_some) || table[o].wanted.is_some())
+        };
+        if let Some(feed) = self.feed.take_if(|f| !stays(f)) {
+            feed.gives_back(table);
+            self.fade(sink, feed, now_ns);
+        }
         if others_first && self.feeds().any(own) {
+            // Nor does one that waits begin where it is not to play any more.
+            let off = |o: usize| map.get(o).is_none_or(Option::is_none);
+            if self
+                .feed
+                .as_ref()
+                .is_some_and(|f| !f.heard && f.outputs().any(off))
+            {
+                self.take_back(sink);
+            }
             return Ok(Driven::Waits);
         }
         let waits = self.feed.as_ref().is_some_and(|f| !f.heard);
@@ -492,7 +585,7 @@ impl Play {
                 self.feed = Some(feed);
                 Ok(Driven::Added)
             }
-            Err(e) => self.no_room(e),
+            Err(e) => self.no_room(e, now_ns),
         }
     }
 
@@ -504,12 +597,13 @@ impl Play {
         }
     }
 
-    fn no_room(&mut self, why: AddError) -> Result<Driven, AddError> {
+    fn no_room(&mut self, why: AddError, now_ns: i64) -> Result<Driven, AddError> {
         match why {
             AddError::Busy => {}
             // It holds this until what waits there has come, which may take however long.
             AddError::Full => {
-                if !std::mem::replace(&mut self.full, true) {
+                if self.full.is_none() {
+                    self.full = Some(now_ns);
                     self.mixer_full += 1;
                 }
             }
@@ -538,19 +632,17 @@ impl Play {
         // One asked back may have begun, and then it is what is heard there.
         let wanted = |o: usize| table.get(o).is_some_and(|t| t.wanted.is_some());
         let given = |f: &Feed| f.outputs().any(wanted);
-        self.earlier.retain(|e| {
-            let stays = e.asked.is_none() || given(&e.feed);
-            if !stays {
-                sink.remove(e.feed.id);
-            }
-            stays
-        });
+        let goes = |e: &mut Earlier| e.asked.is_some() && !given(&e.feed);
+        for gone in self.earlier.extract_if(.., goes) {
+            sink.remove(gone.feed.id);
+            self.removed.push(gone.feed);
+        }
         self.trim(sink, table, &[], &Sessions::default(), now_ns);
         self.idle();
     }
 
     fn idle(&mut self) {
-        (self.pending, self.asked, self.full) = (false, false, false);
+        (self.pending, self.asked, self.full) = (false, false, None);
     }
 
     /// Everything goes at once, whoever is to play the outputs.
@@ -558,6 +650,7 @@ impl Play {
         self.count();
         let newest = self.feed.take();
         let earlier = std::mem::take(&mut self.earlier);
+        self.split = None;
         for feed in earlier.into_iter().map(|e| e.feed).chain(newest) {
             feed.gives_back(table);
             match feed.heard {
@@ -573,6 +666,8 @@ impl Play {
         self.count();
         self.feed = None;
         self.earlier.clear();
+        self.removed.clear();
+        self.split = None;
         self.fading.clear();
         self.refused = None;
         self.idle();

@@ -5,13 +5,13 @@
 //! channel of each stream is a level of its own, so that every sample says what it is. It changes routes,
 //! streams, sessions and sound devices at random, and holds each output to a few sentences:
 //!
-//! - what is chosen last is heard once its stream is there, and then nothing else;
+//! - what is chosen last is heard once its stream is there, and then nothing else, nor silence;
 //! - until then what was heard goes on, if its stream does, and that is told;
 //! - an output that is switched off is silent;
 //! - at rest nothing is left over: no feed, session, memory or word.
 //!
 //! A change reaches the mixer in a pass of the engine, and one that begins as it is taken back is known a pass
-//! later: so a wrong stream for up to [`MOST_MS`] is not judged.
+//! later: so a wrong stream for up to [`MOST_MS`] is not judged, if it begins just after a change.
 //!
 //! By hand, for long: `J_N=3000 cargo test --release -p anyway-route --lib judge_random -- --nocapture`.
 //! `J_FROM` is the first seed, `J_STEPS` how many changes each run has, `J_KINDS` what may happen beside them
@@ -35,8 +35,10 @@ const MEDIA: MediaClock = MediaClock {
 const STEP: u64 = 16;
 
 const TOO_SOON: &str = "silent before the choice is there";
+const FELL: &str = "the choice played, and fell silent";
 
-/// The longest pass of the runner here is 50 ms: a wrong stream is heard for one, a fade and a block.
+/// The longest pass of the runner here is 50 ms: a wrong stream is heard for one, a fade and a block. Only one
+/// that begins as long after a change at most: what begins later has nothing to wait for.
 const MOST_MS: f64 = 100.0;
 
 /// A device that goes on after it stood still: a new feed listens to it for 200 ms before it begins (Anyway
@@ -169,6 +171,12 @@ impl World {
     }
 }
 
+/// Whether stream `n` has sent for a second, with no packet lost.
+fn is_whole(n: usize) -> bool {
+    let whole = |s: &Stream| s.whole_since + 48_000 < s.next;
+    WORLD.with_borrow(|w| w.as_ref().is_some_and(|w| whole(&w.streams[n])))
+}
+
 const STREAMS: usize = 6;
 fn level(n: usize, c: usize) -> f32 {
     0.9 * 1.6f32.powi(-((n * 2 + c) as i32))
@@ -229,11 +237,14 @@ struct Out {
     /// The stream that was heard as the choice changed, for as long as it sends whole: it goes on until
     /// what is chosen begins.
     goes_on: Option<usize>,
+    /// What is chosen has begun, and its stream sends whole: it does not fall silent any more.
+    plays: bool,
     /// Until when it was switched off: what is heard a moment later may be from before that.
     off_until: u64,
     told_wrong: Option<(u64, &'static str)>,
-    going: Option<(&'static str, u64)>,
-    bad: BTreeMap<&'static str, u64>,
+    /// What is wrong with it now, for how long, and whether that began just after a change.
+    going: Option<(&'static str, u64, bool)>,
+    bad: BTreeMap<(&'static str, bool), u64>,
     unjudged_until: u64,
 }
 
@@ -251,6 +262,8 @@ pub(super) struct Judge {
     outs: Vec<Out>,
     every: u64,
     since_report: u64,
+    /// When anything was changed last.
+    changed: u64,
     pub log: Vec<String>,
     pub found: BTreeMap<String, (u64, f64)>,
     guarded: bool,
@@ -342,6 +355,7 @@ impl Judge {
             now: Heard::Silence,
             run: 0,
             goes_on: None,
+            plays: false,
             off_until: 0,
             told_wrong: None,
             going: None,
@@ -360,6 +374,7 @@ impl Judge {
             outs: vec![out; OUTPUTS],
             every: 480,
             since_report: 0,
+            changed: 0,
             log: vec![],
             found: BTreeMap::new(),
             guarded,
@@ -380,6 +395,10 @@ impl Judge {
     fn say(&mut self, s: String) {
         let ms = self.frame as f64 / 48.0;
         self.log.push(format!("{ms:9.1} {s}"));
+    }
+    /// Whether what begins at `frame` may be the last change on its way.
+    fn is_soon(&self, frame: u64) -> bool {
+        frame as f64 <= self.changed as f64 + MOST_MS * 48.0
     }
     fn find(&mut self, kind: String, ms: f64) {
         let new = !self.found.contains_key(&kind);
@@ -445,6 +464,7 @@ impl Judge {
         let (block, listens) = (card.block, frame <= card.listens);
         // Commands reach the mixer a block later, a fade of 5 ms, the guard's 5 ms.
         let slack = 2 * block + 48 * (12 + guard);
+        let soon = self.is_soon(frame);
         let out = &mut self.outs[o];
         if h == out.now {
             out.run += 1;
@@ -468,6 +488,8 @@ impl Judge {
             Heard::Is(id) if out.want == Some(id) => {
                 // What was heard before may be the same, and go yet.
                 out.began |= past || !out.before.contains(&id);
+                // Of a session left just now, too.
+                out.plays |= out.began && frame > out.unjudged_until + (MOST_MS * 48.0) as u64;
             }
             Heard::Is(id) => {
                 if !past {
@@ -489,17 +511,25 @@ impl Judge {
                     bad = Some("two at once, or a fade for long");
                 }
             }
-            Heard::Silence => {}
+            // In a stand and just after it, it may: then it is looked at again.
+            Heard::Silence => {
+                if out.plays && out.run >= 24 && !listens {
+                    out.plays = false;
+                    if out.want.is_some_and(|w| is_whole(w.0)) {
+                        out.bad.insert((FELL, false), 0);
+                    }
+                }
+            }
         }
         let bad = bad.filter(|_| judged);
         match (&mut out.going, bad) {
-            (Some((k, n)), Some(b)) if *k == b => *n += 1,
+            (Some((k, n, _)), Some(b)) if *k == b => *n += 1,
             (going, bad) => {
-                if let Some((k, n)) = going.take() {
-                    let e = out.bad.entry(k).or_default();
+                if let Some((k, n, soon)) = going.take() {
+                    let e = out.bad.entry((k, soon)).or_default();
                     *e = (*e).max(n);
                 }
-                *going = bad.map(|b| (b, 1));
+                *going = bad.map(|b| (b, 1, soon));
             }
         }
     }
@@ -514,9 +544,7 @@ impl Judge {
         if ms >= env("J_DUMP", u64::MAX) && ms < env("J_DUMP_TO", 0) {
             self.dump();
         }
-        let whole: Vec<bool> = (0..STREAMS)
-            .map(|n| self.with(n, |s| s.whole_since + 48_000 < s.next))
-            .collect();
+        let whole: Vec<bool> = (0..STREAMS).map(is_whole).collect();
         let still = self.runner.still_heard(self.now_ns());
         for o in 0..OUTPUTS {
             let told: Vec<_> = still
@@ -526,13 +554,14 @@ impl Judge {
                 .collect();
             let out = &mut self.outs[o];
             let c = &self.cards[usize::from(o >= 4)];
-            out.goes_on = out
-                .goes_on
-                .filter(|n| whole[*n] && !c.stands && c.there && !out.began)
-                .filter(|_| self.frame > c.listens);
-            if out.goes_on.is_some() && out.now == Heard::Silence && out.run > 48 * 20 {
+            out.goes_on = out.goes_on.filter(|n| whole[*n] && c.there && !out.began);
+            out.plays &= c.there && out.want.is_some_and(|w| whole[w.0]);
+            // In a stand and just after it, it may: then it is asked for again.
+            let judged = !c.stands && self.frame > c.listens;
+            let silent = out.now == Heard::Silence && out.run > 48 * 20;
+            if out.goes_on.is_some() && judged && silent {
                 out.goes_on = None;
-                out.bad.insert(TOO_SOON, out.run);
+                out.bad.insert((TOO_SOON, false), out.run);
             }
             let wrong = match out.now {
                 _ if c.stands || !c.there => false,
@@ -557,7 +586,8 @@ impl Judge {
                 (was, _) => {
                     if let Some((from, k)) = was.filter(|w| self.frame - w.0 > self.every + 48 * 60)
                     {
-                        let e = out.bad.entry(k).or_default();
+                        let soon = from as f64 <= self.changed as f64 + MOST_MS * 48.0;
+                        let e = out.bad.entry((k, soon)).or_default();
                         *e = (*e).max(self.frame - from);
                     }
                     out.told_wrong = wrong.then_some((self.frame, kind));
@@ -587,8 +617,11 @@ impl Judge {
 
     fn gather(&mut self) {
         for o in 0..OUTPUTS {
-            for (k, n) in std::mem::take(&mut self.outs[o].bad) {
+            for ((k, soon), n) in std::mem::take(&mut self.outs[o].bad) {
                 let ms = n as f64 / 48.0;
+                if soon && ms <= MOST_MS {
+                    continue;
+                }
                 let s = k.to_string();
                 self.say(format!(
                     "  output {o}: {k}: {ms:.1} ms, now {:?}, want {:?}",
@@ -640,6 +673,7 @@ impl Judge {
         what: &str,
     ) {
         let old = std::mem::replace(&mut self.subs, new);
+        self.changed = self.frame;
         let text = format!("{what}: {:?}", self.subs);
         self.say(text);
         let wants: Vec<Option<Id>> = (0..OUTPUTS)
@@ -662,8 +696,14 @@ impl Judge {
                 let last = out.want;
                 out.want = want;
                 out.began = false;
+                out.plays = false;
                 out.since = self.frame;
                 out.goes_on = match out.now {
+                    // What was heard as it came to a stand, unless it was switched off since.
+                    _ if stands => out
+                        .goes_on
+                        .or(was.map(|w| w.0))
+                        .filter(|_| last.and(want).is_some()),
                     Heard::Is((n, _)) if out.run > 48 * 20 && on => Some(n),
                     _ => out.goes_on.filter(|_| on),
                 };
@@ -677,6 +717,8 @@ impl Judge {
                     (Heard::Is(id), _) | (_, Some(id)) => vec![id],
                     _ => before,
                 };
+                // Begun while its stream did not send, it is heard once that does, until the choice begins.
+                out.before.extend(last.filter(|last| !is_whole(last.0)));
             }
         }
         let chosen: BTreeSet<u32> = (0..old.len())
@@ -734,6 +776,7 @@ impl Judge {
     }
     /// The joins that waited for the stream to be found.
     pub fn join_rest(&mut self) {
+        self.changed = self.frame;
         for i in 0..self.subs.len() {
             if self.map(i).is_some() && !self.joined[i] {
                 self.joined[i] = true;
@@ -751,13 +794,14 @@ impl Judge {
             return;
         }
         self.say(format!("anew {id}, over {over}"));
+        self.changed = self.frame;
         self.wanted(BTreeSet::new());
         if !over {
             for o in 0..OUTPUTS {
                 let out = &mut self.outs[o];
                 // Its own outputs may fall silent and begin again, and so may what it still plays elsewhere.
                 out.unjudged_until = self.frame;
-                (out.goes_on, out.off_until) = (None, self.frame);
+                (out.goes_on, out.plays, out.off_until) = (None, false, self.frame);
             }
             let a = Action::Leave { id: id as u32 };
             self.apply(&a);
@@ -766,8 +810,14 @@ impl Judge {
         self.apply(&a);
         self.report();
     }
+    fn stand(&mut self, n: usize, on: bool) {
+        self.say(format!("card {n} stands still: {on}"));
+        self.changed = self.frame;
+        self.cards[n].stands = on;
+    }
     pub fn lose(&mut self, n: usize) {
         self.say(format!("card {n} lost"));
+        self.changed = self.frame;
         if n == 0 {
             self.cards[0].sink.fail("pulled");
         } else {
@@ -779,6 +829,7 @@ impl Judge {
     }
     pub fn back(&mut self, n: usize) {
         self.say(format!("card {n} back"));
+        self.changed = self.frame;
         let c = &mut self.cards[n];
         c.there = true;
         c.missed = 0;
@@ -800,7 +851,7 @@ impl Judge {
         for o in first..first + channels {
             let out = &mut self.outs[o];
             out.before.clear();
-            out.began = false;
+            (out.began, out.plays) = (false, false);
             out.now = Heard::Silence;
             out.since = self.frame.saturating_sub(48_000);
         }
@@ -982,8 +1033,7 @@ fn random(seed: u64, steps: usize, kinds: u64) -> Judge {
                 let n = j.rand(2) as usize;
                 if j.cards[n].there {
                     let s = !j.cards[n].stands;
-                    j.cards[n].stands = s;
-                    j.say(format!("card {n} stands still: {s}"));
+                    j.stand(n, s);
                 }
             }
             _ => {
@@ -1016,6 +1066,7 @@ fn random(seed: u64, steps: usize, kinds: u64) -> Judge {
                 j.back(n);
             }
             j.cards.iter_mut().for_each(|c| c.stands = false);
+            j.changed = j.frame;
             j.say("rest".into());
             j.join_rest();
             j.run(2_800);
@@ -1055,8 +1106,6 @@ fn judge_random() {
     for (k, (runs, ms, seed)) in &all {
         println!("  {runs:5} runs, {ms:8.1} ms at most (seed {seed}): {k}");
     }
-    // What is found at rest has no time.
-    all.retain(|k, (_, ms, _)| *ms == 0.0 || *ms > MOST_MS || k == TOO_SOON);
     assert!(all.is_empty(), "{all:?}");
 }
 
@@ -1175,6 +1224,27 @@ fn an_output_given_back_plays_the_channel_chosen() {
             assert_eq!(heard_at(&mut j, 0, 10_000), [(next, 10_000)]);
             j.settled();
             assert!(j.found.is_empty(), "{:?}", j.found);
+        }
+    }
+}
+
+/// B is chosen in A's place and is not there. The device stands still and goes on: A is heard until then, and
+/// again after it.
+#[test]
+fn what_goes_on_goes_on_after_a_stand() {
+    for guarded in [false, true] {
+        for block in [64, 480, 1_024] {
+            let mut j = playing(guarded, block, &[(0, 0), (1, 0)], false);
+            let b = Some((1, m(&[(0, 0)])));
+            let a = Some((0, m(&[(1, 0)])));
+            j.edit(vec![a, b, None, None], false, "0 to B");
+            j.run(500);
+            j.stand(0, true);
+            j.run(1_000);
+            j.stand(0, false);
+            j.run(3_000);
+            assert!(j.found.is_empty(), "{:?}", j.found);
+            assert_eq!([j.outs[0].now, j.outs[1].now], [A, A]);
         }
     }
 }

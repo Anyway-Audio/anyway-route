@@ -38,6 +38,7 @@ use anyway_stream::receive_session::{
 use anyway_stream::receiver::ReceiveCounts;
 use anyway_stream::resample::TAPS;
 use anyway_stream::ring::{ChannelSet, RingReader};
+use anyway_stream_audio::mixer::MAX_FEEDS;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, FeedStart, PlayerStats};
 
 use crate::levels::{LevelHub, Points, ReceivePoint};
@@ -1782,9 +1783,9 @@ impl Held {
         Some(source)
     }
 
-    /// Whether any feed of it is left.
+    /// Whether any feed of it is left, or the mixer's answer to one.
     fn is_played(&self) -> bool {
-        self.plays.values().any(|p| p.feeds().next().is_some())
+        self.plays.values().any(Play::is_left)
     }
 
     /// When the session of this number had its last packet.
@@ -2816,23 +2817,84 @@ impl Runner {
         reports
     }
 
-    /// Where what is to play an output has found no room in this pass, in memory or in the mixer, what is
-    /// heard there gives way: it would wait for that for ever.
+    /// Where what is to play an output has found no room in this pass, what is heard there gives way: it
+    /// would wait for that for ever. For want of memory all of it does; in a full mixer, where any place
+    /// will do, as few as are needed ([`Runner::gives_way`]).
     fn mind_room(&mut self, now_ns: i64) {
         self.cards.3.iter_mut().for_each(|o| o.no_room = false);
         for held in self.held.values() {
-            let nowhere = held.no_room.is_some() || held.waits.is_some();
+            if held.no_room.is_none() && held.waits.is_none() {
+                continue;
+            }
             for (o, _) in held.want.iter().enumerate().filter(|(_, c)| c.is_some()) {
-                // On every device: it may have no part on one yet.
-                let play = held.plays.get(&(o / BLOCK_OUTPUTS));
                 if let Some(output) = self.cards.3.get_mut(o) {
-                    output.no_room |= nowhere || play.is_some_and(Play::is_full);
+                    output.no_room = true;
                 }
             }
         }
         if self.cards.3.iter().any(|o| o.no_room) {
             self.trim_all(now_ns);
         }
+        let blocks: Vec<usize> = self.cards.0.keys().copied().collect();
+        for block in blocks {
+            while let Some(number) = self.gives_way(block, now_ns) {
+                let left = self.leaving.iter_mut().map(|(_, h)| h);
+                for held in self.held.values_mut().chain(left) {
+                    let both = self.cards.both(block);
+                    let Some(((sink, table), play)) = both.zip(held.plays.get_mut(&block)) else {
+                        continue;
+                    };
+                    let gone = play.gives_way(number, sink, table, now_ns);
+                    held.have_gone(gone);
+                }
+            }
+        }
+        self.leaving.retain(|(_, h)| h.is_played());
+    }
+
+    /// The feed that gives its place in the mixer of `block` to one that waits for it, by its number: only
+    /// if more wait than places are free or are getting free, and only to those whose stream comes, so that
+    /// they can begin. It is one that is heard where something else is chosen, on the fewest outputs that
+    /// would stay silent, which are those that are not to be played by one that waits. None: none is to
+    /// go, or what is heard is what is chosen everywhere.
+    fn gives_way(&self, block: usize, now_ns: i64) -> Option<u64> {
+        let held = self.held.iter().map(|(id, h)| (Some(*id), h));
+        let left = self.leaving.iter().map(|(_, h)| (None, h));
+        let all: Vec<(Option<u32>, &Held, &Play)> = held
+            .chain(left)
+            .filter_map(|(id, h)| Some((id, h, h.plays.get(&block)?)))
+            .collect();
+        let comes = |h: &Held| h.session.is_some() && !h.quiet(now_ns).contains(&h.session_number);
+        let begins = |h: &Held, p: &Play| p.waits_for_room(now_ns) && comes(h);
+        let wait = all.iter().filter(|(_, h, p)| begins(h, p));
+        let wait: BTreeSet<u32> = wait.filter_map(|(id, ..)| *id).collect();
+        let split = all
+            .iter()
+            .filter(|(_, _, p)| p.split_waits(now_ns).is_some())
+            .filter(|(id, ..)| id.is_none_or(|id| !wait.contains(&id)));
+        let needed = wait.len() + split.count();
+        let places: usize = all.iter().map(|(_, _, p)| p.places()).sum();
+        if needed == 0 || places + needed <= MAX_FEEDS {
+            return None;
+        }
+        let from = block * BLOCK_OUTPUTS;
+        let table = self.cards.3.get(from..)?;
+        let old = all.iter().flat_map(|(id, h, p)| {
+            p.old_ones().filter_map(|feed| {
+                let heard: Vec<usize> = feed.heard_on(table).collect();
+                let chosen = |o: &usize| {
+                    let want = h.want.get(from + o).copied().flatten();
+                    id.is_some() && table[*o].wanted == *id && feed.map[*o] == want
+                };
+                let silent = |o: &&usize| table[**o].wanted.is_some_and(|by| !wait.contains(&by));
+                let silent = heard.iter().filter(silent).count();
+                // One that waits itself needs no other place then.
+                let other = p.split_waits(now_ns) != Some(feed.number);
+                let cost = (silent, other, heard.len(), feed.number);
+                (!heard.iter().any(chosen)).then_some(cost)
+            })
+        });
+        old.min().map(|(.., number)| number)
     }
 
     /// Lets go of what is not heard any more, or is not to be: what is still heard on an output given to
@@ -2888,14 +2950,18 @@ impl Runner {
     /// Whether a new session's feed waits for the mixer: the room that comes is its before any
     /// change's, or changes that go on would keep it silent (or, in place of another session,
     /// on that one, which may have nothing more to play).
+    ///
+    /// Not one whose stream does not come: it would hold up every change for as long.
     fn silent_waits(&self) -> BTreeSet<usize> {
+        let now_ns = local_now_ns();
+        let comes = |h: &&Held| !h.quiet(now_ns).contains(&h.session_number);
         let plays = |h: &Held| {
             let number = h.session_number;
             let waits = move |p: &Play| p.pending && p.feeds().all(|f| f.source.session != number);
             let blocks = h.plays.iter().filter(move |(_, p)| waits(p));
             blocks.map(|(block, _)| *block).collect::<Vec<_>>()
         };
-        self.held.values().flat_map(plays).collect()
+        self.held.values().filter(comes).flat_map(plays).collect()
     }
 
     /// Says that a subscription waits for room in the mixer: the first time in a line, and how

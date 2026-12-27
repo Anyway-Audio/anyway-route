@@ -14,7 +14,6 @@ use std::cell::RefCell;
 
 use anyway_stream::clock::ClockModel;
 use anyway_stream::ring::{ring, RingWriter};
-use anyway_stream_audio::mixer::MAX_FEEDS;
 
 use super::*;
 use crate::sink::TestSink;
@@ -137,8 +136,12 @@ struct Out {
     now: Option<Option<Id>>,
     raw: f32,
     run: u64,
-    /// Heard, by its stream sending whole: may not fall silent before the choice.
+    /// Heard, by its stream sending whole: may not fall silent before the choice. While the device starts or
+    /// goes on after a stand it may, and then it is asked for again.
     hold: Option<usize>,
+    /// Switched off, and what is heard may go on until then, as other outputs that its feed is heard on are
+    /// to be played: silence takes a place more in the mixer.
+    shares: u64,
     quiet_from: Option<u64>,
     bad: Option<(&'static str, u64, String)>,
     told_bad: Option<u64>,
@@ -171,16 +174,18 @@ struct J {
     log: Vec<String>,
     found: BTreeMap<String, (u64, String)>,
     guarded: bool,
-    full: bool,
+    /// By device: its mixer is full, or was a moment ago.
+    full: [bool; 2],
     /// An output of which every change is told (`J2_WATCH`).
     watch: Option<usize>,
     edited: u64,
     streams: usize,
     lossy: u64,
     lasting: BTreeMap<(&'static str, usize), (u64, u64)>,
-    full_at: u64,
+    full_at: [u64; 2],
 }
 const OFF_BUT_FULL: &str = "heard though off, mixer full";
+const FELL: &str = "the choice played, and fell silent";
 /// A pass at most 50 ms, a block at most 21 ms on both sides, the fade and the guard.
 const SOON: u64 = 110 * MS;
 /// A device that starts, or goes on after it stood still: a new feed listens to it for 200 ms before it
@@ -258,6 +263,7 @@ impl J {
             raw: 0.0,
             run: 0,
             hold: None,
+            shares: 0,
             quiet_from: None,
             bad: None,
             told_bad: None,
@@ -275,13 +281,13 @@ impl J {
             log: vec![],
             found: BTreeMap::new(),
             guarded,
-            full: false,
+            full: [false; 2],
             watch: std::env::var("J2_WATCH").ok().and_then(|o| o.parse().ok()),
             edited: 0,
             streams,
             lossy: 0,
             lasting: BTreeMap::new(),
-            full_at: 0,
+            full_at: [0; 2],
         }
     }
     fn now(&self) -> i64 {
@@ -358,7 +364,7 @@ impl J {
                         f.source.session
                     )
                 };
-                all.push(format!("   {k} {id} {} s{} idle {} waits {} no_room {} pending {} full {}: newest {:?}; earlier {:?}", h.stream.name, h.session_number, h.idle, h.waits.is_some(), h.no_room.is_some(), p.pending, p.is_full(), p.feed.as_ref().map(f), p.earlier.iter().map(|e| (f(&e.feed), e.asked)).collect::<Vec<_>>()));
+                all.push(format!("   {k} {id} {} s{} idle {} waits {} no_room {} pending {} full {}: newest {:?}; earlier {:?}", h.stream.name, h.session_number, h.idle, h.waits.is_some(), h.no_room.is_some(), p.pending, p.waits_for_room(self.now()), p.feed.as_ref().map(f), p.earlier.iter().map(|e| (f(&e.feed), e.asked)).collect::<Vec<_>>()));
             }
         }
         all.into_iter().for_each(|l| self.say(l));
@@ -436,7 +442,8 @@ impl J {
     }
     fn sample(&mut self, o: usize, s: f32, _b: usize) {
         let f = self.f;
-        let up = self.cards[self.at(o).0].up;
+        let c = self.at(o).0;
+        let up = self.cards[c].up;
         let out = &mut self.outs[o];
         if (s - out.raw).abs() <= out.raw.abs() * 1e-4 {
             out.run += 1;
@@ -461,7 +468,13 @@ impl J {
                 if out.quiet_from.is_none() {
                     out.quiet_from = Some(f);
                 }
-                None
+                // Whatever was changed elsewhere, and however full the mixer is. (Its stream sends whole.)
+                let whole = |id: Id| w(|w| w.s[id.0].whole + 24_000 < w.s[id.0].next);
+                let fell = out.came && f > up + LISTENS && out.want.is_some_and(whole);
+                if fell {
+                    out.came = false;
+                }
+                fell.then_some(FELL)
             }
             Some(Some(id)) => {
                 let quiet = out.quiet_from.take().map_or(0, |q| f - q);
@@ -476,7 +489,7 @@ impl J {
                     out.prior.insert(id);
                     None
                 } else if out.want.is_none() {
-                    Some(if self.full {
+                    Some(if self.full[c] && f < out.shares {
                         OFF_BUT_FULL
                     } else {
                         "heard though off"
@@ -496,6 +509,11 @@ impl J {
             (Some((k, n, _)), Some(b)) if *k == b => *n += 1,
             (bad, kind) => {
                 let was = bad.take();
+                if kind == Some(FELL) {
+                    let d = format!("output {o} wants {:?}", out.want);
+                    self.find(FELL, 0, d);
+                    return;
+                }
                 *bad = kind.map(|k| {
                     (
                         k,
@@ -554,10 +572,30 @@ impl J {
             }),
         )
     }
+    /// Whether the feed that is heard on `o` is heard on another output of the device that anybody is to play.
+    fn is_shared(&self, o: usize) -> bool {
+        let (c, at) = self.at(o);
+        let Some(table) = self.r.cards.3.get(c * BLOCK_OUTPUTS..) else {
+            return false;
+        };
+        let heard = table.get(at).map_or(0, Output::heard);
+        let left = self.r.leaving.iter().map(|(_, h)| h);
+        let plays = self
+            .r
+            .held
+            .values()
+            .chain(left)
+            .filter_map(|h| h.plays.get(&c));
+        let mut feeds = plays.flat_map(play::Play::feeds);
+        let feed = feeds.find(|f| f.number == heard);
+        feed.is_some_and(|f| f.heard_on(table).any(|o| table[o].wanted.is_some()))
+    }
     /// A mixer that holds as many feeds as it can takes no other: what is heard gives way for want of room.
     fn mind_full(&mut self) {
-        if self.cards.iter().any(|c| c.sink.feeds() >= MAX_FEEDS) {
-            self.full_at = self.f;
+        for (card, at) in self.cards.iter().zip(&mut self.full_at) {
+            if card.sink.feeds() >= MAX_FEEDS {
+                *at = self.f;
+            }
         }
     }
     fn report(&mut self) {
@@ -570,9 +608,16 @@ impl J {
         self.mind_full();
         self.r.collect();
         self.mind_full();
-        self.full = self.f < self.full_at + 300 * MS && self.full_at > 0;
+        self.full = self.full_at.map(|at| self.f < at + 300 * MS && at > 0);
+        for o in 0..self.outs.len() {
+            if self.outs[o].want.is_none() && self.is_shared(o) {
+                self.outs[o].shares = self.f + SOON;
+            }
+        }
         let still = self.r.still_heard(now);
-        for out in &mut self.outs {
+        let first = self.cards[0].n;
+        for (o, out) in self.outs.iter_mut().enumerate() {
+            let full = self.full[usize::from(o >= first)];
             // It rests on the stream that is heard, or was last: for as long as that one sends whole.
             if let (Some(_), Some(Some(id))) = (out.hold, out.now) {
                 out.hold = Some(id.0);
@@ -581,7 +626,7 @@ impl J {
                 .hold
                 .filter(|n| w(|w| w.s[*n].whole + 9_600 <= w.s[*n].next));
             // What fell silent while the mixer was full gave way for want of room.
-            if self.full && out.now == Some(None) {
+            if full && out.now == Some(None) {
                 out.hold = None;
             }
         }
@@ -602,7 +647,7 @@ impl J {
                     format!("output {o}: {of:?} not {:?}", out.want),
                 );
             }
-            if t.no_room && !self.full {
+            if t.no_room {
                 self.lasts("TABLE no room without need", o, format!("output {o}"));
             }
             // Judged only in peace.
@@ -685,7 +730,9 @@ impl J {
                 let whole = w(|w| w.s[id.0].whole + 72_000 < w.s[id.0].next);
                 let calm =
                     self.f > out.since.max(up) + 1_500 * MS && self.f > self.edited + 1_500 * MS;
-                if ready && whole && calm && !self.full && out.now != Some(Some(id)) {
+                // In a full mixer an old one gives way before long.
+                let first = self.f > out.since.max(up).max(self.edited) + 3_000 * MS;
+                if ready && whole && calm && (first || !self.full[c]) && out.now != Some(Some(id)) {
                     self.find(
                         "WAITS though it is there",
                         0,
@@ -695,7 +742,8 @@ impl J {
                         ),
                     );
                 }
-                if out.hold.is_some() && !self.full && out.now == Some(None) {
+                let listens = self.f < up + LISTENS + self.every;
+                if out.hold.is_some() && !self.full[c] && !listens && out.now == Some(None) {
                     self.find(
                         "fell silent before the choice",
                         0,
@@ -800,8 +848,7 @@ impl J {
         let before: BTreeMap<u32, Option<Vec<Option<u16>>>> =
             self.subs.keys().map(|id| (*id, self.map(*id))).collect();
         for (o, to) in new {
-            let c = &self.cards[self.at(*o).0];
-            let (up, listens) = (c.stands, self.f < c.up + LISTENS);
+            let up = self.cards[self.at(*o).0].stands;
             let (o, f) = (&mut self.outs[*o], self.f);
             if o.want == *to {
                 continue;
@@ -816,9 +863,13 @@ impl J {
                 o.prior.insert(id);
             }
             o.hold = match o.now {
+                // What was heard as it came to a stand, unless it was switched off since.
+                _ if up => o.hold.filter(|_| to.is_some() && was.is_some()),
                 Some(Some(id)) if to.is_some() && was.is_some() && o.run > 60 * MS => {
-                    (!up && !listens && !soon).then_some(id.0)
+                    (!soon).then_some(id.0)
                 }
+                // Fallen silent in a stand, or as the device goes on.
+                Some(None) if to.is_some() && was.is_some() => o.hold,
                 _ => None,
             };
             (o.want, o.since, o.came) = (*to, f, false);
@@ -981,10 +1032,14 @@ impl J {
         self.cards[c].stands = on;
         if !on {
             self.cards[c].up = self.f;
+            return;
         }
         for o in 0..self.outs.len() {
-            if self.at(o).0 == c {
-                self.outs[o].hold = None;
+            let (c_of, _) = self.at(o);
+            let (f, out) = (self.f, &mut self.outs[o]);
+            if let (true, true, Some(Some(id))) = (c_of == c, out.want.is_some(), out.now) {
+                let soon = f < out.since + SOON;
+                out.hold = out.hold.or((!soon && out.run > 60 * MS).then_some(id.0));
             }
         }
     }
@@ -1258,5 +1313,157 @@ fn a_change_beside_many_old_ones_that_go_on_comes() {
         let plays = |o: usize| j.outs[o].now.flatten();
         assert_eq!([plays(40), plays(63)], [Some((40, 1)), Some((70, 0))]);
         assert!((0..32).all(|o| plays(o) == Some((o, 0))), "{more} beside");
+    }
+}
+
+/// How long each output is silent, in ms, while `ms` go by.
+fn silent(j: &mut J, ms: u64) -> Vec<u64> {
+    let mut all = vec![0; j.outs.len()];
+    for _ in 0..ms {
+        j.run(1);
+        for (n, o) in all.iter_mut().zip(&j.outs) {
+            *n += u64::from(o.now == Some(None));
+        }
+    }
+    all
+}
+
+/// The mixer is full: 32 streams that are heard on `old` outputs, the first on all beyond 32, are to give way
+/// to stream 77, which is not there, and 31 others play beside them.
+fn full(old: usize, seed: u64) -> J {
+    W.set(None);
+    let mut j = J::new([64, 3], 78, [480, 480], false, 2_400, seed);
+    w(|w| (w.s[77].sends, w.s[76].sends) = (false, false));
+    let of = |o: usize| (o.saturating_sub(old - 32), 0);
+    let all: Vec<_> = (0..old).map(|o| (o, Some(of(o)))).collect();
+    j.edit(&all, false, false);
+    j.run(2_000);
+    let mut n: Vec<_> = (0..old).map(|o| (o, Some((77, 0)))).collect();
+    n.extend((old..old + 31).map(|o| (o, Some((o, 0)))));
+    j.edit(&n, false, false);
+    j.run(2_000);
+    assert_eq!(j.cards[0].sink.feeds(), MAX_FEEDS);
+    assert!((0..old).all(|o| j.outs[o].now == Some(Some(of(o)))));
+    j
+}
+
+/// In a full mixer, what is heard goes on until its successor can begin. Another stream is chosen for 32
+/// outputs, and other changes take the last room before it: if it is not there, none of them is silent, now
+/// or as it comes; if it is there, one at most makes room for it.
+#[test]
+fn a_full_mixer_silences_only_what_it_must() {
+    for there in [false, true] {
+        let mut j = full(32, 5);
+        w(|w| w.s[76].sends = there);
+        let more: Vec<_> = (40..50).map(|o| (o, Some((o, 1)))).collect();
+        j.edit(&more, false, false);
+        let all: Vec<_> = (0..32).map(|o| (o, Some((76, 0)))).collect();
+        j.edit(&all, true, false);
+        let mut quiet = silent(&mut j, 5_000);
+        w(|w| w.s[76].sends = true);
+        let later = silent(&mut j, 1_500);
+        quiet.iter_mut().zip(&later).for_each(|(a, b)| *a += b);
+        let own = quiet[..32].iter().filter(|ms| **ms > 0);
+        let (outputs, most) = (own.clone().count(), own.max().copied().unwrap_or(0));
+        println!("measured: there {there}: {outputs} of 32 outputs silent, {most} ms at most");
+        assert!(outputs <= usize::from(there) && most <= 310);
+        assert!((0..32).all(|o| j.outs[o].now == Some(Some((76, 0)))));
+        assert!((40..50).all(|o| j.outs[o].now == Some(Some((o, 1)))));
+        assert!(j.found.is_empty(), "{:?}", j.found);
+    }
+}
+
+/// What can begin gets its place within half a second, whatever else is changed or is not: from what is heard
+/// where it is to play, which is silent for a moment, or else from one old one. All others go on.
+#[test]
+fn a_change_in_a_full_mixer_takes_one_place() {
+    let plays = |j: &J, o: usize| j.outs[o].now.flatten();
+    let old = |j: &J| (0..32).filter(|o| plays(j, *o).is_some()).count();
+    // Another channel of a stream that plays, on ten outputs at once.
+    let mut j = full(32, 5);
+    let all: Vec<_> = (40..50).map(|o| (o, Some((o, 1)))).collect();
+    j.edit(&all, false, false);
+    let mut quiet = silent(&mut j, 500);
+    assert!((40..50).all(|o| plays(&j, o) == Some((o, 1))));
+    let own: Vec<u64> = quiet.splice(40..50, []).collect();
+    println!("measured: {own:?} ms silent where another channel is chosen");
+    assert!(own.iter().all(|ms| *ms <= 110), "{own:?}");
+    assert_eq!(quiet[..53], [0; 53]);
+    // Another stream, which nobody received yet.
+    let mut j = full(32, 5);
+    j.edit(&[(40, Some((70, 0)))], true, false);
+    let mut quiet = silent(&mut j, 700);
+    assert_eq!(plays(&j, 40), Some((70, 0)));
+    let own = quiet.remove(40);
+    println!("measured: {own} ms silent where another stream is chosen");
+    assert!(own <= 310, "{own}");
+    assert_eq!(quiet[..62], [0; 62]);
+    // One output more for a stream that plays: it does not stop for that.
+    let mut j = full(32, 5);
+    j.edit(&[(63, Some((40, 1)))], false, false);
+    let quiet = silent(&mut j, 500);
+    assert_eq!(plays(&j, 63), Some((40, 1)));
+    assert_eq!(quiet[32..63], [0; 31]);
+    assert_eq!(old(&j), 31);
+    // And that one is switched off again.
+    j.edit(&[(63, None)], false, false);
+    let quiet = silent(&mut j, 500);
+    let on = 500 - quiet[63];
+    println!("measured: heard for {on} ms after it is switched off, where its stream plays on");
+    assert!(on <= 350, "{on}");
+    assert_eq!(quiet[32..63], [0; 31]);
+    assert_eq!(old(&j), 31);
+    // An output is switched off where an old one is heard, which is heard on another too.
+    let mut j = full(33, 5);
+    j.edit(&[(1, None)], false, false);
+    let mut quiet = silent(&mut j, 500);
+    assert_eq!(plays(&j, 1), None);
+    let on = 500 - quiet.remove(1);
+    println!("measured: heard for {on} ms after it is switched off");
+    assert!(on <= 350, "{on}");
+    assert_eq!(quiet[..62], [0; 62]);
+}
+
+/// An output is given to a stream that plays on another device already, switched off a moment later, and then given to
+/// one that is not there: what was heard first is silent from then on, and is not said to be heard.
+#[test]
+fn what_was_switched_off_is_not_said_to_go_on() {
+    for ms in 0..24 {
+        for (guarded, block) in [(false, 128), (true, 128), (true, 480)] {
+            W.set(None);
+            let mut j = J::new([4, 3], 9, [64, block], guarded, 2_400, 5);
+            let id = |n: usize| Some((n, 0));
+            j.edit(&[(1, id(1)), (4, id(0))], false, false);
+            j.run(1_500);
+            j.edit(&[(4, id(1))], false, false);
+            j.run(ms);
+            j.edit(&[(4, None)], false, false);
+            j.run(1);
+            j.edit(&[(4, id(5))], false, true);
+            j.run(3_000);
+            assert!(j.found.is_empty(), "{ms} ms: {:?}", j.found);
+        }
+    }
+}
+
+/// While others wait for room first, an output that is switched off is silent all the same: where a stream
+/// plays, and where one that was chosen is about to.
+#[test]
+fn an_output_switched_off_waits_for_nobody() {
+    // The engine is told of the changes in any order.
+    for (seed, off) in (0..3).flat_map(|seed| [(seed, 40), (seed, 2)]) {
+        let mut j = full(32, seed);
+        w(|w| w.s[77].sends = off == 2);
+        // More new streams than there is room for, and they come before the next change.
+        let n: Vec<_> = (50..60).map(|o| (o, Some((o + 13, 0)))).collect();
+        j.edit(&n, true, false);
+        j.run(60);
+        j.edit(&[(off, None), (0, Some((40, 0)))], true, false);
+        let quiet = silent(&mut j, 1_000);
+        let on = 1_000 - quiet[off];
+        println!("measured: output {off} heard for {on} ms after it is switched off");
+        assert!(on <= 110, "{on}");
+        assert!(j.found.is_empty(), "{:?}", j.found);
+        assert_eq!(j.outs[0].now, Some(Some((40, 0))));
     }
 }
