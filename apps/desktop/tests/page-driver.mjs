@@ -74,6 +74,8 @@ export async function start({ freePort, until }) {
       throw notHere("a script before the page's own: WebDriver has none");
     },
     async navigate(url) {
+      // The window has no empty page: the next address is loaded anew all the same.
+      if (url === "about:blank") return;
       const { host, origin } = new URL(url);
       if (!(await s("GET", "/url")).startsWith(`${origin}/`)) {
         // The person's own way to another engine: the running app is given its address.
