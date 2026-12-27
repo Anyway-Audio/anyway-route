@@ -3391,7 +3391,7 @@ async function movedUnderThePointer(browser) {
   }
 
   // The status line never moves the matrix: on a phone, words that would take three lines
-  // (long names, "on, replaced") once pushed every row down by one, outside any draw, and
+  // (long names, "on, takes over from") once pushed every row down by one, outside any draw, and
   // the next tap made another route.
   if (browser.touchDown) {
     const L1 = "Wireless handheld microphone stage left four";
@@ -3410,7 +3410,7 @@ async function movedUnderThePointer(browser) {
     await browser.touchDown(first);
     await browser.touchUp();
     await until("the long route replaced", () => same(routes(), [`${L1}: 1>1`]));
-    await until("said", async () => (await status()).includes("on, replaced"));
+    await until("said", async () => (await status()).includes("on, takes over from"));
     const [h1, after] = [await high(), await spot("Tree desk 2", 2)];
     ok(h1 === h0 && Math.abs(after.y - next.y) < 1, `moved: the status line keeps its height (${h0} then ${h1} px) and the rows their place (${next.y} then ${after.y}) whatever it says`);
     await browser.touchDown(next);

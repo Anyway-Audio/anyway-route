@@ -4865,8 +4865,8 @@ function start() {
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
     if (t.plan.error) return say(`${what}: ${t.plan.error}`);
     const on = routeAt(r.key, c.key) !== null;
-    // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
-    // output played until now (an output plays one channel).
+    // What the press does, said when it is done: "off", "on", or "on, takes over from" and what
+    // the output plays until this is there (an output plays one channel).
     let word = "off";
     const asked = [[crossKey(r.key, c.key), !on]];
     if (!on) {
@@ -4874,7 +4874,7 @@ function start() {
       for (const [rk, m] of view.routes) {
         if (rk === r.key || !m.get(c.key)) continue;
         const was = JSON.parse(view.core.crossing(mode, rk, c.key) ?? "null");
-        word = `on, replaced ${was ? was.short.split(" → ")[0] : "another"}`;
+        word = `on, takes over from ${was ? was.short.split(" → ")[0] : "another"}`;
         asked.push([crossKey(rk, c.key), false]);
         break;
       }
