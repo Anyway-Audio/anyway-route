@@ -1662,6 +1662,29 @@ fn one_that_no_announcement_gives_is_said_beside_one_that_is_given() {
     }
 }
 
+/// The person said which of the two is right. Routed again while the other is off, that answer
+/// stands: the other, back, is not asked about once more. Of one that plays later it says nothing.
+#[test]
+fn an_answer_about_the_other_one_outlives_a_second_press() {
+    let mut sim = pulpit_from(9);
+    sim.found(&from("Pulpit", 5, 55, GROUP), 5);
+    on_air_for(&mut sim, 1_000, &[9, 5]);
+    assert!(sim.flags(1).unit_replaced);
+    let press = |sim: &mut Sim| {
+        let now = sim.now;
+        sim.call(|r, _| r.accept(now, 1));
+    };
+    press(&mut sim);
+    on_air_for(&mut sim, 5_000, &[9, 5]);
+    on_air_for(&mut sim, 5_000, &[9]);
+    press(&mut sim);
+    on_air_for(&mut sim, 5_000, &[9]);
+    let acts = on_air_for(&mut sim, 60_000, &[9, 5]);
+    assert!(untouched(&acts));
+    assert_eq!(plays(&sim), Some(host(9)));
+    assert!(!sim.flags(1).unit_replaced, "asked again");
+}
+
 /// The device is started again with a new session, and another program on that computer is found at
 /// its address that was not there before. Its own ID found there ends the silence: at once when
 /// DNS-SD had lost it, else once its word can't be from before.
