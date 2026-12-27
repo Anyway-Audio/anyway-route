@@ -535,7 +535,12 @@ fn an_output_switched_off_is_silent_though_another_was_to_go_on_there() {
         wants(&mut table, [None, Some(1), None]);
         a.trim(&mut sink, &mut table, &[], &none, now);
         assert_eq!(a.feeds().count(), 0);
-        let heard = b.feed.as_ref().unwrap().heard_on(&table).collect::<Vec<_>>();
+        let heard = b
+            .feed
+            .as_ref()
+            .unwrap()
+            .heard_on(&table)
+            .collect::<Vec<_>>();
         assert_eq!(heard, [0, 1], "guarded {guarded}");
 
         // B gives both to C, which never comes, and then 0 is switched off.

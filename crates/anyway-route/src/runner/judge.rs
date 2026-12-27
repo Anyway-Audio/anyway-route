@@ -75,6 +75,9 @@ thread_local!(static WORLD: RefCell<Option<World>> = const { RefCell::new(None) 
 
 /// The audio of session `source.session`, if a judge's stream has this name: from its world, not the network.
 pub(super) fn source(name: &str, source: play::Source) -> play::Source {
+    if judge2::number(name).is_some() {
+        return judge2::source(name, source);
+    }
     WORLD.with_borrow_mut(|w| {
         let Some((w, n)) = w.as_mut().zip(number(name)) else {
             return source;
@@ -100,12 +103,24 @@ pub(super) fn source(name: &str, source: play::Source) -> play::Source {
     })
 }
 
+/// The time in a judge's world, where this thread has one: the runner reads its clock by it, as it is told it
+/// at each report, however long the machine takes for that.
+pub(super) fn now_ns() -> Option<i64> {
+    let first = MEDIA.frame(PTP_NS);
+    let ns = |frame| (frame - first) * 1_000_000_000 / i64::from(RATE);
+    let own = WORLD.with_borrow(|w| w.as_ref().map(|w| w.began_ns + ns(w.frame)));
+    own.or_else(judge2::now_ns)
+}
+
 fn number(name: &str) -> Option<usize> {
     name.strip_prefix("judge ")?.parse().ok()
 }
 
 /// When such a session had its last packet, if it had one.
 pub(super) fn last_packet_ns(name: &str, session: u64) -> Option<Option<i64>> {
+    if judge2::number(name).is_some() {
+        return judge2::last(name, session);
+    }
     WORLD.with_borrow(|w| {
         let w = w.as_ref()?;
         let ring = w.streams[number(name)?].rings.get(&session);
@@ -264,7 +279,7 @@ impl Judge {
                 TestSink::new(n, RATE)
             }
         };
-        let began_ns = local_now_ns();
+        let began_ns = net::local_now_ns();
         let sinks = [make(4), make(2)];
         sinks.iter().for_each(|s| s.start_clock_at(began_ns));
         let opened = Arc::new(std::sync::Mutex::new(sinks[0].clone()));

@@ -1,0 +1,1254 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! A second judge, written by another hand and without a look at the first ([`super::judge`]): it holds the
+//! runner's table of outputs (who is to play each, what is heard there, which finds no room) against the
+//! samples, on more outputs and streams, with a mixer that is full and several changes within a few ms.
+//!
+//! By hand, for long: `J2_N=1000 cargo test --release -p anyway-route --lib judge2_random -- --nocapture`.
+//! `J2_FROM` is the first seed, `J2_STEPS` how many changes each run has, `J2_KIND` what it is about
+//! (0 small, 1 devices lost and standing still, 2 a full mixer, 3 two controllers, 4 all of it; without it each
+//! in turn). One run alone (`J2_N=1`) tells all it did.
+
+use std::cell::RefCell;
+
+use anyway_stream::clock::ClockModel;
+use anyway_stream::ring::{ring, RingWriter};
+use anyway_stream_audio::mixer::MAX_FEEDS;
+
+use super::*;
+use crate::sink::TestSink;
+
+const RATE: u32 = 48_000;
+const PTP: i64 = 1_797_000_000_000_000_000;
+const MEDIA: MediaClock = MediaClock {
+    sample_rate: RATE,
+    offset: 0,
+};
+const MS: u64 = 48;
+
+struct Fixed(ClockModel);
+impl ClockSource for Fixed {
+    fn clock(&self) -> Option<ClockModel> {
+        Some(self.0)
+    }
+    fn try_clock(&self) -> Option<Option<ClockModel>> {
+        Some(Some(self.0))
+    }
+}
+struct Ring {
+    w: RingWriter,
+    r: RingReader,
+    from: i64,
+    last: Option<i64>,
+}
+struct Strm {
+    sends: bool,
+    loses: u64,
+    whole: i64,
+    any: i64,
+    next: i64,
+    rings: BTreeMap<u64, Ring>,
+}
+struct World {
+    began: i64,
+    clock: Arc<Fixed>,
+    frame: i64,
+    s: Vec<Strm>,
+    rnd: u64,
+}
+thread_local!(static W: RefCell<Option<World>> = const { RefCell::new(None) });
+fn w<T>(f: impl FnOnce(&mut World) -> T) -> T {
+    W.with_borrow_mut(|x| f(x.as_mut().unwrap()))
+}
+/// The time in the world of this thread, if it has one: what the runner reads its clock by.
+pub(super) fn now_ns() -> Option<i64> {
+    let ns = |frame| (frame - MEDIA.frame(PTP)) * 1_000_000_000 / i64::from(RATE);
+    W.with_borrow(|w| w.as_ref().map(|w| w.began + ns(w.frame)))
+}
+fn rnd(n: u64) -> u64 {
+    w(|w| {
+        w.rnd ^= w.rnd << 13;
+        w.rnd ^= w.rnd >> 7;
+        w.rnd ^= w.rnd << 17;
+        (w.rnd >> 11) % n
+    })
+}
+pub(super) fn number(name: &str) -> Option<usize> {
+    name.strip_prefix("second judge ")?.parse().ok()
+}
+fn num(name: &str) -> usize {
+    number(name).unwrap()
+}
+pub(super) fn source(name: &str, s: play::Source) -> play::Source {
+    let wait = 48 * rnd(40) as i64;
+    w(|w| {
+        let from = w.frame + wait;
+        let r = w.s[num(name)].rings.entry(s.session).or_insert_with(|| {
+            let (w, r) = ring(2, RATE as usize * 2);
+            Ring {
+                w,
+                r,
+                from,
+                last: None,
+            }
+        });
+        play::Source {
+            reader: r.r.clone(),
+            clock: w.clock.clone(),
+            media: MEDIA,
+            running_late: Arc::default(),
+            ..s
+        }
+    })
+}
+pub(super) fn last(name: &str, session: u64) -> Option<Option<i64>> {
+    w(|w| {
+        let r = w.s[num(name)].rings.get(&session);
+        let ns = |f: i64| w.began + (f - MEDIA.frame(PTP)) * 1_000_000_000 / i64::from(RATE);
+        Some(r.and_then(|r| r.last).map(ns))
+    })
+}
+type Id = (usize, u16);
+const FALL: f32 = 0.965;
+fn level(i: Id) -> f32 {
+    0.9 * FALL.powi((i.0 * 2 + usize::from(i.1)) as i32)
+}
+/// None: none of the levels.
+fn what(s: f32) -> Option<Option<Id>> {
+    if s.abs() < 1e-5 {
+        return Some(None);
+    }
+    let n = ((s / 0.9).ln() / FALL.ln()).round();
+    if !(0.0..400.0).contains(&n) {
+        return None;
+    }
+    let id = (n as usize / 2, (n as usize % 2) as u16);
+    ((s - level(id)).abs() < level(id) * 2e-3).then_some(Some(id))
+}
+
+#[derive(Clone)]
+struct Out {
+    want: Option<Id>,
+    since: u64,
+    /// What may be heard until `want` is.
+    prior: BTreeSet<Id>,
+    came: bool,
+    now: Option<Option<Id>>,
+    raw: f32,
+    run: u64,
+    /// Heard, by its stream sending whole: may not fall silent before the choice.
+    hold: bool,
+    quiet_from: Option<u64>,
+    bad: Option<(&'static str, u64, String)>,
+    told_bad: Option<u64>,
+}
+struct Card {
+    sink: TestSink,
+    n: usize,
+    block: u64,
+    next: u64,
+    there: bool,
+    stands: bool,
+    missed: usize,
+    up: u64,
+}
+struct Sub {
+    stream: usize,
+    joined: bool,
+    since: u64,
+}
+struct J {
+    r: Runner,
+    cards: Vec<Card>,
+    opened: Arc<std::sync::Mutex<TestSink>>,
+    f: u64,
+    began: i64,
+    every: u64,
+    last: u64,
+    subs: BTreeMap<u32, Sub>,
+    outs: Vec<Out>,
+    log: Vec<String>,
+    found: BTreeMap<String, (u64, String)>,
+    guarded: bool,
+    full: bool,
+    /// An output of which every change is told (`J2_WATCH`).
+    watch: Option<usize>,
+    edited: u64,
+    streams: usize,
+    lossy: u64,
+    lasting: BTreeMap<(&'static str, usize), (u64, u64)>,
+    full_at: u64,
+}
+const OFF_BUT_FULL: &str = "heard though off, mixer full";
+/// A pass at most 50 ms, a block at most 21 ms on both sides, the fade and the guard.
+const SOON: u64 = 110 * MS;
+/// A device that starts, or goes on after it stood still: a new feed listens to it for 200 ms before it
+/// begins (Anyway Stream's), also one that goes on in the place of another.
+const LISTENS: u64 = 200 * MS + SOON;
+
+impl J {
+    fn new(
+        outs: [usize; 2],
+        streams: usize,
+        blocks: [u64; 2],
+        guarded: bool,
+        every: u64,
+        seed: u64,
+    ) -> J {
+        let began = net::local_now_ns();
+        let make = |n| {
+            if guarded {
+                TestSink::guarded(n, RATE)
+            } else {
+                TestSink::new(n, RATE)
+            }
+        };
+        let sinks = [make(outs[0]), make(outs[1])];
+        sinks.iter().for_each(|s| s.start_clock_at(began));
+        let opened = Arc::new(std::sync::Mutex::new(sinks[0].clone()));
+        let of = opened.clone();
+        let mut r = Runner::new(
+            Ipv4Addr::LOCALHOST,
+            Box::new(move || {
+                let s = of.lock().unwrap().clone();
+                match s.failed() {
+                    Some(e) => Err(e),
+                    None => Ok(Box::new(s) as Box<dyn Sink>),
+                }
+            }),
+        );
+        r.open_if_missing();
+        r.set_card(1, Some(Box::new(sinks[1].clone())));
+        let frame = MEDIA.frame(PTP);
+        let s = (0..streams)
+            .map(|_| Strm {
+                sends: true,
+                loses: 0,
+                whole: frame,
+                any: frame,
+                next: frame,
+                rings: BTreeMap::new(),
+            })
+            .collect();
+        W.set(Some(World {
+            began,
+            clock: Arc::new(Fixed(ClockModel::fixed(began, PTP))),
+            frame,
+            s,
+            rnd: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+        }));
+        let [a, b] = sinks;
+        let card = |sink, n, block| Card {
+            sink,
+            n,
+            block,
+            next: 0,
+            there: true,
+            stands: false,
+            missed: 0,
+            up: 0,
+        };
+        let out = Out {
+            want: None,
+            since: 0,
+            prior: BTreeSet::new(),
+            came: false,
+            now: Some(None),
+            raw: 0.0,
+            run: 0,
+            hold: false,
+            quiet_from: None,
+            bad: None,
+            told_bad: None,
+        };
+        J {
+            r,
+            cards: vec![card(a, outs[0], blocks[0]), card(b, outs[1], blocks[1])],
+            opened,
+            f: 0,
+            began,
+            every,
+            last: 0,
+            subs: BTreeMap::new(),
+            outs: vec![out; outs[0] + outs[1]],
+            log: vec![],
+            found: BTreeMap::new(),
+            guarded,
+            full: false,
+            watch: std::env::var("J2_WATCH").ok().and_then(|o| o.parse().ok()),
+            edited: 0,
+            streams,
+            lossy: 0,
+            lasting: BTreeMap::new(),
+            full_at: 0,
+        }
+    }
+    fn now(&self) -> i64 {
+        self.began + (self.f * 1_000_000_000 / u64::from(RATE)) as i64
+    }
+    fn say(&mut self, s: String) {
+        let t = self.f as f64 / 48.0;
+        self.log.push(format!("{t:9.1} {s}"));
+    }
+    /// Said only if it was so in every look for longer than a pass, a block and a fade.
+    fn lasts(&mut self, k: &'static str, o: usize, d: String) {
+        let now = self.f;
+        let e = self.lasting.entry((k, o)).or_insert((now, now));
+        if now > e.1 + self.every + 480 {
+            *e = (now, now);
+        }
+        e.1 = now;
+        let ms = now - e.0;
+        if ms > SOON {
+            self.find(k, ms, d);
+        }
+    }
+    fn find(&mut self, k: &str, n: u64, d: String) {
+        let e = self.found.entry(k.into()).or_insert((0, d.clone()));
+        if n > e.0 {
+            *e = (n, d.clone());
+        }
+        if n > SOON || n == 0 {
+            self.say(format!("BAD {k} {} ms: {d}", n / MS));
+            if let Some(o) = d
+                .strip_prefix("output ")
+                .and_then(|d| d.split([':', ' ']).next()?.parse().ok())
+            {
+                self.dump(o);
+            }
+        }
+    }
+    fn dump(&mut self, o: usize) {
+        if self.log.len() > 60_000 {
+            return;
+        }
+        let (c, at) = self.at(o);
+        let t = self.r.cards.3.get(self.slot(o)).copied();
+        let mut all = vec![format!(
+            "   card {c}: {} feeds; output {o} {t:?}",
+            self.cards[c].sink.feeds()
+        )];
+        let left = self.r.leaving.iter().map(|(i, h)| ("left", i, h));
+        for (k, id, h) in self.r.held.iter().map(|(i, h)| ("held", i, h)).chain(left) {
+            for (b, p) in h.plays.iter().filter(|p| *p.0 == c) {
+                if !p
+                    .feeds()
+                    .any(|f| f.map.get(at).copied().flatten().is_some())
+                    && h.want
+                        .get(b * BLOCK_OUTPUTS + at)
+                        .copied()
+                        .flatten()
+                        .is_none()
+                {
+                    continue;
+                }
+                let f = |f: &play::Feed| {
+                    format!(
+                        "#{} {:?} outs {:?} heard {} {:?} s{}",
+                        f.number,
+                        f.id,
+                        f.map
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(o, c)| Some((o, (*c)?)))
+                            .collect::<Vec<_>>(),
+                        f.heard,
+                        f.stats.start(),
+                        f.source.session
+                    )
+                };
+                all.push(format!("   {k} {id} {} s{} idle {} waits {} no_room {} pending {} full {}: newest {:?}; earlier {:?}", h.stream.name, h.session_number, h.idle, h.waits.is_some(), h.no_room.is_some(), p.pending, p.is_full(), p.feed.as_ref().map(f), p.earlier.iter().map(|e| (f(&e.feed), e.asked)).collect::<Vec<_>>()));
+            }
+        }
+        all.into_iter().for_each(|l| self.say(l));
+    }
+    fn at(&self, o: usize) -> (usize, usize) {
+        let n = self.cards[0].n;
+        if o < n {
+            (0, o)
+        } else {
+            (1, o - n)
+        }
+    }
+    fn slot(&self, o: usize) -> usize {
+        let (c, o) = self.at(o);
+        c * BLOCK_OUTPUTS + o
+    }
+    fn run(&mut self, ms: u64) {
+        let to = self.f + ms * MS;
+        while self.f < to {
+            self.f += 16;
+            w(|w| {
+                w.frame += 16;
+            });
+            for n in 0..self.streams {
+                loop {
+                    let (due, loses) = w(|w| (w.s[n].next + 48 <= w.frame, w.s[n].loses));
+                    if !due {
+                        break;
+                    }
+                    let lost = loses > 0 && rnd(100) < loses;
+                    w(|w| {
+                        let s = &mut w.s[n];
+                        if s.sends && !lost {
+                            let l = [level((n, 0)), level((n, 1))];
+                            let all: Vec<f32> = l.iter().copied().cycle().take(96).collect();
+                            for r in s.rings.values_mut().filter(|r| r.from <= s.next) {
+                                r.w.put(MEDIA.timestamp(s.next), &all);
+                                r.last = Some(s.next + 48);
+                            }
+                            s.any = s.next + 48;
+                        } else {
+                            s.whole = s.next + 48;
+                        }
+                        s.next += 48;
+                    });
+                }
+            }
+            let mut from = 0;
+            for c in 0..2 {
+                let n = self.cards[c].n;
+                if self.f >= self.cards[c].next + self.cards[c].block {
+                    let k = &mut self.cards[c];
+                    k.next += k.block;
+                    if k.stands || !k.there {
+                        k.missed += k.block as usize;
+                    } else {
+                        if k.missed > 0 {
+                            k.sink.skip(std::mem::take(&mut k.missed));
+                        }
+                        let b = k.block as usize;
+                        let data = k.sink.render(b);
+                        for o in 0..n {
+                            for x in 0..b {
+                                self.sample(from + o, data[x * n + o], b);
+                            }
+                        }
+                    }
+                }
+                from += n;
+            }
+            if self.f >= self.last + self.every {
+                self.report();
+            }
+        }
+    }
+    fn sample(&mut self, o: usize, s: f32, _b: usize) {
+        let f = self.f;
+        let up = self.cards[self.at(o).0].up;
+        let out = &mut self.outs[o];
+        if (s - out.raw).abs() <= out.raw.abs() * 1e-4 {
+            out.run += 1;
+        } else {
+            out.raw = s;
+            out.run = 1;
+            out.now = what(s).filter(|i| i.is_none_or(|i| i.0 < self.streams));
+        }
+        if out.run < 48 {
+            return;
+        }
+        if out.run == 48 && self.watch == Some(o) {
+            let now = out.now;
+            self.say(format!("output {o} plays {now:?}"));
+            self.dump(o);
+            return;
+        }
+        let soon = f < out.since.max(up) + SOON;
+        let kind = match out.now {
+            None => (f > self.lossy + 200 * MS).then_some("no single stream's level"),
+            Some(None) => {
+                if out.quiet_from.is_none() {
+                    out.quiet_from = Some(f);
+                }
+                None
+            }
+            Some(Some(id)) => {
+                let quiet = out.quiet_from.take().map_or(0, |q| f - q);
+                if out.want == Some(id) {
+                    // What was heard before may be the same, and go yet.
+                    if !soon || !out.prior.contains(&id) {
+                        out.came = true;
+                        out.hold = false;
+                    }
+                    None
+                } else if soon {
+                    out.prior.insert(id);
+                    None
+                } else if out.want.is_none() {
+                    Some(if self.full {
+                        OFF_BUT_FULL
+                    } else {
+                        "heard though off"
+                    })
+                } else if out.came {
+                    Some("another after the choice came")
+                } else if !out.prior.contains(&id) {
+                    Some("a stream nobody chose")
+                } else if quiet > 2_300 * MS {
+                    Some("a dead one came back")
+                } else {
+                    None
+                }
+            }
+        };
+        match (&mut out.bad, kind) {
+            (Some((k, n, _)), Some(b)) if *k == b => *n += 1,
+            (bad, kind) => {
+                let was = bad.take();
+                *bad = kind.map(|k| {
+                    (
+                        k,
+                        1,
+                        format!(
+                            "output {o} plays {:?} want {:?} prior {:?}, {} ms after the edit",
+                            out.now,
+                            out.want,
+                            out.prior,
+                            (f - out.since) / MS
+                        ),
+                    )
+                });
+                let began = bad.as_ref().map(|b| b.2.clone());
+                if let Some((k, n, d)) = was.filter(|w| w.1 >= 48) {
+                    self.find(k, n.max(1), d);
+                }
+                if let Some(b) = began {
+                    self.say(format!("begins: {b}"));
+                    self.dump(o);
+                }
+            }
+        }
+    }
+    /// The feed whose number stands in the table at `o`: what it says is heard.
+    fn table(&self, o: usize) -> (Output, Option<(Id, bool)>) {
+        let (c, at) = self.at(o);
+        let t = self
+            .r
+            .cards
+            .3
+            .get(self.slot(o))
+            .copied()
+            .unwrap_or_default();
+        let left = self.r.leaving.iter().map(|(_, h)| h);
+        let feed = self
+            .r
+            .held
+            .values()
+            .chain(left)
+            .flat_map(|h| {
+                h.plays
+                    .get(&c)
+                    .into_iter()
+                    .flat_map(play::Play::feeds)
+                    .map(move |f| (h, f))
+            })
+            .find(|(_, f)| t.heard() != 0 && f.number == t.heard() && f.heard);
+        (
+            t,
+            feed.and_then(|(h, f)| {
+                Some((
+                    (num(&h.stream.name), (*f.map.get(at)?)?),
+                    h.quiet(self.now()).contains(&f.source.session),
+                ))
+            }),
+        )
+    }
+    /// A mixer that holds as many feeds as it can takes no other: what is heard gives way for want of room.
+    fn mind_full(&mut self) {
+        if self.cards.iter().any(|c| c.sink.feeds() >= MAX_FEEDS) {
+            self.full_at = self.f;
+        }
+    }
+    fn report(&mut self) {
+        self.last = self.f;
+        let now = self.now();
+        self.r.drop_failed();
+        self.mind_full();
+        self.r.reports(now);
+        // Before those that were removed are let go of: they took room in this pass.
+        self.mind_full();
+        self.r.collect();
+        self.mind_full();
+        self.full = self.f < self.full_at + 300 * MS && self.full_at > 0;
+        let still = self.r.still_heard(now);
+        for o in 0..self.outs.len() {
+            let (c, _) = self.at(o);
+            let (there, stands, up) = (self.cards[c].there, self.cards[c].stands, self.cards[c].up);
+            if !there || stands || self.f < up + SOON {
+                continue;
+            }
+            let out = self.outs[o].clone();
+            let (t, says) = self.table(o);
+            // Wanted: whose it is by the table.
+            let of = t.wanted.and_then(|id| self.subs.get(&id)).map(|s| s.stream);
+            if of != out.want.map(|w| w.0) {
+                self.find(
+                    "TABLE wanted",
+                    0,
+                    format!("output {o}: {of:?} not {:?}", out.want),
+                );
+            }
+            if t.no_room && !self.full {
+                self.lasts("TABLE no room without need", o, format!("output {o}"));
+            }
+            // What fell silent while the mixer was full gave way for want of room.
+            if self.full && out.now == Some(None) {
+                self.outs[o].hold = false;
+            }
+            // Judged only in peace.
+            if out.run < 80 * MS || self.f < out.since + SOON + self.every {
+                continue;
+            }
+            let told: BTreeSet<usize> = still
+                .iter()
+                .filter(|s| !s.own && s.outputs.contains(&self.slot(o)))
+                .map(|s| num(&s.name))
+                .collect();
+            match out.now {
+                Some(Some(id)) => {
+                    if says.map(|s| s.0) != Some(id) {
+                        self.lasts(
+                            "TABLE heard",
+                            o,
+                            format!("output {o}: plays {id:?}, table {says:?}"),
+                        );
+                    }
+                    let found = |n: usize| self.subs.values().any(|s| s.stream == n && s.joined);
+                    let want: BTreeSet<usize> = out
+                        .want
+                        .filter(|w| w.0 != id.0 || !found(w.0) && told.contains(&w.0))
+                        .map(|_| id.0)
+                        .into_iter()
+                        .collect();
+                    let differs = told != want;
+                    if !differs {
+                        self.outs[o].told_bad = None;
+                    }
+                    let now = self.f;
+                    let from = if differs {
+                        *self.outs[o].told_bad.get_or_insert(now)
+                    } else {
+                        now
+                    };
+                    if differs && self.f > from + 1_900 * MS {
+                        self.find(
+                            "TOLD",
+                            0,
+                            format!(
+                                "output {o}: plays {id:?}, wants {:?}, told {told:?}",
+                                out.want
+                            ),
+                        );
+                    }
+                }
+                Some(None) => {
+                    if let Some((id, false)) = says {
+                        // It says it is heard, and the stream comes, but nothing is.
+                        let whole = w(|w| {
+                            w.s[id.0].whole + 48_000 < w.s[id.0].next
+                                && w.s[id.0].any + 480 > w.s[id.0].next
+                        });
+                        if whole {
+                            self.lasts("TABLE heard, and silent", o, format!("output {o}: {id:?}"));
+                        }
+                    }
+                    if !told.is_empty() && out.run > 2_200 * MS {
+                        self.lasts("TOLD and silent", o, format!("output {o} told {told:?}"));
+                    }
+                }
+                None => {}
+            }
+            if !matches!(out.now, Some(Some(_))) {
+                self.outs[o].told_bad = None;
+            }
+            // Liveness: the choice is there.
+            if let Some(id) = out.want {
+                let sub = self.subs.values().find(|s| s.stream == id.0);
+                let ready = sub.is_some_and(|s| s.joined && self.f > s.since + 1_500 * MS);
+                let whole = w(|w| w.s[id.0].whole + 72_000 < w.s[id.0].next);
+                let calm =
+                    self.f > out.since.max(up) + 1_500 * MS && self.f > self.edited + 1_500 * MS;
+                if ready && whole && calm && !self.full && out.now != Some(Some(id)) {
+                    self.find(
+                        "WAITS though it is there",
+                        0,
+                        format!(
+                            "output {o}: plays {:?}, wants {id:?}, table {t:?} {says:?}",
+                            out.now
+                        ),
+                    );
+                }
+                if out.hold && !self.full && out.now == Some(None) {
+                    self.find(
+                        "fell silent before the choice",
+                        0,
+                        format!("output {o} wants {id:?}"),
+                    );
+                    self.outs[o].hold = false;
+                }
+            }
+        }
+        // What the hold rests on: the stream heard sends whole.
+        for o in 0..self.outs.len() {
+            if let (true, Some(Some(id))) = (self.outs[o].hold, self.outs[o].now) {
+                if w(|w| w.s[id.0].whole + 9_600 > w.s[id.0].next) {
+                    self.outs[o].hold = false;
+                }
+            }
+        }
+        let live: BTreeSet<u64> = self
+            .r
+            .held
+            .values()
+            .chain(self.r.leaving.iter().map(|(_, h)| h))
+            .flat_map(|h| std::iter::once(h.session_number).chain(h.replaced.iter().map(|r| r.0)))
+            .collect();
+        w(|w| {
+            w.s.iter_mut()
+                .for_each(|s| s.rings.retain(|n, _| live.contains(n)))
+        });
+    }
+    fn stream(&self, n: usize) -> StreamInfo {
+        StreamInfo {
+            name: format!("second judge {n}"),
+            origin: Ipv4Addr::LOCALHOST,
+            session_id: 1 + n as u64,
+            session_version: 1,
+            destination: Ipv4Addr::new(239, 69, 231, 1 + n as u8),
+            port: 5702,
+            ttl: 32,
+            payload_type: 97,
+            encoding: anyway_stream::proto::pcm::Encoding::L24,
+            sample_rate: RATE,
+            channels: 2,
+            frames_per_packet: 48,
+            ref_clock: RefClock::Local,
+            media_clock_offset: Some(0),
+            source: None,
+        }
+    }
+    fn map(&self, id: u32) -> Option<Vec<Option<u16>>> {
+        let n = self.subs.get(&id)?.stream;
+        let mut m = vec![None; BLOCK_OUTPUTS + self.cards[1].n];
+        for o in 0..self.outs.len() {
+            if let Some(w) = self.outs[o].want.filter(|w| w.0 == n) {
+                m[self.slot(o)] = Some(w.1);
+            }
+        }
+        plays(&m).then_some(m)
+    }
+    fn act(&mut self, id: u32, over: bool) {
+        let a = Action::Join {
+            id,
+            stream: self.stream(self.subs[&id].stream),
+            second: None,
+            wait_for_ptp_ms: 0,
+            stream_clock: true,
+            listen: false,
+            watch: false,
+            from: [Some(Ipv4Addr::LOCALHOST), None],
+            over_running: over,
+        };
+        let m = self.map(id);
+        if let Err(e) = self.r.apply(&a, m) {
+            self.say(format!("said {e}"));
+        }
+        self.mind_full();
+        let f = self.f;
+        let s = self.subs.get_mut(&id).unwrap();
+        (s.joined, s.since) = (true, f);
+    }
+    fn wanted(&mut self, chosen: BTreeSet<u32>) {
+        let mut all = vec![None; BLOCK_OUTPUTS + self.cards[1].n];
+        for (o, out) in self.outs.iter().enumerate() {
+            if let Some(i) = out.want {
+                all[self.slot(o)] = self
+                    .subs
+                    .iter()
+                    .find(|(_, s)| s.stream == i.0)
+                    .map(|(id, _)| *id);
+            }
+        }
+        self.r.set_wanted(all, chosen);
+    }
+    /// The new wants as the core makes subscriptions of them: one a stream. `same`: a subscription that loses its
+    /// stream and one that is new are one (set_source). `late`: new streams are not found yet.
+    fn edit(&mut self, new: &[(usize, Option<Id>)], same: bool, late: bool) {
+        let mut after: Vec<Option<Id>> = self.outs.iter().map(|o| o.want).collect();
+        new.iter().for_each(|(o, t)| after[*o] = *t);
+        if after
+            .iter()
+            .flatten()
+            .map(|i| i.0)
+            .collect::<BTreeSet<_>>()
+            .len()
+            > 32
+        {
+            return;
+        }
+        self.say(format!("edit {new:?} same {same} late {late}"));
+        self.edited = self.f;
+        let before: BTreeMap<u32, Option<Vec<Option<u16>>>> =
+            self.subs.keys().map(|id| (*id, self.map(*id))).collect();
+        for (o, to) in new {
+            let c = &self.cards[self.at(*o).0];
+            let (up, listens) = (c.stands, self.f < c.up + LISTENS);
+            let (o, f) = (&mut self.outs[*o], self.f);
+            if o.want == *to {
+                continue;
+            }
+            let was = o.want;
+            let soon = f < o.since + SOON;
+            if !soon && !up && o.came {
+                o.prior.clear();
+            }
+            o.prior.extend(was);
+            if let Some(Some(id)) = o.now {
+                o.prior.insert(id);
+            }
+            o.hold = !(up || listens)
+                && to.is_some()
+                && was.is_some()
+                && matches!(o.now, Some(Some(_)))
+                && o.run > 60 * MS
+                && !soon;
+            (o.want, o.since, o.came) = (*to, f, false);
+        }
+        let used: BTreeSet<usize> = self.outs.iter().filter_map(|o| Some(o.want?.0)).collect();
+        let gone: Vec<u32> = self
+            .subs
+            .iter()
+            .filter(|(_, s)| !used.contains(&s.stream))
+            .map(|(id, _)| *id)
+            .collect();
+        let mut fresh: Vec<usize> = used
+            .iter()
+            .copied()
+            .filter(|n| !self.subs.values().any(|s| s.stream == *n))
+            .collect();
+        let mut acts: Vec<(u64, u8, u32)> = vec![];
+        let mut chosen = BTreeSet::new();
+        for id in gone {
+            if self.subs[&id].joined {
+                acts.push((0, 0, id));
+            }
+            if let Some(n) = if same { fresh.pop() } else { None } {
+                chosen.insert(id);
+                self.subs.insert(
+                    id,
+                    Sub {
+                        stream: n,
+                        joined: false,
+                        since: self.f,
+                    },
+                );
+                if !late {
+                    acts.push((1, 1, id));
+                }
+            } else {
+                self.subs.remove(&id);
+            }
+        }
+        let first = acts.len();
+        for n in fresh {
+            let id = (1..)
+                .find(|i| !self.subs.contains_key(i) && !acts.iter().any(|a| a.2 == *i))
+                .unwrap();
+            self.subs.insert(
+                id,
+                Sub {
+                    stream: n,
+                    joined: false,
+                    since: self.f,
+                },
+            );
+            if !late {
+                acts.push((1, 1, id));
+            }
+        }
+        let ids: Vec<u32> = self.subs.keys().copied().collect();
+        for id in ids {
+            if before.get(&id).is_some_and(|m| *m != self.map(id)) && self.subs[&id].joined {
+                acts.push((1, 2, id));
+            }
+        }
+        let _ = first;
+        // A subscription's leave comes before its join; else in any order.
+        let mut order: Vec<(u64, u8, u32)> = acts.iter().map(|a| (rnd(1_000), a.1, a.2)).collect();
+        order.sort();
+        for i in 0..order.len() {
+            for j in i + 1..order.len() {
+                if order[i].2 == order[j].2 && order[i].1 > order[j].1 {
+                    order.swap(i, j);
+                }
+            }
+        }
+        self.wanted(chosen);
+        for (_, what, id) in order {
+            match what {
+                0 => {
+                    let _ = self.r.apply(&Action::Leave { id }, None);
+                }
+                1 => self.act(id, false),
+                _ => {
+                    let m = self.map(id);
+                    if let Err(e) = self.r.apply(&Action::Refeed { id }, m) {
+                        self.say(format!("said {e}"));
+                    }
+                    self.mind_full();
+                }
+            }
+        }
+    }
+    fn find_all(&mut self) {
+        let ids: Vec<u32> = self
+            .subs
+            .iter()
+            .filter(|(_, s)| !s.joined)
+            .map(|(id, _)| *id)
+            .collect();
+        self.edited = self.f;
+        self.wanted(BTreeSet::new());
+        ids.into_iter().for_each(|id| self.act(id, false));
+    }
+    fn card_down(&mut self, c: usize) {
+        self.say(format!("card {c} down"));
+        if c == 0 {
+            self.cards[0].sink.fail("pulled");
+        } else {
+            self.r.set_card(1, None);
+        }
+        (self.cards[c].there, self.cards[c].stands) = (false, false);
+        for o in 0..self.outs.len() {
+            if self.at(o).0 == c {
+                let o = &mut self.outs[o];
+                (o.hold, o.now, o.raw, o.run) = (false, Some(None), 0.0, 1);
+            }
+        }
+        self.edited = self.f;
+    }
+    fn card_up(&mut self, c: usize) {
+        self.say(format!("card {c} up"));
+        self.edited = self.f;
+        let (n, now) = (self.cards[c].n, self.now());
+        let sink = if self.guarded {
+            TestSink::guarded(n, RATE)
+        } else {
+            TestSink::new(n, RATE)
+        };
+        sink.start_clock_at(now);
+        let f = self.f;
+        let k = &mut self.cards[c];
+        (k.sink, k.there, k.missed, k.next, k.up) = (sink.clone(), true, 0, f, f);
+        for o in 0..self.outs.len() {
+            if self.at(o).0 == c {
+                let o = &mut self.outs[o];
+                o.prior.clear();
+                (o.came, o.since) = (false, f.saturating_sub(SOON));
+            }
+        }
+        if c == 0 {
+            *self.opened.lock().unwrap() = sink;
+            self.r.drop_failed();
+            let opened = self.r.open_if_missing();
+            if !opened {
+                self.say("NOT OPENED".into());
+                self.find(
+                    "card not opened",
+                    0,
+                    format!("has {}", self.r.cards.0.contains_key(&0)),
+                );
+            }
+        } else {
+            self.r.set_card(1, Some(Box::new(sink)));
+        }
+    }
+    fn stand(&mut self, c: usize, on: bool) {
+        if self.cards[c].stands == on {
+            return;
+        }
+        self.say(format!("card {c} stands {on}"));
+        self.edited = self.f;
+        self.cards[c].stands = on;
+        if !on {
+            self.cards[c].up = self.f;
+        }
+        for o in 0..self.outs.len() {
+            if self.at(o).0 == c {
+                self.outs[o].hold = false;
+            }
+        }
+    }
+    fn rest(&mut self) {
+        for c in 0..2 {
+            self.stand(c, false);
+            if !self.cards[c].there {
+                self.card_up(c);
+            }
+        }
+        w(|w| w.s.iter_mut().for_each(|s| (s.sends, s.loses) = (true, 0)));
+        self.find_all();
+        self.run(3_600);
+        self.say("rest".into());
+        let mut want = [BTreeSet::new(), BTreeSet::new()];
+        for o in 0..self.outs.len() {
+            if let Some(i) = self.outs[o].want {
+                want[self.at(o).0].insert(i.0);
+            }
+        }
+        let over = want.iter().any(|w| w.len() > 64);
+        for c in 0..2 {
+            let n = self.cards[c].sink.feeds();
+            if n != want[c].len().min(64) {
+                self.find(
+                    "LEFT feeds",
+                    0,
+                    format!("card {c}: {n}, not {}", want[c].len()),
+                );
+            }
+        }
+        if !over {
+            for o in 0..self.outs.len() {
+                if self.outs[o].now != Some(self.outs[o].want) {
+                    let d = format!(
+                        "output {o} plays {:?} wants {:?} table {:?}",
+                        self.outs[o].now,
+                        self.outs[o].want,
+                        self.table(o)
+                    );
+                    self.find("REST wrong", 0, d);
+                }
+            }
+        }
+        if !self.r.leaving.is_empty() && !over {
+            let d = format!("{}", self.r.leaving.len());
+            self.find("LEFT sessions", 0, d);
+        }
+        if self.r.held.len() != self.subs.len() {
+            let d = format!(
+                "{} held, {} subscriptions",
+                self.r.held.len(),
+                self.subs.len()
+            );
+            self.find("LEFT held", 0, d);
+        }
+        if self.r.held.values().any(|h| !h.replaced.is_empty()) && !over {
+            self.find("LEFT replaced", 0, String::new());
+        }
+        let mut few = vec![];
+        for h in self.r.held.values() {
+            let used = used_channels(&h.want, ChannelSet::NONE);
+            if !over
+                && !h.idle
+                && h.session
+                    .as_ref()
+                    .is_some_and(|s| s.used_channels() != used)
+            {
+                few.push(h.stream.name.clone());
+            }
+        }
+        if !few.is_empty() {
+            self.find("LEFT memory", 0, format!("{few:?}"));
+        }
+    }
+}
+
+fn one(seed: u64, steps: u64) -> J {
+    let blocks = [64, 128, 256, 480, 1024];
+    W.set(None);
+    let kind = std::env::var("J2_KIND")
+        .ok()
+        .and_then(|k| k.parse().ok())
+        .unwrap_or(seed % 5);
+    // 0 small, 1 cards pulled and standing, 2 full mixer, 3 two controllers, 4 all of it.
+    let full = kind == 2 || kind == 4 && seed % 3 == 0;
+    let (outs, streams) = if full {
+        ([[40, 64, 64][(seed / 11 % 3) as usize], 3], 78)
+    } else {
+        ([5, 3], 9)
+    };
+    let every = [480, 960, 2_400, 144][(seed / 5 % 4) as usize];
+    let mut j = J::new(
+        outs,
+        streams,
+        [
+            blocks[(seed / 3 % 5) as usize],
+            blocks[(seed / 7 % 5) as usize],
+        ],
+        seed % 2 == 1,
+        every,
+        seed + 77,
+    );
+    let total = outs[0] + outs[1];
+    let one_out = |o: usize| {
+        (
+            o,
+            (rnd(5) > 0).then(|| (rnd(streams as u64) as usize, rnd(2) as u16)),
+        )
+    };
+    if full {
+        // As many old ones heard as there can be: 32 streams, given to one that is not there, and others beside.
+        w(|w| w.s[77].sends = false);
+        let near = 28 + rnd(5) as usize;
+        let all: Vec<_> = (0..near).map(|o| (o, Some((o, 0)))).collect();
+        j.edit(&all, false, false);
+        j.run(1_500);
+        let mut n: Vec<_> = (0..near).map(|o| (o, Some((77, 0)))).collect();
+        n.extend((near..outs[0].min(near + 31)).map(|o| (o, Some((o, 0)))));
+        j.edit(&n, false, false);
+        j.run(1_500);
+    }
+    for step in 0..steps {
+        match rnd(20) {
+            0..=9 => {
+                let several = if kind >= 3 { 1 + rnd(4) } else { 1 };
+                for _ in 0..several {
+                    let mut n: BTreeMap<usize, Option<Id>> = BTreeMap::new();
+                    for _ in 0..1 + rnd(if full { 12 } else { 4 }) {
+                        let (o, t) = one_out(rnd(total as u64) as usize);
+                        n.insert(o, t);
+                    }
+                    let n: Vec<_> = n.into_iter().collect();
+                    let (a, b) = (rnd(2) == 0, rnd(5) == 0);
+                    j.edit(&n, a, b);
+                    if rnd(2) == 0 {
+                        let ms = rnd(4);
+                        j.run(ms);
+                    }
+                }
+            }
+            // The whole of one stream to another, or swapped with one.
+            10..=11 => {
+                let (a, b) = (rnd(streams as u64) as usize, rnd(streams as u64) as usize);
+                let n: Vec<_> = (0..total)
+                    .filter_map(|o| {
+                        let i = j.outs[o].want?;
+                        Some((
+                            o,
+                            Some((
+                                if i.0 == a {
+                                    b
+                                } else if i.0 == b {
+                                    a
+                                } else {
+                                    return None;
+                                },
+                                i.1,
+                            )),
+                        ))
+                    })
+                    .collect();
+                let s = rnd(2) == 0;
+                j.edit(&n, s, false);
+            }
+            12..=13 => {
+                let ids: Vec<u32> = j
+                    .subs
+                    .iter()
+                    .filter(|(_, s)| s.joined)
+                    .map(|(id, _)| *id)
+                    .collect();
+                if !ids.is_empty() {
+                    let id = ids[rnd(ids.len() as u64) as usize];
+                    j.say(format!("anew {id}"));
+                    j.edited = j.f;
+                    j.wanted(BTreeSet::new());
+                    j.act(id, true);
+                }
+            }
+            14..=15 if kind == 1 || kind == 4 => {
+                let c = rnd(2) as usize;
+                if !j.cards[c].there {
+                    j.card_up(c);
+                } else if rnd(2) == 0 {
+                    j.card_down(c);
+                } else {
+                    let on = !j.cards[c].stands;
+                    j.stand(c, on);
+                }
+            }
+            16 => j.find_all(),
+            _ => {
+                let (n, on) = (rnd(streams as u64) as usize, rnd(5) > 1);
+                let loses = if kind == 4 {
+                    [0, 0, 2, 10][rnd(4) as usize]
+                } else {
+                    0
+                };
+                if loses > 0 {
+                    j.lossy = u64::MAX / 2;
+                }
+                w(|w| (w.s[n].sends, w.s[n].loses) = (on, loses));
+                j.say(format!("stream {n} sends {on} loses {loses}"));
+            }
+        }
+        let ms = [0, 1, 4, 11, 35, 120, 500, 3_000][rnd(8) as usize];
+        j.run(ms);
+        if step % 14 == 13 {
+            j.rest();
+            j.lossy = j.f;
+        }
+    }
+    j.rest();
+    j
+}
+
+#[test]
+fn judge2_random() {
+    let env = |n: &str, d: u64| {
+        std::env::var(n)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let steps = if cfg!(debug_assertions) { 14 } else { 42 };
+    let (from, n, steps) = (env("J2_FROM", 0), env("J2_N", 5), env("J2_STEPS", steps));
+    let mut all: BTreeMap<String, (u64, u64, u64, String)> = BTreeMap::new();
+    for seed in from..from + n {
+        let j = one(seed, steps);
+        for (k, (ms, d)) in &j.found {
+            let e = all.entry(k.clone()).or_insert((0, 0, seed, d.clone()));
+            e.0 += 1;
+            if *ms > e.1 {
+                *e = (e.0, *ms, seed, d.clone());
+            }
+        }
+        if n == 1 {
+            j.log.iter().for_each(|l| println!("{l}"));
+        }
+    }
+    println!("judge2: {n} runs from {from}");
+    for (k, (runs, ms, seed, d)) in &all {
+        println!(
+            "  {runs:4} runs, {:7.1} ms, seed {seed}: {k}: {d}",
+            *ms as f64 / 48.0
+        );
+    }
+    // Known, and in the changelog: while the mixer is full a change of what plays waits for room.
+    all.retain(|k, _| k != OFF_BUT_FULL);
+    assert!(all.is_empty(), "{all:?}");
+}
+
+/// 32 streams given to one that is not there play on, and with those beside them and a change there is room for
+/// all in the mixer: it comes, and none of the old ones gives way.
+#[test]
+fn a_change_beside_many_old_ones_that_go_on_comes() {
+    for more in [28, 29] {
+        W.set(None);
+        let mut j = J::new([64, 3], 78, [480, 480], false, 960, 5);
+        w(|w| w.s[77].sends = false);
+        let all: Vec<_> = (0..32).map(|o| (o, Some((o, 0)))).collect();
+        j.edit(&all, false, false);
+        j.run(2_000);
+        let mut n: Vec<_> = (0..32).map(|o| (o, Some((77, 0)))).collect();
+        n.extend((32..32 + more).map(|o| (o, Some((o, 0)))));
+        j.edit(&n, false, false);
+        j.run(3_000);
+        j.edit(&[(40, Some((40, 1))), (63, Some((70, 0)))], false, false);
+        j.run(1_000);
+        let plays = |o: usize| j.outs[o].now.flatten();
+        assert_eq!([plays(40), plays(63)], [Some((40, 1)), Some((70, 0))]);
+        assert!((0..32).all(|o| plays(o) == Some((o, 0))), "{more} beside");
+    }
+}

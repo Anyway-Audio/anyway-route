@@ -21,7 +21,9 @@ use anyway_route_core::resolve::{
 use anyway_stream::clock::{ClockSource, MediaClock};
 use anyway_stream::follower::LockState;
 use anyway_stream::link::Membership;
-use anyway_stream::net::{self, local_now_ns};
+use anyway_stream::net;
+#[cfg(not(test))]
+use anyway_stream::net::local_now_ns;
 use anyway_stream::ordinary_clock::{AllowedGrandmasters, NotServing, Role};
 use anyway_stream::playout::Playout;
 use anyway_stream::playout::{LinkOffset, MAX_OFFSET_MS};
@@ -44,6 +46,8 @@ use crate::sink::Sink;
 
 #[cfg(test)]
 mod judge;
+#[cfg(test)]
+mod judge2;
 mod lines;
 mod play;
 pub use lines::channel_set;
@@ -186,6 +190,12 @@ const FADE_WAIT: Duration = Duration::from_millis(250);
 
 /// Numbers each session and feed started, so that a sample says whose counts it carries.
 static STARTED: AtomicU64 = AtomicU64::new(1);
+
+/// For tests: the time of the judge whose world this thread runs in, if any.
+#[cfg(test)]
+fn local_now_ns() -> i64 {
+    judge::now_ns().unwrap_or_else(net::local_now_ns)
+}
 
 fn next_number() -> u64 {
     STARTED.fetch_add(1, Ordering::Relaxed)
@@ -3084,7 +3094,7 @@ impl Runner {
     fn lose(&mut self, block: usize) -> Option<Box<dyn Sink>> {
         let lost = self.cards.0.remove(&block);
         let table = self.cards.3.iter_mut().skip(block * BLOCK_OUTPUTS);
-        table.take(BLOCK_OUTPUTS).for_each(|o| o.heard = 0);
+        table.take(BLOCK_OUTPUTS).for_each(Output::lost);
         let left = self.leaving.iter_mut().map(|(_, h)| h);
         for held in self.held.values_mut().chain(left) {
             if held.plays.contains_key(&block) {

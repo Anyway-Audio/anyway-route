@@ -37,8 +37,23 @@ pub(super) struct Output {
     pub wanted: Option<u32>,
     /// That one finds no room beside what is heard, which would else wait for it for ever.
     pub no_room: bool,
+    /// The number of the newest feed of which the mixer has said that it began there: heard now, or gone.
+    began: u64,
+    /// That of the feed that was added to go on there in the place of one that is heard; 0: none. It begins in
+    /// the block in which that one fades, so it stands for it until it has begun, or is taken back.
+    goes_on: u64,
+}
+
+impl Output {
     /// The number of the feed that is heard on it, or was last.
-    pub heard: u64,
+    pub fn heard(&self) -> u64 {
+        self.began.max(self.goes_on)
+    }
+
+    /// The device has gone, and every feed with it.
+    pub fn lost(&mut self) {
+        (self.began, self.goes_on) = (0, 0);
+    }
 }
 
 /// The audio of a session, as a feed plays it.
@@ -100,7 +115,6 @@ impl Source {
             source: self.clone(),
             heard: false,
             began: false,
-            after: 0,
             seen_frames: 0,
             uncounted: Start::default(),
         })
@@ -123,8 +137,6 @@ pub(super) struct Feed {
     pub heard: bool,
     /// The mixer has said that it began.
     began: bool,
-    /// The number of the last feed that had begun where this one went on in its place.
-    after: u64,
     /// The audio frames counted of it.
     seen_frames: u64,
     /// What it had counted before it was heard, and while its device started: of audio nobody hears.
@@ -140,31 +152,42 @@ impl Feed {
 
     /// Those of them that it is heard on.
     pub fn heard_on<'a>(&'a self, table: &'a [Output]) -> impl Iterator<Item = usize> + 'a {
-        let own = |o: &usize| self.heard && table.get(*o).is_some_and(|t| t.heard == self.number);
+        let own = |o: &usize| self.heard && table.get(*o).is_some_and(|t| t.heard() == self.number);
         self.outputs().filter(own)
     }
 
-    /// It is heard on its outputs from now on, but for those that a later one has.
-    fn takes(&self, table: &mut [Output]) {
+    /// The mixer has said that it began: its outputs are its own, but for those that a later one has.
+    fn has_begun(&self, table: &mut [Output]) {
         for o in self.outputs() {
             if let Some(output) = table.get_mut(o) {
-                output.heard = output.heard.max(self.number);
+                output.began = output.began.max(self.number);
             }
         }
     }
 
-    /// It is removed. If it was to go on in the place of another and never began, that one was the last to be
-    /// heard there: a feed that began after it (on a device that stood still, say) is heard now.
+    /// It is to go on where one was heard: its outputs are its own already.
+    fn goes_on(&self, table: &mut [Output]) {
+        for o in self.outputs() {
+            if let Some(output) = table.get_mut(o) {
+                output.goes_on = self.number;
+            }
+        }
+    }
+
+    /// It is removed: where it was to go on and never began, what has begun there last is heard, which may
+    /// be a feed that began after this one was added.
     fn gives_back(&self, table: &mut [Output]) {
-        if self.heard && !self.began && self.stats.start() != FeedStart::Began {
-            let of = table.iter_mut().filter(|t| t.heard == self.number);
-            of.for_each(|t| t.heard = self.after);
+        if !self.began && self.stats.start() == FeedStart::Began {
+            self.has_begun(table);
+        }
+        for output in table.iter_mut().filter(|t| t.goes_on == self.number) {
+            output.goes_on = 0;
         }
     }
 
     /// Whether a later one is heard on an output of its, or was.
     fn has_lost(&self, table: &[Output]) -> bool {
-        let lost = |o: usize| table.get(o).is_some_and(|t| t.heard > self.number);
+        let lost = |o: usize| table.get(o).is_some_and(|t| t.heard() > self.number);
         self.outputs().any(lost)
     }
 
@@ -304,7 +327,7 @@ impl Play {
                 // Read, and so begun anew.
                 let _ = feed.stats.take_margin_ms();
             }
-            feed.takes(table);
+            feed.has_begun(table);
         }
         self.count();
     }
@@ -381,9 +404,8 @@ impl Play {
                 // Without room it is tried again.
                 if let Ok(mut kept) = feed.source.add(sink, &keeps) {
                     kept.heard = true;
-                    kept.after = if feed.began { feed.number } else { feed.after };
                     feed.gives_back(table);
-                    kept.takes(table);
+                    kept.goes_on(table);
                     let old = std::mem::replace(feed, kept);
                     self.fade(sink, old, now_ns);
                 }
