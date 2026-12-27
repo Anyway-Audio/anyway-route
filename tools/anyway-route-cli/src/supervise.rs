@@ -36,9 +36,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyway_route::core::core::Shared;
+use anyway_route::core::entry;
+use anyway_route::core::line::Built;
 use anyway_route::engine::{Clock, Heartbeat};
 use anyway_route::levels::LevelHub;
+use anyway_route::log::mark::How;
 
+use crate::journal;
+use crate::output;
 use crate::sound_ends::{Ends, Verdict};
 use crate::sound_watch::{SoundWatch, STILL_MS};
 
@@ -335,17 +340,37 @@ fn unix_ms() -> u64 {
     now.map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Says why and ends the program, for its supervisor to start it again.
+/// How long the watchdog has to say why it ends the program.
+const TO_SAY_WHY: Duration = Duration::from_millis(200);
+
+/// Ends the program, for its supervisor to start it again, and says why if it can: the end is
+/// arranged first, on a thread of its own, since a log on a disk that hangs, say, would keep
+/// this one for good.
 fn end(why: &str, core: &Shared, notify: &Notify) -> ! {
-    let line = format!(
-        "watchdog: {why}; ending the program (status {EXIT_HUNG}) so that its supervisor starts it again"
-    );
-    eprintln!("anyway-route: {line}");
-    // Said in the history (and its log) only if the core is free: a hang may hold it.
-    if let Ok(mut c) = core.try_lock() {
-        c.say(unix_ms(), 0, line);
+    let ender = std::thread::Builder::new().spawn(|| {
+        std::thread::sleep(TO_SAY_WHY);
+        std::process::exit(EXIT_HUNG);
+    });
+    if ender.is_err() {
+        std::process::exit(EXIT_HUNG);
     }
+    let line = entry!(
+        Error,
+        Engine,
+        "watchdog: {}; ending the program (status {}) so that its supervisor starts it again",
+        Built(why),
+        EXIT_HUNG
+    )
+    .of_work();
+    output::last(format!("anyway-route: {line}"));
+    // Said in the history only if the core is free (a hang may hold it), in the log always.
+    match core.try_lock() {
+        Ok(mut c) => c.say(unix_ms(), 0, line.clone()),
+        Err(_) => journal::note(line.clone()),
+    }
+    journal::end(How::Watchdog, line, TO_SAY_WHY);
     notify.send(&format!("STATUS=watchdog: {why}"));
+    output::finish(TO_SAY_WHY);
     std::process::exit(EXIT_HUNG);
 }
 
@@ -450,7 +475,8 @@ fn watch(
                 // Never waited for: a hang may hold it.
                 if let Some(mut c) = core.try_lock().ok().filter(|_| !lines.is_empty()) {
                     for (id, line) in lines.drain(..) {
-                        c.say(unix_ms(), id, line);
+                        // Words of ours and numbers (sound_watch, sound_ends).
+                        c.say(unix_ms(), id, entry!(Error, Sound, "{}", Built(line)));
                     }
                 }
             }

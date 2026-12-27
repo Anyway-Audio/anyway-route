@@ -13,6 +13,9 @@
 
 use std::net::Ipv4Addr;
 
+use crate::entry;
+use crate::line::{self, Line};
+
 /// What a unit is known by: never by time that has passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
@@ -160,13 +163,22 @@ impl Unit {
         self.device.is_some() || self.from.is_some() || self.session.is_some()
     }
 
-    pub fn words(&self) -> String {
+    pub fn words(&self) -> Line {
         let at = self.from.or(self.session.map(|(origin, _)| origin));
-        let at = at.map(|a| format!(" at {a}")).unwrap_or_default();
+        let at = at.map(|a| entry!(Info, Stream, " at {}", a));
         match (&self.device, self.session) {
-            (Some(d), _) => format!("device {d}{at}"),
-            (None, Some((_, id))) => format!("a unit with no known ID{at}, session {id}"),
-            (None, None) => format!("a unit with no known ID{at}"),
+            (Some(d), _) => entry!(Info, Stream, "device {}{}", line::id(d), at),
+            (None, Some((_, id))) => {
+                let id = line::id(id);
+                entry!(
+                    Info,
+                    Stream,
+                    "a unit with no known ID{}, session {}",
+                    at,
+                    id
+                )
+            }
+            (None, None) => entry!(Info, Stream, "a unit with no known ID{}", at),
         }
     }
 }

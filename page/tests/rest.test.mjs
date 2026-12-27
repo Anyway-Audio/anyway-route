@@ -105,8 +105,8 @@ test("a second part of another build is refused before it is linked, and would n
   }
   // The first part still works after the refusals: nothing was linked into it.
   const v = buildView([], { now: 0 });
-  assert.equal(typeof v.core.tree("{}"), "string");
-  assert.throws(() => v.core.devicePage("x"), WebAssembly.RuntimeError);
+  assert.equal(typeof v.core.matrix(), "string");
+  for (const screen of [() => v.core.devicePage("x"), () => v.core.tree("{}"), () => v.core.linesPanel("x")]) assert.throws(screen, WebAssembly.RuntimeError);
   v.core.free();
 });
 
@@ -254,11 +254,11 @@ test("the first load draws the page's first view, and the rest's screens trap un
     },
     () => t,
   );
-  // The first view: the matrix, the tree's rows, the clocks and the alerts, with no rest.
+  // The first view: the matrix, the clocks and the alerts, with no rest.
   const v = buildView([], { now: 0 });
   assert.ok(Array.isArray(v.sends) && Array.isArray(v.alerts));
-  assert.equal(typeof v.core.tree("{}"), "string");
-  assert.throws(() => v.core.devicePage("x"), WebAssembly.RuntimeError);
+  assert.equal(typeof v.core.matrix(), "string");
+  for (const screen of [() => v.core.devicePage("x"), () => v.core.tree("{}"), () => v.core.linesPanel("x")]) assert.throws(screen, WebAssembly.RuntimeError);
   assert.throws(() => glue.locationParse("Rack 1"), WebAssembly.RuntimeError);
 
   // Asked for: not there yet, loading; told when it ends. A second ask does not load twice.
@@ -283,6 +283,8 @@ test("the first load draws the page's first view, and the rest's screens trap un
   assert.equal(needRest(), true);
   assert.equal(JSON.parse(glue.locationParse(" Rack 1 ")).text, "Rack 1");
   assert.equal(typeof v.core.devicePage("x"), "string");
+  assert.equal(typeof v.core.tree("{}"), "string");
+  assert.equal(JSON.parse(v.core.linesPanel("x")).engine, "");
   assert.equal(typeof v.core.traceView("{}", "{}"), "string");
   v.core.free();
 });

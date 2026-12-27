@@ -307,6 +307,9 @@ pub(super) fn receive_step(
 ) -> Step {
     let d = device_of(devices, device);
     let status = m.route(&row.key, &col_key(device, output));
+    // A Dante line: received here, and sent on.
+    let on = d.and_then(|d| super::lines::line_at(d, output));
+    let on = on.map(|(l, _)| ["sent on ", &l.name].concat());
     let mut step = Step {
         kind: StepKind::Receive,
         device: device.to_string(),
@@ -314,6 +317,7 @@ pub(super) fn receive_step(
             .map(|d| super::display_name(&d.shown_name()))
             .unwrap_or_else(|| device.to_string()),
         label: match d.and_then(|d| d.output_group(output)) {
+            _ if on.is_some() => on.clone().unwrap_or_default(),
             // By its place on that device, not its number among all of them.
             Some(g) => format!("receive {}", output - g.first + 1),
             None => format!("receive {output}"),
@@ -355,9 +359,26 @@ pub(super) fn receive_step(
 /// The output step of engine `device`'s output `output`.
 pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step {
     let d = device_of(devices, device);
+    if let Some((line, channel)) = d.and_then(|d| super::lines::line_at(d, output)) {
+        return Step {
+            kind: StepKind::Output,
+            device: device.to_string(),
+            device_name: super::display_name(&line.receiver.name),
+            label: channel.to_string(),
+            index: output,
+            words: "what it plays is not reported".to_string(),
+            mark: Mark::Unknown,
+            ..Step::default()
+        };
+    }
     let port = d.and_then(|d| ports_of(d).0.into_iter().find(|p| p.index == output));
     let (label, words, mark) = match port {
         Some(p) => (p.name, "—", Mark::NotMeasured),
+        None if super::lines::is_line(output) => (
+            "Dante line".to_string(),
+            "this Dante line was removed",
+            Mark::Problem,
+        ),
         None => (
             format!("Out {output}"),
             "the card no longer has this output",

@@ -954,7 +954,11 @@ async function phone(browser, t, { page, clear, col, all, every, said }) {
   ok(line === 40 && (await stands()) === main && l.cancel && l.more === "List", `take: phone: the line is one row, with CANCEL and LIST, and moves nothing (${JSON.stringify([line, l])})`);
   await sleep(850);
   await tapOn("#more");
-  const listed = await until("the list", () => page.list());
+  // The list is of the module's second part, which may still be on its way.
+  const listed = await until("the list", async () => {
+    const l = await page.list();
+    return l && !l.text.endsWith("Loading") ? l : null;
+  });
   ok(listed.in === "sheet" && listed.text.startsWith("2 planned CLOSE"), `take: phone: LIST opens it as a sheet (${JSON.stringify(listed)})`);
   await tapOn("#sheet button.mk");
   await page.says("Take 1");

@@ -139,6 +139,12 @@ jobs:
           bin=$(cargo test -p anyway-route-cli --test memory_lock --no-run --message-format=json |
             sed -n 's|.*"executable":"\([^"]*/memory_lock-[^"]*\)".*|\1|p' | tail -n 1)
           sudo ANYWAY_TEST_BIN="$bin" scripts/test-memory-lock.sh
+      # From another network, which a test on one machine has only in namespaces: as above.
+      - name: A refused connection ends neither control nor the engine
+        run: |
+          bin=$(cargo test -p anyway-route-cli --test run_output --no-run --message-format=json |
+            sed -n 's|.*"executable":"\([^"]*/run_output-[^"]*\)".*|\1|p' | tail -n 1)
+          sudo ANYWAY_TEST_BIN="$bin" scripts/test-refused.sh
 
   # The system's virtual sound card on Linux (feature `pipewire`), as Anyway
   # Stream's CI builds its own: Fedora with PipeWire's headers and libclang

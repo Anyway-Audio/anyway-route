@@ -479,8 +479,15 @@ impl View<'_> {
             m => line(vec![plain(s.words.clone())], None, m == Mark::Problem),
         };
         StepView {
-            kind: kind_word(s.channel_kind).into(),
-            what: vec![plain(format!("{} {}", s.device_name, channel_of(s, "out")))],
+            kind: match super::lines::is_line(s.index) {
+                true => "Dante",
+                false => kind_word(s.channel_kind),
+            }
+            .into(),
+            what: vec![plain(match super::lines::is_line(s.index) {
+                true => format!("{} {}", s.device_name, s.label),
+                false => format!("{} {}", s.device_name, channel_of(s, "out")),
+            })],
             lines: vec![line],
             dest: true,
         }

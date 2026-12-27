@@ -234,6 +234,7 @@ fn the_device_cores_listener_gives_an_open_sends_description() {
                     failed: 0,
                     resyncs: 0,
                     source_gaps: 0,
+                    late: 0,
                     sdp: Some(description.into()),
                     died: None,
                     generation: 1,

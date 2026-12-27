@@ -231,6 +231,8 @@ pub enum BlockKind {
     Jack,
     /// A virtual card's ("APP").
     App,
+    /// A Dante line's channels ([`super::lines`]).
+    Line,
 }
 
 /// What a column is.
@@ -581,6 +583,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         *named.or_default(s.name.as_str()) += 1;
     }
     for s in &r.streams {
+        if super::lines::is_a_line(&list, &s.destination) {
+            continue;
+        }
         let at = if s.missing {
             device_at(&mut built, &mut at_key, || Building {
                 device: SendDevice {
@@ -815,6 +820,19 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     .insert(col_key(&p.id, port.index), st);
             }
         }
+        for ((_, output), (key, ch)) in r.routes.iter().filter(|(at, _)| at.0 == i) {
+            let line = super::lines::line_at(p, *output);
+            let Some((s, (line, channel))) = stream_of.get(key.as_str()).zip(line) else {
+                continue;
+            };
+            routes
+                .entry(row_key(&s.name, &s.destination, *ch))
+                .or_default()
+                .insert(
+                    col_key(&p.id, *output),
+                    super::lines::status(p, line, channel),
+                );
+        }
         let orphans = orphan_ids(p);
         let mut notes = Vec::new();
         if !orphans.is_empty() {
@@ -858,7 +876,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         devices,
     })
     .collect();
-    let receives = by_location(receives, o, |d| &d.key)
+    let mut receives: Vec<ReceiveLocation> = by_location(receives, o, |d| &d.key)
         .into_iter()
         .map(|(key, location, name, devices)| ReceiveLocation {
             key,
@@ -867,6 +885,19 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             devices,
         })
         .collect();
+    // The Dante lines come after every device, in a section of their own.
+    let lines: Vec<ReceiveDevice> = list.iter().flat_map(|p| super::lines::devices(p)).collect();
+    if !lines.is_empty() {
+        match receives.last_mut().filter(|_| !o.by_location) {
+            Some(all) => all.devices.extend(lines),
+            None => receives.push(ReceiveLocation {
+                key: super::lines::SECTION_KEY.to_string(),
+                location: Location::default(),
+                name: super::lines::SECTION.to_string(),
+                devices: lines,
+            }),
+        }
+    }
     Matrix {
         by_location: o.by_location,
         sends,

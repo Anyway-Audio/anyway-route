@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use super::*;
+use crate::dante::document::Line;
 use crate::patch::{Format, SendStream, SEND_PORT};
 
 const DOMAIN: u8 = 0;
@@ -43,6 +44,7 @@ fn sent(sent: u64) -> SendReport {
         failed: 0,
         resyncs: 0,
         source_gaps: 0,
+        late: 0,
         sdp: Some("v=0 (an invented description)".to_string()),
         died: None,
         generation: 0,
@@ -751,7 +753,7 @@ fn a_source_beyond_the_device_is_source_missing() {
     quiet(&sim.at(10_000));
     let acts = sim.source(Some(4));
     assert_eq!(sim.fine(1), SendFine::Opening);
-    assert_eq!(opens(&acts)[0].sources, vec![1, 4]);
+    assert_eq!(opens(&acts)[0].feed, Feed::Inputs(vec![1, 4]));
 }
 
 // Rule S6
@@ -936,7 +938,7 @@ fn a_new_pick_of_sources_reopens_leaving_announced() {
     s.sources = vec![2, 1];
     let acts = sim.upsert(&s);
     assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
-    assert_eq!(opens(&acts)[0].sources, vec![2, 1]);
+    assert_eq!(opens(&acts)[0].feed, Feed::Inputs(vec![2, 1]));
     assert_eq!(opens(&acts)[0].session_id, 1_001);
 }
 
@@ -1003,7 +1005,7 @@ fn a_send_added_later_opens_when_all_is_ready() {
             session_id: 1_003,
             group: Ipv4Addr::new(239, 69, 0, 3),
             port: SEND_PORT,
-            sources: vec![1, 2],
+            feed: Feed::Inputs(vec![1, 2]),
             clock: SendClock::Ptp { domain: DOMAIN },
             generation: 1,
         }
@@ -1505,4 +1507,542 @@ fn a_send_to_a_unicast_address_opens_on_wifi_with_no_ptp_lock_on_its_own_clock()
         .device_states()
         .contains(&DeviceState::NeedsWiredNetwork));
     assert_eq!(s.fine(1), SendFine::Sending);
+}
+
+// Rule S10
+
+const LINE: u32 = 7;
+const OURS: [Ipv4Addr; 1] = [Ipv4Addr::new(192, 0, 2, 10)];
+
+fn line() -> Line {
+    let mut line = crate::dante::document::tests::doc(1).lines.remove(0);
+    line.group = Ipv4Addr::new(239, 69, 12, 7);
+    line
+}
+
+/// Host `n` of the documentation range, sending steadily for a whole window.
+fn from(n: u8) -> Heard {
+    Heard {
+        from: Ipv4Addr::new(192, 0, 2, n),
+        packets: 100,
+        ssrc: 1,
+        sequence: 1,
+        timestamp: 48,
+    }
+}
+
+/// With audio on both channels, and on time.
+fn sounding(heard: &[Heard]) -> Vec<LineHeard> {
+    let of = |h: &Heard| LineHeard {
+        heard: *h,
+        sounds: 3,
+        age: Some(60),
+    };
+    heard.iter().map(of).collect()
+}
+
+impl Sim {
+    fn line(&mut self, delay_ms: u16) -> Vec<SendAction> {
+        self.call(|m, now| {
+            let acts = m.upsert_line(now, LINE, &line(), delay_ms);
+            m.line_lacks(LINE, true, false);
+            acts
+        })
+    }
+    fn heard(&mut self, hosts: &[u8]) -> Vec<SendAction> {
+        let heard: Vec<Heard> = hosts.iter().map(|n| from(*n)).collect();
+        self.window(&sounding(&heard), 3)
+    }
+    /// A line on a good network, listened to, open and sending.
+    fn line_sending(&mut self) {
+        self.link(LinkKind::Wired);
+        self.clock(PtpState::Following);
+        self.line(5);
+        self.at(self.now + LINE_LISTEN_MS);
+        self.heard(&[]);
+        self.report(LINE, sent(10));
+        assert_eq!(self.fine(LINE), SendFine::Sending);
+        // Alone long enough to be settled.
+        self.packets(LINE_ALONE_MS);
+        self.heard(&[]);
+    }
+    /// The line's packets leave for `ms` more.
+    fn packets(&mut self, ms: u64) {
+        for _ in 0..ms / 100 {
+            self.at(self.now + 100);
+            let so_far = self.m.sends[&LINE].open.as_ref().unwrap().sent;
+            self.report(LINE, sent(so_far + 100));
+        }
+    }
+    fn who(&self) -> OnLine {
+        self.m.line_who(LINE)
+    }
+    /// A window in which this very line comes from hosts `copies`.
+    fn copies(&mut self, copies: &[u8]) -> Vec<SendAction> {
+        let ssrc = line().ssrc();
+        let heard: Vec<Heard> = copies.iter().map(|n| Heard { ssrc, ..from(*n) }).collect();
+        self.window(&sounding(&heard), 3)
+    }
+    fn window(&mut self, heard: &[LineHeard], sources: u8) -> Vec<SendAction> {
+        self.call(|m, now| m.line_heard(now, LINE, &OURS, heard, sources))
+    }
+}
+
+fn at(n: u8) -> Ipv4Addr {
+    Ipv4Addr::new(192, 0, 2, n)
+}
+
+fn listens(acts: &[SendAction]) -> Vec<bool> {
+    let all = acts.iter().filter_map(|a| match a {
+        SendAction::Listen { id, at, .. } => {
+            assert_eq!(*id, LINE);
+            Some(at.is_some())
+        }
+        _ => None,
+    });
+    all.collect()
+}
+
+#[test]
+fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    let acts = sim.line(5);
+    assert_eq!(listens(&acts), [true]);
+    assert!(opens(&acts).is_empty(), "not before it was listened");
+    assert_eq!(sim.fine(LINE), SendFine::Opening);
+    // Nobody heard, but not for long enough; long enough, but nothing has listened.
+    assert!(opens(&sim.heard(&[])).is_empty());
+    let mut other = sim_with(&[], SendRules::default());
+    other.link(LinkKind::Wired);
+    other.clock(PtpState::Following);
+    other.line(5);
+    assert!(opens(&other.at(60_000)).is_empty());
+
+    let mut acts = sim.at(LINE_LISTEN_MS);
+    acts.extend(sim.heard(&[]));
+    let spec = opens(&acts)[0].clone();
+    let line = line();
+    assert_eq!((spec.group, spec.port), (line.group, SEND_PORT));
+    assert_eq!(spec.session_id, line.session_id);
+    assert_eq!(spec.name, "Anyway Out 1");
+    let feed = Feed::Line {
+        channels: 2,
+        shift_frames: 144,
+        ssrc: line.ssrc(),
+        origin: line.origin,
+    };
+    assert_eq!(spec.feed, feed);
+    assert!(sim.m.device_states().is_empty(), "it needs no input device");
+    // The delay is what it is opened as; the announcement stays.
+    sim.report(LINE, sent(5));
+    let acts = sim.line(10);
+    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+    assert!(matches!(
+        opens(&acts)[0].feed,
+        Feed::Line {
+            shift_frames: 384,
+            ..
+        }
+    ));
+    quiet(&sim.line(10));
+}
+
+#[test]
+fn a_line_needs_a_wired_network_and_the_ptp_clock_whatever_the_options_say() {
+    let mut sim = sim_with(&[], wifi_allowed());
+    sim.line(5);
+    assert_eq!(sim.fine(LINE), SendFine::NoNetwork);
+    sim.link(LinkKind::Wireless);
+    assert_eq!(sim.fine(LINE), SendFine::NeedsWired);
+    sim.link(LinkKind::Wired);
+    assert_eq!(sim.fine(LINE), SendFine::NoClock);
+    let own = SendRules {
+        clock: SendClock::Own,
+        ..SendRules::default()
+    };
+    let mut sim = sim_with(&[], own);
+    sim.ready(2);
+    let acts = sim.line(5);
+    assert_eq!(sim.fine(LINE), SendFine::NoClock);
+    assert!(listens(&acts).is_empty() && opens(&acts).is_empty());
+}
+
+/// A second computer with a copy of the lines, or any other that sends there first.
+#[test]
+fn a_line_is_not_started_beside_another_and_starts_when_that_has_gone() {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    sim.line(5);
+    sim.at(LINE_LISTEN_MS);
+    let acts = sim.heard(&[9]);
+    assert!(opens(&acts).is_empty());
+    assert_eq!(sim.fine(LINE), SendFine::Conflict);
+    let why = said(&acts, LINE).unwrap();
+    assert_eq!(
+        why,
+        "192.0.2.9 already sends to Anyway Out 1's address: not sent beside it"
+    );
+    assert_eq!(sim.who(), OnLine::Taken(at(9)));
+    // Heard again after a moment of silence, and after 5 s of it.
+    sim.at(sim.now + 1_000);
+    quiet(&sim.heard(&[]));
+    sim.at(sim.now + 1_000);
+    quiet(&sim.heard(&[9]));
+    for _ in 0..RETRY_MS / 1_000 - 1 {
+        sim.at(sim.now + 1_000);
+        quiet(&sim.heard(&[]));
+    }
+    sim.at(sim.now + 1_000);
+    assert_eq!(opens(&sim.heard(&[])).len(), 1);
+    assert_eq!(sim.who(), OnLine::Ours);
+}
+
+/// The contract of listening: an empty window is a word, a missing one is none.
+#[test]
+fn one_that_is_not_told_of_any_window_stands_by_for_nobody() {
+    for copy in [false, true] {
+        let mut sim = sim(&[]);
+        sim.link(LinkKind::Wired);
+        sim.clock(PtpState::Following);
+        sim.line(5);
+        sim.at(LINE_LISTEN_MS);
+        match copy {
+            true => sim.copies(&[9]),
+            false => sim.heard(&[9]),
+        };
+        assert_eq!(sim.fine(LINE), SendFine::Conflict);
+        sim.at(sim.now + LINE_SETTLE_MS - 1);
+        assert_eq!(sim.fine(LINE), SendFine::Conflict);
+        let acts = sim.at(sim.now + 1);
+        assert!(opens(&acts).is_empty(), "it is not sent for that");
+        assert_eq!(
+            (sim.fine(LINE), sim.who()),
+            (SendFine::Opening, OnLine::Ours)
+        );
+        sim.at(sim.now + 60_000);
+        let Some(LineWhy::It(why)) = sim.m.line_why_not(LINE) else {
+            panic!("nothing is said");
+        };
+        assert!(why.contains("nothing listens there"), "{why}");
+    }
+}
+
+/// How closely the runner is to listen is told where it changes, and only there.
+#[test]
+fn a_line_that_is_sent_alone_is_listened_to_less_closely() {
+    let how = |acts: &[SendAction]| -> Vec<Listening> {
+        let all = acts.iter().filter_map(|a| match a {
+            SendAction::Listen { how, .. } => Some(*how),
+            _ => None,
+        });
+        all.collect()
+    };
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    assert_eq!(how(&sim.line(5)), [Listening::Closely]);
+    sim.at(LINE_LISTEN_MS);
+    assert_eq!(how(&sim.heard(&[])), []);
+    sim.report(LINE, sent(1));
+    sim.packets(LINE_ALONE_MS);
+    assert_eq!(how(&sim.heard(&[10])), [Listening::Steadily]);
+    assert_eq!(how(&sim.heard(&[10])), []);
+    assert_eq!(how(&sim.copies(&[9])), [Listening::Closely], "both send");
+}
+
+#[test]
+fn a_line_that_is_sent_goes_on_when_a_stranger_comes_and_names_it() {
+    let mut sim = sim(&[]);
+    sim.line_sending();
+    quiet(&sim.heard(&[10]));
+    let acts = sim.heard(&[10, 9]);
+    assert!(closes(&acts).is_empty());
+    let why = said(&acts, LINE).unwrap();
+    assert_eq!(
+        why,
+        "192.0.2.9 sends to Anyway Out 1's address too: Anyway Out 1 goes on"
+    );
+    assert_eq!(sim.who(), OnLine::Intruder(at(9)));
+    quiet(&sim.heard(&[10, 9]));
+    // Stray packets are nobody's stream.
+    let stray = Heard {
+        packets: 2,
+        ..from(9)
+    };
+    let acts = sim.window(&sounding(&[from(10), stray]), 3);
+    assert!(said(&acts, LINE).unwrap().contains("no more"));
+    // An announcement there does not stop it: it says nothing of who sends.
+    let l = line();
+    quiet(&sim.announced(other(9, l.group, l.port)));
+}
+
+/// It lost its clock, or its path died, and another came meanwhile: that one was there first.
+#[test]
+fn a_line_that_stopped_does_not_come_back_beside_another() {
+    let mut a = sim(&[]);
+    a.line_sending();
+    let acts = a.clock(PtpState::Unlocked);
+    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+    assert_eq!(listens(&acts), [false]);
+    quiet(&a.heard(&[9]));
+    let acts = a.clock(PtpState::Following);
+    assert_eq!(listens(&acts), [true]);
+    assert!(opens(&acts).is_empty());
+    a.at(a.now + LINE_LISTEN_MS);
+    a.heard(&[9]);
+    assert_eq!(a.fine(LINE), SendFine::Conflict);
+
+    let mut b = sim(&[]);
+    b.line_sending();
+    let died = SendReport {
+        open: false,
+        died: Some("gone".into()),
+        ..sent(10)
+    };
+    b.report(LINE, died);
+    b.heard(&[9]);
+    assert_eq!(b.fine(LINE), SendFine::Conflict);
+    assert!(opens(&b.at(b.now + 2 * RETRY_MS)).is_empty());
+}
+
+/// Just opened, it hears a device that sends another stream there: a switch passed the group on late,
+/// and that one was there first.
+#[test]
+fn a_line_that_has_just_opened_gives_way_to_a_device_it_did_not_hear_before() {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    sim.line(5);
+    sim.at(LINE_LISTEN_MS);
+    assert_eq!(opens(&sim.heard(&[])).len(), 1);
+    // Its own packets come back before the first report that they left: that is nobody else.
+    quiet(&sim.copies(&[10]));
+    let acts = sim.heard(&[10, 9]);
+    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+    assert_eq!(sim.who(), OnLine::Taken(at(9)));
+}
+
+/// This very line from another computer: one of the two sends, and the other takes over 0.4 s after
+/// it has gone.
+#[test]
+fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
+    // The other was first.
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    sim.line(5);
+    sim.at(LINE_LISTEN_MS);
+    let acts = sim.copies(&[12]);
+    assert_eq!(sim.who(), OnLine::Standby(at(12)));
+    let why = said(&acts, LINE).unwrap();
+    assert_eq!(
+        why,
+        "192.0.2.12 sends Anyway Out 1: this computer stands by"
+    );
+    for _ in 0..COPY_GONE_MS / 100 - 1 {
+        sim.at(sim.now + 100);
+        quiet(&sim.copies(&[]));
+    }
+    sim.at(sim.now + 100);
+    assert_eq!(opens(&sim.copies(&[])).len(), 1);
+    sim.report(LINE, sent(10));
+    // It is back before this one is settled, at the higher address: it has 3 s to give way.
+    quiet(&sim.copies(&[10]));
+    let acts = sim.copies(&[10, 12]);
+    assert!(closes(&acts).is_empty());
+    assert_eq!(sim.who(), OnLine::Beside(at(12)));
+    sim.packets(LINE_SETTLE_MS);
+    let acts = sim.copies(&[10, 12]);
+    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+
+    // Both settled, on two halves of a network that joins again: the lower address goes on.
+    for (other, gives_way) in [(9, true), (12, false)] {
+        let mut sim = self::sim(&[]);
+        sim.line_sending();
+        let mut gave = false;
+        for k in 1..=100u64 {
+            sim.packets(100);
+            let acts = sim.copies(&[10, other]);
+            gave = !closes(&acts).is_empty();
+            if gave {
+                assert_eq!(sim.who(), OnLine::Standby(at(9)));
+                assert_eq!(k, 61, "6 s after it was first heard");
+                break;
+            }
+        }
+        assert_eq!(gave, gives_way);
+    }
+}
+
+/// One that stands by, the line sent by 192.0.2.9.
+fn standing_by() -> Sim {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    sim.line(5);
+    sim.at(LINE_LISTEN_MS);
+    sim.copies(&[9]);
+    assert_eq!(sim.who(), OnLine::Standby(at(9)));
+    sim
+}
+
+/// `n` windows, in each `packets` of the line from 192.0.2.9, `age` frames old, with audio on `sounds`,
+/// while this computer has audio for `sources`.
+fn windows(sim: &mut Sim, n: u64, packets: u32, age: i32, sounds: u8, sources: u8) {
+    for _ in 0..n {
+        sim.at(sim.now + 100);
+        let heard = Heard {
+            packets,
+            ssrc: line().ssrc(),
+            timestamp: sim.now as u32 * 48,
+            ..from(9)
+        };
+        let all = [LineHeard {
+            heard,
+            sounds,
+            age: Some(age),
+        }];
+        sim.window(&all, sources);
+        if sim.who() != OnLine::Standby(at(9)) {
+            return;
+        }
+    }
+}
+
+/// The review of 2026-12-26: a computer deaf to the source sent silence for good, while the other one
+/// stood by with the audio.
+#[test]
+fn one_that_stands_by_covers_a_line_that_is_only_silent() {
+    let mut sim = standing_by();
+    windows(&mut sim, 25, 100, 60, 0, 3);
+    windows(&mut sim, 5, 100, 60, 3, 3);
+    windows(&mut sim, 25, 100, 60, 0, 3);
+    assert_eq!(sim.fine(LINE), SendFine::Conflict, "not for a pause");
+    windows(&mut sim, 60, 100, 60, 0, 0);
+    assert_eq!(
+        sim.fine(LINE),
+        SendFine::Conflict,
+        "nor with nothing better"
+    );
+    windows(&mut sim, 30, 100, 60, 0, 1);
+    assert_eq!(sim.fine(LINE), SendFine::Conflict);
+    windows(&mut sim, 2, 100, 60, 0, 1);
+    assert_eq!(sim.who(), OnLine::Beside(at(9)));
+    assert_eq!(sim.fine(LINE), SendFine::Opening);
+    // It goes on at the higher address, and the other gives way.
+    let copy = |n, sounds| LineHeard {
+        heard: Heard {
+            ssrc: line().ssrc(),
+            ..from(n)
+        },
+        sounds,
+        age: None,
+    };
+    sim.report(LINE, sent(10));
+    for _ in 0..100 {
+        sim.packets(100);
+        quiet(&sim.window(&[copy(9, 0), copy(10, 1)], 0));
+    }
+    let mut other = self::sim(&[]);
+    other.line_sending();
+    let mut gave = 0;
+    for k in 1..=10 {
+        other.packets(100);
+        let acts = other.window(&[copy(10, 0), copy(12, 1)], 0);
+        if !closes(&acts).is_empty() {
+            gave = k;
+            break;
+        }
+    }
+    assert_eq!((gave, other.who()), (4, OnLine::Standby(at(12))));
+}
+
+/// What one that stands by finds wrong with the line, in words of its own.
+#[test]
+fn one_that_stands_by_finds_what_is_wrong_with_the_line() {
+    let backs = |sim: &Sim| sim.m.line_backs(LINE).unwrap().clone();
+    let mut sim = standing_by();
+    windows(&mut sim, 100, 100, 60, 3, 3);
+    assert_eq!(backs(&sim), Backs::default());
+    // A window is as long as a pass takes, and holds as many packets.
+    windows(&mut sim, 65, 40, 60, 3, 3);
+    assert_eq!(backs(&sim).arrive, Some(40));
+    windows(&mut sim, 65, 100, 48 * 100, 3, 3);
+    let late = Backs {
+        late_ms: Some(99),
+        ..Backs::default()
+    };
+    assert_eq!(backs(&sim), late);
+    windows(&mut sim, 65, 100, 60, 1, 3);
+    let lacks = Backs {
+        silent: 2,
+        ..Backs::default()
+    };
+    assert_eq!(backs(&sim), lacks, "the second channel");
+    assert_eq!(sim.fine(LINE), SendFine::Conflict, "it is said, and left");
+    // It stands still again and again.
+    let mut sim = standing_by();
+    for n in 0..4 {
+        windows(&mut sim, 40, 100, 60, 3, 3);
+        assert_eq!(backs(&sim).often, n >= 3, "after {n}");
+        for _ in 0..4 {
+            sim.at(sim.now + 100);
+            sim.copies(&[]);
+        }
+        assert_eq!(sim.who(), OnLine::Ours);
+        sim.report(LINE, sent(10));
+        sim.copies(&[9, 10]);
+        assert_eq!(sim.who(), OnLine::Standby(at(9)));
+    }
+}
+
+#[test]
+fn why_a_line_is_not_sent_is_told() {
+    let mut sim = sim(&[]);
+    let why = |sim: &Sim| sim.m.line_why_not(LINE);
+    let all = |w: &'static str| Some(LineWhy::AllOfThem(w.into()));
+    sim.line(5);
+    assert_eq!(why(&sim), all("no network"));
+    sim.link(LinkKind::Wired);
+    assert_eq!(why(&sim), all("waiting for the clock"));
+    sim.clock(PtpState::Following);
+    assert_eq!(why(&sim), all("it is being opened"));
+    // Not told of a window for 3 s.
+    sim.at(LINE_SETTLE_MS);
+    let Some(LineWhy::It(w)) = why(&sim) else {
+        panic!();
+    };
+    assert!(w.contains("nothing listens there"), "{w}");
+    sim.heard(&[]);
+    sim.report(LINE, sent(10));
+    assert_eq!(why(&sim), None);
+    let died = SendReport {
+        open: false,
+        died: Some("no route to host".into()),
+        ..sent(10)
+    };
+    sim.report(LINE, died);
+    let Some(LineWhy::It(w)) = why(&sim) else {
+        panic!();
+    };
+    assert_eq!(w, "it cannot be sent: no route to host");
+}
+
+#[test]
+fn a_line_is_withdrawn_only_when_it_is_removed() {
+    for removed in [true, false] {
+        let mut sim = sim(&[]);
+        sim.line_sending();
+        let acts = sim.call(|m, _| m.end_line(LINE, removed));
+        let how = match removed {
+            true => Close::Withdraw,
+            false => Close::LeaveAnnounced,
+        };
+        assert_eq!(closes(&acts), [(LINE, how)]);
+        assert_eq!(listens(&acts), [false]);
+        assert!(sim.m.state(LINE).is_none());
+    }
 }

@@ -31,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 import { hands } from "./e2e-hands.mjs";
+import { danteLines, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
@@ -87,10 +88,10 @@ const ok = (cond, what) => {
   return cond;
 };
 
-function freePort() {
+function freePort(at = "127.0.0.1") {
   return new Promise((res, rej) => {
     const s = net.createServer();
-    s.listen(0, "127.0.0.1", () => {
+    s.listen(0, at, () => {
       const { port } = s.address();
       s.close(() => res(port));
     });
@@ -139,7 +140,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}` } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1" } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -149,7 +150,7 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
   const args = [
     "run",
     "--interface",
-    "127.0.0.1",
+    at,
     "--port",
     String(port),
     "--web",
@@ -163,10 +164,9 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
     device,
     "--input-device",
     device,
-    "--send-on-wifi",
-    "--send-own-clock",
-    // Nothing announced to, or found on, the real network: the page sees these three only.
-    "--no-announce",
+    // Nothing announced to, or found on, the real network: the page sees these three only. (An
+    // engine at another address is on a cable of the test's own, and does all that it does.)
+    ...(at === "127.0.0.1" ? ["--send-on-wifi", "--send-own-clock", "--no-announce"] : []),
     ...extra,
   ];
   const child = spawn(BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -174,13 +174,13 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
   let log = "";
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
-  const e = { label, port, web, child, ws: `ws://127.0.0.1:${web}/`, log: () => log };
+  const e = { label, port, web, child, ws: `ws://${at}:${web}/`, log: () => log };
   // An engine that goes by itself (not stopped by the test) is said when a step fails.
   child.on("exit", (code, signal) => {
     if (!child.stoppedByTest) gone.push(`engine ${label} went by itself (${signal ?? `exit ${code}`}): ${log.trim().split("\n").slice(-4).join(" | ").slice(-600)}`);
   });
   // With the page, or (--no-page) with its WebSocket alone.
-  await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`) || log.includes(`ws://127.0.0.1:${web}/ (no routing page here)`), 20000);
+  await until(`engine ${label} serving`, () => log.includes(`web: http://${at}:${web}/`) || log.includes(`ws://${at}:${web}/ (no routing page here)`), 20000);
   return e;
 }
 
@@ -204,7 +204,10 @@ async function checker(engine) {
     onChange: () => {},
   });
   peer.start();
-  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null && !peer.snapshot().endpointsStale);
+  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null && !peer.snapshot().endpointsStale).catch((e) => {
+    const { reachable, link, endpoints, states } = peer.snapshot();
+    throw new Error(`${e.message}: ${JSON.stringify({ reachable, link, endpoints: Boolean(endpoints), states: Boolean(states), unread: [...peer.unread] })}; ${engine.log().trim().split("\n").slice(-6).join(" | ")}`);
+  });
   return peer;
 }
 
@@ -1107,7 +1110,7 @@ async function main() {
       const heads = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].filter((t) => t.title.startsWith(${JSON.stringify(LONG_7C_TOP)}));
       if (heads.length < 2) return null;
       const widths = [...m.querySelectorAll('th.ch')].map((t) => Math.round(t.getBoundingClientRect().width));
-      const cut = heads.map((t) => t.querySelector('.fold-name')).map((e) => Boolean(e) && e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis');
+      const cut = heads.map((t) => t.querySelector('.fold-name')).map((e) => Boolean(e) && (e.scrollWidth > e.clientWidth || (e.closest('th.onend') && e.scrollHeight > e.clientHeight)) && getComputedStyle(e).textOverflow === 'ellipsis');
       const squares = ${SQUARES};
       const titles = heads.map((t) => t.title);
       return { cut, squares, titles, same: new Set(widths).size === 1 };
@@ -1262,7 +1265,7 @@ async function main() {
     browser.evaluate(`(() => {
       const th = [...document.querySelectorAll('#matrix tr.h-loc th')].find((x) => x.title === ${JSON.stringify(LONG)});
       const n = th && th.querySelector('.fold-name');
-      return n ? { cut: n.scrollWidth > n.clientWidth, ellipsis: getComputedStyle(n).textOverflow, text: n.textContent } : null;
+      return n ? { cut: n.scrollWidth > n.clientWidth || (th.classList.contains('onend') && n.scrollHeight > n.clientHeight), ellipsis: getComputedStyle(n).textOverflow, text: n.textContent } : null;
     })()`),
   );
   ok(
@@ -2616,7 +2619,13 @@ async function replacedUnit(browser) {
   const press = await until("the offer", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, says: b.nextElementSibling?.textContent ?? '', line: b.parentElement.textContent } : null; })()`), 90000);
   ok(press.words === "It's the same device: play it" && press.says === "Vox 3 now uses this address." && state().fine !== 3, `unit: a stream renamed at its address is silent, with the button and the new name beside it (${JSON.stringify(press)})`);
   await pressOn(browser, "#view-alerts button[data-accept]");
-  await until("Vox 3 plays", () => (ca.states ?? []).some((x) => x.name === "Vox 3" && x.fine === 3), 30000);
+  // An alert that came in above the button as it was pressed: the page says so, and a person presses again.
+  let again = 0;
+  await until("Vox 3 plays", async () => {
+    const moved = await browser.evaluate(`document.body.innerText.includes('The page moved as you pressed') && Boolean(document.querySelector('#view-alerts button[data-accept]'))`);
+    if (moved && again++ < 3) await sleep(1500).then(() => pressOn(browser, "#view-alerts button[data-accept]"));
+    return (ca.states ?? []).some((x) => x.name === "Vox 3" && x.fine === 3);
+  }, 30000);
   ok(same(subs(), [[id, "Vox 3", map]]), `unit: one press takes the new name: the same subscription on the same outputs plays (${JSON.stringify(subs())})`);
   await stop(two);
   ca.close();
@@ -3450,10 +3459,14 @@ async function movedUnderThePointer(browser) {
     // A real wheel, as the browser hears a user's: down, by whichever box scrolls under the
     // pointer (the window, or the matrix's own box in a low window).
     const scrollY = () => browser.evaluate(`Math.round(window.scrollY + document.getElementById('matrix').parentElement.scrollTop)`);
+    // The row aimed at stays clear of the matrix's head, which stands still in a low window: room to
+    // scroll is made first.
+    await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); document.getElementById('matrix').parentElement.scrollTop -= 120`);
+    await settled(browser);
     const y0 = await scrollY();
     let q = await where("Tree desk 1");
     await browser.move(q);
-    await browser.wheel(q, 4000);
+    await browser.wheel(q, 48);
     await until("the wheel's scroll", async () => (await scrollY()) !== y0);
     // The press comes as soon as the scroll has ended (two looks 60 ms apart the same).
     await until("the scroll at its end", async () => {
@@ -3677,6 +3690,9 @@ async function movedUnderThePointer(browser) {
   for (const p of [ca, cb]) p.close();
 }
 
+/** The part of the page loaded on demand, and the Dante lines (e2e-lines.mjs). */
+const lines = (browser, scene) => scene(browser, { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS, temp });
+
 /** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
 const take = (browser, scene = takes) =>
   scene(browser, {
@@ -3689,7 +3705,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
+    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3701,6 +3717,8 @@ try {
   const browser = await main();
   await bareEngines(browser);
   await signalTree(browser);
+  await lines(browser, onDemand);
+  if (ISOLATED) await lines(browser, danteLines);
   await virtualCard(browser);
   await mockupScene(browser);
   await movedUnderThePointer(browser);

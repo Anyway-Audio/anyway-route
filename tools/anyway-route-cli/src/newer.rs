@@ -336,6 +336,7 @@ fn again_here() -> Option<String> {
 }
 
 /// `anyway-route status`: which version runs, and whether a newer one is ready.
+#[allow(clippy::print_stdout)] // Not the engine.
 pub fn status(patch: &Path) {
     let mut engines = services();
     if engines.is_empty() {

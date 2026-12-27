@@ -91,10 +91,12 @@ pub fn engine_id(d: &Device) -> String {
 /// What an alert of the engine itself (endpoint 0) is about (page.mjs `engineAlertAbout`,
 /// `PATCH_FILE_ALERTS` and `NETWORK_ALERTS`): its patch file (kinds 7 to 11), the network (its
 /// lists of it full, 12 and 13; its DNS-SD keys not announced, 14; another with its ID, 25; what
-/// its NMOS system says, 26 to 28, and what its registry refuses, 31), its sound (32) and its
-/// computer's sound outputs (35, 36 and 38), else the clock. 37 is of the patch file too.
+/// its NMOS system says, 26 to 28, and what its registry refuses, 31), its sound (32), its
+/// computer's sound outputs (35, 36 and 38) and its Dante lines (39 to 48), else the clock. 37 is of
+/// the patch file too.
 fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
+        k if crate::health::AlertKind::is_number_of_lines(k) => "Dante lines",
         7..=11 | 37 => "patch file",
         12..=14 | 25..=28 | 31 => "network",
         32 => "sound",

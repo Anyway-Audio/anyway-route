@@ -43,6 +43,8 @@
 //! peer, as the face was given them; for the others the engine itself, named `patch-file` for a
 //! change read from the patch file. AnywayEngine's GetEvents carries `who`.
 
+use crate::entry;
+use crate::line::{self, Area, Line};
 use std::collections::VecDeque;
 
 /// The version of the kinds' numbering.
@@ -103,6 +105,14 @@ impl RouteChange {
     }
 }
 
+/// A subscription or a send, as an event names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
+    /// "subscription" or "send".
+    pub is: &'static str,
+    pub name: String,
+}
+
 /// What happened. Version 1 of the kinds (see the module).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -111,8 +121,7 @@ pub enum Kind {
     EngineStopping,
     RouteChanged {
         change: RouteChange,
-        /// "subscription" or "send", and its name.
-        what: String,
+        what: Named,
     },
     LeaderChanged {
         from: Option<String>,
@@ -159,7 +168,9 @@ impl Kind {
         match self {
             Kind::EngineStarted => format!("engine started, version {}", env!("CARGO_PKG_VERSION")),
             Kind::EngineStopping => "engine stopping".to_string(),
-            Kind::RouteChanged { change, what } => format!("{what}: {}", change.words()),
+            Kind::RouteChanged { change, what } => {
+                format!("{} {:?}: {}", what.is, what.name, change.words())
+            }
             Kind::LeaderChanged { from, to } => format!(
                 "PTP leader changed from {} to {to}",
                 from.as_deref().unwrap_or("none")
@@ -177,6 +188,33 @@ impl Kind {
                 )
             }
             Kind::Clock { event } => event.text(),
+        }
+    }
+
+    /// Its text with the private parts marked.
+    pub fn line(&self) -> Line {
+        match self {
+            Kind::RouteChanged { change, what } => {
+                let name = line::name(&what.name);
+                entry!(
+                    Info,
+                    Control,
+                    "{} \"{}\": {}",
+                    what.is,
+                    name,
+                    change.words()
+                )
+            }
+            Kind::LeaderChanged { from, to } => {
+                let from = from.as_deref().unwrap_or("none");
+                let (from, to) = (line::id(from), line::id(to));
+                entry!(Warn, Clock, "PTP leader changed from {} to {}", from, to)
+            }
+            Kind::Clock { event } => event.line(),
+            Kind::EngineStarted | Kind::EngineStopping | Kind::ClockRoleSet { .. } => {
+                Line::ours(&self.text()).of(Area::Clock)
+            }
+            Kind::AlertRaised { .. } | Kind::AlertCleared { .. } => self.text().into(),
         }
     }
 }
@@ -302,10 +340,18 @@ mod tests {
     fn kinds_keep_their_numbers_and_say_themselves() {
         let route = Kind::RouteChanged {
             change: RouteChange::Added,
-            what: "subscription \"Desk\"".into(),
+            what: Named {
+                is: "subscription",
+                name: "Desk \"B\"".into(),
+            },
         };
         assert_eq!(route.number(), 3);
-        assert_eq!(route.text(), "subscription \"Desk\": added");
+        assert_eq!(route.text(), r#"subscription "Desk \"B\"": added"#);
+        // The log marks the name as every other line has it.
+        let line = route.line();
+        assert_eq!(line, r#"subscription "Desk "B"": added"#);
+        let mark = line.marks()[0];
+        assert_eq!(&line[mark.start..mark.end], "Desk \"B\"");
         let leader = Kind::LeaderChanged {
             from: None,
             to: "00-1D-C1-FF-FE-12-34-56".into(),

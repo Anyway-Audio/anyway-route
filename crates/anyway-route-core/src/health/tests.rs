@@ -305,7 +305,7 @@ fn alerts_are_counted_by_kind_and_numbered() {
     let seqs: Vec<u64> = h.alerts().iter().map(|a| a.seq).collect();
     assert_eq!(seqs, [1, 2]);
     let numbers: Vec<u8> = AlertKind::ALL.iter().map(|k| k.number()).collect();
-    assert_eq!(numbers, (1..=38).collect::<Vec<u8>>());
+    assert_eq!(numbers, (1..=48).collect::<Vec<u8>>());
 }
 
 #[test]
@@ -978,4 +978,316 @@ fn a_refused_leader_is_a_warning_that_names_it_while_it_is_heard() {
         .alerts()
         .iter()
         .all(|a| a.kind != AlertKind::LeaderRefused));
+}
+
+/// The alert of `kind`, whose text must be the English of its number and details.
+fn numbered(h: &Health, kind: AlertKind) -> (String, Said) {
+    let a = h.alerts().iter().rfind(|a| a.kind == kind).unwrap();
+    let said = a.said.clone().expect("a number");
+    assert_eq!(said.english().as_ref(), Some(&a.text));
+    assert!(a.text.starts_with(kind.words()), "{}", a.text);
+    (a.text.clone(), said)
+}
+
+/// Milliseconds and microseconds as these alerts wrote them before the table (0.1.0-beta.7).
+fn ms(ns: i64) -> String {
+    format!("{:.1}", ns as f64 / 1e6)
+}
+
+fn us(ns: i64) -> String {
+    format!("{}", (ns as f64 / 1e3).round() as i64)
+}
+
+/// Negative, 0, about a half, and the ends.
+const DURATIONS: [i64; 21] = [
+    0,
+    1,
+    -1,
+    499,
+    500,
+    -500,
+    1_499,
+    1_500,
+    -2_500,
+    49_999,
+    50_000,
+    -50_000,
+    150_000,
+    250_000,
+    1_500_010,
+    -120_500_000,
+    999_950_000,
+    i64::MAX,
+    i64::MAX - 1,
+    i64::MIN,
+    i64::MIN + 1,
+];
+
+// Each clock alert, in each of its forms, reads byte for byte as it did before the table, and is
+// the English of its number and details.
+#[test]
+fn a_step_reads_as_before_and_as_its_details_say() {
+    let kind = AlertKind::LeaderStepped;
+    for by_ns in DURATIONS {
+        for last_ns in DURATIONS {
+            let mut h = Health::new();
+            let step = |leader: &str, by_ns| ClockEvent::Stepped {
+                leader: leader.into(),
+                by_ns,
+            };
+            h.clock_event(0, &step(LEADER_A, by_ns));
+            let one = format!(
+                "PTP leader's time jumped: by {} ms, same leader {LEADER_A}",
+                ms(by_ns)
+            );
+            assert_eq!(step(LEADER_A, by_ns).text(), one);
+            let (text, said) = numbered(&h, kind);
+            assert_eq!(text, one);
+            assert_eq!((said.message, said.details[0].number), (1004, by_ns));
+            h.clock_event(0, &step(LEADER_B, last_ns));
+            let (largest, its) = if last_ns.unsigned_abs() > by_ns.unsigned_abs() {
+                (last_ns, LEADER_B)
+            } else {
+                (by_ns, LEADER_A)
+            };
+            let (text, said) = numbered(&h, kind);
+            assert_eq!(
+                text,
+                format!(
+                    "PTP leader's time jumped: by {} ms, leader {its} (the largest of 2 steps; \
+                     last {} ms, leader {LEADER_B})",
+                    ms(largest),
+                    ms(last_ns)
+                )
+            );
+            assert_eq!((said.message, said.details[0].number), (1005, largest));
+        }
+    }
+}
+
+#[test]
+fn a_path_delay_reads_as_before_and_as_its_details_say() {
+    let kind = AlertKind::PathDelayJumped;
+    for from_ns in DURATIONS {
+        for to_ns in DURATIONS {
+            let mut h = Health::new();
+            let event = ClockEvent::PathDelayChanged {
+                leader: LEADER_A.into(),
+                from_ns,
+                to_ns,
+            };
+            // is_news adds the log step to what stands, so the ends are only sentences here.
+            let one = format!(
+                "PTP path delay jumped: {} µs to {} µs, leader {LEADER_A}",
+                us(from_ns),
+                us(to_ns)
+            );
+            assert_eq!(event.text(), one);
+            if from_ns.unsigned_abs().max(to_ns.unsigned_abs()) > 1 << 60 {
+                continue;
+            }
+            h.clock_event(0, &event);
+            let (text, said) = numbered(&h, kind);
+            assert_eq!((text, said.message), (one.clone(), 1006));
+            h.clock_event(
+                0,
+                &ClockEvent::PathDelayChanged {
+                    leader: LEADER_A.into(),
+                    from_ns: to_ns,
+                    to_ns: 777_777,
+                },
+            );
+            let (text, said) = numbered(&h, kind);
+            assert_eq!(
+                text,
+                format!(
+                    "PTP path delay jumped: {} µs to 778 µs, leader {LEADER_A} (2 changes, \
+                     between {} µs and {} µs)",
+                    us(to_ns),
+                    us(to_ns.min(777_777)),
+                    us(to_ns.max(777_777))
+                )
+            );
+            assert_eq!(said.message, 1007);
+        }
+    }
+}
+
+#[test]
+fn a_held_step_reads_as_before_and_as_its_details_say() {
+    for by_ns in DURATIONS {
+        for domain in [0, 110, 255] {
+            let mut h = Health::new();
+            h.steps_held(0, &[(domain, by_ns)]);
+            let (text, said) = numbered(&h, AlertKind::StepHeld);
+            assert_eq!(
+                text,
+                format!(
+                    "PTP step held: the leader's time moved beyond --ptp-max-step, and the old \
+                     time is kept: by {} ms, domain {domain}",
+                    ms(by_ns)
+                )
+            );
+            assert_eq!(said.message, 1010);
+        }
+    }
+}
+
+#[test]
+fn an_unlocked_contested_changed_or_thrashing_leader_reads_as_before() {
+    let mut h = Health::new();
+    run(&mut h, 0, 30, &unlocked(), &[]);
+    let (text, said) = numbered(&h, AlertKind::ClockUnlocked);
+    assert_eq!(text, "the PTP clock is not locked");
+    assert_eq!((said.message, said.details.len()), (1000, 0));
+    let master = format!("{LEADER_A}/1");
+    h.clock_event(0, &ClockEvent::Contested { master });
+    let (text, said) = numbered(&h, AlertKind::MasterContested);
+    assert_eq!(
+        text,
+        format!(
+            "PTP leader contested: another host sends as it: {LEADER_A}/1: one numbering with \
+             two contents, or two at once; the time may be pulled"
+        )
+    );
+    assert_eq!(said.message, 1003);
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    for (s, from, to) in [
+        (2, LEADER_A, LEADER_B),
+        (4, LEADER_B, LEADER_A),
+        (6, LEADER_A, LEADER_B),
+        (8, LEADER_B, LEADER_A),
+    ] {
+        run(&mut h, s, s + 1, &locked(to), &[]);
+        // The alert that stands says the newest, its details too.
+        let (text, said) = numbered(&h, AlertKind::LeaderChanged);
+        assert_eq!(text, format!("the PTP leader changed: from {from} to {to}"));
+        assert_eq!(said, Said::leader_changed(from, to));
+    }
+    let (text, said) = numbered(&h, AlertKind::LeaderThrashing);
+    assert_eq!(
+        text,
+        format!("PTP leader thrashing: 4 changes in 10 min, between {LEADER_B}, {LEADER_A}")
+    );
+    assert_eq!(said.message, 1002);
+}
+
+#[test]
+fn excess_traffic_reads_as_before_and_as_its_details_say() {
+    let kind = AlertKind::PtpExcessTraffic;
+    // Windows of 10 s and a little, as the engine's passes make them.
+    for late_ms in [0u64, 1, 7, 333, 499, 500, 501, 999, 1_500] {
+        let span_ms = PTP_WINDOW_MS + late_ms;
+        let seconds = span_ms as f64 / 1000.0;
+        for n in [5u64, 121, 123, 1_235, 6_433, 99_999] {
+            let mut h = Health::new();
+            let at = |syncs, limited| crate::network::PtpCounts {
+                master_syncs: syncs,
+                management_rate_limited: limited,
+                ..counts(0, 0, 4)
+            };
+            h.ptp(0, 0, Some(&at(0, 0)));
+            h.ptp(span_ms, 0, Some(&at(n, 0)));
+            let rate = n as f64 / seconds;
+            let (text, said) = numbered(&h, kind);
+            assert_eq!(
+                text,
+                format!(
+                    "PTP traffic beyond what the leader states: Syncs from the leader at \
+                     {rate:.1} a second, 0.1 stated"
+                )
+            );
+            assert_eq!(said.message, 1008);
+            // The same alert, now for the other reason: number and details go with the text.
+            h.ptp(2 * span_ms, 0, Some(&at(n, n)));
+            let (text, said) = numbered(&h, kind);
+            assert_eq!(
+                text,
+                format!(
+                    "PTP traffic beyond what the leader states: {n} management messages refused \
+                     for their rate in {seconds:.0} s"
+                )
+            );
+            assert_eq!(said.message, 1009);
+        }
+    }
+}
+
+#[test]
+fn refused_leaders_have_details_while_they_fit() {
+    let mut h = Health::new();
+    let kind = AlertKind::LeaderRefused;
+    let clocks: Vec<String> = (0..14u8)
+        .map(|n| identity_text(&[0, 0x1D, 0xC1, 0xFF, 0xFE, 0, 0, n]))
+        .collect();
+    // Up to past what a message holds, and back.
+    for n in [1, 12, 13, 14, 12, 2] {
+        h.leaders_refused(0, &clocks[..n]);
+        let text = format!(
+            "PTP leader refused: not in the trusted-leader list, so it is not followed: {}",
+            clocks[..n].join(", ")
+        );
+        if n <= 12 {
+            let (now, said) = numbered(&h, kind);
+            assert_eq!((now, said.message, said.details.len()), (text, 1011, n));
+        } else {
+            let a = &h.alerts()[0];
+            assert_eq!((&a.text, &a.said), (&text, &None));
+        }
+    }
+    assert_eq!(h.alerts().len(), 1);
+}
+
+// Nanoseconds that read the same are no change: nothing raised, and the alert as it was.
+#[test]
+fn a_figure_that_reads_the_same_is_no_change() {
+    let mut h = Health::new();
+    h.steps_held(0, &[(1, 1_500_000)]);
+    let before = h.alerts().to_vec();
+    assert!(h.steps_held(1, &[(1, 1_500_010)]).is_empty());
+    assert_eq!(h.alerts(), before);
+    assert!(h.steps_held(2, &[(1, 1_600_000)]).is_empty());
+    assert_ne!(h.alerts(), before);
+    let (text, said) = numbered(&h, AlertKind::StepHeld);
+    assert!(text.contains("by 1.6 ms"), "{text}");
+    assert_eq!(said.details[0].number, 1_600_000);
+}
+
+#[test]
+fn an_alert_without_a_number_says_so() {
+    let mut h = Health::new();
+    h.stand(AlertKind::Pinned, 0, String::new());
+    h.hold(AlertKind::StreamsSeenFull, true, 0, "200".into());
+    h.hold(AlertKind::StreamsSeenFull, true, 0, "201".into());
+    h.role_changed(0, "pinned primary by anonymous".into());
+    run(&mut h, 0, 30, &locked(LEADER_A), &[link(7, Fine::Missing)]);
+    assert_eq!(h.alerts().len(), 4);
+    assert!(h.alerts().iter().all(|a| a.said.is_none()));
+}
+
+// A leader's name in an event is text like any other.
+#[test]
+fn a_hostile_name_in_an_event_is_written_once_and_as_it_is() {
+    for name in [
+        "{by}",
+        "{by:ms1}",
+        "<img src=x>",
+        "\u{202e}\u{2069}",
+        "a\nb",
+    ] {
+        let mut h = Health::new();
+        h.clock_event(
+            0,
+            &ClockEvent::Stepped {
+                leader: name.into(),
+                by_ns: 1,
+            },
+        );
+        let (text, _) = numbered(&h, AlertKind::LeaderStepped);
+        assert_eq!(
+            text,
+            format!("PTP leader's time jumped: by 0.0 ms, same leader {name}")
+        );
+    }
 }

@@ -12,8 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Core, Notice};
+use crate::entry;
 use crate::health::{AlertKind, SPARE_NAME};
 use crate::levels::LevelPlan;
+use crate::line;
 use crate::patch::{
     output_key, KnownOutput, MapEntry, BLOCK_OUTPUTS, MAX_KNOWN_CHANNELS, MAX_KNOWN_OUTPUTS,
     SPEAKERS_BLOCK,
@@ -327,9 +329,11 @@ impl Core {
                 let is = known.was.is_some();
                 self.outputs.now.entry(block).or_default().spare = is;
                 if is {
-                    let line = format!(
+                    let line = entry!(
+                        Warn,
+                        Sound,
                         "{}: another device of that name is here in its place (a spare, or the same one in another socket): what is routed to it plays on that",
-                        output.name
+                        line::sound_card(&output.name)
                     );
                     self.say(unix_ms, 0, line);
                 }
@@ -391,8 +395,13 @@ impl Core {
 
     fn say_full(&mut self, unix_ms: u64, name: &str) {
         if !std::mem::replace(&mut self.outputs.full, true) {
-            let line = format!(
-                "the sound output {name} is not offered: no more than {MAX_KNOWN_OUTPUTS} with {MAX_KNOWN_CHANNELS} channels are, and the others are there or in use"
+            let line = entry!(
+                Warn,
+                Sound,
+                "the sound output {} is not offered: no more than {} with {} channels are, and the others are there or in use",
+                line::sound_card(name),
+                MAX_KNOWN_OUTPUTS,
+                MAX_KNOWN_CHANNELS
             );
             self.say(unix_ms, 0, line);
         }
@@ -414,8 +423,11 @@ impl Core {
                 changed.push(s.id);
             }
         }
-        let line = format!(
-            "the sound card is used up to its output {most}: routes on its others are gone"
+        let line = entry!(
+            Warn,
+            Sound,
+            "the sound card is used up to its output {}: routes on its others are gone",
+            most
         );
         self.say(unix_ms, 0, line);
         for id in changed {
@@ -497,8 +509,15 @@ impl Core {
         }
         if let Err(e) = speakers::save(&self.speakers_path, &self.speakers) {
             if !std::mem::replace(&mut self.outputs.not_kept, true) {
-                let file = self.speakers_path.display();
-                self.say(unix_ms, 0, format!("{file} could not be written: {e}"));
+                let file = line::path(&self.speakers_path);
+                let line = entry!(
+                    Warn,
+                    File,
+                    "{} could not be written: {}",
+                    file,
+                    line::other(e)
+                );
+                self.say(unix_ms, 0, line);
             }
         }
     }
