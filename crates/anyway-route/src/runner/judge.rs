@@ -39,6 +39,11 @@ const TOO_SOON: &str = "silent before the choice is there";
 /// The longest pass of the runner here is 50 ms: a wrong stream is heard for one, a fade and a block.
 const MOST_MS: f64 = 100.0;
 
+/// A device that goes on after it stood still: a new feed listens to it for 200 ms before it begins (Anyway
+/// Stream's), also one that goes on in the place of another, and a pass and a block more. What was heard may
+/// fall silent until then, or go on.
+const LISTENS: u64 = 48 * 310;
+
 struct Fixed(ClockModel);
 impl ClockSource for Fixed {
     fn clock(&self) -> Option<ClockModel> {
@@ -206,6 +211,8 @@ struct Card {
     first: usize,
     next: u64,
     stands: bool,
+    /// Until when a new feed may listen to it first, as it stood still.
+    listens: u64,
     missed: usize,
     there: bool,
 }
@@ -323,6 +330,7 @@ impl Judge {
             first,
             next: 0,
             stands: false,
+            listens: 0,
             missed: 0,
             there: true,
         };
@@ -400,6 +408,9 @@ impl Judge {
                 let c = &mut self.cards[n];
                 if c.stands || !c.there {
                     c.missed += c.block as usize;
+                    if c.stands {
+                        c.listens = self.frame + LISTENS;
+                    }
                     let (a, b, f) = (c.first, c.channels, self.frame);
                     for out in &mut self.outs[a..a + b] {
                         if out.since + 48_000 > f || c.stands {
@@ -430,7 +441,8 @@ impl Judge {
         let h = what(s);
         let frame = self.frame;
         let guard = 5;
-        let block = self.cards[usize::from(o >= 4)].block;
+        let card = &self.cards[usize::from(o >= 4)];
+        let (block, listens) = (card.block, frame <= card.listens);
         // Commands reach the mixer a block later, a fade of 5 ms, the guard's 5 ms.
         let slack = 2 * block + 48 * (12 + guard);
         let out = &mut self.outs[o];
@@ -466,6 +478,8 @@ impl Judge {
                     bad = Some("heard though off");
                 } else if out.began {
                     bad = Some("another heard after the choice began");
+                } else if listens && out.want.is_some_and(|w| w.0 == id.0) {
+                    // Another channel of the same stream, which has just come back.
                 } else if !out.before.contains(&id) {
                     bad = Some("a stream nobody chose now");
                 }
@@ -514,7 +528,8 @@ impl Judge {
             let c = &self.cards[usize::from(o >= 4)];
             out.goes_on = out
                 .goes_on
-                .filter(|n| whole[*n] && !c.stands && c.there && !out.began);
+                .filter(|n| whole[*n] && !c.stands && c.there && !out.began)
+                .filter(|_| self.frame > c.listens);
             if out.goes_on.is_some() && out.now == Heard::Silence && out.run > 48 * 20 {
                 out.goes_on = None;
                 out.bad.insert(TOO_SOON, out.run);
