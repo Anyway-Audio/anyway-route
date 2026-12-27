@@ -3,7 +3,7 @@
 
 //! The bound on the memory received audio takes, with real sessions on loopback, in a program of its own: the bound is the whole program's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -798,12 +798,26 @@ impl Random {
         Runner::new(Ipv4Addr::LOCALHOST, open)
     }
 
+    /// As the engine does before it applies an edit.
+    fn tell_wanted(&mut self) {
+        let mut wanted = vec![None; BLOCK_OUTPUTS + HEARD];
+        for (output, asked) in self.asked.outputs.iter().enumerate() {
+            let at = match output.checked_sub(ELSEWHERE) {
+                None => output,
+                Some(there) => BLOCK_OUTPUTS + there,
+            };
+            wanted[at] = asked.map(|(sub, _)| sub as u32);
+        }
+        self.runner.set_wanted(wanted, BTreeSet::new());
+    }
+
     fn join(&mut self, sub: usize) {
         self.join_anew(sub, false);
     }
 
     /// `over`: what plays goes on until the new session sounds, as when a path is added.
     fn join_anew(&mut self, sub: usize, over: bool) {
+        self.tell_wanted();
         let action = Action::Join {
             id: sub as u32,
             stream: self.streams[self.asked.of[sub]].clone(),
@@ -823,12 +837,14 @@ impl Random {
     }
 
     fn leave(&mut self, sub: usize) {
+        self.tell_wanted();
         self.joined[sub] = false;
         let _ = self.runner.apply(&Action::Leave { id: sub as u32 }, None);
     }
 
     /// As the core does after an edit: what has a map is joined, what has none is left.
     fn change(&mut self, sub: usize) {
+        self.tell_wanted();
         match (self.joined[sub], self.asked.map(sub)) {
             (true, None) => self.leave(sub),
             (true, map) => {
@@ -1031,6 +1047,15 @@ fn a_feed_that_goes_on_plays_no_channel_that_another_device_brings_back() {
 #[test]
 fn a_join_over_what_plays_leaves_the_memory_of_a_stream_that_starts_again() {
     random(532, 11);
+}
+
+/// The same, runs in which an output is given to a stream that there is no memory for beside what is
+/// heard, which gives way then; and in which what is given away is on an output that the device does not
+/// have, where nothing is heard to go on.
+#[test]
+fn what_is_still_heard_keeps_no_room_that_another_needs() {
+    random(1002, 1);
+    random(1016, 13);
 }
 
 fn random(seed: u64, steps: u64) {

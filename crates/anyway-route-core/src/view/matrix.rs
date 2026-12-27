@@ -24,7 +24,7 @@ use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
     sends_of, subscriptions_of, Device, Port,
 };
-use crate::health::SPARE_NAME;
+use crate::health::{AlertKind, SPARE_NAME};
 
 /// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
 /// apps play into.
@@ -801,6 +801,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 .is_some_and(|x| x.flags & 64 != 0)
             {
                 st.reason += "; another stream carries its name";
+            }
+            let waits = |a: &&super::AlertEntry| {
+                a.endpoint == sub.id && a.kind == AlertKind::StillHeard.number()
+            };
+            if let Some(a) = p.alerts.iter().find(waits) {
+                // Not silent: what these outputs played before is heard.
+                st.reason.clone_from(&a.text);
             }
             for (ch, port) in &sub.map {
                 if !super::is_output(port) {

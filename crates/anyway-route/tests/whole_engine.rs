@@ -1026,7 +1026,7 @@ fn a_fault_in_a_pass_is_said_and_the_engine_carries_on() {
 }
 
 #[test]
-fn an_output_given_to_another_subscription_falls_silent_at_once() {
+fn an_output_given_to_a_stream_that_is_not_there_plays_on_and_that_is_said() {
     let Some(interface) = interface() else { return };
     let dir = Dir::new("refeed");
     let name = "anyway-route engine refeed";
@@ -1056,50 +1056,59 @@ fn an_output_given_to_another_subscription_falls_silent_at_once() {
         fine(&core) == Some(Fine::Receiving)
     });
 
-    // Output 3 goes to a subscription whose stream does not exist.
+    // Output 3 goes to a subscription whose stream does not exist: what was heard there goes on, and
+    // after 2 s that is said.
+    let from = card.out.len();
     let mut y = sub("anyway-route engine nobody", None);
     y.id = 2;
     y.paths[0].endpoint = 2;
     lock(&core).add(engine.now_ms(), unix_ms(), y).unwrap();
     let output = |samples: &[f32], n: usize| -> Vec<f32> {
-        samples
-            .iter()
-            .skip(n - 1)
-            .step_by(OUTPUTS)
-            .copied()
-            .collect()
+        let of = samples.iter().skip(n - 1).step_by(OUTPUTS);
+        of.copied().collect()
+    };
+    let told = || -> Vec<String> {
+        let core = lock(&core);
+        let alerts = core.health().alerts().iter();
+        let of = alerts.filter(|a| a.kind == AlertKind::StillHeard && a.endpoint == 2);
+        of.map(|a| a.text.clone()).collect()
     };
     let began = Instant::now();
-    let mut from = card.out.len();
-    loop {
-        assert!(began.elapsed() < DEADLINE, "output 3 never fell silent");
+    while began.elapsed() < Duration::from_millis(1_800) {
         card.run();
-        let new = &card.out[from..];
-        if new.len() >= BLOCK * OUTPUTS {
-            if output(new, 3).iter().all(|s| *s == 0.0) {
-                break;
-            }
-            from = card.out.len();
-        }
+        assert_eq!(told(), Vec::<String>::new());
     }
-    let start = card.out.len();
-    while card.out.len() < start + 50 * BLOCK * OUTPUTS {
+    card.until(DEADLINE, "said", || !told().is_empty());
+    let out = lock(&core).patch().output_name(3).unwrap().to_string();
+    let says = format!("anyway-route engine nobody has not come: still heard on {out}: {name}");
+    assert_eq!(told(), [says]);
+    let heard = output(&card.out[from..], 3);
+    let quiet = heard.as_chunks::<48>().0.iter();
+    let quiet = quiet.filter(|ms| ms.iter().all(|s| s.abs() < 0.05));
+    assert_eq!(quiet.count(), 0, "ms of output 3 silent");
+    assert_eq!(fine(&core), Some(Fine::Receiving));
+    assert_eq!(lock(&core).state(2).map(|s| s.fine), Some(Fine::Missing));
+
+    // Switched off, it is silent at once, though nothing of that subscription was joined.
+    lock(&core)
+        .set_enabled(engine.now_ms(), unix_ms(), 2, false)
+        .unwrap();
+    let off = card.out.len();
+    card.until(DEADLINE, "taken back", || told().is_empty());
+    while card.out.len() < off + 60 * BLOCK * OUTPUTS {
         card.run();
     }
-    let after = &card.out[start..];
+    let after = &card.out[off + 20 * BLOCK * OUTPUTS..];
     assert!(
         output(after, 3).iter().all(|s| *s == 0.0),
         "output 3 sounds"
     );
-    let last = output(&after[40 * BLOCK * OUTPUTS..], 2);
-    let peak = last.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+    let peak = output(after, 2).iter().fold(0.0f32, |p, s| p.max(s.abs()));
     let level = 20.0 * f64::from(peak).log10();
     assert!(
         (level - LEVEL_DB).abs() < 1.0,
         "output 2 at {level:.2} dBFS"
     );
-    assert_eq!(fine(&core), Some(Fine::Receiving));
-    assert_eq!(lock(&core).state(2).map(|s| s.fine), Some(Fine::Missing));
 
     engine.stop();
     sender.stop();

@@ -1523,6 +1523,7 @@ impl Pass {
         self.at(Part::Decide);
         let (now, unix) = (self.now_ms(), unix_ms());
         let mut for_lines = Vec::new();
+        let (wanted, chosen);
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
             self.timed_by
@@ -1551,6 +1552,7 @@ impl Pass {
                     (action, map)
                 })
                 .collect();
+            (wanted, chosen) = (core.patch().wanted(), core.take_chosen());
             (actions, core.take_send_actions())
         };
 
@@ -1559,6 +1561,8 @@ impl Pass {
         for (used, action, chosen) in for_lines {
             self.apply_line_source(&action, &used, chosen);
         }
+        // Before any of them is applied: it says what goes on until its successor is there.
+        self.runner.set_wanted(wanted, chosen);
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;
@@ -1605,6 +1609,9 @@ impl Pass {
         let running = self.runner.running_ptp(domain);
         let clock = clock_state(domain, running.as_deref());
         let counts = running.as_deref().map(ptp_counts);
+        let beside = running
+            .as_deref()
+            .is_some_and(|p| p.status().another_program);
         let told = match running {
             Some(s) => self.ptp_watch.read(&s),
             None => {
@@ -1617,6 +1624,7 @@ impl Pass {
             let mut core = lock(&self.core);
             core.set_clock(clock);
             let unix = unix_ms();
+            core.another_ptp(unix, beside);
             core.set_ptp_counts(now, unix, counts);
             core.set_audio_held(anyway_stream::ring::buffer_bytes() as u64);
             // Every running clock's held step, not only the engine's domain's.
@@ -1653,6 +1661,11 @@ impl Pass {
         let reports = self.runner.reports(local_now_ns());
         let samples = self.runner.take_samples();
         self.tell_reports(samples, reports);
+        let one = |o: usize| u16::try_from(o + 1).ok();
+        let still = self.runner.still_heard().into_iter();
+        let still = still.map(|s| (s.name, s.outputs.into_iter().filter_map(one).collect()));
+        let still: Vec<(String, Vec<u16>)> = still.collect();
+        lock(&self.core).still_heard(self.now_ms(), unix_ms(), &still);
     }
 
     fn tell_reports(&mut self, samples: Vec<(u32, Sample)>, reports: Vec<(u32, Report)>) {

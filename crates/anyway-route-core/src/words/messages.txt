@@ -97,3 +97,24 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}
   PTP leader refused: not in the trusted-leader list, so it is not followed: 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01
   note: The trusted-leader list names the clocks that may lead. {clocks} are the ones refused, one or more.
+
+1012 alert_still_heard
+  0 next: 1 name
+  1 outputs: 1 name, a list
+  2 streams: 1 name, a list
+  {next} has not come: still heard on {outputs}: {streams}
+  Stage Left has not come: still heard on Out 1, Out 2: Desk Mix
+  note: {next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more.
+
+1013 alert_still_heard_many
+  0 next: 1 name
+  1 count: 3 count
+  2 streams: 1 name, a list
+  {next} has not come: still heard on {count} outputs: {streams}
+  Stage Left has not come: still heard on 32 outputs: Desk Mix
+  note: As alert_still_heard, for more outputs than are named. Nine or more.
+
+1014 alert_clock_another_program
+  another PTP program runs on this computer: only one of them should serve
+  another PTP program runs on this computer: only one of them should serve
+  note: To serve: to give the time to other devices. Two programs on one computer may not hear each other, and then both give it.

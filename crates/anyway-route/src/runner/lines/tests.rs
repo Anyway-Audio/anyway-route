@@ -293,7 +293,7 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
 /// one is sent on until the new one can be, however the join goes, but not for ever.
 #[test]
 fn a_change_to_a_source_not_received_yet_leaves_no_hole() {
-    let Some(mut lab) = Lab::new(42_334, 40) else {
+    let Some(mut lab) = Lab::new(42_374, 90) else {
         return;
     };
     let mut now = 1;

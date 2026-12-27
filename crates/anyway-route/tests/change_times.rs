@@ -157,7 +157,11 @@ impl Rig {
         }
     }
 
-    fn wanted(&mut self) {}
+    fn wanted(&mut self) {
+        let of = |o: usize| self.maps.iter().position(|m| m[o].is_some());
+        let wanted = (0..OUTPUTS).map(|o| of(o).map(|n| n as u32 + 1)).collect();
+        self.runner.set_wanted(wanted, Default::default());
+    }
 
     /// Plays for `ms` in real time, with a pass after each block.
     fn play(&mut self, ms: i64) {
@@ -280,6 +284,9 @@ fn a_change_is_heard_soon_and_silences_nothing() {
         ("received", received, 40.0),
         ("new channel", new, 150.0),
         ("new session", again, 150.0),
+        ("another stream, received", press, 40.0),
+        // Its clock is new too, and is listened to for 200 ms.
+        ("another stream, not received", cold, 330.0),
     ] {
         assert!(
             took <= most && silent == 0.0,
@@ -287,5 +294,4 @@ fn a_change_is_heard_soon_and_silences_nothing() {
         );
     }
     assert!(off.0 <= 30.0, "{off:?}");
-    let _ = (press, cold);
 }

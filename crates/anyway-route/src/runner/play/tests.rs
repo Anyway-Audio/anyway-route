@@ -104,17 +104,21 @@ impl Rig {
     fn choose(&mut self, stream: usize, map: &[Option<u16>]) {
         self.want = (stream, map.to_vec());
         self.play.asked = true;
-        self.play.settle(&mut self.sink, self.sim.now_ns());
+        self.play
+            .settle(&mut self.sink, &|_| false, self.sim.now_ns());
         self.drive();
     }
 
     fn drive(&mut self) {
         let (n, map) = self.want.clone();
         if !plays(&map) {
-            return self.play.silence(&mut self.sink, self.sim.now_ns());
+            return self
+                .play
+                .silence(&mut self.sink, &|_| false, self.sim.now_ns());
         }
         let source = Source {
             session: n as u64,
+            name: "a stream".into(),
             reader: self.sim.streams[n].reader.clone(),
             clock: self.sim.clock(),
             media: self.sim.media(),
@@ -125,13 +129,14 @@ impl Rig {
         let now_ns = self.sim.now_ns();
         let driven = self
             .play
-            .drive(&mut self.sink, &source, &map, false, now_ns);
+            .drive(&mut self.sink, &source, &map, false, &|_| false, now_ns);
         driven.unwrap();
     }
 
     /// What the engine does at each report, and what must hold at every moment.
     fn report(&mut self) {
-        self.play.settle(&mut self.sink, self.sim.now_ns());
+        self.play
+            .settle(&mut self.sink, &|_| false, self.sim.now_ns());
         self.drive();
         self.sink.collect();
         let asked = self.play.earlier.iter().filter(|e| e.asked.is_some());
@@ -342,7 +347,7 @@ fn random_changes_end_with_the_last_choice() {
                 let left = usize::from(plays(&map));
                 assert_eq!(rig.sink.sink.feeds(), left, "seed {seed}, step {step}");
                 assert_eq!(rig.play.feeds().count(), left, "seed {seed}, step {step}");
-                assert!(!rig.play.pending && rig.play.waits_since_ns.is_none());
+                assert!(!rig.play.pending && rig.play.earlier.is_empty());
             }
         }
     }

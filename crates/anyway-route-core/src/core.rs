@@ -35,6 +35,7 @@ use crate::send_state::{
 };
 use crate::speakers::{self, SpeakersWere};
 use crate::store::{Loaded, Mode, Store, OLDER_KEPT};
+use crate::words::Said;
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
@@ -219,6 +220,10 @@ struct HeldBack {
 }
 
 pub struct Core {
+    /// Subscriptions that a person or a controller gave another stream since the engine last asked.
+    chosen: BTreeSet<u32>,
+    /// What is still heard on an output that is to play something else ([`Core::still_heard`]).
+    still: BTreeMap<u16, Still>,
     patch: Patch,
     /// The sound outputs beside the engine's card, as they are now.
     outputs: outputs::Outputs,
@@ -395,6 +400,17 @@ fn session_of(s: &Subscription) -> Option<(std::net::Ipv4Addr, u64)> {
     let sdp = anyway_stream_proto::sdp::Sdp::parse(s.paths.first()?.sdp.as_deref()?).ok()?;
     let stream = sdp.streams().into_iter().next()?;
     Some((stream.origin, stream.session_id))
+}
+
+/// How long a stream chosen may take before it is said that the one before is still heard.
+pub const STILL_HEARD_MS: u64 = 2_000;
+
+/// What is still heard on an output.
+struct Still {
+    /// The stream chosen for it.
+    next: String,
+    stream: String,
+    since_ms: u64,
 }
 
 /// The SAP directory's sessions at most (anyway-stream's `discovery::MAX_SESSIONS`).
@@ -863,6 +879,8 @@ impl Core {
             );
         }
         let mut core = Core {
+            chosen: BTreeSet::new(),
+            still: BTreeMap::new(),
             patch,
             send_name,
             resolver,
@@ -1620,6 +1638,70 @@ impl Core {
         Ok(id)
     }
 
+    /// The subscriptions given another stream since this was last asked: what they played before is
+    /// heard until the new one is there.
+    pub fn take_chosen(&mut self) -> BTreeSet<u32> {
+        std::mem::take(&mut self.chosen)
+    }
+
+    /// What is heard now on outputs that are to play something else, which has not come: each stream's
+    /// name, and the outputs. Once a choice has been waited for as long as [`STILL_HEARD_MS`], that is an alert
+    /// about its subscription.
+    pub fn still_heard(&mut self, now_ms: u64, unix_ms: u64, heard: &[(String, Vec<u16>)]) {
+        if heard.is_empty() && self.still.is_empty() {
+            return;
+        }
+        let mut still = BTreeMap::new();
+        let mut told: BTreeMap<u32, (Vec<String>, Vec<String>)> = BTreeMap::new();
+        for (stream, output) in heard
+            .iter()
+            .flat_map(|(s, o)| o.iter().map(move |o| (s, *o)))
+        {
+            let mut subs = self.patch.subscriptions.iter();
+            let next = subs.find(|s| s.enabled && s.map.iter().any(|m| m.output == output));
+            // Its own stream, by another session: its state says what is amiss.
+            let Some(next) = next.filter(|s| s.name != *stream) else {
+                continue;
+            };
+            let known = self.still.get(&output);
+            let known = known.filter(|k| k.next == next.name && k.stream == *stream);
+            let since_ms = known.map_or(now_ms, |k| k.since_ms);
+            if now_ms.saturating_sub(since_ms) >= STILL_HEARD_MS {
+                let (outputs, streams) = told.entry(next.id).or_default();
+                outputs.push(
+                    self.patch
+                        .output_name(output)
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+                if !streams.contains(stream) {
+                    streams.push(stream.clone());
+                }
+            }
+            still.insert(
+                output,
+                Still {
+                    next: next.name.clone(),
+                    stream: stream.clone(),
+                    since_ms,
+                },
+            );
+        }
+        self.still = still;
+        let kind = AlertKind::StillHeard;
+        let standing = self.health.alerts().iter().filter(|a| a.kind == kind);
+        let mut ids: BTreeSet<u32> = standing.map(|a| a.endpoint).collect();
+        ids.extend(told.keys());
+        for id in ids {
+            let name = self.patch.get(id).map(|s| s.name.clone());
+            let said = told.get(&id).zip(name);
+            let said =
+                said.map(|((outputs, streams), name)| Said::still_heard(&name, outputs, streams));
+            let (changes, moved) = self.health.hold_said(kind, id, unix_ms, said);
+            self.take_held(unix_ms, changes, moved);
+        }
+    }
+
     /// Makes every route in `lines` as one edit ([`Patch::with_routes`]: Hold and Take, a saved
     /// set recalled; `set` is the set's name, for the history). One line's `expects` that no
     /// longer holds refuses all of it (`PatchError::Changed`). The patch is saved once; if it
@@ -2310,9 +2392,13 @@ impl Core {
         } else {
             None
         };
+        let another = old.name != sub.name || old.paths.first() != sub.paths.first();
         *s = Subscription { identity, ..sub };
         s.check_change(&old)?;
         self.commit(unix_ms, copy)?;
+        if another {
+            self.chosen.insert(id);
+        }
         self.route_sub(unix_ms, id, what);
         self.upsert_set(now_ms, unix_ms, id);
         for l in lost {
@@ -2438,6 +2524,7 @@ impl Core {
             true => Follow::Name,
             false => self.follow_of(&name, sdp.as_deref()),
         };
+        let was = self.patch.get(id).map(|s| (s.name.clone(), session_of(s)));
         self.edit(now_ms, unix_ms, (id, RouteChange::SourceSet), true, |s| {
             let same = s.name == name;
             let was = session_of(s);
@@ -2455,6 +2542,10 @@ impl Core {
                 s.identity = None;
             }
         })?;
+        let is = self.patch.get(id).map(|s| (s.name.clone(), session_of(s)));
+        if is != was {
+            self.chosen.insert(id);
+        }
         // A person chose this stream: whichever unit it comes from now is the right one.
         let acts = self.resolver.accept(now_ms, id);
         self.apply(now_ms, unix_ms, acts);
@@ -4104,6 +4195,15 @@ impl Core {
 
     pub fn identity(&self) -> Identity {
         self.identity
+    }
+
+    /// Whether another PTP program (ptp4l, say) runs on this computer beside the engine's clock.
+    pub fn another_ptp(&mut self, unix_ms: u64, runs: bool) {
+        let said = runs.then(Said::another_ptp);
+        let (changes, moved) = self
+            .health
+            .hold_said(AlertKind::AnotherPtp, 0, unix_ms, said);
+        self.take_held(unix_ms, changes, moved);
     }
 
     /// The engine was ended so often for a sound that stands still that it is ended for it no
