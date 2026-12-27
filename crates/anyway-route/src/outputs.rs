@@ -423,6 +423,24 @@ struct Slot {
     told: OutputState,
 }
 
+impl Slot {
+    /// Its device went, and may be back already: its sound broke off for that, and it is no
+    /// device that doesn't open. The waits start over, one that has begun too.
+    fn went(&mut self, now_ms: u64, went: &[String]) {
+        let (At::Opening { ask, .. } | At::Open { ask, .. } | At::Failed { ask, .. }) = &self.at
+        else {
+            return;
+        };
+        if !went.contains(&ask.id) {
+            return;
+        }
+        self.backoff.reset();
+        if let At::Failed { again_ms, .. } = &mut self.at {
+            *again_ms = (*again_ms).min(now_ms + self.backoff.wait_ms());
+        }
+    }
+}
+
 /// The engine's part: which outputs are to be open now, and the way there.
 pub struct Outputs {
     system: Box<dyn System>,
@@ -546,6 +564,9 @@ impl Outputs {
             }
             self.asked(&core.blocks_in_use(), &core.patch().known_outputs)
         };
+        for slot in self.slots.values_mut() {
+            slot.went(now_ms, &looked.went);
+        }
         self.failures(now_ms, runner);
         let blocks: BTreeSet<u8> = asked.keys().chain(self.slots.keys()).copied().collect();
         for block in blocks {
