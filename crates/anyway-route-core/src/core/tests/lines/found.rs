@@ -89,7 +89,7 @@ impl Rig {
             self.announce(i);
         }
     }
-    fn channel(&self, uid: Id, c: usize) -> (SourceState, Option<String>) {
+    pub(super) fn channel(&self, uid: Id, c: usize) -> (SourceState, Option<String>) {
         let now = self.c.lines().unwrap();
         let line = now.lines.iter().find(|l| l.line.uid == uid).unwrap();
         let (state, why) = line.channels[c - 1].clone();

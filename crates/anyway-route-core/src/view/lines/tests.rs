@@ -564,6 +564,93 @@ fn the_lines_can_be_carried_here_when_their_computer_is_gone() {
     );
 }
 
+/// "Booth" and "Rack" of one system, each carrying the lines by its own copy.
+fn both() -> (Device, Device) {
+    let (mut b, r) = (booth(), rack([6; 16], dante_carrier::SENDS));
+    b.dante.as_mut().unwrap().system = [1; 16];
+    (b, r)
+}
+
+fn stands_by(d: &mut Device) {
+    let l = d.dante.as_mut().unwrap();
+    l.chain[0].state = dante_carrier::READY;
+    for line in &mut l.lines {
+        line.state = dante_line::NOT_OUR_TURN;
+        line.text = "192.0.2.6 sends it".into();
+    }
+}
+
+/// The computer that carried the lines is back and stands by; its copy has the routes of before, and
+/// lacks a line made since. It was offered to carry them again, with "nothing changes". Only the one
+/// that sends them now is.
+#[test]
+fn a_computer_that_comes_back_is_not_offered_its_old_copy() {
+    for home in ["booth:1", "rack:1"] {
+        let (mut b, mut r) = both();
+        stands_by(&mut b);
+        b.dante.as_mut().unwrap().lines.pop();
+        b.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+        r.dante.as_mut().unwrap().lines[0].channels[0].source = source(2);
+        let p = panel(&[b.clone(), r.clone()], home);
+        assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2), "{home}");
+        assert_eq!(p.carry.engine, "rack:1", "{home}");
+        assert_eq!(p.carry.stop, ["booth:1"], "{home}");
+        assert!(
+            p.note
+                .starts_with("Booth has the same lines too and stands by"),
+            "{}",
+            p.note
+        );
+        // Neither sends: which of the two copies is the one meant, nobody knows.
+        stands_by(&mut r);
+        let p = panel(&[b, r], home);
+        assert_eq!(p.carry, Carry::default(), "{home}");
+        assert!(!p.note.is_empty());
+    }
+}
+
+/// The page was open when the computer that carried the lines died: its last answer stood in the way,
+/// and the button that the alert names was not there.
+#[test]
+fn a_page_that_was_open_offers_the_way_back() {
+    let (mut b, _) = both();
+    let r = rack(BOOTH, dante_carrier::NOT_HERE);
+    b.reachable = false;
+    let p = panel(&[b.clone(), r.clone()], "rack:1");
+    assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2));
+    assert_eq!((p.carry.engine.as_str(), p.note.as_str()), ("rack:1", ""));
+    assert!(p.carry.stop.is_empty());
+    // Heard all the same: only the page does not reach it.
+    let r = rack(BOOTH, dante_carrier::SENDS);
+    let p = panel(&[b.clone(), r], "rack:1");
+    assert_eq!(
+        (p.engine.as_str(), &p.carry),
+        ("booth:1", &Carry::default())
+    );
+    // No copy here.
+    let mut r = rack(BOOTH, dante_carrier::NOT_HERE);
+    r.dante.as_mut().unwrap().lines.clear();
+    let p = panel(&[b, r], "rack:1");
+    assert_eq!(
+        (p.engine.as_str(), &p.carry),
+        ("booth:1", &Carry::default())
+    );
+}
+
+/// A file that names two computers sends nothing, and its alert names the button.
+#[test]
+fn a_file_that_names_two_computers_has_the_button() {
+    let mut r = rack([6; 16], dante_carrier::READY);
+    let l = r.dante.as_mut().unwrap();
+    l.chain.push(DanteCarrierEntry {
+        device_id: BOOTH,
+        name: "Booth".into(),
+        state: dante_carrier::NOT_HERE,
+    });
+    let p = panel(&[r], "rack:1");
+    assert_eq!(p.carry.engine, "rack:1");
+}
+
 /// Before the first line the panel is the one of the engine the page is of; with none that does lines
 /// there is no panel.
 #[test]
