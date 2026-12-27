@@ -13,15 +13,16 @@ use std::time::{Duration, Instant};
 const SOON: Duration = Duration::from_secs(20);
 
 fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = 50_000 + (std::process::id() % 12_000) as u16;
-    loop {
-        let port = start + NEXT.fetch_add(1, Ordering::Relaxed);
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
+    use std::sync::{LazyLock, Mutex};
+    // All tried before the first program starts: on a Mac one that starts at that moment may
+    // inherit the socket that tries a port, and hold the port for as long as it runs.
+    static FREE: LazyLock<Mutex<Vec<u16>>> = LazyLock::new(|| {
+        let start = 50_000 + (std::process::id() % 12_000) as u16;
+        let free = |port: &u16| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok();
+        Mutex::new((start..).filter(free).take(64).collect())
+    });
+    let port = FREE.lock().unwrap().pop();
+    port.expect("no test program starts so many")
 }
 
 struct Dir(PathBuf);

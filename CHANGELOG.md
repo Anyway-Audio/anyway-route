@@ -41,6 +41,9 @@ Known limits:
   16 sent and 16 Dante lines, and the engine at real-time priority, about one packet in a hundred of the lines
   left up to 18 ms late, too late for a Dante receiver. At ordinary priority hardly any did. The sends of
   0.1.0-beta.7 wake up late there in the same way.
+- **Dante lines were not tried on a real Mac.** On a hosted virtual one, over loopback, 15,000 packets of a
+  line all left within 0.6 ms of their time; with several engines at once about one in 200 was later, by up to
+  16 ms.
 - **After the whole computer stood still for a moment** (heavy overload) sound was not back within 5 s in
   some runs of a test, as in 0.1.0-beta.7.
 - **Those of 0.1.0-beta.7 stand:** no sound output was tried on a real Mac or Windows computer, a pair whose
