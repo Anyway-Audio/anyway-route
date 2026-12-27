@@ -46,7 +46,12 @@ fn as_file() -> String {
                 "" => String::new(),
                 how => format!(", {how}"),
             };
-            writeln!(out, "  {slot} {}: {} {kind}{list}{how}", p.name, p.kind as u8).unwrap();
+            writeln!(
+                out,
+                "  {slot} {}: {} {kind}{list}{how}",
+                p.name, p.kind as u8
+            )
+            .unwrap();
         }
         writeln!(out, "  {}", m.english).unwrap();
         writeln!(out, "  {}", example(m).english().unwrap()).unwrap();
@@ -172,9 +177,27 @@ fn a_table_with_a_fault_in_a_sentence_fails() {
         ("a key with a dot", key("alert_clock.x")),
         ("a key with capitals", key("alert_X")),
         ("a key with a hyphen", key("alert_a-b")),
-        ("a how that does not suit a name", Message { places: leaked, ..good }),
-        ("a duration written plain", Message { places: slow, ..good }),
-        ("a decimal as a duration", Message { places: odd, ..good }),
+        (
+            "a how that does not suit a name",
+            Message {
+                places: leaked,
+                ..good
+            },
+        ),
+        (
+            "a duration written plain",
+            Message {
+                places: slow,
+                ..good
+            },
+        ),
+        (
+            "a decimal as a duration",
+            Message {
+                places: odd,
+                ..good
+            },
+        ),
     ] {
         assert!(faults(&m).is_err(), "{what}");
     }
@@ -241,8 +264,14 @@ fn the_notes_name_the_keys_they_mean() {
     for m in MESSAGES {
         assert!(!m.note.contains("clock."), "{}: {}", m.key, m.note);
     }
-    assert!(message(1005).unwrap().note.starts_with("As alert_clock_leader_stepped,"));
-    assert!(message(1007).unwrap().note.starts_with("As alert_clock_path_delay_jumped,"));
+    assert!(message(1005)
+        .unwrap()
+        .note
+        .starts_with("As alert_clock_leader_stepped,"));
+    assert!(message(1007)
+        .unwrap()
+        .note
+        .starts_with("As alert_clock_path_delay_jumped,"));
 }
 
 #[test]

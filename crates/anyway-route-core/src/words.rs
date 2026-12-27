@@ -6,21 +6,25 @@
 //! its own sentence by the number and puts the same details in it. The clock's alerts are here;
 //! the others follow.
 //!
-//! **The rule.** Once released, a number never changes its meaning, and its places never change:
-//! not their order, their kinds or how they are written. New places mean a new number. Correcting
-//! the English's spelling is allowed. `words/messages.txt` is the whole table as it reads; a test
-//! compares the two (`ANYWAY_ROUTE_WRITE_MESSAGES=1` writes it).
+//! **The rule.** From the first release whose engine answers GetAlertDetails, these never change
+//! for a number: what it means, the order of its details, their kind, whether one is a list, the
+//! unit and the sign. New places, or a change in any of these, mean a new number. Not fixed: the
+//! wording, the key, the note, and how a value is written. Durations are nanoseconds; for a jump
+//! of the leader's time, new minus old (a step forward is positive). `words/messages.txt` is the
+//! whole table as it reads; a test compares the two (`ANYWAY_ROUTE_WRITE_MESSAGES=1` writes it).
 //!
-//! **Rounding** is part of how a place is written and never changes: a number shown to fewer
-//! digits than it holds is rounded to the nearest on its f64 value, and an exact half goes to the
-//! even digit (`ms1`, `s0`, `min0`, `d1`); `us0` alone sends an exact half away from zero. A
-//! screen in another language does the same, or may differ from the English in the last digit.
+//! **How a value is written today** (`How`): a number shown to fewer digits than it holds is
+//! rounded to the nearest on its f64 value, and an exact half goes to the even digit (`ms1`,
+//! `s0`, `min0`, `d1`); `us0` alone sends an exact half away from zero. A screen in another
+//! language writes in the unit its sentence uses, rounded to the nearest, and at an exact half the
+//! last digit may differ from the English.
 //!
-//! **A sentence** is whole: an alert's headline is part of it. `{name}` is a place; `{name:how}`
-//! says how a number is written, unit included (`How`). The details carry the number as it was
-//! measured, not rounded, except a decimal, which is in thousandths, at most 1.5 of them off, and is
-//! meant to be shown with one decimal. Names go in as they are: nothing here cleans them, so what is made here
-//! is set as text on a screen, never as HTML.
+//! **A sentence** is whole: an alert's headline is part of it. `{name}` is a place, nothing else;
+//! how a number is written, unit included, stands beside the place ([`Place::how`]), not in the
+//! sentence. The details carry the number as it was measured, not rounded, except a decimal,
+//! which is in thousandths, at most 1.5 of them off, and is meant to be shown with one decimal.
+//! Names go in as they are: nothing here cleans them, so what is made here is set as text on a
+//! screen, never as HTML.
 
 use crate::entry;
 use crate::line::{self, Line};
@@ -77,6 +81,8 @@ pub enum Example {
 pub struct Place {
     pub name: &'static str,
     pub kind: Kind,
+    /// How its number is written, unit included; [`How::Plain`] for a text or a whole number.
+    pub how: How,
     pub example: Example,
 }
 
@@ -93,9 +99,9 @@ pub struct Message {
     pub note: &'static str,
 }
 
-/// How a number is written, the unit included: what follows the ":" in a place.
+/// How a number is written, the unit included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum How {
+pub enum How {
     /// Nothing follows: a text, or a whole number.
     Plain,
     /// `ms1`: nanoseconds as ms with one decimal, to the nearest on the f64 value, an exact half to
@@ -115,19 +121,19 @@ enum How {
 }
 
 impl How {
-    fn of(name: &str) -> Option<How> {
-        Some(match name {
-            "" => How::Plain,
-            "ms1" => How::Ms1,
-            "us0" => How::Us0,
-            "s0" => How::S0,
-            "min0" => How::Min0,
-            "d1" => How::D1,
-            _ => return None,
-        })
+    /// Its name in `words/messages.txt`; empty for [`How::Plain`].
+    pub fn name(self) -> &'static str {
+        match self {
+            How::Plain => "",
+            How::Ms1 => "ms1",
+            How::Us0 => "us0",
+            How::S0 => "s0",
+            How::Min0 => "min0",
+            How::D1 => "d1",
+        }
     }
 
-    fn suits(self, kind: Kind) -> bool {
+    pub fn suits(self, kind: Kind) -> bool {
         match self {
             How::Plain => matches!(kind, Kind::Name | Kind::Literal | Kind::Count),
             How::Ms1 | How::Us0 | How::S0 | How::Min0 => kind == Kind::Duration,
@@ -135,7 +141,7 @@ impl How {
         }
     }
 
-    fn write(self, d: &Detail) -> String {
+    pub fn write(self, d: &Detail) -> String {
         let n = d.number as f64;
         match self {
             How::Plain if d.kind == Kind::Count as u8 => d.number.to_string(),
@@ -153,8 +159,13 @@ const fn place(name: &'static str, kind: Kind, example: Example) -> Place {
     Place {
         name,
         kind,
+        how: How::Plain,
         example,
     }
+}
+
+const fn written(place: Place, how: How) -> Place {
+    Place { how, ..place }
 }
 
 const fn clock(name: &'static str) -> Place {
@@ -174,8 +185,8 @@ const fn clock_b(name: &'static str) -> Place {
     )
 }
 
-const fn duration(name: &'static str, ns: i64) -> Place {
-    place(name, Kind::Duration, Example::Number(ns))
+const fn duration(name: &'static str, how: How, ns: i64) -> Place {
+    written(place(name, Kind::Duration, Example::Number(ns)), how)
 }
 
 const fn count(name: &'static str, n: i64) -> Place {
@@ -183,7 +194,10 @@ const fn count(name: &'static str, n: i64) -> Place {
 }
 
 const fn decimal(name: &'static str, thousandths: i64) -> Place {
-    place(name, Kind::Decimal, Example::Number(thousandths))
+    written(
+        place(name, Kind::Decimal, Example::Number(thousandths)),
+        How::D1,
+    )
 }
 
 const CLOCKS: Example = Example::List(&["00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01"]);
@@ -205,32 +219,32 @@ const LEADER_REFUSED: u16 = 1011;
 pub const MESSAGES: &[Message] = &[
     Message {
         number: UNLOCKED,
-        key: "clock.unlocked",
+        key: "alert_clock_unlocked",
         english: "the PTP clock is not locked",
         places: &[],
         note: "Locked: the engine's time follows the leader's.",
     },
     Message {
         number: LEADER_CHANGED,
-        key: "clock.leader_changed",
+        key: "alert_clock_leader_changed",
         english: "the PTP leader changed: from {from} to {to}",
         places: &[clock("from"), clock_b("to")],
         note: "The leader is the clock every device takes its time from.",
     },
     Message {
         number: LEADER_THRASHING,
-        key: "clock.leader_thrashing",
-        english: "PTP leader thrashing: {changes} changes in {span:min0}, between {clocks}",
+        key: "alert_clock_leader_thrashing",
+        english: "PTP leader thrashing: {changes} changes in {span}, between {clocks}",
         places: &[
             count("changes", 3),
-            duration("span", 600_000_000_000),
+            duration("span", How::Min0, 600_000_000_000),
             place("clocks", Kind::Literal, CLOCKS),
         ],
         note: "Clocks take the lead from one another again and again. Three changes or more.",
     },
     Message {
         number: MASTER_CONTESTED,
-        key: "clock.master_contested",
+        key: "alert_clock_master_contested",
         english: "PTP leader contested: another host sends as it: {master}: one numbering with two contents, or two at once; the time may be pulled",
         places: &[place(
             "master",
@@ -241,76 +255,76 @@ pub const MESSAGES: &[Message] = &[
     },
     Message {
         number: LEADER_STEPPED,
-        key: "clock.leader_stepped",
-        english: "PTP leader's time jumped: by {by:ms1}, same leader {leader}",
-        places: &[duration("by", -120_500_000), clock("leader")],
+        key: "alert_clock_leader_stepped",
+        english: "PTP leader's time jumped: by {by}, same leader {leader}",
+        places: &[duration("by", How::Ms1, -120_500_000), clock("leader")],
         note: "The leader stayed, and its time moved at once, forward or back.",
     },
     Message {
         number: LEADER_STEPPED_SEVERAL,
-        key: "clock.leader_stepped_several",
-        english: "PTP leader's time jumped: by {by:ms1}, leader {leader} (the largest of {count} steps; last {last:ms1}, leader {last_leader})",
+        key: "alert_clock_leader_stepped_several",
+        english: "PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} steps; last {last}, leader {last_leader})",
         places: &[
-            duration("by", 200_000_000),
+            duration("by", How::Ms1, 200_000_000),
             clock("leader"),
             count("count", 2),
-            duration("last", 1_500_000),
+            duration("last", How::Ms1, 1_500_000),
             clock_b("last_leader"),
         ],
-        note: "As clock.leader_stepped, more than once: the largest jump, how many, and the last. Two or more.",
+        note: "As alert_clock_leader_stepped, more than once: the largest jump, how many, and the last. Two or more.",
     },
     Message {
         number: PATH_DELAY_JUMPED,
-        key: "clock.path_delay_jumped",
-        english: "PTP path delay jumped: {from:us0} to {to:us0}, leader {leader}",
+        key: "alert_clock_path_delay_jumped",
+        english: "PTP path delay jumped: {from} to {to}, leader {leader}",
         places: &[
-            duration("from", 25_000),
-            duration("to", 2_025_000),
+            duration("from", How::Us0, 25_000),
+            duration("to", How::Us0, 2_025_000),
             clock("leader"),
         ],
         note: "How long a packet takes from the leader to here moved at once.",
     },
     Message {
         number: PATH_DELAY_JUMPED_SEVERAL,
-        key: "clock.path_delay_jumped_several",
-        english: "PTP path delay jumped: {from:us0} to {to:us0}, leader {leader} ({count} changes, between {low:us0} and {high:us0})",
+        key: "alert_clock_path_delay_jumped_several",
+        english: "PTP path delay jumped: {from} to {to}, leader {leader} ({count} changes, between {low} and {high})",
         places: &[
-            duration("from", 2_025_000),
-            duration("to", 400_000),
+            duration("from", How::Us0, 2_025_000),
+            duration("to", How::Us0, 400_000),
             clock("leader"),
             count("count", 2),
-            duration("low", 400_000),
-            duration("high", 2_025_000),
+            duration("low", How::Us0, 400_000),
+            duration("high", How::Us0, 2_025_000),
         ],
-        note: "As clock.path_delay_jumped, more than once: the newest change, how many, and the shortest and longest delay moved to. Two or more.",
+        note: "As alert_clock_path_delay_jumped, more than once: the newest change, how many, and the shortest and longest delay moved to. Two or more.",
     },
     Message {
         number: SYNC_RATE,
-        key: "clock.sync_rate",
-        english: "PTP traffic beyond what the leader states: Syncs from the leader at {rate:d1} a second, {stated:d1} stated",
+        key: "alert_clock_sync_rate",
+        english: "PTP traffic beyond what the leader states: Syncs from the leader at {rate} a second, {stated} stated",
         places: &[decimal("rate", 64_000), decimal("stated", 8_000)],
         note: "Sync is a PTP message, not translated. The leader says how many it sends a second, and more arrive.",
     },
     Message {
         number: MANAGEMENT_REFUSED,
-        key: "clock.management_refused",
-        english: "PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span:s0}",
-        places: &[count("count", 300), duration("span", 10_000_000_000)],
+        key: "alert_clock_management_refused",
+        english: "PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span}",
+        places: &[count("count", 300), duration("span", How::S0, 10_000_000_000)],
         note: "Management messages are a kind of PTP message. One or more.",
     },
     Message {
         number: STEP_HELD,
-        key: "clock.step_held",
-        english: "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by {by:ms1}, domain {domain}",
+        key: "alert_clock_step_held",
+        english: "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by {by}, domain {domain}",
         places: &[
-            duration("by", 200_000_000),
+            duration("by", How::Ms1, 200_000_000),
             place("domain", Kind::Literal, Example::Text("0")),
         ],
         note: "--ptp-max-step is an option of the program, not translated. {domain} is a PTP domain's number.",
     },
     Message {
         number: LEADER_REFUSED,
-        key: "clock.leader_refused",
+        key: "alert_clock_leader_refused",
         english: "PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}",
         places: &[place("clocks", Kind::Literal, CLOCKS)],
         note: "The trusted-leader list names the clocks that may lead. {clocks} are the ones refused, one or more.",
@@ -379,9 +393,8 @@ impl Said {
         let mut rest = m.english;
         while let Some((before, after)) = rest.split_once('{') {
             let (place, after) = after.split_once('}')?;
-            let (name, how) = place.split_once(':').unwrap_or((place, ""));
-            let how = How::of(how)?;
-            let slot = m.places.iter().position(|p| p.name == name)?;
+            let slot = m.places.iter().position(|p| p.name == place)?;
+            let how = m.places[slot].how;
             if !how.suits(m.places[slot].kind) {
                 return None;
             }
