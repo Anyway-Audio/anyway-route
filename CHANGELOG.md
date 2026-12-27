@@ -40,7 +40,7 @@ listed at its end.
   the first.
 - **What you answered about another sender stands when you route again.** Pressed while that other device was
   off, it was forgotten, and the same alert came once more when the device was back.
-- **`--profile small` keeps within its 32 MB again**, by `scripts/test-memory.sh` on a PC: 30.5 MB at the peak, where
+- **`--profile small` keeps within its 32 MB again**, by `scripts/test-memory.sh` on a PC: 30.7 MB at the peak, where
   0.1.0-beta.6 took 32.0, beta.7 32.7 and beta.8 34.4. The program's file had grown; it is 11.4 MB now, not 18.8.
 - With more than 1,024 announcements on the network a new device could stay missing until it was announced
   anew. There is room for all that discovery holds.
