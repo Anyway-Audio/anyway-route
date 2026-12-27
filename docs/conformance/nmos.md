@@ -65,7 +65,7 @@ The standard leaves these open; they are not departures.
 |---|---|
 | Supplier | Anyway Audio |
 | Contact | https://github.com/Anyway-Audio/anyway-route/issues |
-| Implementation and version | Anyway Route 0.1.0-beta.8: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.13 |
+| Implementation and version | Anyway Route 0.1.0-beta.8: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.14 |
 | Systems | Linux and macOS; on Windows it has run only in tests. The AMWA tool was run on Linux only |
 | Protocol | AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; IS-08 v1.0; IS-09 v1.0 (as a node reads it); IS-12 v1.0; BCP-002-01 and BCP-002-02; BCP-008-01 and BCP-008-02 v1.0 |
 

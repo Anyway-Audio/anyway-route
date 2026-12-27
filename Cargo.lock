@@ -93,7 +93,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -104,7 +104,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -152,8 +152,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-client"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae1dc7dc73f6afdff28928548955f70a014670b98891b26a3676c6995aacbb77"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -161,8 +162,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-device"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08c7f6601ac0e7a6bcc7cbbe8ff1356d07d8e9c2a990286e60bf4beafbdf4912"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -170,8 +172,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-discovery"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "427f5355ff3b894c3ab20bfe907a4d48d891c6c1798462e0ab00aff8c576049c"
 dependencies = [
  "anyway-control-device",
  "anyway-control-model",
@@ -182,8 +185,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-face"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89be989d85c2163d038efb75a8e6ad2d49046984ef716f3cba1e4236493d73cf"
 dependencies = [
  "anyway-control-device",
  "anyway-control-discovery",
@@ -192,13 +196,15 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-model"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b5851388713ae765a8b54582b7245a22de4cf094df1653abcae753446515066"
 
 [[package]]
 name = "anyway-control-net"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "426d413e797f6cbc7cec7c8d61468c2185315957648361a0aab0b1bf8a9e3831"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -213,8 +219,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-nmos"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2a07ecb971a48de63dcaa8385cc23ec6c58bbcf4d2d40b831e1baafa87f4fc7"
 dependencies = [
  "anyway-http",
  "futures-util",
@@ -227,16 +234,18 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-ocp1"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0c1cb6cafa18c849a1c387cb14def624f0dede1805fdbc47d9f0b3004e63276"
 dependencies = [
  "anyway-control-model",
 ]
 
 [[package]]
 name = "anyway-control-web"
-version = "0.1.0-beta.13"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=af623b9931684c843527dd87da62278071e27ac5#af623b9931684c843527dd87da62278071e27ac5"
+version = "0.1.0-beta.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aeaa7631a854c4b37dd894dd6a32aa90c91176cc184f459a29514baa4cfed8f"
 dependencies = [
  "anyway-control-client",
  "wasm-bindgen",
@@ -244,9 +253,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0bbd18f426c4b1aff37f49ef99d52875fa9f66fc3a6141c5cd11a3161cdd5ec"
+checksum = "4c6961c5838c78b6d5d2d7d155eb68097ad786ab54a3cc5abf6d4080c22b2445"
 dependencies = [
  "if-addrs 0.16.0",
  "libc",
@@ -256,9 +265,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-http"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84cc43c11ec3219bab64fddb880088de8e2d868b60eabeebb1ce0cddcbe59033"
+checksum = "d0b3ce7d13f7f06e497b2b165ae552c42b375490a0a22b264461dccff039137b"
 dependencies = [
  "httparse",
  "if-addrs 0.16.0",
@@ -899,7 +908,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1828,7 +1837,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2086,7 +2095,7 @@ dependencies = [
  "getrandom",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2553,7 +2562,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
