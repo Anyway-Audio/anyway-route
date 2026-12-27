@@ -79,10 +79,13 @@ fn is_said(r: &Resolver) -> bool {
         |p: usize| j.from[p].is_some() && at[p].is_some_and(|at| s.known_at(p, at) == j.from[p]);
     let unit = s.unit.clone().unwrap_or_default();
     let its = unit.from.is_none() || j.from[0].is_none() || unit.from == j.from[0];
+    // Where what plays is sent: the second path's address while that plays alone.
+    let here = at[1].filter(|_| j.from[0].is_none());
+    let here = here.unwrap_or(address(&j.stream));
     let own = r
         .sources
         .iter()
-        .any(|a| a.stream.name == s.name && is_at(a, address(&j.stream)));
+        .any(|a| a.stream.name == s.name && is_at(a, here));
     let mut described = [&s.stored, &s.second].into_iter().flatten();
     let described = described.any(|d| Some(d.origin) == j.from[0]);
     // DNS-SD finds the very device it is known by where it sends.

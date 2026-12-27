@@ -4669,7 +4669,12 @@ impl Resolver {
             (sub.renewed_ms, sub.elsewhere) = (None, None);
             (sub.silence, sub.begun, sub.another) = (None, None, false);
             sub.before = None;
-            sub.not_rival = sub.rival;
+            // What was answered before of another one stands while the same sender plays, also where
+            // that other one is off now.
+            let plays = sub.joined.as_ref().and_then(|j| j.from[0]);
+            let person = sub.unit.as_ref().is_some_and(|u| u.by == Some(By::Person));
+            let same = person && plays.is_some() && plays == sub.known_unit();
+            sub.not_rival = sub.rival.or(sub.not_rival.filter(|_| same));
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
