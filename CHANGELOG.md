@@ -171,7 +171,8 @@ Known limits:
 ### Changed: on Anyway Control 0.1.0-beta.14
 
 - A controller, or a page, that was there all the time could be closed for silence when the engine had been
-  busy with another one's long command. Now only its own silence counts.
+  busy with another one's long command. Now only its own silence counts. On Windows the runtime looks three
+  times before it judges silence, as one look can miss bytes that are waiting.
 - The standing alerts have numbers and details for controllers in other languages later (GetAlertDetails);
   this engine does not answer it yet. Every sentence stays as it was.
 
