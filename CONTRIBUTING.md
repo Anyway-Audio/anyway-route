@@ -82,6 +82,9 @@ addresses or hosts (CI runs them):
     scripts/check-licence-notice.sh # every source file has the licence header
     cargo deny --locked check       # advisories, licences, sources
 
+After a change in `words/` (the sentences and their languages): `scripts/words.sh`
+([words/README.md](words/README.md)).
+
 Use documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and
 `example.com` in tests and text. [docs/RELEASING.md](docs/RELEASING.md) has
 the release, yank and tag policy.

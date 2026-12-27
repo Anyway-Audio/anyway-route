@@ -1,0 +1,14 @@
+{
+  "alert_clock_unlocked": "c6de1e9523b4be33 8d7a4e3e99828082",
+  "alert_clock_leader_changed": "2deecc023143ecb9 91c8831e27a65f6e",
+  "alert_clock_leader_thrashing": "5c787e2e3cac0909 3a68b2bc34e6fe71",
+  "alert_clock_master_contested": "2140b16d209c2221 24965fc42530a076",
+  "alert_clock_leader_stepped": "5a6a27880c68ffbc 1a5285a524c2d5a4",
+  "alert_clock_leader_stepped_several": "d2aa02ea79e379b1 156276da55c47ced",
+  "alert_clock_path_delay_jumped": "380ec72564572e54 1cd194e543e98045",
+  "alert_clock_path_delay_jumped_several": "d72b4f6e1313a269 0e5e2ca2e711e35f",
+  "alert_clock_sync_rate": "3a57078f9e553ced 2d9f3f9301fa55d7",
+  "alert_clock_management_refused": "1ac442aa22c9bc6d 906c22c43ba327c9",
+  "alert_clock_step_held": "5cce977286a876b1 ca09a3746e40d6cb",
+  "alert_clock_leader_refused": "c59362f5c8d2d317 33d89760ad0fb38c"
+}

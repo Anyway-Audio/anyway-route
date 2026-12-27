@@ -123,11 +123,13 @@ impl Plural {
 
     /// Whether `case` stands for one number alone, so that a branch may leave the number out.
     pub fn is_one_number(self, case: Case) -> bool {
-        match (case, self) {
-            (Case::Exactly(_), _) => true,
-            (Case::Form(Form::Zero | Form::Two), Plural::Arabic) => true,
-            (Case::Form(Form::One), Plural::One | Plural::OneMany | Plural::Arabic) => true,
-            _ => false,
+        match case {
+            Case::Exactly(_) => true,
+            Case::Form(Form::Zero | Form::Two) => self == Plural::Arabic,
+            Case::Form(Form::One) => {
+                matches!(self, Plural::One | Plural::OneMany | Plural::Arabic)
+            }
+            Case::Form(_) => false,
         }
     }
 }
