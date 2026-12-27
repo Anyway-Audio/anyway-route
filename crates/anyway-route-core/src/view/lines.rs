@@ -296,6 +296,8 @@ pub struct LineRow {
     /// The engine that has it, by its key; and whether that can be asked now.
     pub engine: String,
     pub reachable: bool,
+    /// Another computer sends it: removed here, it goes on.
+    pub standby: bool,
     /// The sources that another device than the one chosen stands for, or may: each given again to its
     /// channel says that it is the right one.
     pub right: Vec<Right>,
@@ -317,7 +319,7 @@ pub struct Right {
     pub from: u16,
 }
 
-/// The way back, where the computer that is to carry the lines does not: another one does.
+/// Which computer can be told to carry the lines alone ([`carry`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Carry {
@@ -325,9 +327,10 @@ pub struct Carry {
     pub engine: String,
     pub device_id: String,
     pub name: String,
-    /// Those that send the same lines and are told first to stop, and their names.
+    /// Those that have the same lines and are told first to give them up.
     pub stop: Vec<String>,
-    pub stops: String,
+    /// What becomes of it, each line and route that is lost by it among it: asked before.
+    pub question: String,
 }
 
 /// A Dante device that a line can be made for.
@@ -409,6 +412,7 @@ fn row(d: &Device, line: &DanteLineEntry) -> LineRow {
         steps: steps(line, &channels),
         engine: d.id.clone(),
         reachable: d.reachable,
+        standby: line.state == dante_line::NOT_OUR_TURN,
         right,
         channels,
         state,
@@ -431,68 +435,192 @@ fn one_system(a: &Device, b: &Device) -> bool {
     of(a).is_some() && of(a) == of(b)
 }
 
-/// Who is to carry the lines of `d` instead, where that can be done from here: this computer where the one
-/// that is to is not heard; or `d` itself where others that the page reaches send its lines too.
+/// How many of the lines `d` sends now.
+fn sending(d: &Device) -> usize {
+    let its = carried(d).iter().filter(|l| l.state == dante_line::SENDING);
+    its.count()
+}
+
+/// What `line`'s channel `n` (from 0) has, as a person reads it; "nothing".
+fn has(line: &DanteLineEntry, n: usize) -> String {
+    match line.channels.get(n).map(|c| &c.source) {
+        Some(s) if s.channel > 0 => {
+            [&display_name(&s.stream), " ", &s.channel.to_string()].concat()
+        }
+        _ => "nothing".to_string(),
+    }
+}
+
+/// "Anyway Out 2 (Stage right amp)".
+fn titled(line: &DanteLineEntry) -> String {
+    let to = display_name(&line.receiver.name);
+    [&display_name(&line.name), " (", &to, ")"].concat()
+}
+
+/// Each line and each route that `x`'s copy has and `d`'s has not.
+fn only_in(x: &DanteLinesEntry, d: &DanteLinesEntry) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in &x.lines {
+        let Some(here) = d.lines.iter().find(|l| l.uid == line.uid) else {
+            out.push(titled(line));
+            continue;
+        };
+        for (n, c) in line.channels.iter().enumerate() {
+            let other = here.channels.get(n).is_none_or(|h| h.source != c.source);
+            if other {
+                let (theirs, ours) = (has(line, n), has(here, n));
+                // Two devices of one name.
+                let at = match theirs == ours {
+                    true => format!(" from {}", c.source.origin),
+                    false => String::new(),
+                };
+                let name = display_name(&line.name);
+                out.push(format!(
+                    "{name} channel {}: {theirs}{at}, not {ours}",
+                    n + 1
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Every line of `l` and what its channels carry.
+fn all_of(l: &DanteLinesEntry) -> String {
+    let of = |line: &DanteLineEntry| {
+        let its = (0..line.channels.len()).map(|n| has(line, n));
+        [&titled(line), ": ", &its.collect::<Vec<_>>().join(", ")].concat()
+    };
+    l.lines.iter().map(of).collect::<Vec<_>>().join("; ")
+}
+
+/// What a person can do about who carries the lines of `d`. Where several computers that the page reaches
+/// have them, the one that sends them now may keep them, and the others are told to give them up; never
+/// one that stands by, whose copy may be an old one. Where the one that is to carry them is not heard, and
+/// the page does not reach it, this computer can, or `d`, by the copy it has.
 fn carry(devices: &[Device], d: &Device, l: &DanteLinesEntry, home: &str) -> Carry {
     let id = |d: &Device| d.info.as_ref().map(|i| i.aid);
-    let to = if carries(d) {
-        d
-    } else {
-        // Another one sends them, and the page does not reach it.
-        let sends = l
-            .chain
-            .first()
-            .is_some_and(|c| c.state == dante_carrier::SENDS);
-        if sends || l.lines.is_empty() {
-            return Carry::default();
-        }
-        let mut here = devices.iter().filter(|x| x.id == home && one_system(x, d));
-        here.next().unwrap_or(d)
-    };
+    let none = Carry::default();
+    if !d.reachable || l.lines.is_empty() {
+        return none;
+    }
     // (One with this one's ID, a copied disk, is not told apart by it.)
     let others = devices.iter().filter(|x| {
-        x.id != to.id && x.reachable && carries(x) && one_system(x, to) && id(x) != id(to)
+        x.id != d.id && x.reachable && carries(x) && one_system(x, d) && id(x) != id(d)
     });
-    let others: Vec<&Device> = others.collect();
-    let Some(device_id) = id(to).filter(|_| to.reachable) else {
-        return Carry::default();
+    let others: Vec<&Device> = others.filter(|_| carries(d)).collect();
+    let mut question = String::new();
+    let to = if others.is_empty() {
+        let first = l.chain.first();
+        let sends = first.is_some_and(|c| c.state == dante_carrier::SENDS);
+        // (A file that names two computers sends nothing, whoever they are.)
+        if l.chain.len() < 2 && (sends || carries(d)) {
+            return none;
+        }
+        let mut here = devices.iter().filter(|x| x.id == home && one_system(x, d));
+        let here =
+            here.find(|x| x.reachable && x.dante.as_ref().is_some_and(|l| !l.lines.is_empty()));
+        let to = here.unwrap_or(d);
+        let its = to.dante.as_ref().unwrap_or(l);
+        let first = first.map_or(String::new(), |c| display_name(&c.name));
+        question = format!("{} sends the Dante lines from here on, at the same addresses: nothing changes in Dante Controller. It sends what its copy of them has, and nothing that was changed since the copy was made: {}.", to.name, all_of(its));
+        // What the page has read of the one that is gone.
+        let gone = devices
+            .iter()
+            .filter(|x| x.id != to.id && !x.reachable && carries(x) && one_system(x, to));
+        for x in gone {
+            let more = x.dante.as_ref().map_or(Vec::new(), |x| only_in(x, its));
+            if !more.is_empty() {
+                question += &format!(
+                    " {} had this when it was last seen, and it is not sent: {}.",
+                    x.name,
+                    more.join("; ")
+                );
+            }
+        }
+        if !first.is_empty() && first != to.name {
+            question += &format!(" When {first} is back, have it give them up here.");
+        }
+        to
+    } else {
+        if sending(d) == 0 {
+            return none;
+        }
+        d
     };
-    if carries(to) && others.is_empty() {
-        return Carry::default();
+    let Some(device_id) = id(to) else {
+        return none;
+    };
+    if !others.is_empty() {
+        let names: Vec<&str> = others.iter().map(|x| x.name.as_str()).collect();
+        question = format!(
+            "{} goes on sending the Dante lines. Gives them up: {}.",
+            d.name,
+            names.join(", ")
+        );
+        for x in &others {
+            let more = x.dante.as_ref().map_or(Vec::new(), |x| only_in(x, l));
+            if !more.is_empty() {
+                question += &format!(
+                    " {} has this otherwise, and it is not sent: {}.",
+                    x.name,
+                    more.join("; ")
+                );
+            }
+        }
     }
-    let names: Vec<&str> = others.iter().map(|x| x.name.as_str()).collect();
     Carry {
         engine: to.id.clone(),
         device_id: hex(&device_id),
         name: to.name.clone(),
         stop: others.iter().map(|x| x.id.clone()).collect(),
-        stops: names.join(", "),
+        question,
     }
+}
+
+/// The engine whose lines the panel shows. Of those that carry lines and can be asked, the one at `home`
+/// first, or the one of its system that sends more of them; then a copy here, where the computer that is to
+/// carry them is not heard; then one that is not reachable, by its last word.
+fn panel_of<'a>(devices: &'a [Device], home: &str) -> Option<&'a Device> {
+    let able = || devices.iter().filter(|d| d.dante.is_some());
+    let has = |d: &&Device| d.dante.as_ref().is_some_and(|l| !l.lines.is_empty());
+    let at_home = |d: &&Device| d.id == home;
+    let live = || able().filter(|d| d.reachable && carries(d));
+    if let Some(first) = live().find(at_home).or_else(|| live().next()) {
+        let same = live().filter(|x| one_system(x, first));
+        return Some(same.fold(first, |a, b| if sending(b) > sending(a) { b } else { a }));
+    }
+    let unheard = |d: &&Device| {
+        let l = d.dante.as_ref().and_then(|l| l.chain.first());
+        d.reachable && l.is_some_and(|c| c.state != dante_carrier::SENDS)
+    };
+    able()
+        .find(|d| at_home(d) && has(d) && unheard(d))
+        .or_else(|| able().find(|d| carries(d)))
+        .or_else(|| able().find(|d| has(d) && at_home(d)))
+        .or_else(|| able().find(has))
+        .or_else(|| able().find(at_home))
+        .or_else(|| able().next())
 }
 
 /// The panel, of the engine that carries the lines; before the first line of the one the controller is
 /// connected to (`home`).
 pub fn panel(devices: &[Device], home: &str) -> Panel {
-    let able = || devices.iter().filter(|d| d.dante.is_some());
-    let has = |d: &&Device| d.dante.as_ref().is_some_and(|l| !l.lines.is_empty());
-    let at_home = |d: &&Device| d.id == home;
-    // With lines somewhere, their own computer; else, where it is not here, one that knows them.
-    let d = able()
-        .find(|d| carries(d) && at_home(d))
-        .or_else(|| able().find(|d| carries(d)))
-        .or_else(|| able().find(|d| has(d) && at_home(d)))
-        .or_else(|| able().find(has))
-        .or_else(|| able().find(at_home))
-        .or_else(|| able().next());
-    let Some((d, l)) = d.and_then(|d| Some((d, d.dante.as_ref()?))) else {
+    let Some((d, l)) = panel_of(devices, home).and_then(|d| Some((d, d.dante.as_ref()?))) else {
         return Panel::default();
     };
     let mut rows: Vec<LineRow> = l.lines.iter().map(|line| row(d, line)).collect();
     let mut note = String::new();
-    for x in able().filter(|x| x.id != d.id && carries(x)) {
+    for x in devices.iter().filter(|x| x.id != d.id && carries(x)) {
         let same = one_system(x, d);
+        // The last word of one that is gone, whose lines a copy here has.
+        if same && !(x.reachable && carries(d)) {
+            continue;
+        }
         note = match same {
-            true => format!("{} sends the same lines as {}, and one computer is to", x.name, d.name),
+            true if sending(x) > 0 && sending(d) > 0 => format!("{} sends the same lines as {}, and one computer is to", x.name, d.name),
+            true if sending(d) > 0 => format!("{} has the same lines too and stands by: after a power cut it may be the one that sends them. Switch it off, or have it give them up", x.name),
+            true => format!("{} and {} have the same lines, and one computer is to: switch the other one off", d.name, x.name),
             false => format!("{} and {} each carry Dante lines of their own, and one computer is to: remove those of one, then add them on the other", d.name, x.name),
         };
         if !same {
@@ -531,7 +659,7 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
     let mut theirs = theirs.filter(|s| crate::dante::document::is_line_name(&s.name));
     let why_not = match theirs.next().filter(|_| why_not.is_empty()) {
         Some(s) => format!(
-            "{} carries the Dante lines ({}): add it there",
+            "{} carries the Dante lines ({}): add it there. When that computer is off for good, lines can be added here five minutes later, each at a new address",
             s.origin, s.name
         ),
         None => why_not,

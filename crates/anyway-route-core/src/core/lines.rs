@@ -39,7 +39,7 @@ use crate::resolve::{LineHeard, OnLine, StreamClockWhy};
 use crate::send_state::{
     Backs, Carried, Goes, LineWhy, Listening, SendClock, LINE_WATCH_MS, NOT_CARRIED_MS, OPENING,
 };
-use crate::unit::Unit;
+use crate::unit::{By, Last, Unit};
 
 /// How long a line, or a routed channel, is silent before that is an alert: a source that has just
 /// been routed, or whose session starts again, has its time to come.
@@ -64,6 +64,8 @@ const NAMED: usize = 6;
 /// ([`Core::choose_carrier`]).
 pub const RIGHT_ONE: &str = "It is the right one";
 pub const CARRY_HERE: &str = "Carry them on this computer";
+/// Where that is: on another computer's page it has the name of the one it is for.
+const ON_ITS_PAGE: &str = " under Dante lines on this computer's own page";
 
 #[cfg(test)]
 thread_local! {
@@ -277,9 +279,10 @@ impl Lines {
             return Some(entry!(
                 Error,
                 Stream,
-                "dante.toml names {} computers for the Dante lines, and one carries them: none is sent. Press {}",
+                "dante.toml names {} computers for the Dante lines, and one carries them: none is sent. To have this one do it, press {}{}",
                 n,
-                CARRY_HERE
+                CARRY_HERE,
+                ON_ITS_PAGE
             ));
         }
         // One without lines is nobody's.
@@ -347,6 +350,34 @@ impl Lines {
     }
 }
 
+/// What a start needs to know a source by that is received by its description, `sdp`: where it sends from,
+/// its session, and that it was played there. The resolver learns none of it of such a one. None where
+/// `had` says it.
+fn unit_described(had: Option<&str>, sdp: &str) -> Option<String> {
+    let its = anyway_stream_proto::sdp::Sdp::parse(sdp).ok()?.streams();
+    let its = its.into_iter().next()?;
+    let session = Some((its.origin, its.session_id));
+    let had = had.and_then(Unit::parse).filter(|u| u.session == session);
+    if had
+        .as_ref()
+        .is_some_and(|u| u.from.is_some() && u.last.is_some())
+    {
+        return None;
+    }
+    let from = its.source.unwrap_or(its.origin);
+    let unit = Unit {
+        from: Some(from),
+        session,
+        last: Some(Last {
+            at: (its.destination, its.port),
+            from: (from, None),
+        }),
+        by: Some(By::Person),
+        ..had.unwrap_or_default()
+    };
+    Some(unit.to_text())
+}
+
 /// The computer that carries the lines, by name, else by ID.
 fn carrier(doc: &Document) -> String {
     let who = &doc.chain.computers[0];
@@ -358,11 +389,24 @@ fn carrier(doc: &Document) -> String {
 
 /// Whose a line's packets are that come from `a`, where this computer alone is to send them.
 fn copy_words(a: Ipv4Addr, line: &Line) -> Words {
-    entry!(Error, Stream, "{} sends {}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off. Where the page reaches that computer, {} under Dante lines tells it to stop", a, own(line), CARRY_HERE)
+    entry!(Error, Stream, "{} sends {}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off, or see Dante lines on the page", a, own(line))
 }
 
-/// Words of a subscription's that end in what a person does with one, for a line's channel.
-fn right_one(words: Words) -> Words {
+/// Words of a subscription's that end in what a person does with one, for a line's channel. `other`: the
+/// name that is at its address now.
+fn right_one(words: Words, other: Option<&str>) -> Words {
+    let words = match (words.without_end(crate::health::SAME_DEVICE), other) {
+        (Ok(words), Some(other)) => {
+            let other = line::name(other);
+            return words.followed_by(entry!(
+                Info,
+                Stream,
+                "If it is the same device, route {} to the channel",
+                other
+            ));
+        }
+        (Ok(words) | Err(words), _) => words,
+    };
     match words.without_end(ROUTE_AGAIN) {
         Ok(words) => words.followed_by(entry!(
             Info,
@@ -776,6 +820,13 @@ impl Core {
             Some(s) => self.another_picked(uid, channel, s)?,
             None => (false, Vec::new()),
         };
+        let moved_to = source.as_ref().and_then(|s| {
+            let l = self.lines.as_ref()?;
+            match self.moved_to(l, &s.stream).as_slice() {
+                [one] => Some(one.to_sdp()),
+                _ => None,
+            }
+        });
         let mut again = false;
         let changed = self.edit_lines(now_ms, unix_ms, |doc, own| {
             let had = doc.line(uid).and_then(|l| l.route(channel));
@@ -799,6 +850,17 @@ impl Core {
         });
         for line in moved {
             self.say(unix_ms, 0, line);
+        }
+        // The one whose new address the alert gave, and by that.
+        let mut other = other;
+        if let Some((s, to)) = source.as_ref().zip(moved_to).filter(|_| again) {
+            let doc = self.lines.as_mut().and_then(|l| l.doc.as_mut());
+            if let Some((doc, unit)) = doc.zip(unit_described(None, &to)) {
+                other = doc.learn_source(&s.stream, Some(&unit), Some(&to));
+            }
+            if let Some(l) = self.lines.as_mut().filter(|_| other) {
+                (l.unsaved, l.saved_ms) = (true, None);
+            }
         }
         let stream = source.filter(|_| again || other).map(|s| s.stream);
         let sources = self.lines.as_mut().map(|l| &mut l.sources);
@@ -834,6 +896,73 @@ impl Core {
             }
         }
         self.lines = Some(l);
+    }
+
+    /// Where a silent source is announced now that has left its address, and is not followed by itself: a
+    /// gateway says so, whose word is no unit's. The one of them is accepted by the source given again; of
+    /// several a person has to pick.
+    fn moved_to(&self, l: &Lines, stream: &str) -> Vec<anyway_stream_proto::sdp::StreamInfo> {
+        let sub = l.sources.get(stream).map(|s| s.id);
+        let resolver = sub.map(|id| (id, self.resolver_of(id)));
+        let its = resolver.and_then(|(id, r)| Some((r.state(id)?, r.joined(id)?.0)));
+        let Some((state, at)) = its.filter(|(s, _)| s.fine == Fine::Missing) else {
+            return Vec::new();
+        };
+        if state.announced_at.is_none() && not_played(stream, state).is_some() {
+            return Vec::new();
+        }
+        let mut all: Vec<&anyway_stream_proto::sdp::StreamInfo> = Vec::new();
+        for s in self.resolver.announced_as(stream) {
+            if (s.destination, s.port) == (at.destination, at.port) {
+                return Vec::new();
+            }
+            let same = |x: &&anyway_stream_proto::sdp::StreamInfo| {
+                (x.origin, x.session_id) == (s.origin, s.session_id)
+            };
+            if !all.iter().any(same) {
+                all.push(s);
+            }
+        }
+        let lines = self.sessions_of(l.doc.as_ref());
+        all.retain(|s| !lines.contains(&(s.origin, s.session_id)));
+        let by_another = |s: &&anyway_stream_proto::sdp::StreamInfo| {
+            let session = (s.origin, s.session_id);
+            self.resolver.is_announced_by_another(stream, session)
+        };
+        if state.announced_at.is_none() && !all.iter().any(by_another) {
+            return Vec::new();
+        }
+        all.into_iter().cloned().collect()
+    }
+
+    /// [`Core::moved_to`], in words.
+    fn moved_words(&self, l: &Lines, stream: &str) -> Option<Words> {
+        let name = &line::name(stream);
+        let text = |at: &Words| {
+            entry!(
+                Error,
+                Stream,
+                "{} is announced at {} now, and nothing is received at the address it was set to",
+                name,
+                at
+            )
+        };
+        let at = |s: &anyway_stream_proto::sdp::StreamInfo| {
+            entry!(Error, Stream, "{}:{}", s.destination, s.port)
+        };
+        match self.moved_to(l, stream).as_slice() {
+            [] => None,
+            [one] => Some(entry!(Error, Stream, "{}. {}", text(&at(one)), ROUTE_AGAIN)),
+            several => {
+                let all: Vec<Words> = several.iter().take(NAMED).map(at).collect();
+                Some(entry!(
+                    Error,
+                    Stream,
+                    "{}: route the right one to the channel",
+                    text(&entry!(Error, Stream, "{}", line::joined(&all, " and at ")))
+                ))
+            }
+        }
     }
 
     /// Whether what a person picked is one of the lines, whatever it is announced as: by its own session, or
@@ -1304,7 +1433,8 @@ impl Core {
             Some(SourceState::Silent) => {
                 let sub = l.sources.get(&r.stream);
                 let state = sub.and_then(|s| self.resolver_of(s.id).state(s.id));
-                let why = state.and_then(|st| not_played(&r.stream, st));
+                let moved = self.moved_words(l, &r.stream);
+                let why = moved.or_else(|| state.and_then(|st| not_played(&r.stream, st)));
                 why.is_some_and(|w| w.ends_with(ROUTE_AGAIN))
             }
             _ => false,
@@ -1445,10 +1575,29 @@ impl Core {
                 .computers
                 .iter()
                 .any(|c| c.name == self.patch.name);
-            let why = match (others, mine) {
-                (false, _) => why,
-                (true, true) => entry!(Error, Stream, "{}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): press {}", why, CARRY_HERE),
-                (true, false) => entry!(Error, Stream, "{}, and it is not heard on the network: switch it on, or press {}", why, CARRY_HERE),
+            let its = doc.chain.computers.first().map(|c| c.id);
+            let found = self.engines.iter().any(|e| Some(Id(e.aid)) == its);
+            let heard = |w: &Watch| w.heard && w.empty < WATCHED_EMPTY;
+            // The button is there while nobody is heard sending any of them, and the page does not reach
+            // the one that is to ([`crate::view::lines::panel`]).
+            let why = if !others {
+                why
+            } else if l.watched.values().any(heard) {
+                let who = line::name(carrier(doc));
+                entry!(Error, Stream, "{} sends other Dante lines and not this one, which its copy of them may not have: look there", who)
+            } else if found {
+                entry!(Error, Stream, "{}, and none of them is heard from it: switch it on, or look there. While it does not answer, the page offers to carry them here", why)
+            } else if mine {
+                entry!(Error, Stream, "{}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): press {}{}", why, CARRY_HERE, ON_ITS_PAGE)
+            } else {
+                entry!(
+                    Error,
+                    Stream,
+                    "{}, and it is not heard on the network: switch it on, or press {}{}",
+                    why,
+                    CARRY_HERE,
+                    ON_ITS_PAGE
+                )
             };
             return vec![silent(why, true, after_ms)];
         }
@@ -1670,7 +1819,7 @@ impl Core {
                     name,
                     self.patch.profile.line_sources()
                 ),
-                Some(st) => not_played(stream, st).map(right_one).unwrap_or_else(|| match st.fine {
+                Some(st) => self.moved_words(l, stream).or_else(|| not_played(stream, st)).map(|w| right_one(w, st.taken.as_deref())).unwrap_or_else(|| match st.fine {
                     Fine::Conflict => entry!(Error, Stream, "two sources are named {}: route the right one again, or give one of them another name", name),
                     Fine::FormatMismatch => match self.other_rate(sub, stream) {
                         Some(rate) => entry!(Error, Stream, "{} is at {} Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz", name, rate),
@@ -1846,7 +1995,14 @@ impl Core {
     }
 
     fn sessions_of(&self, doc: Option<&Document>) -> BTreeSet<Session> {
-        let mut all = self.resolver.line_sessions();
+        // One that is routed is known by its own name, whoever says that it is a line.
+        let known = |d: &Document| -> Vec<Session> {
+            let its = d.streams();
+            let its = its.iter().filter(|s| !is_line_name(s));
+            its.filter_map(|s| d.known_session(s)).collect()
+        };
+        let known = doc.map(known).unwrap_or_default();
+        let mut all = self.resolver.line_sessions(&known);
         let own = doc.into_iter().flat_map(|d| &d.lines);
         all.extend(own.map(|l| (l.origin, l.session_id)));
         all
@@ -2051,6 +2207,15 @@ impl Core {
                 true => self.follow_of(name, sdp.as_deref()),
                 false => Follow::Name,
             };
+            // Written at once: after a power cut it is all that tells it from its namesake.
+            let its = sdp.as_deref().filter(|_| follow == Follow::Sdp);
+            let its = its.and_then(|sdp| unit_described(unit.as_deref(), sdp));
+            if let Some((its, doc)) = its.as_ref().zip(l.doc.as_mut()) {
+                if doc.learn_source(name, Some(its), None) {
+                    (l.unsaved, l.saved_ms) = (true, None);
+                }
+            }
+            let unit = its.or(unit);
             let sub = Subscription {
                 id,
                 label: String::new(),

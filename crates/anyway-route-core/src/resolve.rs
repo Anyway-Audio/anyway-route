@@ -5194,8 +5194,11 @@ impl Resolver {
     /// The sessions of every stream announced as a Dante line, whoever's: one of them is a line under
     /// whatever other name it is announced again. Not by the word of another host (over SAP, or in a
     /// listing of its own) on a session that is announced under a name of no line's too: one packet of
-    /// anybody's would make a source a line.
-    pub(crate) fn line_sessions(&self) -> BTreeSet<crate::dante::document::Session> {
+    /// anybody's would make a source a line. Nor on one of `known`, the sources' own.
+    pub(crate) fn line_sessions(
+        &self,
+        known: &[crate::dante::document::Session],
+    ) -> BTreeSet<crate::dante::document::Session> {
         use crate::dante::document::is_line_name;
         let of = |a: &Announced| (a.stream.origin, a.stream.session_id);
         let by_itself = |a: &Announced| {
@@ -5209,6 +5212,9 @@ impl Resolver {
                 false => told.insert(of(a)),
             };
         }
+        known.iter().for_each(|s| {
+            told.remove(s);
+        });
         if !told.is_empty() {
             let others = self.held.iter().filter(|a| !is_line_name(&a.stream.name));
             others.for_each(|a| {

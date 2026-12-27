@@ -494,7 +494,7 @@ fn no_line_is_offered_beside_another_computers() {
     let p = panel(std::slice::from_ref(&d), "booth:1");
     assert_eq!(
         p.why_not,
-        "192.0.2.10 carries the Dante lines (Anyway Out 1): add it there"
+        "192.0.2.10 carries the Dante lines (Anyway Out 1): add it there. When that computer is off for good, lines can be added here five minutes later, each at a new address"
     );
     d.streams_seen.pop();
     let p = panel(std::slice::from_ref(&d), "booth:1");
@@ -542,9 +542,10 @@ fn the_lines_can_be_carried_here_when_their_computer_is_gone() {
     // The one before came back, and sends them as well.
     let p = of(&[b.clone(), rack([6; 16], dante_carrier::READY)]);
     assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2));
+    assert_eq!(p.carry.engine, "rack:1");
     assert_eq!(
-        (p.carry.engine.as_str(), p.carry.stops.as_str()),
-        ("rack:1", "Booth")
+        p.carry.question,
+        "Rack goes on sending the Dante lines. Gives them up: Booth."
     );
     assert_eq!(p.carry.stop, ["booth:1"]);
     assert_eq!(
@@ -588,13 +589,16 @@ fn a_computer_that_comes_back_is_not_offered_its_old_copy() {
     for home in ["booth:1", "rack:1"] {
         let (mut b, mut r) = both();
         stands_by(&mut b);
-        b.dante.as_mut().unwrap().lines.pop();
-        b.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+        let two = &mut b.dante.as_mut().unwrap().lines;
+        two.pop();
+        two[0].channels[0].source = source(1);
+        two.push(line(7, "Truck"));
         r.dante.as_mut().unwrap().lines[0].channels[0].source = source(2);
         let p = panel(&[b.clone(), r.clone()], home);
         assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2), "{home}");
         assert_eq!(p.carry.engine, "rack:1", "{home}");
         assert_eq!(p.carry.stop, ["booth:1"], "{home}");
+        assert_eq!(p.carry.question, "Rack goes on sending the Dante lines. Gives them up: Booth. Booth has this otherwise, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 1, not Stage box : 1 2; Anyway Out 7 (Truck).");
         assert!(
             p.note
                 .starts_with("Booth has the same lines too and stands by"),
@@ -614,12 +618,17 @@ fn a_computer_that_comes_back_is_not_offered_its_old_copy() {
 #[test]
 fn a_page_that_was_open_offers_the_way_back() {
     let (mut b, _) = both();
-    let r = rack(BOOTH, dante_carrier::NOT_HERE);
+    let mut r = rack(BOOTH, dante_carrier::NOT_HERE);
+    r.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+    let l = b.dante.as_mut().unwrap();
+    l.lines[0].channels[0].source = source(2);
+    l.lines.push(line(3, "Truck"));
     b.reachable = false;
     let p = panel(&[b.clone(), r.clone()], "rack:1");
     assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2));
     assert_eq!((p.carry.engine.as_str(), p.note.as_str()), ("rack:1", ""));
     assert!(p.carry.stop.is_empty());
+    assert_eq!(p.carry.question, "Rack sends the Dante lines from here on, at the same addresses: nothing changes in Dante Controller. It sends what its copy of them has, and nothing that was changed since the copy was made: Anyway Out 1 (Stage left amp): Stage box : 1 1, nothing; Anyway Out 2 (Lobby): nothing, nothing. Booth had this when it was last seen, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 2, not Stage box : 1 1; Anyway Out 3 (Truck). When Booth is back, have it give them up here.");
     // Heard all the same: only the page does not reach it.
     let r = rack(BOOTH, dante_carrier::SENDS);
     let p = panel(&[b.clone(), r], "rack:1");
