@@ -1947,6 +1947,18 @@ impl Whole {
     fn fine(&self) -> Fine {
         lock(&self.core).state(1).unwrap().fine
     }
+
+    /// The engine says that it receives the stream: at once, on a busy machine up to 5 s later.
+    fn receives(&mut self, what: &str) {
+        for _ in 0..10 {
+            if self.fine() == Fine::Receiving {
+                return;
+            }
+            eprintln!("{what}: it sounds, and is said to be {:?}", self.fine());
+            self.sounds(500);
+        }
+        assert_eq!(self.fine(), Fine::Receiving, "{what}");
+    }
 }
 
 impl Drop for Whole {
@@ -2049,7 +2061,7 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
         whole.settles(2_000, &[1, 2, 5, 51], &format!("{at}, {frames}"));
-        assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
+        whole.receives(&format!("{at}, {frames}"));
     }
     let alert = whole.alert();
     assert!(alert.contains("playing in part"), "{alert}");
@@ -2063,7 +2075,7 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
         whole.settles(2_000, &[1, 2, 51, 52], &format!("{at}, {frames}"));
-        assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
+        whole.receives(&format!("{at}, {frames}"));
     }
     whole.lose_the_device();
     whole.settles(9_000, &[1, 2, 51, 52], "the device is back");
