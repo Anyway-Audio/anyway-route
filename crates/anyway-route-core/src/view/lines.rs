@@ -613,8 +613,10 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
     let mut note = String::new();
     for x in devices.iter().filter(|x| x.id != d.id && carries(x)) {
         let same = one_system(x, d);
-        // The last word of one that is gone, whose lines a copy here has.
-        if same && !(x.reachable && carries(d)) {
+        // The last word of one that is gone, whose lines a copy here has; or one engine found under two
+        // addresses (of two with one ID, a copied disk, alerts 25 and 39 say it).
+        let one = |x: &Device| x.info.as_ref().map(|i| i.aid);
+        if same && !(x.reachable && carries(d) && one(x) != one(d)) {
             continue;
         }
         note = match same {

@@ -300,12 +300,10 @@ async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
   await until("Booth stands by", () => a.danteLines?.lines[0]?.state === 5, 60000);
   ok(b.danteLines.lines[0].state === 1, "lines: the one before, back again, does not send beside it");
   await said("Booth has the same lines too and stands by");
-  // On its own page too, only the one that sends is offered.
-  await open(HERE, web);
-  await said("Booth has the same lines too and stands by");
-  await until("the button for the one that sends", () => say("Carry them on Rack"), 30000);
-  ok(!(await say(HERE_TOO)), "lines: the computer that is back is not offered to send its old copy");
-  const told = await carry("Carry them on Rack");
+  // (The page of Booth itself: view/lines/tests.rs. In one namespace its engine finds itself twice.)
+  ok(!(await say("Carry them on Booth")), "lines: the computer that is back is not offered to send its old copy");
+  await until("the button for the one that sends", () => say(HERE_TOO), 30000);
+  const told = await carry(HERE_TOO);
   ok(told.includes("Rack goes on sending") && told.includes("channel 1: nothing, not Rack mix 1"), `lines: what Booth has otherwise is said ("${told}")`);
   await until("Booth has given them away", () => a.danteLines?.text.includes("Rack carries the Dante lines"), 60000);
   await sleep(5000);
