@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The sentences the engine sends with a number: one table ([`MESSAGES`]), from which the English
-//! is made, so that the text and its details cannot disagree. A screen in another language finds
-//! its own sentence by the number and puts the same details in it. The clock's alerts are here;
-//! the others follow.
+//! The sentences the engine sends with a number. They are written in `words/` (its README says
+//! how to add or change one), and `scripts/words.sh` makes `words/table.rs` from them: what each
+//! place is ([`MESSAGES`]), the English, and the languages built in. The English is made from the
+//! same number and details that go out, so that the text and its details cannot disagree. A
+//! screen in another language puts the same details in a sentence of its own ([`Said::shown`]).
+//! The clock's alerts are here; the others follow.
 //!
 //! **The rule.** From the first release whose engine answers GetAlertDetails, these never change
 //! for a number: what it means, the order of its details, their kind, whether one is a list, the
@@ -19,15 +21,23 @@
 //! language writes in the unit its sentence uses, rounded to the nearest, and at an exact half the
 //! last digit may differ from the English.
 //!
-//! **A sentence** is whole: an alert's headline is part of it. `{name}` is a place, nothing else;
-//! how a number is written, unit included, stands beside the place ([`Place::how`]), not in the
-//! sentence. The details carry the number as it was measured, not rounded, except a decimal,
-//! which is in thousandths, at most 1.5 of them off, and is meant to be shown with one decimal.
-//! Names go in as they are: nothing here cleans them, so what is made here is set as text on a
-//! screen, never as HTML.
+//! **A sentence** is whole: an alert's headline is part of it. `{name}` is a place, and one plural
+//! may stand around the whole ([`reader`]); how a number is written, unit included, stands beside
+//! the place ([`Place::how`]), not in the sentence. The details carry the number as it was
+//! measured, not rounded, except a decimal, which is in thousandths, at most 1.5 of them off, and
+//! is meant to be shown with one decimal. In the engine's English names stand as they are:
+//! nothing there cleans them, so it is set as text on a screen, never as HTML.
+
+pub mod reader;
+// Made by scripts/words.sh.
+#[rustfmt::skip]
+mod table;
 
 use crate::entry;
 use crate::line::{self, Line};
+
+use reader::{Language, Part, ENGLISH};
+pub use table::MESSAGES;
 
 /// What a detail is. More kinds can follow; one that is not known makes the whole sentence unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,15 +77,6 @@ pub struct Said {
     pub details: Vec<Detail>,
 }
 
-/// What stands in a place, for a translator to see and for the tests.
-#[derive(Clone, Copy, Debug)]
-pub enum Example {
-    Number(i64),
-    Text(&'static str),
-    /// A list: the place takes one or more, joined by ", ".
-    List(&'static [&'static str]),
-}
-
 /// A place in a sentence.
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
@@ -83,20 +84,103 @@ pub struct Place {
     pub kind: Kind,
     /// How its number is written, unit included; [`How::Plain`] for a text or a whole number.
     pub how: How,
-    pub example: Example,
+    /// It takes one or more, one after another.
+    pub list: bool,
 }
 
-/// A sentence of the engine's.
+/// What the engine sends for a sentence.
 #[derive(Clone, Copy, Debug)]
 pub struct Message {
     /// From 1000: below that is the device core's.
     pub number: u16,
-    /// Its name in files.
-    pub key: &'static str,
-    pub english: &'static str,
     pub places: &'static [Place],
-    /// For a translator.
-    pub note: &'static str,
+}
+
+/// The sentences of a language, by number. One that is missing is shown in English.
+#[derive(Clone, Copy, Debug)]
+pub struct Words<'a> {
+    pub language: &'static Language,
+    pub sentences: &'a [(u16, &'a str)],
+}
+
+impl<'a> Words<'a> {
+    fn sentence(&self, number: u16) -> Option<&'a str> {
+        let found = self.sentences.iter().find(|(n, _)| *n == number);
+        found.map(|(_, text)| *text)
+    }
+}
+
+const IN_ENGLISH: Words = Words {
+    language: &ENGLISH,
+    sentences: table::ENGLISH,
+};
+
+/// The languages built in, by tag (`de`, `es-MX`, `en-x-pirate`); English is the engine's own.
+pub fn words(tag: &str) -> Option<Words<'static>> {
+    let (_, sentences) = table::LANGUAGES.iter().find(|(t, _)| *t == tag)?;
+    let language = reader::LANGUAGES.iter().find(|l| l.tag == tag)?;
+    Some(Words {
+        language,
+        sentences,
+    })
+}
+
+/// A piece of a sentence as a screen shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    /// What it is; None for the sentence's own words.
+    pub kind: Option<Kind>,
+    /// To be set as text, never as HTML.
+    pub text: String,
+}
+
+/// A sentence for a screen, and the language it is in: the one asked for, or English.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub language: &'static Language,
+    pub pieces: Vec<Piece>,
+}
+
+impl Shown {
+    fn put(&mut self, kind: Option<Kind>, text: &str) {
+        match self.pieces.last_mut() {
+            Some(last) if kind.is_none() && last.kind.is_none() => last.text.push_str(text),
+            _ => self.pieces.push(Piece {
+                kind,
+                text: text.into(),
+            }),
+        }
+    }
+
+    /// The sentence as one text, for a place that takes nothing else (a notification, a tray):
+    /// each filled place stands apart (U+2066 or U+2068, to U+2069), so that a name or a minus
+    /// sign cannot turn the words around it, in whichever direction they run.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for piece in &self.pieces {
+            let apart = match piece.kind {
+                None => None,
+                Some(Kind::Name) => Some('\u{2068}'),
+                Some(_) => Some('\u{2066}'),
+            };
+            out.extend(apart);
+            out.push_str(&piece.text);
+            out.extend(apart.map(|_| '\u{2069}'));
+        }
+        out
+    }
+}
+
+/// Text from the network, safe to show among other words: its direction marks and zero width
+/// spaces dropped, and each character that could break or turn a line replaced by U+FFFD.
+fn clean(text: &str) -> String {
+    let dropped = |c: &char| matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}');
+    let safe = |c: char| match c {
+        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
+        c if c.is_control() => '\u{fffd}',
+        c => c,
+    };
+    text.chars().filter(|c| !dropped(c)).map(safe).collect()
 }
 
 /// How a number is written, the unit included.
@@ -155,53 +239,6 @@ impl How {
     }
 }
 
-const fn place(name: &'static str, kind: Kind, example: Example) -> Place {
-    Place {
-        name,
-        kind,
-        how: How::Plain,
-        example,
-    }
-}
-
-const fn written(place: Place, how: How) -> Place {
-    Place { how, ..place }
-}
-
-const fn clock(name: &'static str) -> Place {
-    place(
-        name,
-        Kind::Literal,
-        Example::Text("00-1D-C1-FF-FE-12-34-56"),
-    )
-}
-
-/// Another than [`clock`]'s.
-const fn clock_b(name: &'static str) -> Place {
-    place(
-        name,
-        Kind::Literal,
-        Example::Text("AC-DE-48-FF-FE-00-00-01"),
-    )
-}
-
-const fn duration(name: &'static str, how: How, ns: i64) -> Place {
-    written(place(name, Kind::Duration, Example::Number(ns)), how)
-}
-
-const fn count(name: &'static str, n: i64) -> Place {
-    place(name, Kind::Count, Example::Number(n))
-}
-
-const fn decimal(name: &'static str, thousandths: i64) -> Place {
-    written(
-        place(name, Kind::Decimal, Example::Number(thousandths)),
-        How::D1,
-    )
-}
-
-const CLOCKS: Example = Example::List(&["00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01"]);
-
 const UNLOCKED: u16 = 1000;
 const LEADER_CHANGED: u16 = 1001;
 const LEADER_THRASHING: u16 = 1002;
@@ -214,122 +251,6 @@ const SYNC_RATE: u16 = 1008;
 const MANAGEMENT_REFUSED: u16 = 1009;
 const STEP_HELD: u16 = 1010;
 const LEADER_REFUSED: u16 = 1011;
-
-/// Every message, in the order of the numbers.
-pub const MESSAGES: &[Message] = &[
-    Message {
-        number: UNLOCKED,
-        key: "alert_clock_unlocked",
-        english: "the PTP clock is not locked",
-        places: &[],
-        note: "Locked: the engine's time follows the leader's.",
-    },
-    Message {
-        number: LEADER_CHANGED,
-        key: "alert_clock_leader_changed",
-        english: "the PTP leader changed: from {from} to {to}",
-        places: &[clock("from"), clock_b("to")],
-        note: "The leader is the clock every device takes its time from.",
-    },
-    Message {
-        number: LEADER_THRASHING,
-        key: "alert_clock_leader_thrashing",
-        english: "PTP leader thrashing: {changes} changes in {span}, between {clocks}",
-        places: &[
-            count("changes", 3),
-            duration("span", How::Min0, 600_000_000_000),
-            place("clocks", Kind::Literal, CLOCKS),
-        ],
-        note: "Clocks take the lead from one another again and again. Three changes or more.",
-    },
-    Message {
-        number: MASTER_CONTESTED,
-        key: "alert_clock_master_contested",
-        english: "PTP leader contested: another host sends as it: {master}: one numbering with two contents, or two at once; the time may be pulled",
-        places: &[place(
-            "master",
-            Kind::Literal,
-            Example::Text("00-1D-C1-FF-FE-12-34-56/1"),
-        )],
-        note: "Somebody sends in the leader's name: its packets have one number and two contents, or two senders send at once. {master} is a clock and its port.",
-    },
-    Message {
-        number: LEADER_STEPPED,
-        key: "alert_clock_leader_stepped",
-        english: "PTP leader's time jumped: by {by}, same leader {leader}",
-        places: &[duration("by", How::Ms1, -120_500_000), clock("leader")],
-        note: "The leader stayed, and its time moved at once, forward or back.",
-    },
-    Message {
-        number: LEADER_STEPPED_SEVERAL,
-        key: "alert_clock_leader_stepped_several",
-        english: "PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} steps; last {last}, leader {last_leader})",
-        places: &[
-            duration("by", How::Ms1, 200_000_000),
-            clock("leader"),
-            count("count", 2),
-            duration("last", How::Ms1, 1_500_000),
-            clock_b("last_leader"),
-        ],
-        note: "As alert_clock_leader_stepped, more than once: the largest jump, how many, and the last. Two or more.",
-    },
-    Message {
-        number: PATH_DELAY_JUMPED,
-        key: "alert_clock_path_delay_jumped",
-        english: "PTP path delay jumped: {from} to {to}, leader {leader}",
-        places: &[
-            duration("from", How::Us0, 25_000),
-            duration("to", How::Us0, 2_025_000),
-            clock("leader"),
-        ],
-        note: "How long a packet takes from the leader to here moved at once.",
-    },
-    Message {
-        number: PATH_DELAY_JUMPED_SEVERAL,
-        key: "alert_clock_path_delay_jumped_several",
-        english: "PTP path delay jumped: {from} to {to}, leader {leader} ({count} changes, between {low} and {high})",
-        places: &[
-            duration("from", How::Us0, 2_025_000),
-            duration("to", How::Us0, 400_000),
-            clock("leader"),
-            count("count", 2),
-            duration("low", How::Us0, 400_000),
-            duration("high", How::Us0, 2_025_000),
-        ],
-        note: "As alert_clock_path_delay_jumped, more than once: the newest change, how many, and the shortest and longest delay moved to. Two or more.",
-    },
-    Message {
-        number: SYNC_RATE,
-        key: "alert_clock_sync_rate",
-        english: "PTP traffic beyond what the leader states: Syncs from the leader at {rate} a second, {stated} stated",
-        places: &[decimal("rate", 64_000), decimal("stated", 8_000)],
-        note: "Sync is a PTP message, not translated. The leader says how many it sends a second, and more arrive.",
-    },
-    Message {
-        number: MANAGEMENT_REFUSED,
-        key: "alert_clock_management_refused",
-        english: "PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span}",
-        places: &[count("count", 300), duration("span", How::S0, 10_000_000_000)],
-        note: "Management messages are a kind of PTP message. One or more.",
-    },
-    Message {
-        number: STEP_HELD,
-        key: "alert_clock_step_held",
-        english: "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by {by}, domain {domain}",
-        places: &[
-            duration("by", How::Ms1, 200_000_000),
-            place("domain", Kind::Literal, Example::Text("0")),
-        ],
-        note: "--ptp-max-step is an option of the program, not translated. {domain} is a PTP domain's number.",
-    },
-    Message {
-        number: LEADER_REFUSED,
-        key: "alert_clock_leader_refused",
-        english: "PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}",
-        places: &[place("clocks", Kind::Literal, CLOCKS)],
-        note: "The trusted-leader list names the clocks that may lead. {clocks} are the ones refused, one or more.",
-    },
-];
 
 /// The most details a message has, a list's included: what a controller is given.
 pub const DETAILS_MAX: usize = 12;
@@ -352,7 +273,7 @@ impl Message {
                     .iter()
                     .filter(|d| usize::from(d.slot) == slot)
                     .count();
-                n == 1 || n > 1 && matches!(p.example, Example::List(_))
+                n == 1 || n > 1 && p.list
             })
     }
 }
@@ -363,18 +284,43 @@ impl Said {
     /// device named `{by}` reads as that.
     pub fn english(&self) -> Option<String> {
         let mut out = String::new();
-        self.pieces(|_, text| out.push_str(text))?;
+        self.pieces(&IN_ENGLISH, &mut |_, text| out.push_str(text))?;
         Some(out)
+    }
+
+    /// The sentence for a screen in the language of `words`. In English, and wherever that
+    /// language lacks the sentence or anything of it is not known here, it is `english`, the
+    /// engine's own text, whole. Names are cleaned either way.
+    pub fn shown(&self, words: &Words, english: &str) -> Shown {
+        let mut shown = Shown {
+            language: words.language,
+            pieces: Vec::new(),
+        };
+        let own = *words.language != ENGLISH;
+        let mut put = |kind, text: &str| match kind {
+            Some(_) => shown.put(kind, &clean(text)),
+            None => shown.put(None, text),
+        };
+        if own && self.pieces(words, &mut put).is_some() {
+            return shown;
+        }
+        Shown {
+            language: &ENGLISH,
+            pieces: vec![Piece {
+                kind: None,
+                text: clean(english),
+            }],
+        }
     }
 
     /// The same as a line of the log: the names, identities and addresses in it are marked.
     pub fn line(&self) -> Option<Line> {
         let mut line = Line::ours("");
-        self.pieces(|kind, text| {
+        self.pieces(&IN_ENGLISH, &mut |kind, text| {
             let piece = match kind {
-                Some(k) if k == Kind::Name as u8 => entry!(Info, Engine, "{}", line::name(text)),
+                Some(Kind::Name) => entry!(Info, Engine, "{}", line::name(text)),
                 // A PTP domain is a literal too, and nobody's.
-                Some(k) if k == Kind::Literal as u8 && text.parse::<u8>().is_err() => {
+                Some(Kind::Literal) if text.parse::<u8>().is_err() => {
                     entry!(Info, Engine, "{}", line::id(text))
                 }
                 _ => Line::ours(text),
@@ -384,32 +330,57 @@ impl Said {
         Some(line)
     }
 
-    /// Gives the sentence to `put` piece by piece, each detail with its kind.
-    fn pieces(&self, mut put: impl FnMut(Option<u8>, &str)) -> Option<()> {
+    /// Gives the sentence to `put` piece by piece, each detail with its kind. `None` when it
+    /// cannot be read: what was put is to be thrown away.
+    fn pieces(&self, words: &Words, put: &mut dyn FnMut(Option<Kind>, &str)) -> Option<()> {
         let m = message(self.message)?;
         if !m.takes(&self.details) {
             return None;
         }
-        let mut rest = m.english;
-        while let Some((before, after)) = rest.split_once('{') {
-            let (place, after) = after.split_once('}')?;
-            let slot = m.places.iter().position(|p| p.name == place)?;
-            let how = m.places[slot].how;
-            if !how.suits(m.places[slot].kind) {
+        let here = |slot| {
+            let details = self.details.iter();
+            details.filter(move |d| usize::from(d.slot) == slot)
+        };
+        // A count of the message's, or how many entries a list has: `clocks_count`.
+        let count = |name: &str| {
+            let of = |name| m.places.iter().position(|p| p.name == name);
+            if let Some(slot) = of(name).filter(|s| m.places[*s].kind == Kind::Count) {
+                return here(slot).next().map(|d| d.number);
+            }
+            let slot = of(name.strip_suffix("_count")?).filter(|s| m.places[*s].list)?;
+            i64::try_from(here(slot).count()).ok()
+        };
+        let language = words.language;
+        let sentence = words.sentence(m.number)?;
+        let read = reader::read(sentence, language.plural, &count, &mut |part| {
+            let name = match part {
+                Part::Text(text) => {
+                    put(None, text);
+                    return Some(());
+                }
+                Part::Place(name) => name,
+            };
+            let Some(slot) = m.places.iter().position(|p| p.name == name) else {
+                put(Some(Kind::Count), &count(name)?.to_string());
+                return Some(());
+            };
+            let Place { kind, how, .. } = m.places[slot];
+            if !how.suits(kind) {
                 return None;
             }
-            put(None, before);
-            let here = self.details.iter().filter(|d| usize::from(d.slot) == slot);
-            for (i, d) in here.enumerate() {
+            for (i, d) in here(slot).enumerate() {
                 if i > 0 {
-                    put(None, ", ");
+                    put(None, language.comma);
                 }
-                put(Some(d.kind), &how.write(d));
+                let mut text = how.write(d);
+                if how != How::Plain && language.decimal != '.' {
+                    text = text.replace('.', language.decimal.encode_utf8(&mut [0; 4]));
+                }
+                put(Some(kind), &text);
             }
-            rest = after;
-        }
-        put(None, rest);
-        Some(())
+            Some(())
+        });
+        read.ok()
     }
 
     fn new(message: u16) -> Said {

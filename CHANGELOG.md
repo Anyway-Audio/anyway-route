@@ -7,6 +7,13 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## 0.1.0-beta.9 (not released)
+
+- **Changed:** the alert about too much PTP traffic says "1 management message refused for its rate" for one message,
+  not "1 management messages".
+- The clock's alerts have their sentences in `words/`, ready for other languages, with Pirate as the first. No screen
+  offers a language yet.
+
 ## 0.1.0-beta.8 (2026-12-27)
 
 What a user notices first:

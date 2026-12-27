@@ -1,20 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-use std::collections::BTreeSet;
 use std::fmt::Write;
+
+use serde_json::Value;
 
 use super::*;
 
+/// A file of `words/`.
+fn file(name: &str) -> Value {
+    let path = format!("{}/../../words/{name}", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    serde_json::from_str(&text).unwrap()
+}
+
+/// What `words/about.json` says of a message, and its key.
+fn about(about: &Value, m: &Message) -> (String, Value) {
+    let all = about.as_object().unwrap();
+    let (key, of) = all.iter().find(|(_, a)| a["number"] == m.number).unwrap();
+    (key.clone(), of.clone())
+}
+
 /// The message with its examples in its places.
 fn example(m: &Message) -> Said {
+    let (_, about) = about(&file("about.json"), m);
     let mut said = Said::new(m.number);
     for (slot, p) in m.places.iter().enumerate() {
+        let of = &about["places"][slot];
+        assert_eq!(of["name"], p.name);
         let slot = slot as u8;
-        said = match p.example {
-            Example::Number(n) => said.number(slot, p.kind, n),
-            Example::Text(t) => said.literal(slot, t),
-            Example::List(all) => all.iter().fold(said, |s, t| s.literal(slot, t)),
+        said = match &of["example"] {
+            Value::Number(n) => said.number(slot, p.kind, n.as_i64().unwrap()),
+            Value::String(t) => said.literal(slot, t),
+            Value::Array(all) => all
+                .iter()
+                .fold(said, |s, t| s.literal(slot, t.as_str().unwrap())),
+            other => panic!("{other}"),
         };
     }
     said
@@ -22,8 +43,8 @@ fn example(m: &Message) -> Said {
 
 fn as_file() -> String {
     let mut out = String::from(
-        "The sentences the engine sends with a number (src/words.rs): number, key, places, the\n\
-         sentence, an example, the translator's note.\n\
+        "The sentences the engine sends with a number (words/, written by scripts/words.sh): number,\n\
+         key, places, the sentence, an example, the translator's note.\n\
          From the first release whose engine answers GetAlertDetails these never change: what a\n\
          number means, the order of its details, their kind, whether one is a list, the unit and\n\
          the sign. The wording, the key, the note and how a value is written may change.\n\
@@ -33,14 +54,12 @@ fn as_file() -> String {
          d1); us0 alone sends an exact half away from zero. A decimal travels in thousandths, at\n\
          most 1.5 of them off, and is meant to be shown with one decimal.\n",
     );
+    let all = file("about.json");
     for m in MESSAGES {
-        writeln!(out, "\n{} {}", m.number, m.key).unwrap();
+        let (key, about) = about(&all, m);
+        writeln!(out, "\n{} {key}", m.number).unwrap();
         for (slot, p) in m.places.iter().enumerate() {
-            let list = if matches!(p.example, Example::List(_)) {
-                ", a list"
-            } else {
-                ""
-            };
+            let list = if p.list { ", a list" } else { "" };
             let kind = format!("{:?}", p.kind).to_lowercase();
             let how = match p.how.name() {
                 "" => String::new(),
@@ -53,9 +72,9 @@ fn as_file() -> String {
             )
             .unwrap();
         }
-        writeln!(out, "  {}", m.english).unwrap();
+        writeln!(out, "  {}", IN_ENGLISH.sentence(m.number).unwrap()).unwrap();
         writeln!(out, "  {}", example(m).english().unwrap()).unwrap();
-        writeln!(out, "  note: {}", m.note).unwrap();
+        writeln!(out, "  note: {}", about["note"].as_str().unwrap()).unwrap();
     }
     out
 }
@@ -72,136 +91,40 @@ fn messages_txt_is_the_table() {
         "from the first release whose engine answers GetAlertDetails, a number keeps its meaning, \
          the order of its details, their kind, whether one is a list, the unit and the sign: a \
          change there is a new number; wording, key, note and how a value is written may change \
-         (ANYWAY_ROUTE_WRITE_MESSAGES=1 writes the file)"
+         (scripts/words.sh writes the file)"
     );
 }
 
-/// What is wrong with a message of a table, if anything: the rules a sentence must keep.
-fn faults(m: &Message) -> Result<(), String> {
-    let key = m.key;
-    let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
-    if !key.starts_with("alert_") || !key.chars().all(ok) {
-        return Err(format!(
-            "{key}: a key is a to z, 0 to 9 and _, and begins with alert_"
-        ));
-    }
-    if ["'{", "'}"].iter().any(|bad| m.english.contains(bad)) {
-        return Err(format!("{key}: a straight apostrophe before a brace"));
-    }
-    let mut seen: Vec<&str> = Vec::new();
-    let mut rest = m.english;
-    while let Some((_, after)) = rest.split_once('{') {
-        let Some((name, after)) = after.split_once('}') else {
-            return Err(format!("{key}: a brace is not closed"));
-        };
-        if name.contains(':') || name.contains('{') {
-            return Err(format!("{key}: a place is only its name, not {name:?}"));
-        }
-        let Some(p) = m.places.iter().find(|p| p.name == name) else {
-            return Err(format!("{key}: unknown place {name:?}"));
-        };
-        if seen.contains(&name) {
-            return Err(format!("{key}: {name} stands twice"));
-        }
-        if !p.how.suits(p.kind) {
-            return Err(format!("{key}: how of {name} does not suit its kind"));
-        }
-        seen.push(name);
-        rest = after;
-    }
-    if rest.contains('}') {
-        return Err(format!("{key}: a brace is not opened"));
-    }
-    if seen.len() != m.places.len() {
-        return Err(format!("{key}: a place is not in the sentence"));
-    }
-    Ok(())
-}
-
+/// The numbers are in order and every place suits its kind (`tools/words` checks the sentences).
 #[test]
-fn every_message_is_whole_and_its_places_are_its_sentences() {
+fn every_message_is_whole_and_is_made_by_its_constructor() {
     let numbers: Vec<u16> = MESSAGES.iter().map(|m| m.number).collect();
     assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
     assert!(numbers[0] >= 1000);
-    let keys: BTreeSet<&str> = MESSAGES.iter().map(|m| m.key).collect();
-    assert_eq!(keys.len(), MESSAGES.len());
     for m in MESSAGES {
-        faults(m).unwrap();
-        assert!(example(m).details.len() <= DETAILS_MAX, "{}", m.key);
-        assert!(!m.note.is_empty(), "{}", m.key);
+        assert!(m.places.iter().all(|p| p.how.suits(p.kind)), "{}", m.number);
+        assert!(example(m).details.len() <= DETAILS_MAX, "{}", m.number);
     }
-}
-
-fn at(name: &'static str, kind: Kind, how: How) -> Place {
-    Place {
-        name,
-        kind,
-        how,
-        example: Example::Number(1),
+    let made = [
+        Said::unlocked(),
+        Said::leader_changed("a", "b"),
+        Said::leader_thrashing(3, 1, &["a".into()]),
+        Said::master_contested("a"),
+        Said::leader_stepped(1, "a"),
+        Said::leader_stepped_several((1, "a"), 2, (1, "b")),
+        Said::path_delay_jumped(1, 2, "a"),
+        Said::path_delay_jumped_several((1, 2), "a", 2, (1, 2)),
+        Said::sync_rate(2.0, 1.0),
+        Said::management_refused(2, 1),
+        Said::step_held(1, 0),
+        Said::leader_refused(&["a".into()]).unwrap(),
+    ];
+    assert_eq!(made.each_ref().map(|s| s.message).as_slice(), numbers);
+    for said in made {
+        assert!(said.english().is_some(), "{}", said.message);
+        let pirate = said.shown(&words("en-x-pirate").unwrap(), "");
+        assert_eq!(pirate.language.tag, "en-x-pirate", "{}", said.message);
     }
-}
-
-#[test]
-fn a_table_with_a_fault_in_a_sentence_fails() {
-    const NAME: &[Place] = &[Place {
-        name: "by",
-        kind: Kind::Name,
-        how: How::Plain,
-        example: Example::Text("n"),
-    }];
-    let good = Message {
-        number: 1,
-        key: "alert_x",
-        english: "a {by} b",
-        places: NAME,
-        note: "n",
-    };
-    faults(&good).unwrap();
-    let english = |english| Message { english, ..good };
-    let key = |key| Message { key, ..good };
-    let leaked: &'static [Place] = Box::leak(Box::new([at("by", Kind::Name, How::Ms1)]));
-    let slow: &'static [Place] = Box::leak(Box::new([at("by", Kind::Duration, How::Plain)]));
-    let odd: &'static [Place] = Box::leak(Box::new([at("by", Kind::Decimal, How::Us0)]));
-    let ok: &'static [Place] = Box::leak(Box::new([at("by", Kind::Duration, How::Ms1)]));
-    for (what, m) in [
-        ("a colon in a place", english("a {by:ms1} b")),
-        ("an unknown place", english("a {to} b")),
-        ("an unclosed brace", english("a {by b")),
-        ("an unopened brace", english("a {by} b}")),
-        ("a place left out", english("a b")),
-        ("a place twice", english("{by} {by}")),
-        ("a nameless place", english("a {} b")),
-        ("an apostrophe before a brace", english("it's '{by}")),
-        ("an apostrophe before a closing brace", english("{by'}")),
-        ("a key without alert_", key("clock_x")),
-        ("a key with a dot", key("alert_clock.x")),
-        ("a key with capitals", key("alert_X")),
-        ("a key with a hyphen", key("alert_a-b")),
-        (
-            "a how that does not suit a name",
-            Message {
-                places: leaked,
-                ..good
-            },
-        ),
-        (
-            "a duration written plain",
-            Message {
-                places: slow,
-                ..good
-            },
-        ),
-        (
-            "a decimal as a duration",
-            Message {
-                places: odd,
-                ..good
-            },
-        ),
-    ] {
-        assert!(faults(&m).is_err(), "{what}");
-    }
-    faults(&Message { places: ok, ..good }).unwrap();
 }
 
 /// How each value is written today, by message number and place; every other place is plain.
@@ -259,19 +182,190 @@ fn the_english_of_the_examples_is_byte_for_byte_what_it_was() {
     }
 }
 
+/// The one text that changed with the plurals (0.1.0-beta.9); a count of one stands nowhere else.
 #[test]
-fn the_notes_name_the_keys_they_mean() {
-    for m in MESSAGES {
-        assert!(!m.note.contains("clock."), "{}: {}", m.key, m.note);
+fn a_count_of_one_reads_as_one() {
+    let head = "PTP traffic beyond what the leader states: ";
+    for (n, rest) in [
+        (0, "0 management messages refused for their rate in 10 s"),
+        (1, "1 management message refused for its rate in 10 s"),
+        (2, "2 management messages refused for their rate in 10 s"),
+    ] {
+        let said = Said::management_refused(n, 10_000);
+        assert_eq!(said.english(), Some(format!("{head}{rest}")));
     }
-    assert!(message(1005)
+}
+
+/// `said` in Pirate, its places bare.
+fn pirate(said: &Said) -> String {
+    let shown = said.shown(&words("en-x-pirate").unwrap(), "the engine's English");
+    assert_eq!(shown.language.tag, "en-x-pirate");
+    shown.pieces.iter().map(|p| p.text.as_str()).collect()
+}
+
+/// Every fact, name and number of the English is in the Pirate.
+#[test]
+fn the_twelve_in_pirate() {
+    let (a, b) = ("00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01");
+    let reads = [
+        "Avast! The PTP clock be not locked".to_string(),
+        format!("A new hand at the helm! The PTP leader changed: from {a} to {b}"),
+        format!("Mutiny on the quarterdeck! PTP leader thrashing: 3 changes in 10 min, between {a}, {b}"),
+        format!("Impostor aboard! Another host sends as the PTP leader {a}/1: one numbering with two contents, or two at once. The time may be pulled off course"),
+        format!("Shiver me timbers! The PTP leader’s time jumped by -120.5 ms, and the same leader holds the helm: {a}"),
+        format!("Shiver me timbers! The PTP leader’s time jumped by 200.0 ms, leader {a} (the largest o’ 2 steps; last 1.5 ms, leader {b})"),
+        format!("Choppy waters! The PTP path delay jumped from 25 µs to 2025 µs, leader {a}"),
+        format!("Choppy waters! The PTP path delay jumped from 2025 µs to 400 µs, leader {a} (2 changes, between 400 µs and 2025 µs)"),
+        "More PTP traffic in the hold than the leader states: Syncs from the leader at 64.0 a second, 8.0 stated".into(),
+        "More PTP traffic in the hold than the leader states: 300 management messages refused boardin’ for their rate in 10 s".into(),
+        "Belay that PTP step! The leader’s time moved by 200.0 ms, beyond --ptp-max-step, so we hold fast to the old time (domain 0)".into(),
+        format!("Not on the crew list! PTP leaders refused: they be not in the trusted-leader list, so we don’t follow ’em: {a}, {b}"),
+    ];
+    assert_eq!(reads.len(), MESSAGES.len());
+    for (m, reads) in MESSAGES.iter().zip(reads) {
+        assert_eq!(pirate(&example(m)), reads, "{}", m.number);
+    }
+    // One of a thing, and one entry in a list, which no detail counts.
+    for (said, reads) in [
+        (
+            Said::management_refused(1, 10_000),
+            "1 management message refused boardin’ for its rate in 10 s",
+        ),
+        (
+            Said::leader_refused(&[a.into()]).unwrap(),
+            "PTP leader refused: it be not in the trusted-leader list, so we don’t follow it: 00-1D-C1-FF-FE-12-34-56",
+        ),
+        (
+            Said::leader_stepped_several((1, a), 1, (1, b)),
+            "(the largest o’ 1 step; last 0.0 ms, leader AC-DE-48-FF-FE-00-00-01)",
+        ),
+        (
+            Said::path_delay_jumped_several((1, 2), a, 1, (0, 0)),
+            "(1 change, between 0 µs and 0 µs)",
+        ),
+        (
+            Said::leader_thrashing(1, 600_000, &[a.into()]),
+            "1 change in 10 min, between 00-1D-C1-FF-FE-12-34-56",
+        ),
+    ] {
+        let pirate = pirate(&said);
+        assert!(pirate.ends_with(reads), "{pirate}");
+    }
+}
+
+/// A language with one sentence, made up.
+fn made_up(tag: &str, number: u16, text: &'static str) -> Words<'static> {
+    let language = reader::LANGUAGES.iter().find(|l| l.tag == tag).unwrap();
+    let sentences = Box::leak(Box::new([(number, text)]));
+    Words {
+        language,
+        sentences,
+    }
+}
+
+#[test]
+fn a_language_writes_its_own_decimal_sign_comma_and_plural() {
+    let bare = |s: &Shown| -> String { s.pieces.iter().map(|p| p.text.as_str()).collect() };
+    let said = Said::leader_stepped(-120_500_000, "a.b");
+    let text = "{leader}: {by}";
+    for (tag, reads) in [
+        ("de", "a.b: -120,5 ms"),
+        ("es-ES", "a.b: -120,5 ms"),
+        ("es-MX", "a.b: -120.5 ms"),
+        ("ar", "a.b: -120.5 ms"),
+    ] {
+        let shown = said.shown(&made_up(tag, 1004, text), "e");
+        assert_eq!(bare(&shown), reads, "{tag}");
+        assert_eq!(shown.language.right_to_left, tag == "ar");
+    }
+    let six = "{clocks_count, plural, zero {} one {a clock: {clocks}} two {a pair: {clocks}} \
+               few {{clocks_count} few: {clocks}} many {{clocks_count} many} other {}}";
+    for (n, reads) in [
+        (1, "a clock: c"),
+        (2, "a pair: c، c"),
+        (3, "3 few: c، c، c"),
+        (12, "12 many"),
+    ] {
+        let said = Said::leader_refused(&vec!["c".to_string(); n]).unwrap();
+        assert_eq!(bare(&said.shown(&made_up("ar", 1011, six), "e")), reads);
+    }
+    let shown = Said::leader_refused(&["c".into(), "d".into()])
         .unwrap()
-        .note
-        .starts_with("As alert_clock_leader_stepped,"));
-    assert!(message(1007)
-        .unwrap()
-        .note
-        .starts_with("As alert_clock_path_delay_jumped,"));
+        .shown(&made_up("ja", 1011, "{clocks}"), "e");
+    assert_eq!(bare(&shown), "c、d");
+}
+
+#[test]
+fn what_is_missing_or_unknown_is_the_engines_whole_english() {
+    let english = "a new alert\u{202e} of a later engine";
+    let as_english = |shown: Shown| {
+        assert_eq!(shown.language, &ENGLISH);
+        assert_eq!(shown.pieces.len(), 1);
+        assert_eq!(shown.pieces[0].kind, None);
+        assert_eq!(shown.text(), "a new alert\u{fffd} of a later engine");
+    };
+    let pirate = words("en-x-pirate").unwrap();
+    // A number, a slot or a kind of a later engine.
+    as_english(Said::new(1999).shown(&pirate, english));
+    as_english(Said::unlocked().literal(0, "x").shown(&pirate, english));
+    let mut later = Said::master_contested("x");
+    later.details[0].kind = 9;
+    as_english(later.shown(&pirate, english));
+    // English itself, and a language without the sentence or with one that cannot be read.
+    as_english(Said::unlocked().shown(&IN_ENGLISH, english));
+    let said = Said::master_contested("x");
+    for text in [
+        "{",
+        "{masters}",
+        "{master, plural, other {a}}",
+        "{master_count}",
+    ] {
+        as_english(said.shown(&made_up("de", 1003, text), english));
+    }
+    as_english(said.shown(&made_up("de", 1004, "a {master}"), english));
+    assert!(words("de").is_none() && words("en").is_none() && words("x").is_none());
+}
+
+/// Names on a screen: cleaned, apart from the words, and never read as places.
+#[test]
+fn a_hostile_name_changes_nothing_around_it() {
+    let words = made_up("ar", 1001, "من {from} إلى {to}");
+    for (name, shows) in [
+        ("{to}", "{to}"),
+        ("{from, plural, other {x}}", "{from, plural, other {x}}"),
+        ("'{", "'{"),
+        ("#", "#"),
+        ("<img src=x>", "<img src=x>"),
+        ("a\u{202e}b\u{2069}c", "a\u{fffd}b\u{fffd}c"),
+        (
+            "a\r\n\u{0}\u{85}\u{2028}b",
+            "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}b",
+        ),
+        ("\u{200f}a\u{200e}\u{61c}\u{200b}", "a"),
+        ("ab\u{200d}ث", "ab\u{200d}ث"),
+        ("", ""),
+    ] {
+        let shown = Said::leader_changed(name, "z").shown(&words, "e");
+        let literal = |text: &str| Piece {
+            kind: Some(Kind::Literal),
+            text: text.into(),
+        };
+        let own = |text: &str| Piece {
+            kind: None,
+            text: text.into(),
+        };
+        assert_eq!(
+            shown.pieces,
+            [own("من "), literal(shows), own(" إلى "), literal("z")]
+        );
+        assert_eq!(
+            shown.text(),
+            format!("من \u{2066}{shows}\u{2069} إلى \u{2066}z\u{2069}")
+        );
+    }
+    let long = "x".repeat(1 << 20);
+    let shown = Said::leader_changed(&long, "z").shown(&words, "e");
+    assert_eq!(shown.pieces[1].text.len(), 1 << 20);
 }
 
 #[test]
