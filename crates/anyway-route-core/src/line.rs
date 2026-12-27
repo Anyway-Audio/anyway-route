@@ -705,6 +705,31 @@ mod tests {
         assert_eq!(l, "1, 2");
     }
 
+    /// What a Dante line's name is put before stays what it was: else the log would file it as an
+    /// ordinary entry, private as a whole, and count all lines' as one kind.
+    #[test]
+    fn what_stands_before_a_line_changes_nothing_of_its_kind() {
+        let at: Ipv4Addr = "192.0.2.9".parse().unwrap();
+        let l = entry!(Error, Sound, "{} fails", at).of_kind("alert: ", "fails");
+        let of = entry!(Info, Stream, "{}: ", name("Out 1")).then(l.clone().of_work());
+        assert_eq!(of, "Out 1: 192.0.2.9 fails");
+        assert_eq!((of.level, of.area), (Level::Error, Area::Sound));
+        assert_eq!((of.form(), of.is_of_work()), (l.form(), true));
+        assert_eq!(
+            parts(&of),
+            [(Kind::Name, "Out 1"), (Kind::Address, "192.0.2.9")]
+        );
+        let twice = entry!(Info, Stream, "for {}, ", name("B")).then(of);
+        assert_eq!(twice.own_words(), "192.0.2.9 fails");
+        // An end that is words of ours goes; one that a name makes stays.
+        assert_eq!(
+            twice.without_end(" fails").unwrap(),
+            "for B, Out 1: 192.0.2.9"
+        );
+        let named = entry!(Info, Stream, "at {}", name("it fails"));
+        assert_eq!(named.without_end(" fails").unwrap_err(), "at it fails");
+    }
+
     #[test]
     fn an_interface_is_shown_when_a_system_named_it() {
         for own in [

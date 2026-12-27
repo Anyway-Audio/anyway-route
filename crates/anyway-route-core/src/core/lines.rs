@@ -364,9 +364,13 @@ fn copy_words(a: Ipv4Addr, line: &Line) -> Words {
 
 /// Words of a subscription's that end in what a person does with one, for a line's channel.
 fn right_one(words: Words) -> Words {
-    let its = "If it is the right one, press It is the right one under Dante lines";
     match words.without_end(ROUTE_AGAIN) {
-        Ok(words) => words.followed_by(its.into()),
+        Ok(words) => words.followed_by(entry!(
+            Info,
+            Stream,
+            "If it is the right one, press {} under Dante lines",
+            RIGHT_ONE
+        )),
         Err(words) => words,
     }
 }
