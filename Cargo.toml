@@ -9,18 +9,18 @@ license = "AGPL-3.0-or-later"
 rust-version = "1.95"
 repository = "https://github.com/Anyway-Audio/anyway-route"
 
-# Until Anyway Control's release with AnywayEngine's class version 5: the face of its branch
-# feat/dante-lines on 0.1.0-beta.13. To be taken out, with deny.toml's allow-git, before a release.
+# Until Anyway Control's release with AnywayEngine's class version 5: its branch
+# next (0.1.0-beta.13 and what comes after it). To be taken out, with deny.toml's allow-git, before a release.
 [patch.crates-io]
-anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
-anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "95096c15a78879e7ab4d3a8aff727c9b8154c491" }
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "af623b9931684c843527dd87da62278071e27ac5" }
 
 # The routing page's module (scripts/page.sh): small, as anyway-control-web builds its own.
 [profile.wasm-release]
