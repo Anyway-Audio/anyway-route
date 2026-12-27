@@ -1080,7 +1080,7 @@ fn an_output_given_to_a_stream_that_is_not_there_plays_on_and_that_is_said() {
     }
     card.until(DEADLINE, "said", || !told().is_empty());
     let out = lock(&core).patch().output_name(3).unwrap().to_string();
-    let says = format!("anyway-route engine nobody has not come: still heard on {out}: {name}");
+    let says = format!("{out} still on {name}: anyway-route engine nobody has not come");
     assert_eq!(told(), [says]);
     let heard = output(&card.out[from..], 3);
     let quiet = heard.as_chunks::<48>().0.iter();
@@ -3213,4 +3213,341 @@ fn the_speakers_and_the_card_come_and_go_apart() {
     );
     engine.stop();
     sender.stop();
+}
+
+/// What is heard on an output that was given to another stream, in the whole engine: senders of a level each,
+/// so that every sample says whose it is.
+mod given {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, MutexGuard};
+
+    use super::*;
+    use anyway_route::core::patch::RouteLine;
+    use anyway_stream::clock::MediaClock;
+    use anyway_stream::send_session::PacketSource;
+
+    struct Says(f32);
+
+    impl PacketSource for Says {
+        fn fill(&mut self, at: i64, _: &ClockModel, _: &MediaClock, samples: &mut [f32]) -> i64 {
+            for (n, sample) in samples.iter_mut().enumerate() {
+                *sample = self.0 * (1 + n % 2) as f32;
+            }
+            at
+        }
+    }
+
+    /// A stream of two channels, the second twice as loud as the first.
+    struct Level {
+        stop: Arc<AtomicBool>,
+        hush: Arc<AtomicBool>,
+        stream: StreamInfo,
+    }
+
+    impl Level {
+        fn start(i: Ipv4Addr, name: &str, last: u8, level: f32) -> Level {
+            let mut config = SendConfig::new(name, 2);
+            config.destination = Some(Ipv4Addr::new(239, 69, 252, last));
+            config.port = 5140;
+            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+            let mut session = SendSession::open(i, config, None, model).unwrap();
+            let sends = Level {
+                stop: Default::default(),
+                hush: Default::default(),
+                stream: session.stream().clone(),
+            };
+            let (stop, hush) = (sends.stop.clone(), sends.hush.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if hush.load(Ordering::Relaxed) {
+                        session.drop_next_packet_for_tests();
+                    }
+                    session.send_next(&mut Says(level));
+                }
+            });
+            sends
+        }
+
+        fn hushed(&self, on: bool) {
+            self.hush.store(on, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for Level {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    const A: &str = "given a";
+    const B: &str = "given b";
+    /// Each stream's first channel.
+    const LEVELS: [(f32, &str); 6] = [
+        (0.0, "silence"),
+        (0.1, "A1"),
+        (0.2, "A2"),
+        (0.15, "B1"),
+        (0.3, "B2"),
+        (0.4, "C1"),
+    ];
+
+    /// They have the same names, which are announced: one at a time.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    struct Rig {
+        core: Shared,
+        engine: Engine,
+        card: Card,
+        a: Level,
+        b: Option<Level>,
+        _dir: Dir,
+        i: Ipv4Addr,
+        at: u8,
+        _turn: MutexGuard<'static, ()>,
+    }
+
+    fn to(output: u16, to: Option<(&str, u16)>) -> RouteLine {
+        RouteLine {
+            output,
+            to: to.map(|(name, channel)| (name.to_string(), channel)),
+            expects: None,
+        }
+    }
+
+    impl Rig {
+        /// A's first channel on outputs 1 to 3, B's on output 4. `at`: the last number of A's group.
+        fn new(tag: &str, at: u8, with_b: bool) -> Option<Rig> {
+            Rig::finding(tag, at, with_b, Lookup::Multicast)
+        }
+
+        fn finding(tag: &str, at: u8, with_b: bool, lookup: Lookup) -> Option<Rig> {
+            let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            let i = interface()?;
+            let dir = Dir::new(tag);
+            let a = Level::start(i, A, at, 0.1);
+            let b = with_b.then(|| Level::start(i, B, at + 1, 0.15));
+            let core = dir.core(true);
+            let sink = TestSink::guarded(OUTPUTS, RATE);
+            let engine = Engine::start(
+                core.clone(),
+                Runner::new(i, opener(&sink)),
+                no_sends(i),
+                options(i, lookup),
+                Box::new(|| {}),
+            )
+            .unwrap();
+            let mut first = sub(A, Some(a.stream.to_sdp()));
+            first.map = [1, 2, 3]
+                .map(|output| MapEntry { output, channel: 1 })
+                .to_vec();
+            lock(&core).add(engine.now_ms(), unix_ms(), first).unwrap();
+            let mut second = sub(B, b.as_ref().map(|b| b.stream.to_sdp()));
+            (second.id, second.paths[0].endpoint) = (2, 2);
+            second.map = vec![MapEntry {
+                output: 4,
+                channel: 1,
+            }];
+            lock(&core).add(engine.now_ms(), unix_ms(), second).unwrap();
+            let card = Card::new(&sink);
+            let mut rig = Rig {
+                core,
+                engine,
+                card,
+                a,
+                b,
+                _dir: dir,
+                i,
+                at,
+                _turn: turn,
+            };
+            rig.play(1_500);
+            assert_eq!(rig.plays(1), "A1");
+            Some(rig)
+        }
+
+        fn take(&self, lines: &[RouteLine]) {
+            let now = self.engine.now_ms();
+            lock(&self.core)
+                .take(now, unix_ms(), lines, Some("a set"))
+                .unwrap();
+        }
+
+        fn play(&mut self, ms: u64) {
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_millis(ms) {
+                self.card.run();
+            }
+        }
+
+        /// How long output `o` (from 1) played each stream while `ms` went by, in ms.
+        fn heard(&mut self, o: usize, ms: u64) -> BTreeMap<&'static str, usize> {
+            let from = self.card.out.len();
+            self.play(ms);
+            let mut all = BTreeMap::new();
+            for sample in self.card.out[from..].iter().skip(o - 1).step_by(OUTPUTS) {
+                let is = LEVELS.iter().find(|(l, _)| (sample - l).abs() < 5e-4);
+                *all.entry(is.map_or("a fade", |(_, name)| name))
+                    .or_default() += 1;
+            }
+            all.values_mut().for_each(|n| *n /= RATE as usize / 1_000);
+            all
+        }
+
+        /// The one stream that output `o` plays all the time now.
+        fn plays(&mut self, o: usize) -> &'static str {
+            let heard = self.heard(o, 200);
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            heard.into_keys().next().unwrap()
+        }
+
+        fn alerts(&self, kind: AlertKind) -> Vec<String> {
+            let core = lock(&self.core);
+            let all = core.health().alerts().iter().filter(|a| a.kind == kind);
+            all.map(|a| a.text.clone()).collect()
+        }
+
+        fn still(&self) -> Vec<String> {
+            self.alerts(AlertKind::StillHeard)
+        }
+    }
+
+    /// Outputs 1 and 3 are given to a stream that is not there; then output 1 goes back to A, to its other
+    /// channel, and 3 is switched off, in one edit or in two.
+    #[test]
+    fn an_output_given_back_plays_the_channel_chosen_last() {
+        for (n, apart) in [None, Some(10), Some(50), Some(80)].into_iter().enumerate() {
+            let Some(mut rig) = Rig::new(&format!("given-back{n}"), 21, false) else {
+                return;
+            };
+            rig.take(&[to(1, Some((B, 1))), to(3, Some((B, 1)))]);
+            rig.play(3_000);
+            assert_eq!(rig.plays(1), "A1");
+            assert_eq!(
+                rig.still(),
+                ["Out 1, Out 3 still on given a: given b has not come"]
+            );
+            let (back, off) = (to(1, Some((A, 2))), to(3, None));
+            match apart {
+                None => rig.take(&[back, off]),
+                Some(ms) => {
+                    rig.take(&[back]);
+                    rig.play(ms);
+                    rig.take(&[off]);
+                }
+            }
+            rig.play(1_000);
+            let plays = [rig.plays(1), rig.plays(2), rig.plays(3)];
+            assert_eq!(plays, ["A2", "A1", "silence"], "{apart:?}");
+            assert_eq!(rig.still(), [""; 0]);
+            rig.engine.stop();
+        }
+    }
+
+    /// The ordinary repair of a device that failed: its output is given to another stream, and it is
+    /// removed. Nothing says that it is heard, and as it comes back it is not.
+    #[test]
+    fn a_dead_stream_that_was_replaced_is_let_go_of() {
+        for remove in [false, true] {
+            let Some(mut rig) = Rig::new(&format!("given-dead{remove}"), 24, true) else {
+                return;
+            };
+            rig.a.hushed(true);
+            rig.play(1_000);
+            rig.take(&[to(1, Some((B, 1)))]);
+            rig.play(3_500);
+            assert_eq!(rig.plays(1), "B1");
+            assert_eq!(rig.still(), [""; 0]);
+            let off = [to(3, None), to(2, None)];
+            rig.take(&off[..1 + usize::from(remove)]);
+            rig.play(3_000);
+            assert_eq!(rig.still(), [""; 0]);
+            rig.a.hushed(false);
+            let heard = rig.heard(1, 3_000);
+            assert_eq!(
+                heard.keys().copied().collect::<Vec<_>>(),
+                ["B1"],
+                "{heard:?}"
+            );
+            rig.engine.stop();
+        }
+    }
+
+    /// The stream chosen is there, and has not the channel chosen: silent, and the channel's alert says why.
+    #[test]
+    fn an_output_given_a_channel_that_its_stream_lacks_is_silent() {
+        let Some(mut rig) = Rig::new("given-lacks", 27, true) else {
+            return;
+        };
+        rig.take(&[to(1, Some((B, 5)))]);
+        rig.play(1_000);
+        assert_eq!([rig.plays(1), rig.plays(4)], ["silence", "B1"]);
+        rig.play(2_000);
+        assert_eq!(rig.still(), [""; 0]);
+        let why = rig.alerts(AlertKind::ChannelsMissing);
+        assert!(why.len() == 1 && why[0].contains("channel 5"), "{why:?}");
+        // Where it is all that is chosen of that stream.
+        rig.take(&[to(2, Some((B, 5))), to(1, None), to(4, None)]);
+        rig.play(1_500);
+        assert_eq!([rig.plays(2), rig.plays(3)], ["silence", "A1"]);
+        rig.play(2_000);
+        assert_eq!(rig.still(), [""; 0]);
+        rig.engine.stop();
+    }
+
+    /// While an output given away waits, its old stream stops, and another device sends at that address,
+    /// after a pause or at once: it is not heard, nor said to be the one before.
+    #[test]
+    fn another_device_at_the_address_of_what_was_left_is_not_played() {
+        for pause in [4_000, 0] {
+            let Some(mut rig) = Rig::new(&format!("given-swap{pause}"), 30, false) else {
+                return;
+            };
+            rig.take(&[1, 2, 3].map(|o| to(o, Some((B, 1)))));
+            rig.play(3_000);
+            assert_eq!(rig.plays(1), "A1");
+            assert_eq!(rig.still().len(), 1);
+            rig.a.stop.store(true, Ordering::Relaxed);
+            if pause > 0 {
+                rig.play(pause);
+                assert_eq!(rig.still(), [""; 0], "it is silent");
+            }
+            let _other = Level::start(rig.i, "given another", rig.at, 0.4);
+            rig.play(3_000);
+            let heard = rig.heard(1, 3_000);
+            assert_eq!(
+                heard.keys().copied().collect::<Vec<_>>(),
+                ["silence"],
+                "{heard:?}"
+            );
+            assert_eq!(rig.still(), [""; 0]);
+            rig.engine.stop();
+        }
+    }
+
+    /// The stream chosen has the name of the one before, and is another device's: which of them is heard is
+    /// said by the address. (With discovery the one that is there would be followed by its name.)
+    #[test]
+    fn a_namesake_that_has_not_come_is_told_from_the_one_heard() {
+        let (_dns, lookup) = silent_dns();
+        let Some(mut rig) = Rig::finding("given-namesake", 33, false, lookup) else {
+            return;
+        };
+        let mut other = rig.a.stream.clone();
+        other.destination = Ipv4Addr::new(239, 69, 252, rig.at + 2);
+        other.session_id += 7;
+        other.origin = Ipv4Addr::new(192, 0, 2, 77);
+        let now = rig.engine.now_ms();
+        lock(&rig.core)
+            .set_source(now, unix_ms(), 1, A.into(), Some(other.to_sdp()))
+            .unwrap();
+        rig.play(3_500);
+        assert_eq!(rig.plays(1), "A1");
+        let said = format!(
+            "Out 1, Out 2, Out 3 still on given a ({}): given a has not come",
+            rig.a.stream.origin
+        );
+        assert_eq!(rig.still(), [said]);
+        assert!(rig.b.is_none());
+        rig.engine.stop();
+    }
 }

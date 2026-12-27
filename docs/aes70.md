@@ -966,7 +966,7 @@ A stream seen (one entry of GetStreamsSeen):
   version of the announcement replaces its streams.
 - Every stream of the announcements held is listed: at most 1024 announcements are held (the
   send machine's bound). Discovery tells the engine of an announcement once, not at each
-  repeat, so one heard past the bound is kept waiting (up to 1024 of them) and is listed when
+  repeat, so one heard past the bound is kept waiting (up to 1280 of them) and is listed when
   a held one goes, without being heard again; one waiting that is withdrawn or times out
   stops waiting. Past that, more refused are not kept and stay unlisted until they change or
   go. Alert 12 (streams seen full) stands while any waits, for the rest of the run once more
@@ -1109,7 +1109,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 46 lines taken away | fail | Not in this version, which takes no document: a document given by another computer removed Dante lines. The text names them and who gave it, for each such document since a person last changed the lines here, and says how to have them back: stop the engine and copy `dante.toml.before`, the lines as they were before the first of them, over `dante.toml`. It stands after a restart too | a person changes the lines on this engine, or the lines are back |
 | 47 line versions | warn | Not in this version either: a Dante line, or who carries the lines, was changed on two computers that were apart. The text gives the version that holds and the one that waits. Not where both chose the same. Also where a change made on this computer is lost, as the document that came is more than 256 changes ahead and no longer says whether it knew of it: the text gives both | a person routes the line, or chooses the computer, again |
 | 48 line loses | fail | a channel of a Dante line loses audio though it is sent: more than one frame in a hundred too late or lost in each of two spans of 10 s; or its source's packets are longer than the delay leaves time for, which is said before any has come ("its packets are 4 ms long: choose 10 ms"); or more than one packet in a hundred leaves this computer more than 0.8 ms after it was due, in each of two such spans, which a Dante receiver with 2 ms does not play. (Not in this version:) Of two computers with one line, the one that stands by says so of the other: it sends a channel silent that this one has audio for, its packets do not all arrive (under 90 in 100), or come more than 2 ms late, or it was taken over from three times in ten minutes | three spans with nothing lost, or the other computer's packets are right again |
-| 49 still heard | warn | a stream chosen for an output has not come for 2 s, and what the output played before is still heard there: it is not silenced for a stream that brings nothing. It is about the subscription chosen; the text names it, the outputs, and what is heard | the stream has come, or the output is to play nothing any more (which silences it at once), or something else is chosen, for which the 2 s begin anew |
+| 49 still heard | warn | a stream chosen for an output has not come for 2 s, and what the output played before is still heard there: it is not silenced for a stream that brings nothing. It is about the subscription chosen; the text names it, the outputs, and what is heard (with its address where both have one name). What is heard is let go of, and the output silent, once it has brought nothing for 2 s or another name is announced at its address, as nobody could tell then who is heard; and the output is silent where the stream chosen is there without the channel chosen (alert 34) | the stream has come, what was heard has stopped, or the output is to play nothing any more (which silences it at once), or something else is chosen, for which the 2 s begin anew |
 | 50 another PTP program | warn | another PTP program (ptp4l, say) runs on this computer beside the engine's clock. They may not hear each other, so only one of them is to serve (`--no-serve`). Linux only | it has ended |
 
 **Who announces it.** A SAP packet that comes from another address than the origin it names never
@@ -1193,7 +1193,7 @@ A second path is taken only from a sender whose RTP packets are the first's. A s
 as an address alone, or by an SDP that nothing has announced yet (`follow` in the
 [patch file](patch-file.md)), plays whoever sends there. While it is silent and its name is
 announced at another address, alert 23 says where; pointing it at its stream again takes it there.
-A unicast stream takes any sender.
+A unicast stream on one path takes any sender; on two, only the one that brought it first (alert 23).
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a
@@ -1241,9 +1241,10 @@ engine's own clock lead.
 of the engine's domain (`--domain`) ask the clocks at these addresses for their time (IEEE 1588-2019
 16.1, 17.4), and follow the best. They must serve by address, and UDP 319 and 320 must be open both
 ways. The engine then neither hears nor sends PTP multicast in that domain and serves nobody, whatever
-its clock role; the clocks of other domains are as ever. `--ptp-unicast-serve` is the other end: while
+its clock role. It needs the PTP ports to itself, so no other domain has a clock: a stream that names one is timed by its own packets. `--ptp-unicast-serve` is the other end: while
 the engine's clock leads, machines on its own subnet that ask by address get its time (up to 64), and
-those named with `--ptp-unicast-client <address>` (up to 32), beside its multicast. IPv4 only. There is
+those named with `--ptp-unicast-client <address>` (up to 32), beside its multicast; but by multicast alone where a clock of another domain runs already when it
+starts, which the history says. IPv4 only. There is
 no page for either: they are options of the program, for `ANYWAY_ROUTE_ARGS` where it runs as a service
 ([service.md](service.md)). Tried by Anyway Stream between two subnets against linuxptp on one computer,
 not against a grandmaster of another make.

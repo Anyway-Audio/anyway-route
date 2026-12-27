@@ -608,3 +608,31 @@ fn an_ear_tells_what_a_lines_packets_carry_and_how_old_they_are() {
     assert!((40..48 * 20).contains(&age), "{age} frames");
     lab.runner.listen_at_line(LINE, None, Listening::Closely);
 }
+
+/// The source is joined anew over its running session, and before the lines play from the new one, another
+/// source is chosen: what is sent of the first goes on until the second is there.
+#[test]
+fn a_change_of_source_just_after_its_session_was_replaced_has_no_hole() {
+    let Some(mut lab) = Lab::new(43_374, 96) else {
+        return;
+    };
+    let mut now = 1u8;
+    lab.join(now, false);
+    lab.route(Some((1, 1)), None);
+    lab.run(700);
+    for after in [0, 10, 20] {
+        let next = 3 - now;
+        lab.heard.clear();
+        lab.join(now, true);
+        lab.run(after);
+        lab.runner.end_line_source(u32::from(now));
+        lab.route(Some((u32::from(next), 1)), None);
+        lab.run(400);
+        lab.join(next, false);
+        lab.run(700);
+        let (_, silent, _) = lab.count(0, (now, 1));
+        let all = lab.heard.len();
+        assert!(silent <= all / 100, "{after} ms after: {silent} of {all}");
+        now = next;
+    }
+}

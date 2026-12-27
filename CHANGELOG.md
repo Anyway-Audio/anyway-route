@@ -18,6 +18,10 @@ listed at its end.
 - **If the new one never comes, the old one plays on, however long.** After 2 s that is an alert (49): it
   names what was chosen, the outputs, and what is still heard there. An output that is switched off is
   silent at once, and a stream that is left for its sender (another device has its address, say) too.
+- **It plays on only while it is itself.** Once the old one has brought nothing for 2 s, or another name is
+  announced at its address, it is let go of, so that no other device is heard in its place.
+- **An output is silent when the new one is there without the channel you chose.** The alert about its
+  channels says which is missing.
 - Where there is no memory for both (`--profile small`, full), the old one stops first, as before.
 - After a restart of the engine nothing is known of the old one: the output is silent until the new one
   comes.
@@ -28,8 +32,8 @@ listed at its end.
 - **Dante lines: a change of source has no gap.** Measured on one computer: 0 ms, where a source that no
   line had yet cost as long as it took to join it and 20 ms more.
 - **A stream on two unicast paths is not taken over by another sender** in a silence, nor when it is joined
-  again. The alert says who sends there; route it again to play that one. On one path of two it is said
-  to be there.
+  again. The alert says who sends there; route it again to play that one. If it is the same device at a new
+  address, it plays by itself once only that address is announced. On one path of two it is said to be there.
 - **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was
   the first.
 - With more than 1,024 announcements on the network a new device could stay missing until it was announced
@@ -39,7 +43,8 @@ listed at its end.
 
 - **PTP by address**, for a network that passes no multicast: `--ptp-unicast-master ADDRESS`,
   `--ptp-unicast-serve` and `--ptp-unicast-client ADDRESS`. Off by default, and options of the program only:
-  the page does not show them. IPv4. Not tried with a grandmaster ([docs/aes70.md](docs/aes70.md)).
+  the page does not show them. IPv4. For one PTP domain: with `--ptp-unicast-master` no other is
+  received, and serving by address is left out, and said, where another domain's clock runs first. Not tried with a grandmaster ([docs/aes70.md](docs/aes70.md)).
 - An alert (50) when another PTP program runs on the same computer (Linux).
 
 ### New: Dante lines

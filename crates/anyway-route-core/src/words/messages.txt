@@ -102,16 +102,16 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   0 next: 1 name
   1 outputs: 1 name, a list
   2 streams: 1 name, a list
-  {next} has not come: still heard on {outputs}: {streams}
-  Stage Left has not come: still heard on Out 1, Out 2: Desk Mix
-  note: {next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more.
+  {outputs} still on {streams}: {next} has not come
+  Out 1, Out 2 still on Desk Mix: Stage Left has not come
+  note: {next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more. One of the same name as {next} has its address after it.
 
 1013 alert_still_heard_many
   0 next: 1 name
   1 count: 3 count
   2 streams: 1 name, a list
-  {next} has not come: still heard on {count} outputs: {streams}
-  Stage Left has not come: still heard on 32 outputs: Desk Mix
+  {count} outputs still on {streams}: {next} has not come
+  32 outputs still on Desk Mix: Stage Left has not come
   note: As alert_still_heard, for more outputs than are named. Nine or more.
 
 1014 alert_clock_another_program

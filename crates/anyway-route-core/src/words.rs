@@ -335,18 +335,18 @@ pub const MESSAGES: &[Message] = &[
     Message {
         number: STILL_HEARD,
         key: "alert_still_heard",
-        english: "{next} has not come: still heard on {outputs}: {streams}",
+        english: "{outputs} still on {streams}: {next} has not come",
         places: &[
             place("next", Kind::Name, Example::Text("Stage Left")),
             place("outputs", Kind::Name, Example::List(&["Out 1", "Out 2"])),
             place("streams", Kind::Name, Example::List(&["Desk Mix"])),
         ],
-        note: "{next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more.",
+        note: "{next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more. One of the same name as {next} has its address after it.",
     },
     Message {
         number: STILL_HEARD_MANY,
         key: "alert_still_heard_many",
-        english: "{next} has not come: still heard on {count} outputs: {streams}",
+        english: "{count} outputs still on {streams}: {next} has not come",
         places: &[
             place("next", Kind::Name, Example::Text("Stage Left")),
             count("count", 32),

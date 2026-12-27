@@ -22,7 +22,7 @@ use crate::deaf::{Guard, Reading, TimedBy};
 use crate::input_gaps::OutputErrors;
 use crate::line_relays::Relays;
 use crate::outputs::Outputs;
-use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::core::{lock, Core, HeardOn, Shared};
 use anyway_route_core::dropouts::Sample;
 use anyway_route_core::entry;
 use anyway_route_core::line::{self, Area, Level, Line};
@@ -1260,6 +1260,9 @@ impl Pass {
         if let Some(line) = self.runner.take_roles() {
             self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
         }
+        if let Some(line) = self.runner.take_ptp_note() {
+            self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
+        }
         if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
                 Ok(service) => {
@@ -1552,7 +1555,7 @@ impl Pass {
                     (action, map)
                 })
                 .collect();
-            (wanted, chosen) = (core.patch().wanted(), core.take_chosen());
+            (wanted, chosen) = (core.wanted(), core.take_chosen());
             (actions, core.take_send_actions())
         };
 
@@ -1658,14 +1661,39 @@ impl Pass {
     /// Tells the core what the runner sees: each subscription's counts first, so that a gap
     /// still open when its report makes it missing ends with this pass's silence in it.
     fn report(&mut self) {
+        self.end_replaced();
         let reports = self.runner.reports(local_now_ns());
         let samples = self.runner.take_samples();
         self.tell_reports(samples, reports);
         let one = |o: usize| u16::try_from(o + 1).ok();
-        let still = self.runner.still_heard().into_iter();
-        let still = still.map(|s| (s.name, s.outputs.into_iter().filter_map(one).collect()));
-        let still: Vec<(String, Vec<u16>)> = still.collect();
+        let still = self.runner.still_heard(local_now_ns()).into_iter();
+        // Where it is the stream that was chosen, its state says what is amiss.
+        let still = still.filter(|s| !s.own).map(|s| HeardOn {
+            stream: s.name,
+            from: s.from,
+            outputs: s.outputs.into_iter().filter_map(one).collect(),
+        });
+        let still: Vec<HeardOn> = still.collect();
         lock(&self.core).still_heard(self.now_ms(), unix_ms(), &still);
+    }
+
+    /// What was left and is still heard is silent once another name is announced at its address: nobody else
+    /// looks at who sends there.
+    fn end_replaced(&mut self) {
+        let now = self.now_ms();
+        let left = self.runner.left_heard(local_now_ns());
+        if left.is_empty() {
+            return;
+        }
+        let core = lock(&self.core);
+        let ends = |(s, second, ms): &(StreamInfo, Option<StreamInfo>, u64)| {
+            core.is_another_there(s, second.as_ref(), now.saturating_sub(*ms))
+        };
+        let ended: Vec<StreamInfo> = left.into_iter().filter(ends).map(|(s, ..)| s).collect();
+        drop(core);
+        if !ended.is_empty() {
+            self.runner.end_left(|s| ended.contains(s));
+        }
     }
 
     fn tell_reports(&mut self, samples: Vec<(u32, Sample)>, reports: Vec<(u32, Report)>) {

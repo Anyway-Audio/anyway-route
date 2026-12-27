@@ -364,9 +364,13 @@ impl Runner {
     pub fn end_line_source(&mut self, id: u32) {
         self.beside.remove(&id);
         let source = self.lines.sources.remove(&id);
-        let session = source.and_then(|s| s.held.session);
         let until = local_now_ns().saturating_add(OUTGOING_NS);
-        self.lines.going.extend(session.map(|s| (s, until)));
+        if let Some(held) = source.map(|s| s.held) {
+            // The relays may play from the one before the newest yet.
+            let replaced = held.replaced.into_iter().map(|(_, s)| s);
+            let sessions = held.session.into_iter().chain(replaced);
+            self.lines.going.extend(sessions.map(|s| (s, until)));
+        }
         self.lines.bound(0);
     }
 

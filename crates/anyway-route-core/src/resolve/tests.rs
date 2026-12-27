@@ -3592,3 +3592,55 @@ fn another_sender_on_two_unicast_paths_is_said_until_a_person_takes_it() {
     sim.report(1, playing());
     assert_eq!(stranger(&sim), None);
 }
+
+/// The device of two unicast paths gets another address: silent while its old announcement stands, as
+/// anybody can announce its name; then it is joined again at once, by the new one, and never called a stranger.
+#[test]
+fn a_device_of_two_unicast_paths_is_joined_again_once_only_its_new_address_is_announced() {
+    let mut s = stream("Desk Mix", "192.0.2.77", 5004);
+    s.origin = Ipv4Addr::new(192, 0, 2, 10);
+    let mut two = sub(1, "Desk Mix", Some(&s));
+    let mut second = s.clone();
+    second.port = 5006;
+    two.paths.push(PathEntry {
+        endpoint: 11,
+        sdp: Some(second.to_sdp()),
+    });
+    let mut sim = sim(&[two]);
+    sim.found(&s, 10);
+    for _ in 0..80 {
+        sim.now += 100;
+        sim.report(1, playing());
+    }
+    let other = Ipv4Addr::new(192, 0, 2, 99);
+    let mut moved = s.clone();
+    (moved.origin, moved.session_version) = (other, 2);
+    let t0 = sim.now;
+    let look = |sim: &mut Sim| {
+        sim.now += 100;
+        let silent = sim.now - t0;
+        let report = Report {
+            not_its_sender: (silent > 1_000).then_some(other),
+            ..silent_for(silent)
+        };
+        let mut acts = sim.report(1, report);
+        acts.extend(sim.r.tick(sim.now));
+        acts
+    };
+    let stranger = |sim: &Sim| sim.r.state(1).unwrap().stranger.clone();
+    for _ in 0..30 {
+        look(&mut sim);
+    }
+    assert_eq!(stranger(&sim), Some(Stranger::NotIts(other)));
+    sim.found(&moved, 99);
+    for _ in 0..30 {
+        assert!(joins(&look(&mut sim)).is_empty(), "both are announced");
+    }
+    sim.lost(10);
+    let acts = look(&mut sim);
+    let origins: Vec<Ipv4Addr> = joins(&acts).iter().map(|s| s.origin).collect();
+    assert_eq!(origins, [other], "{acts:?}");
+    assert_eq!(stranger(&sim), None);
+    look(&mut sim);
+    assert_eq!(stranger(&sim), None);
+}

@@ -807,7 +807,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             };
             if let Some(a) = p.alerts.iter().find(waits) {
                 // Not silent: what these outputs played before is heard.
-                st.reason.clone_from(&a.text);
+                st.reason += "; ";
+                st.reason += &a.text;
             }
             for (ch, port) in &sub.map {
                 if !super::is_output(port) {

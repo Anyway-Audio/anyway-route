@@ -9,11 +9,14 @@
 //! not wanted any more and was not heard yet is asked back ([`Sink::remove_unheard`]), and stays here
 //! until the mixer has answered: it never began, or it is what is heard now.
 //!
-//! A feed takes outputs only from those added before it. So a new choice is added last, always.
+//! What is heard on an output, and who is to play it, stands in one place, the device's table of
+//! outputs ([`Output`]): each question about it is answered from there.
 //!
-//! An output may be given to another subscription, whose stream is not there yet. What is heard on it
-//! stays here until a feed added later has begun on it ([`Still`]), though this subscription plays
-//! something else by then, or nothing. Which outputs somebody is to play at all, `wanted` tells.
+//! - A feed takes outputs only from those added before it. So what is heard on an output is the newest
+//!   feed that has begun there, and the others have lost it for good.
+//! - A feed that is not the newest of its subscription stays for as long as it is heard on an output that
+//!   anybody is to play, and on no other ([`Play::trim`]).
+//! - The newest that has lost an output of its map is added anew ([`Play::drive`]).
 
 use std::sync::Weak;
 
@@ -27,13 +30,22 @@ pub(super) const MOST_ASKED: usize = 2;
 /// 5 ms and a block of the device's, and known to be over when the mixer has let go of the feed.
 const FADES_NS: i64 = 250_000_000;
 
+/// One output of a sound device.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Output {
+    /// The subscription that is to play it, there or not ([`Runner::set_wanted`]).
+    pub wanted: Option<u32>,
+    /// That one finds no room beside what is heard, which would else wait for it for ever.
+    pub no_room: bool,
+    /// The number of the feed that is heard on it, or was last.
+    pub heard: u64,
+}
+
 /// The audio of a session, as a feed plays it.
 #[derive(Clone)]
 pub(super) struct Source {
     /// The session's number.
     pub session: u64,
-    /// The stream's name.
-    pub name: Arc<str>,
     pub reader: RingReader,
     pub clock: Arc<dyn ClockSource>,
     pub media: MediaClock,
@@ -68,6 +80,7 @@ impl Source {
             source: self.clone(),
             heard: false,
             began: false,
+            after: 0,
             seen_frames: 0,
             uncounted: Start::default(),
         })
@@ -86,11 +99,12 @@ pub(super) struct Feed {
     /// The device's outputs.
     has: usize,
     pub source: Source,
-    /// It is what is heard here: it has begun, or it took the place of one that had, with the outputs
-    /// that one was to keep.
+    /// It has begun, or it took the place of one that had, with the outputs that one was to keep.
     pub heard: bool,
     /// The mixer has said that it began.
     began: bool,
+    /// The number of the last feed that had begun where this one went on in its place.
+    after: u64,
     /// The audio frames counted of it.
     seen_frames: u64,
     /// What it had counted before it was heard, and while its device started: of audio nobody hears.
@@ -102,6 +116,36 @@ impl Feed {
     fn outputs(&self) -> impl Iterator<Item = usize> + '_ {
         let there = self.map.iter().take(self.has).enumerate();
         there.filter_map(|(o, c)| c.is_some().then_some(o))
+    }
+
+    /// Those of them that it is heard on.
+    pub fn heard_on<'a>(&'a self, table: &'a [Output]) -> impl Iterator<Item = usize> + 'a {
+        let own = |o: &usize| self.heard && table.get(*o).is_some_and(|t| t.heard == self.number);
+        self.outputs().filter(own)
+    }
+
+    /// It is heard on its outputs from now on, but for those that a later one has.
+    fn takes(&self, table: &mut [Output]) {
+        for o in self.outputs() {
+            if let Some(output) = table.get_mut(o) {
+                output.heard = output.heard.max(self.number);
+            }
+        }
+    }
+
+    /// It is removed. If it was to go on in the place of another and never began, that one was the last to be
+    /// heard there: a feed that began after it (on a device that stood still, say) is heard now.
+    fn gives_back(&self, table: &mut [Output]) {
+        if self.heard && !self.began && self.stats.start() != FeedStart::Began {
+            let of = table.iter_mut().filter(|t| t.heard == self.number);
+            of.for_each(|t| t.heard = self.after);
+        }
+    }
+
+    /// Whether a later one is heard on an output of its, or was.
+    fn has_lost(&self, table: &[Output]) -> bool {
+        let lost = |o: usize| table.get(o).is_some_and(|t| t.heard > self.number);
+        self.outputs().any(lost)
     }
 
     /// What it has played since this was last asked.
@@ -122,14 +166,8 @@ impl Feed {
 /// A feed that is not the newest.
 pub(super) struct Earlier {
     pub feed: Feed,
-    /// None: it is what is heard. Else it was asked back, and whether the mixer took the question.
+    /// None: it is heard. Else it was asked back, and whether the mixer took the question.
     pub asked: Option<bool>,
-}
-
-/// A feed that is heard on outputs that another subscription is to play.
-pub(super) struct Still {
-    pub feed: Feed,
-    pub outputs: BTreeSet<usize>,
 }
 
 /// A feed that was heard, and fades: its channels are kept until it has.
@@ -145,12 +183,10 @@ struct Fading {
 pub(super) struct Play {
     /// The newest, which plays what the map asks for, or is to.
     pub feed: Option<Feed>,
-    /// At most one that is heard, until the newest begins, and at most [`MOST_ASKED`] asked back.
+    /// Those that are heard on some output yet, and at most [`MOST_ASKED`] asked back.
     pub earlier: Vec<Earlier>,
-    /// Those heard on outputs given away, until what is to play there has begun.
-    pub still: Vec<Still>,
-    /// A later feed has taken an output of the newest: that is to be added anew.
-    pub overtaken: bool,
+    /// Nothing is to be played here.
+    silent: bool,
     /// What is asked for is not in the mixer yet: it is tried again at each report.
     pub pending: bool,
     /// Somebody chose what is asked for, so a feed that waits gives way to it. What nobody asked for
@@ -179,14 +215,12 @@ pub(super) fn same_map(a: &[Option<u16>], b: &[Option<u16>]) -> bool {
 }
 
 impl Play {
-    fn heard_at(&self) -> Option<usize> {
-        self.earlier.iter().position(|e| e.asked.is_none())
-    }
-
-    /// What is heard here.
+    /// What is heard here of what this subscription is to play.
     pub fn heard(&self) -> Option<&Feed> {
-        let newest = self.feed.as_ref().filter(|f| f.heard);
-        newest.or_else(|| Some(&self.earlier[self.heard_at()?].feed))
+        let newest = self.feed.iter().filter(|f| f.heard);
+        let earlier = self.earlier.iter().map(|e| &e.feed).filter(|f| f.heard);
+        let heard = newest.chain(earlier.max_by_key(|f| f.number)).next();
+        heard.filter(|_| !self.silent)
     }
 
     /// What is told of it: the feed that is heard, or, where none is, the one that is to be.
@@ -196,21 +230,15 @@ impl Play {
 
     pub fn shown_mut(&mut self) -> Option<&mut Feed> {
         let number = self.shown()?.number;
-        self.own_mut().find(|f| f.number == number)
+        self.feeds_mut().find(|f| f.number == number)
     }
 
     /// Every feed that is in the mixer, or may be.
     pub fn feeds(&self) -> impl Iterator<Item = &Feed> {
-        let still = self.still.iter().map(|s| &s.feed);
-        self.own().chain(still)
-    }
-
-    /// Those of them that play what this subscription is to, or did last.
-    fn own(&self) -> impl Iterator<Item = &Feed> {
         self.earlier.iter().map(|e| &e.feed).chain(&self.feed)
     }
 
-    fn own_mut(&mut self) -> impl Iterator<Item = &mut Feed> {
+    fn feeds_mut(&mut self) -> impl Iterator<Item = &mut Feed> {
         let earlier = self.earlier.iter_mut().map(|e| &mut e.feed);
         earlier.chain(&mut self.feed)
     }
@@ -224,159 +252,121 @@ impl Play {
         maps.flatten().flatten().copied()
     }
 
-    /// Audio frames heard here since this was last asked. While a feed waits to take over, only what
-    /// is heard counts, not both.
+    /// Audio frames heard here since this was last asked. Where several feeds are heard, or one waits to
+    /// take over, that time counts once.
     pub fn take_frames(&mut self) -> u64 {
-        let new: u64 = self
-            .own_mut()
-            .map(|f| f.frames() * u64::from(f.heard))
-            .sum();
-        std::mem::take(&mut self.played) + new
+        self.count();
+        std::mem::take(&mut self.played)
     }
 
-    /// Takes in what the mixer has said since the last look. Whether a feed has gone, and its channels
-    /// and its session may.
-    pub fn settle(&mut self, sink: &mut dyn Sink, wanted: Wanted, now_ns: i64) -> bool {
+    fn count(&mut self) {
+        let heard = self
+            .feeds_mut()
+            .map(|f| f.frames() * u64::from(f.heard))
+            .max();
+        if !self.silent {
+            self.played += heard.unwrap_or(0);
+        }
+    }
+
+    /// Takes in which feeds the mixer has begun since the last look. For every subscription on the
+    /// device, before anything is decided from the table.
+    pub fn look(&mut self, table: &mut [Output]) {
+        let new = |f: &Feed| !f.began && f.stats.start() == FeedStart::Began;
+        for earlier in self.earlier.iter_mut().filter(|e| new(&e.feed)) {
+            // Asked back too late, if it was.
+            earlier.asked = None;
+        }
+        for feed in self.feeds_mut().filter(|f| new(f)) {
+            feed.began = true;
+            if !std::mem::replace(&mut feed.heard, true) {
+                feed.count_from_now();
+                // Read, and so begun anew.
+                let _ = feed.stats.take_margin_ms();
+            }
+            feed.takes(table);
+        }
+        self.count();
+    }
+
+    /// Takes in which feeds the mixer has let go of. Whether one has gone, and its channels and its
+    /// session may.
+    pub fn settle(&mut self, sink: &mut dyn Sink, table: &mut [Output], now_ns: i64) -> bool {
         let had = self.feeds().count() + self.fading.len();
         for earlier in &mut self.earlier {
             if earlier.asked == Some(false) {
                 earlier.asked = Some(sink.remove_unheard(earlier.feed.id));
             }
         }
-        let new = |f: &&Feed| !f.began && f.stats.start() == FeedStart::Began;
-        let mut began: Vec<u64> = self.own().filter(new).map(|f| f.number).collect();
-        began.sort_unstable();
-        for number in began {
-            self.has_begun(sink, number, wanted);
-        }
         let never = |f: &Feed| !f.began && f.stats.start() == FeedStart::Never;
+        let gone = self.feeds().filter(|f| never(f));
+        gone.for_each(|f| f.gives_back(table));
         self.earlier.retain(|e| !never(&e.feed));
         if self.feed.as_ref().is_some_and(never) {
             // Not asked back: its mixer refused it, or is gone.
             self.feed = None;
-            self.pending = true;
+            self.pending = !self.silent;
         }
         self.fading
             .retain(|f| f.stats.strong_count() > 0 && now_ns.saturating_sub(f.since_ns) < FADES_NS);
         had != self.feeds().count() + self.fading.len()
     }
 
-    /// Lets go of what is heard on outputs given away, as far as it is not any more: a feed added later
-    /// has begun there (`taken`: the newest that has, by output), or nobody is to play them now, and then
-    /// they are silent at once. Whether one has gone.
-    pub fn settle_still(
+    /// Lets go of the earlier feeds, as far as they are not heard any more or are not to be: an output that
+    /// nobody is to play is silent at once, and the others of the feed go on by a new one, which begins in
+    /// the block in which the old one fades. `map`: what this subscription is to play. `quiet`: whether
+    /// a session has brought nothing for long: that keeps no output of another's. Whether one has gone.
+    pub fn trim(
         &mut self,
         sink: &mut dyn Sink,
-        wanted: Wanted,
-        taken: impl Fn(usize) -> u64,
+        table: &mut [Output],
+        map: &[Option<u16>],
+        quiet: &dyn Fn(u64) -> bool,
         now_ns: i64,
     ) -> bool {
-        let had = self.still.len();
-        for mut still in std::mem::take(&mut self.still) {
-            let number = still.feed.number;
-            still.outputs.retain(|o| taken(*o) <= number);
-            if still.outputs.is_empty() {
-                // Nothing of it is heard.
-                sink.remove(still.feed.id);
+        let had = self.earlier.len();
+        for mut earlier in std::mem::take(&mut self.earlier) {
+            let feed = &mut earlier.feed;
+            if earlier.asked.is_some() {
+                self.earlier.push(earlier);
                 continue;
             }
-            let stay: BTreeSet<usize> = still
-                .outputs
-                .iter()
-                .copied()
-                .filter(|o| wanted(*o))
-                .collect();
-            // Not its subscription's any more, so not counted as what that has played.
-            let _ = still.feed.frames();
+            let others = !quiet(feed.source.session);
+            let wanted = |o: &usize| {
+                let by = &table[*o];
+                map.get(*o).is_some_and(Option::is_some)
+                    || others && by.wanted.is_some() && !by.no_room
+            };
+            let heard: Vec<usize> = feed.heard_on(table).collect();
+            let stay: BTreeSet<usize> = heard.iter().copied().filter(wanted).collect();
+            if heard.is_empty() {
+                feed.gives_back(table);
+                sink.remove(feed.id);
+                continue;
+            }
             if stay.is_empty() {
-                self.fade(sink, still.feed, now_ns);
+                feed.gives_back(table);
+                self.fade(sink, earlier.feed, now_ns);
                 continue;
             }
-            if stay != still.outputs {
-                let map = still.feed.map.iter().enumerate();
-                let map: Vec<_> = map.map(|(o, c)| c.filter(|_| stay.contains(&o))).collect();
+            if stay.len() < heard.len() {
+                let keeps = feed.map.iter().enumerate();
+                let keeps: Vec<_> = keeps
+                    .map(|(o, c)| c.filter(|_| stay.contains(&o)))
+                    .collect();
                 // Without room it is tried again.
-                if let Ok(mut kept) = still.feed.source.add(sink, &map) {
+                if let Ok(mut kept) = feed.source.add(sink, &keeps) {
                     kept.heard = true;
-                    self.fade(sink, std::mem::replace(&mut still.feed, kept), now_ns);
-                    still.outputs = stay;
+                    kept.after = if feed.began { feed.number } else { feed.after };
+                    feed.gives_back(table);
+                    kept.takes(table);
+                    let old = std::mem::replace(feed, kept);
+                    self.fade(sink, old, now_ns);
                 }
             }
-            self.still.push(still);
+            self.earlier.push(earlier);
         }
-        had != self.still.len()
-    }
-
-    /// `feed` is heard, and what comes after it has begun, or there is nothing to: it goes, but for
-    /// outputs given away that nothing has taken from it yet.
-    fn is_replaced(&mut self, sink: &mut dyn Sink, feed: Feed, by: &[Option<u16>], wanted: Wanted) {
-        let taken = |o: usize| by.get(o).is_some_and(Option::is_some);
-        let given = feed.outputs().filter(|o| !taken(*o) && wanted(*o));
-        let outputs: BTreeSet<usize> = given.collect();
-        if feed.heard && !outputs.is_empty() {
-            self.still.push(Still { feed, outputs });
-        } else {
-            sink.remove(feed.id);
-        }
-    }
-
-    /// The feed of this number is what is heard from now on. Those before it have lost their outputs to
-    /// it, for good.
-    fn has_begun(&mut self, sink: &mut dyn Sink, number: u64, wanted: Wanted) {
-        if self.own().any(|f| f.heard && f.number > number) {
-            // Asked back too late, and what goes on in the place of the one before it is after it: that
-            // takes the outputs from it now.
-            for feed in self.own_mut().filter(|f| f.number == number) {
-                feed.began = true;
-            }
-            return;
-        }
-        // What was heard until now, counted once: both have played since the last look.
-        let mut frames = 0;
-        for feed in self.own_mut() {
-            let new = feed.frames();
-            if feed.heard || feed.number == number {
-                frames = new.max(frames);
-            }
-        }
-        self.played += frames;
-        let by = self.own().find(|f| f.number == number);
-        let by = by.map(|f| f.map.clone()).unwrap_or_default();
-        for earlier in std::mem::take(&mut self.earlier) {
-            match earlier.feed.number >= number {
-                true => self.earlier.push(earlier),
-                false => self.is_replaced(sink, earlier.feed, &by, wanted),
-            }
-        }
-        if let Some(lost) = self.feed.take_if(|f| f.number < number) {
-            // It was gone back to while another began after all: it is added anew.
-            sink.remove(lost.id);
-            self.pending = true;
-        }
-        for earlier in &mut self.earlier {
-            if earlier.feed.number == number {
-                earlier.asked = None;
-            }
-        }
-        if let Some(feed) = self.own_mut().find(|f| f.number == number) {
-            if !std::mem::replace(&mut feed.heard, true) {
-                feed.count_from_now();
-                // Read, and so begun anew.
-                let _ = feed.stats.take_margin_ms();
-            }
-            feed.began = true;
-        }
-    }
-
-    /// What is heard here though something else is chosen: its stream, and its outputs.
-    pub fn told(&self) -> impl Iterator<Item = (&str, Vec<usize>)> {
-        let own = self.heard_at().map(|at| {
-            let feed = &self.earlier[at].feed;
-            (&*feed.source.name, feed.outputs().collect())
-        });
-        let still = self.still.iter();
-        let still = still.map(|s| (&*s.feed.source.name, s.outputs.iter().copied().collect()));
-        own.into_iter().chain(still)
+        had != self.earlier.len()
     }
 
     /// Whether the mixer has no room for what is asked for.
@@ -386,18 +376,19 @@ impl Play {
 
     /// Has `map` of `source` played here, whatever is heard or waits now: once more with the same it
     /// does nothing, or goes on with what could not be done. `others_first`: another subscription is
-    /// silent until the mixer has room for it. `wanted`: whether an output is to be played, by whomever.
-    /// An error: the device refuses it.
+    /// silent until the mixer has room for it. An error: the device refuses it.
     pub fn drive(
         &mut self,
         sink: &mut dyn Sink,
+        table: &mut [Output],
         source: &Source,
         map: &[Option<u16>],
         others_first: bool,
-        wanted: Wanted,
         now_ns: i64,
     ) -> Result<Driven, AddError> {
-        let driven = self.driven(sink, source, map, others_first, wanted, now_ns);
+        self.count();
+        self.silent = false;
+        let driven = self.driven(sink, table, source, map, others_first, now_ns);
         if matches!(driven, Ok(Driven::Waits)) {
             self.pending = true;
         } else {
@@ -409,30 +400,20 @@ impl Play {
     fn driven(
         &mut self,
         sink: &mut dyn Sink,
+        table: &mut [Output],
         source: &Source,
         map: &[Option<u16>],
         others_first: bool,
-        wanted: Wanted,
         now_ns: i64,
     ) -> Result<Driven, AddError> {
-        let same = |f: &Feed| f.source.session == source.session && same_map(&f.map, map);
-        let wanted = |o: usize| map.get(o).is_some_and(Option::is_some) || wanted(o);
-        let keeps = |f: &Feed| -> Vec<Option<u16>> {
-            let outputs = f.map.iter().enumerate();
-            outputs.map(|(o, c)| c.filter(|_| wanted(o))).collect()
-        };
-        // One that began though it was asked back may play an output that nobody wants any more.
-        let over = |f: &Feed| keeps(f) != f.map;
-        let over = self
-            .heard_at()
-            .is_some_and(|at| over(&self.earlier[at].feed));
-        let again = self.overtaken;
-        if self.feed.as_ref().is_some_and(same) && !over && !again {
+        let own = |f: &Feed| f.source.session == source.session;
+        let same = |f: &Feed| own(f) && same_map(&f.map, map);
+        let lost = self.feed.as_ref().is_some_and(|f| f.has_lost(table));
+        if !lost && self.feed.as_ref().is_some_and(same) {
             return Ok(Driven::Same);
         }
-        self.asked |= over || again;
-        let own = |f: &Feed| f.source.session == source.session;
-        if others_first && self.own().any(own) {
+        self.asked |= lost;
+        if others_first && self.feeds().any(own) {
             return Ok(Driven::Waits);
         }
         let waits = self.feed.as_ref().is_some_and(|f| !f.heard);
@@ -440,45 +421,21 @@ impl Play {
         if waits && !self.asked || asked + usize::from(waits) > MOST_ASKED {
             return Ok(Driven::Waits);
         }
-        if let Some(feed) = self.feed.take() {
-            let asked = (!feed.heard).then(|| sink.remove_unheard(feed.id));
-            self.earlier.push(Earlier { feed, asked });
-        }
-        self.overtaken = false;
-        let back = |at: &usize| !again && same(&self.earlier[*at].feed);
-        if let Some(at) = self.heard_at().filter(back) {
+        self.take_back(sink);
+        // Before the new one is added, as what goes on in the place of one of these would else take the
+        // outputs from it.
+        let newest = self.feeds().map(|f| f.number).max();
+        self.trim(sink, table, map, &|_| false, now_ns);
+        let back = |e: &Earlier| e.asked.is_none() && same(&e.feed) && !e.feed.has_lost(table);
+        if let Some(at) = self.earlier.iter().position(back) {
             // What is heard is asked for again: only what was to come after it is taken back.
-            self.feed = Some(self.earlier.swap_remove(at).feed);
-            return Ok(Driven::Same);
+            let feed = self.earlier.swap_remove(at).feed;
+            let new = Some(feed.number) > newest;
+            self.feed = Some(feed);
+            return Ok(if new { Driven::Added } else { Driven::Same });
         }
         if self.earlier.iter().any(|e| e.asked == Some(false)) {
             return Ok(Driven::Waits);
-        }
-        if let Some(at) = self.heard_at() {
-            let heard = &self.earlier[at].feed;
-            let keeps = keeps(heard);
-            if !plays(&keeps) {
-                let feed = self.earlier.swap_remove(at).feed;
-                self.fade(sink, feed, now_ns);
-            } else if keeps != heard.map {
-                // An output switched off is silent at once. The others go on by a new feed, which begins in
-                // the block in which this one fades.
-                let mut kept = match heard.source.add(sink, &keeps) {
-                    Ok(kept) => kept,
-                    Err(e) => return self.no_room(e),
-                };
-                kept.heard = true;
-                let feed = self.earlier.swap_remove(at).feed;
-                self.fade(sink, feed, now_ns);
-                if same(&kept) {
-                    self.feed = Some(kept);
-                    return Ok(Driven::Added);
-                }
-                self.earlier.push(Earlier {
-                    feed: kept,
-                    asked: None,
-                });
-            }
         }
         match source.add(sink, map) {
             Ok(feed) => {
@@ -486,6 +443,14 @@ impl Play {
                 Ok(Driven::Added)
             }
             Err(e) => self.no_room(e),
+        }
+    }
+
+    /// The newest feed is not to be the newest any more.
+    fn take_back(&mut self, sink: &mut dyn Sink) {
+        if let Some(feed) = self.feed.take() {
+            let asked = (!feed.heard).then(|| sink.remove_unheard(feed.id));
+            self.earlier.push(Earlier { feed, asked });
         }
     }
 
@@ -504,8 +469,7 @@ impl Play {
     }
 
     /// Removes one that is heard.
-    fn fade(&mut self, sink: &mut dyn Sink, mut feed: Feed, now_ns: i64) {
-        self.played += feed.frames();
+    fn fade(&mut self, sink: &mut dyn Sink, feed: Feed, now_ns: i64) {
         sink.remove(feed.id);
         self.fading.push(Fading {
             map: feed.map,
@@ -517,62 +481,53 @@ impl Play {
 
     /// This subscription is to play nothing here any more. What is heard fades, but on outputs given to
     /// another, which have to be silent only if nobody is to play them.
-    pub fn silence(&mut self, sink: &mut dyn Sink, wanted: Wanted, now_ns: i64) {
-        if let Some(feed) = self.feed.take() {
-            let asked = (!feed.heard).then(|| sink.remove_unheard(feed.id));
-            self.earlier.push(Earlier { feed, asked });
-        }
-        for mut earlier in std::mem::take(&mut self.earlier) {
-            if earlier.feed.heard {
-                self.played += earlier.feed.frames();
+    pub fn silence(&mut self, sink: &mut dyn Sink, table: &mut [Output], now_ns: i64) {
+        self.count();
+        self.silent = true;
+        self.take_back(sink);
+        // One asked back may have begun, and then it is what is heard there.
+        let wanted = |o: usize| table.get(o).is_some_and(|t| t.wanted.is_some());
+        let given = |f: &Feed| f.outputs().any(wanted);
+        self.earlier.retain(|e| {
+            let stays = e.asked.is_none() || given(&e.feed);
+            if !stays {
+                sink.remove(e.feed.id);
             }
-            let given = earlier.feed.outputs().any(wanted);
-            match earlier.asked {
-                None if given => {
-                    // Those that nobody is to play are told from the others at the next look.
-                    self.still.push(Still {
-                        outputs: earlier.feed.outputs().collect(),
-                        feed: earlier.feed,
-                    });
-                }
-                None => self.fade(sink, earlier.feed, now_ns),
-                // It may have begun, and then it is what is heard there.
-                Some(_) if given => self.earlier.push(earlier),
-                Some(_) => sink.remove(earlier.feed.id),
-            }
-        }
-        self.settle_still(sink, wanted, |_| 0, now_ns);
+            stays
+        });
+        self.trim(sink, table, &[], &|_| false, now_ns);
         self.idle();
     }
 
     fn idle(&mut self) {
         (self.pending, self.asked, self.full) = (false, false, false);
-        self.overtaken = false;
     }
 
     /// Everything goes at once, whoever is to play the outputs.
-    pub fn end(&mut self, sink: &mut dyn Sink, now_ns: i64) {
-        let still = std::mem::take(&mut self.still);
-        still
-            .into_iter()
-            .for_each(|s| self.fade(sink, s.feed, now_ns));
-        self.silence(sink, &|_| false, now_ns);
+    pub fn end(&mut self, sink: &mut dyn Sink, table: &mut [Output], now_ns: i64) {
+        self.count();
+        let newest = self.feed.take();
+        let earlier = std::mem::take(&mut self.earlier);
+        for feed in earlier.into_iter().map(|e| e.feed).chain(newest) {
+            feed.gives_back(table);
+            match feed.heard {
+                true => self.fade(sink, feed, now_ns),
+                false => sink.remove(feed.id),
+            }
+        }
+        self.idle();
     }
 
     /// The device has gone, and every feed with it.
     pub fn lost(&mut self) {
-        self.played = self.take_frames();
+        self.count();
         self.feed = None;
         self.earlier.clear();
-        self.still.clear();
         self.fading.clear();
         self.refused = None;
         self.idle();
     }
 }
-
-/// Whether an output of the device is to be played by anybody.
-pub(super) type Wanted<'a> = &'a dyn Fn(usize) -> bool;
 
 /// What came of [`Play::drive`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

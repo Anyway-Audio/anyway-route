@@ -405,6 +405,14 @@ fn session_of(s: &Subscription) -> Option<(std::net::Ipv4Addr, u64)> {
 /// How long a stream chosen may take before it is said that the one before is still heard.
 pub const STILL_HEARD_MS: u64 = 2_000;
 
+/// A stream heard now on outputs that are to play another, which has not come.
+pub struct HeardOn {
+    pub stream: String,
+    /// The origin its description gives.
+    pub from: std::net::Ipv4Addr,
+    pub outputs: Vec<u16>,
+}
+
 /// What is still heard on an output.
 struct Still {
     /// The stream chosen for it.
@@ -1644,27 +1652,65 @@ impl Core {
         std::mem::take(&mut self.chosen)
     }
 
-    /// What is heard now on outputs that are to play something else, which has not come: each stream's
-    /// name, and the outputs. Once a choice has been waited for as long as [`STILL_HEARD_MS`], that is an alert
-    /// about its subscription.
-    pub fn still_heard(&mut self, now_ms: u64, unix_ms: u64, heard: &[(String, Vec<u16>)]) {
+    /// [`Patch::wanted`], but for the outputs whose stream is there without the channel chosen: nothing is
+    /// waited for on those, so what was heard there before is not to go on.
+    pub fn wanted(&self) -> Vec<Option<u32>> {
+        let mut out = self.patch.wanted();
+        for s in &self.patch.subscriptions {
+            let Some(state) = self.resolver.state(s.id) else {
+                continue;
+            };
+            let lacks = |channel: u16| {
+                let mut there = self.resolver.announced_as(&s.name).peekable();
+                state.not_sent.contains(&channel)
+                    || state.fine == Fine::FormatMismatch
+                        && there.peek().is_some()
+                        && there.all(|a| a.channels < channel)
+            };
+            for m in s.map.iter().filter(|m| lacks(m.channel)) {
+                let output = usize::from(m.output).checked_sub(1);
+                if let Some(of) = output.and_then(|o| out.get_mut(o)) {
+                    *of = of.filter(|id| *id != s.id);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether another name than the stream's was announced at one of its addresses since `since_ms`.
+    pub fn is_another_there(
+        &self,
+        of: &anyway_stream_proto::sdp::StreamInfo,
+        second: Option<&anyway_stream_proto::sdp::StreamInfo>,
+        since_ms: u64,
+    ) -> bool {
+        self.resolver.is_another_there(of, second, since_ms)
+    }
+
+    /// What is heard now on outputs that are to play something else, which has not come. Once a choice has
+    /// been waited for as long as [`STILL_HEARD_MS`], that is an alert about its subscription.
+    pub fn still_heard(&mut self, now_ms: u64, unix_ms: u64, heard: &[HeardOn]) {
         if heard.is_empty() && self.still.is_empty() {
             return;
         }
         let mut still = BTreeMap::new();
         let mut told: BTreeMap<u32, (Vec<String>, Vec<String>)> = BTreeMap::new();
-        for (stream, output) in heard
+        for (on, output) in heard
             .iter()
-            .flat_map(|(s, o)| o.iter().map(move |o| (s, *o)))
+            .flat_map(|h| h.outputs.iter().map(move |o| (h, *o)))
         {
             let mut subs = self.patch.subscriptions.iter();
             let next = subs.find(|s| s.enabled && s.map.iter().any(|m| m.output == output));
-            // Its own stream, by another session: its state says what is amiss.
-            let Some(next) = next.filter(|s| s.name != *stream) else {
+            let Some(next) = next else {
                 continue;
             };
+            // Another device's of the same name is told from it by its address.
+            let stream = match on.stream == next.name {
+                true => format!("{} ({})", on.stream, on.from),
+                false => on.stream.clone(),
+            };
             let known = self.still.get(&output);
-            let known = known.filter(|k| k.next == next.name && k.stream == *stream);
+            let known = known.filter(|k| k.next == next.name && k.stream == stream);
             let since_ms = known.map_or(now_ms, |k| k.since_ms);
             if now_ms.saturating_sub(since_ms) >= STILL_HEARD_MS {
                 let (outputs, streams) = told.entry(next.id).or_default();
@@ -1674,7 +1720,7 @@ impl Core {
                         .unwrap_or_default()
                         .to_string(),
                 );
-                if !streams.contains(stream) {
+                if !streams.contains(&stream) {
                     streams.push(stream.clone());
                 }
             }
@@ -1682,7 +1728,7 @@ impl Core {
                 output,
                 Still {
                     next: next.name.clone(),
-                    stream: stream.clone(),
+                    stream,
                     since_ms,
                 },
             );

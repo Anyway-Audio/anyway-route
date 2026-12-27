@@ -226,8 +226,8 @@ fn of_two_streams_of_one_name_the_route_goes_to_the_one_described() {
     );
     assert!(route.reason.contains("the page cannot tell which"));
     // While another is still heard on its outputs, the route says so, as the engine's alert does.
-    let mut w = a.clone();
-    let text = "fedora has not come: still heard on Out 1: Desk";
+    let mut w = b.clone();
+    let text = "Out 1 still on Desk: fedora has not come";
     w.alerts = vec![super::super::AlertEntry {
         kind: 49,
         endpoint: 2,
@@ -236,7 +236,8 @@ fn of_two_streams_of_one_name_the_route_goes_to_the_one_described() {
     }];
     let mw = flat(&[w]);
     let route = mw.routes.values().next().unwrap().values().next().unwrap();
-    assert_eq!(route.reason, text);
+    let why = route.reason.strip_suffix(text).expect(&route.reason);
+    assert!(why.contains("the page cannot tell which; "), "{why}");
     let mut c = a.clone();
     c.states[0].flags = 64;
     let mc = flat(&[c]);

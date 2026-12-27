@@ -205,7 +205,8 @@
 //! - **Rule 28, two unicast paths.** They take any sender (rule 21), and whoever brings the stream first
 //!   is the one. While that one is silent, another that sends there is not played, also when the
 //!   subscription is joined again: it is said who sends ([`Stranger::NotIts`]), and a person who routes
-//!   it again plays that one. On one path of two it is said to be there ([`PathState::Another`]).
+//!   it again plays that one. If it is the device itself, at another address, its own announcements give that
+//!   address, and once no older one gives another it is joined again at once. On one path of two it is said to be there ([`PathState::Another`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -1828,6 +1829,14 @@ impl Sub {
             }
             self.set_fine(Fine::Missing, "missing");
         }
+    }
+
+    /// Rule 28: whether every announcement of its name where it is joined gives `a` as the sender.
+    fn is_announced_from(&self, sources: &[Source], a: Ipv4Addr) -> bool {
+        let at = self.joined.as_ref().map(|j| address(&j.stream));
+        let own = sources.iter().filter(|s| s.stream.name == self.name);
+        let mut there = own.filter(|s| at.is_some_and(|at| is_at(s, at))).peekable();
+        there.peek().is_some() && there.all(|s| sender(&s.stream) == a)
     }
 
     /// Rule 11 (retry) and rule 12 (holdover running out, "clock changed" ending), from time alone.
@@ -4949,7 +4958,23 @@ impl Resolver {
         }
         sub.check_missing(now_ms);
         // Rule 28.
-        let not_its = report.not_its_sender.map(Stranger::NotIts);
+        let moved = report.not_its_sender.is_some_and(|a| {
+            let sources = view(&self.views, &self.sources, sub.id);
+            sub.is_announced_from(sources, a)
+        });
+        if moved {
+            // It is the device, at another address: joined at once, in a session that knows nobody.
+            if matches!(sub.state.stranger, Some(Stranger::NotIts(_))) {
+                sub.state.stranger = None;
+            }
+            let since = sub.joined.as_ref().map(|j| now_ms.saturating_sub(j.at_ms));
+            if sub.state.fine == Fine::Missing && since.is_some_and(|ms| ms >= RETRY_MS) {
+                sub.say("its device is announced from another address: joining it again");
+                sub.restart(&mut acts, now_ms, false);
+            }
+        }
+        let not_its = report.not_its_sender.filter(|_| !moved);
+        let not_its = not_its.map(Stranger::NotIts);
         if not_its.is_some() && sub.state.fine == Fine::Missing && sub.state.stranger != not_its {
             sub.state.stranger = not_its;
             if let Some(a) = report.not_its_sender {
@@ -5209,6 +5234,26 @@ impl Resolver {
     pub fn announced_as<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a StreamInfo> {
         let named = move |a: &&Arc<Announced>| a.stream.name == name;
         self.held.iter().filter(named).map(|a| &a.stream)
+    }
+
+    /// Whether another name than the stream's is announced at one of its addresses, and was told since
+    /// `since_ms`: who sends there now may be another device. (By its own host: rule 25.)
+    pub fn is_another_there(
+        &self,
+        of: &StreamInfo,
+        second: Option<&StreamInfo>,
+        since_ms: u64,
+    ) -> bool {
+        let at = |a: &Announced| {
+            [Some(of), second]
+                .into_iter()
+                .flatten()
+                .any(|s| is_at(a, address(s)))
+        };
+        self.held.iter().any(|a| {
+            let new = a.at_ms >= since_ms && a.stream.name != of.name;
+            new && announced_by_another(&a.key).is_none() && at(a)
+        })
     }
 
     /// The stream of this name that is announced now by this unit: the device that DNS-SD finds at

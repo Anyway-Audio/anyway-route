@@ -255,8 +255,8 @@ fn the_english_of_the_examples_is_byte_for_byte_what_it_was() {
         (1009, "PTP traffic beyond what the leader states: 300 management messages refused for their rate in 10 s"),
         (1010, "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept: by 200.0 ms, domain 0"),
         (1011, "PTP leader refused: not in the trusted-leader list, so it is not followed: 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01"),
-        (1012, "Stage Left has not come: still heard on Out 1, Out 2: Desk Mix"),
-        (1013, "Stage Left has not come: still heard on 32 outputs: Desk Mix"),
+        (1012, "Out 1, Out 2 still on Desk Mix: Stage Left has not come"),
+        (1013, "32 outputs still on Desk Mix: Stage Left has not come"),
         (1014, "another PTP program runs on this computer: only one of them should serve"),
     ];
     assert_eq!(was.len(), MESSAGES.len());

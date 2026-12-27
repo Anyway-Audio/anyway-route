@@ -59,6 +59,7 @@ struct Rig {
     sim: Sim,
     sink: Busy,
     play: Play,
+    table: [Output; OUTPUTS],
     /// The stream and the map chosen last.
     want: (usize, Map),
 }
@@ -88,6 +89,7 @@ impl Rig {
                 adds: 0,
             },
             play: Play::default(),
+            table: Default::default(),
             want: (0, Vec::new()),
         };
         for n in 0..4 {
@@ -104,21 +106,27 @@ impl Rig {
     fn choose(&mut self, stream: usize, map: &[Option<u16>]) {
         self.want = (stream, map.to_vec());
         self.play.asked = true;
-        self.play
-            .settle(&mut self.sink, &|_| false, self.sim.now_ns());
+        self.settle();
         self.drive();
+    }
+
+    fn settle(&mut self) {
+        let now_ns = self.sim.now_ns();
+        let map = self.want.1.clone();
+        self.play.look(&mut self.table);
+        self.play.settle(&mut self.sink, &mut self.table, now_ns);
+        self.play
+            .trim(&mut self.sink, &mut self.table, &map, &|_| false, now_ns);
     }
 
     fn drive(&mut self) {
         let (n, map) = self.want.clone();
         if !plays(&map) {
-            return self
-                .play
-                .silence(&mut self.sink, &|_| false, self.sim.now_ns());
+            let now_ns = self.sim.now_ns();
+            return self.play.silence(&mut self.sink, &mut self.table, now_ns);
         }
         let source = Source {
             session: n as u64,
-            name: "a stream".into(),
             reader: self.sim.streams[n].reader.clone(),
             clock: self.sim.clock(),
             media: self.sim.media(),
@@ -127,21 +135,26 @@ impl Rig {
             running_late: self.sim.running_late(),
         };
         let now_ns = self.sim.now_ns();
-        let driven = self
-            .play
-            .drive(&mut self.sink, &source, &map, false, &|_| false, now_ns);
+        let driven = self.play.drive(
+            &mut self.sink,
+            &mut self.table,
+            &source,
+            &map,
+            false,
+            now_ns,
+        );
         driven.unwrap();
     }
 
     /// What the engine does at each report, and what must hold at every moment.
     fn report(&mut self) {
-        self.play
-            .settle(&mut self.sink, &|_| false, self.sim.now_ns());
+        self.settle();
         self.drive();
         self.sink.collect();
         let asked = self.play.earlier.iter().filter(|e| e.asked.is_some());
         assert!(asked.count() <= MOST_ASKED);
-        assert!(self.play.earlier.len() <= MOST_ASKED + 1);
+        // Each of the others is heard on an output of its own.
+        assert!(self.play.earlier.len() <= MOST_ASKED + OUTPUTS);
     }
 
     /// Plays for `ms`, with a report every 10 ms or each block.
@@ -370,7 +383,9 @@ fn a_change_between_streams_that_are_there_is_never_silent() {
                 rig.report();
             }
         }
-        assert_eq!(rig.sim.below_ms(0, from, SILENT), 0.0, "seed {seed}");
+        // Three changes within one fade may cross at a little less than the quieter of two.
+        let low = 0.8 * level(3, 0);
+        assert_eq!(rig.sim.below_ms(0, from, low), 0.0, "seed {seed}");
     }
 }
 
