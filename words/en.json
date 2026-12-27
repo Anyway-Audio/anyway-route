@@ -20,7 +20,7 @@
   "dante_sound_sent": "sent",
   "dante_sound_none": "nothing routed",
   "dante_once": "Once, in Dante Controller",
-  "dante_step_mode": "Device View of {device}, tab AES67 Config: set AES67 Mode to Enabled",
+  "dante_step_mode": "Open Device View of {device}, tab AES67 Config: set AES67 Mode to Enabled",
   "dante_step_prefix": "Same tab: set RTP Multicast Address Prefix to {prefix}",
   "dante_step_link_one": "Routing: subscribe channel 1 of {device} to {name}",
   "dante_step_link": "Routing: subscribe channels 1 to {last} of {device} to {name}",

@@ -55,6 +55,13 @@ listed at its end.
 
 ### Changed: words
 
+- **The Dante devices on the page: fewer words, and one name for each device, its own.** "Dante lines" is
+  **Dante**; the column's "Out 1" is gone, and "Anyway Out 1" stands only beside **In Dante Controller**.
+  The steps are three short lines; what they leave out is behind **Help**. "Carry them on this computer" is
+  **Send from this computer**, in the alerts too.
+- **Devices that send nothing** are listed last on the Send side, under **Not sending**, not under "No
+  location". "Dante only" is "no AES67 flow".
+- A sound device's outputs have no label JACK over them where they are the only ones.
 - The alert about too much PTP traffic says "1 management message refused for its rate" for one message,
   not "1 management messages".
 - The numbered alerts have their sentences in `words/`, ready for other languages, with Pirate as the first. No

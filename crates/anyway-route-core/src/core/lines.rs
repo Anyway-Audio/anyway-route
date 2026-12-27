@@ -294,7 +294,7 @@ impl Lines {
         Some(entry!(
             Info,
             Stream,
-            "{} carries the Dante lines",
+            "{} sends to the Dante devices",
             line::name(carrier(doc))
         ))
     }
@@ -1596,7 +1596,7 @@ impl Core {
                 let who = line::name(carrier(doc));
                 entry!(Error, Stream, "{} sends other Dante lines and not this one, which its copy of them may not have: look there", who)
             } else if found {
-                entry!(Error, Stream, "{}, and none of them is heard from it: switch it on, or look there. While it does not answer, the page offers to send from here", why)
+                entry!(Error, Stream, "{}, and nothing is heard from it: switch it on, or look there. While it does not answer, the page offers to send from here", why)
             } else if mine {
                 entry!(Error, Stream, "{}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): press {}{}", why, CARRY_HERE, ON_ITS_PAGE)
             } else {

@@ -307,7 +307,7 @@ async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
   await until("the button for the one that sends", () => say(HERE_TOO), 30000);
   const told = await carry(HERE_TOO);
   ok(told.includes("Rack goes on sending") && told.includes("channel 1: nothing, not Rack mix 1"), `lines: what Booth has otherwise is said ("${told}")`);
-  await until("Booth has given them away", () => a.danteLines?.text.includes("Rack carries the Dante lines"), 60000);
+  await until("Booth has given them away", () => a.danteLines?.text.includes("Rack sends to the Dante devices"), 60000);
   await sleep(5000);
   const kept = b.danteLines.lines;
   ok(kept.length === 2 && kept.every((l) => l.state === 1) && kept[0].channels[0].source.stream === "Rack mix", "lines: Booth is told to give them up; Rack sends both lines on, with its routes");

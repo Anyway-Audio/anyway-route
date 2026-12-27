@@ -1079,6 +1079,11 @@ table {
   padding: 0 0 4px;
 }
 
+/* No kind of output is named: no room for one. */
+.matrix .h-block:not(:has(.vb)) th {
+  height: calc(3 * var(--u));
+}
+
 .matrix .h-channel th {
   top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(18 * var(--u))) + var(--h2, calc(6 * var(--u))));
   height: calc(11 * var(--u));
@@ -1691,6 +1696,14 @@ button.small,
 .once ol {
   margin: var(--u) 0;
   padding-left: calc(3 * var(--u));
+}
+
+.once a {
+  color: inherit;
+}
+
+.add[hidden] {
+  display: none;
 }
 
 .once li {

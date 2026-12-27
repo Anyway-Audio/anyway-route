@@ -4545,7 +4545,7 @@ function start() {
             continue;
           }
           const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
-          th2.append(el("span", "vb", blk.name));
+          if (blk.name) th2.append(el("span", "vb", blk.name));
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
           th2.classList.toggle("gone", blk.gone);
@@ -6199,7 +6199,10 @@ function start() {
       parts.push(ends);
     }
     const add = el("div", "add");
-    if (p.whyNot) add.append(el("p", "quiet", p.whyNot));
+    // The computer that sends is gone: its row says so, and the button what can be done.
+    const gone = p.carry.engine && !p.carry.stop.length;
+    if (gone) add.hidden = true;
+    else if (p.whyNot) add.append(el("p", "quiet", p.whyNot));
     else {
       const to = p.receivers.map((r) => [r.deviceId, r.name]);
       add.append(
@@ -6215,7 +6218,7 @@ function start() {
     }
     parts.push(add);
     if (p.rows.length) {
-      const foot = el("p", "quiet", `${p.carrier} · ${w.delay} `);
+      const foot = el("p", "quiet", `${gone ? "" : `${p.carrier} · `}${w.delay} `);
       p.delaysMs.forEach((ms, i) => {
         if (i) foot.append(" · ");
         if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));

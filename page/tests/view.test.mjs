@@ -511,8 +511,8 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
   assert.equal(studio.detail, "2 ch"); // the format is in the title
   assert.match(studio.title, /L24 · 48 kHz/);
   assert.match(studio.title, /sending/);
-  assert.equal(v.sends[5].groups[0].missing, true);
-  assert.match(v.sends[5].groups[0].title, /not seen on the network/);
+  assert.equal(v.sends[4].groups[0].missing, true);
+  assert.match(v.sends[4].groups[0].title, /not seen on the network/);
   assert.deepEqual(
     v.others.map((o) => o.name),
     ["Amp"],

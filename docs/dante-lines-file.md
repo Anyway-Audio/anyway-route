@@ -132,7 +132,7 @@ switched off, and both say so (alert 39). Of two with a copied disk that start w
 one of the lower address sends.
 
 Where the page reaches two computers that have the lines, it offers one button, for the one that sends them
-now: **Carry them on** it. The other is told to give them up, and the question names each line and route
+now: **Send from** it. The other is told to give them up, and the question names each line and route
 that it has otherwise. One that stands by is never offered, as its copy may be an old one.
 
 ## A copy for another computer
@@ -151,7 +151,7 @@ Do it again after each change of the lines. **The copy sends what it has:** a li
 and a channel routed otherwise since goes back to its old source. The page lists what the copy has before
 it sends it, and what it has read of the other computer if it was open when that one went.
 
-When the first computer is gone, press **Carry them on this computer** under Dante lines on the page of the
+When the first computer is gone, press **Send from this computer** under Dante on the page of the
 one with the copy. It is refused while the lines are still heard, and for the first 35 s after a start.
 
 **Without a copy** the lines are made anew. Another computer can add its first line once the old ones are not
@@ -176,7 +176,7 @@ addresses, and every receiver is subscribed again in Dante Controller.
 
 **The device ID.** The engine sends the lines only if its own ID is among `computers`. Its ID is in the
 file `device-id`; when that is missing or damaged it is taken from `own_id`. When `device-id` reads and
-`own_id` is another, the file came from another computer, and this one sends nothing until it is chosen: **Carry them on this computer** on the page, or
+`own_id` is another, the file came from another computer, and this one sends nothing until it is chosen: **Send from this computer** on the page, or
 SetDanteChain with its ID. It is refused while another is heard sending them. To give a copied disk an ID of
 its own, delete `device-id`, `dante.toml` and `dante.toml.previous`: while one of the last two is there, the
 ID comes back from it.

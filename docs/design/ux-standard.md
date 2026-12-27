@@ -92,7 +92,7 @@ names, depending on where one stands.
 | **Send** | A stream a device puts on the network, and its channels | The matrix's rows, the tree's roots, trace |
 | **Receive** | A device's channel that plays a channel from the network | The matrix's columns, the tree's branches, trace |
 | **Input**, **Output** | A device's own channels, seen from that box | Only inside a device's page **(maintainer)** |
-| **Jack** | A physical channel: a sound device's port, an AVIO's connector, a speaker output | Group label in headers and device pages **(proposal)** |
+| **Jack** | A physical channel: a sound device's port, an AVIO's connector, a speaker output | Group label in device pages, and in headers where there is another group beside it **(proposal)** |
 | **App** | A virtual card channel: to or from software on that computer | Group label in headers and device pages **(proposal)** |
 | **Listen** | The phone's own two ears (left, right) | The first two columns on the phone **(maintainer)** |
 | **Location** | Where a physical device is: a path, `FOH Booth / Rack B` | Device page; grouping everywhere |

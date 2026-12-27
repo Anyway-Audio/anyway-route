@@ -388,7 +388,7 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
     assert_eq!(
         r.steps,
         [
-            "Device View of Stage left amp, tab AES67 Config: set AES67 Mode to Enabled",
+            "Open Device View of Stage left amp, tab AES67 Config: set AES67 Mode to Enabled",
             "Same tab: set RTP Multicast Address Prefix to 239.69",
             "Routing: subscribe channels 1 and 2 of Stage left amp to Anyway Out 1",
         ]
@@ -524,7 +524,7 @@ fn rack(carrier: [u8; 16], state: u8) -> Device {
     l.chain[0].state = state;
     l.text = match carrier == [6; 16] {
         true => String::new(),
-        false => "Booth carries the Dante lines".into(),
+        false => "Booth sends to the Dante devices".into(),
     };
     d
 }
@@ -687,4 +687,32 @@ fn the_panel_is_of_the_engine_that_carries_the_lines_or_would() {
     a.info.as_mut().unwrap().aid = [6; 16];
     let carries = booth();
     assert_eq!(panel(&[a, carries], "rack:1").engine, "booth:1");
+}
+
+/// A Dante device that sound is sent to has its column: it is not listed again as one that sends
+/// nothing. Another is, until it is added.
+#[test]
+fn a_device_with_a_column_is_not_among_those_that_send_nothing() {
+    let mut d = booth();
+    d.devices_found = [("Stage left amp", 1), ("Stage right amp", 3), ("Lobby", 2)]
+        .map(|(name, n)| FoundDeviceEntry {
+            name: name.into(),
+            address: format!("192.0.2.{}", 30 + n),
+            aid: dante_id(n),
+            caps: 1 << caps::DANTE_FOUND,
+            ..FoundDeviceEntry::default()
+        })
+        .to_vec();
+    let silent = |d: &Device| -> Vec<String> {
+        let m = drawn(d);
+        let of = m.sends.iter().filter(|l| l.name == "Not sending");
+        of.flat_map(|l| &l.devices)
+            .map(|d| d.name.clone())
+            .collect()
+    };
+    assert_eq!(silent(&d), ["Stage right amp"]);
+    d.dante.as_mut().unwrap().lines.truncate(1);
+    assert_eq!(silent(&d), ["Lobby", "Stage right amp"]);
+    d.dante.as_mut().unwrap().lines[0].receiver.name = "Stage right amp".into();
+    assert_eq!(silent(&d), ["Lobby", "Stage left amp"]);
 }

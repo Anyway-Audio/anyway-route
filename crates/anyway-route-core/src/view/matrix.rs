@@ -881,6 +881,10 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         ));
     }
 
+    let lines: Vec<ReceiveDevice> = list
+        .iter()
+        .flat_map(|p| super::lines::devices(p, o.by_location))
+        .collect();
     let mut sends: Vec<SendLocation> = by_location(
         built.into_iter().map(|b| (b.location, b.device)).collect(),
         o,
@@ -901,16 +905,20 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         last.filter(|l| o.by_location && l.key != THIS_DEVICE_KEY && l.location.is_none())
     {
         let nothing = |d: &mut SendDevice| d.kind == RowKind::Host && d.groups.is_empty();
-        let devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
+        let mut devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
+        // One that has a column is on the page already.
+        devices.retain(|d| lines.iter().all(|x| x.name != d.name));
         let silent = SendLocation {
             key: NOT_SENDING_KEY.to_string(),
             location: Location::default(),
             name: NOT_SENDING.to_string(),
             devices,
         };
-        if l.devices.is_empty() {
-            *l = silent;
-        } else if !silent.devices.is_empty() {
+        let (none_left, any) = (l.devices.is_empty(), !silent.devices.is_empty());
+        if none_left {
+            sends.pop();
+        }
+        if any {
             sends.push(silent);
         }
     }
@@ -924,10 +932,6 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         })
         .collect();
     // The Dante lines come after every device, in a section of their own.
-    let lines: Vec<ReceiveDevice> = list
-        .iter()
-        .flat_map(|p| super::lines::devices(p, o.by_location))
-        .collect();
     if !lines.is_empty() {
         match receives.last_mut().filter(|_| !o.by_location) {
             Some(all) => all.devices.extend(lines),

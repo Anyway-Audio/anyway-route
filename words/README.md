@@ -1,6 +1,6 @@
 # The sentences, and their languages
 
-Everything a person reads from the engine by number is written here; so far that is the clock's alerts, and that a stream is still heard.
+Everything a person reads from the engine by number is written here; so far that is the clock's alerts, and that a stream is still heard. The words of the page's panel **Dante** are here too: their keys begin with `dante_`, they have no number, as no engine sends them, and they go to `words/screen.rs` of the core. They have plain places so far, and no plural.
 
 | File | What it is |
 |---|---|

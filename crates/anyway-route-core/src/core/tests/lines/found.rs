@@ -403,7 +403,7 @@ fn a_line_that_is_not_sent_says_why() {
         ("another carries them and is not there", |r| {
             let rack = Computer { id: computer(9), name: "Rack".into() };
             r.c.set_line_carriers(r.now, r.now, vec![rack]).unwrap();
-        }, "Rack carries the Dante lines, and it is not heard"),
+        }, "Rack sends to the Dante devices, and it is not heard"),
         ("this computer with a new device ID", |r| {
             r.c.stopping(r.now, r.now);
             r.sessions.clear();

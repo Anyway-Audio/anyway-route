@@ -1086,7 +1086,7 @@ async function main() {
     return { heads, corners, kinds, open, colFolded, rowFolded, first, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
   })()`);
   ok(
-    same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "Receive →", "Send ↓"]) && place.kinds.length > 0 && place.kinds.every((k) => k === "" || k === "APP" || k === "Out"),
+    same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "Receive →", "Send ↓"]) && place.kinds.every((k) => k === "APP" || k === "Out"),
     `four header rows, the corner's Receive → and Send ↓, a kind on a block where it tells one from another (${JSON.stringify([place.heads, place.corners, place.kinds])})`,
   );
   ok(

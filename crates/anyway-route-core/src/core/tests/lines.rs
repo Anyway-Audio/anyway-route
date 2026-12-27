@@ -1018,7 +1018,7 @@ fn a_copied_folder_sends_nothing() {
     let now = c.lines().unwrap();
     assert_eq!(
         now.why_not.as_deref(),
-        Some("Studio A carries the Dante lines")
+        Some("Studio A sends to the Dante devices")
     );
     assert_eq!(now.lines.len(), 1, "it still shows them");
     assert_eq!(now.lines[0].channels[0], (SourceState::Unknown, None));
