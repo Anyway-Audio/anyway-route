@@ -238,7 +238,7 @@ fn status(kind: StatusKind, words: &str, reason: impl Into<String>) -> Status {
 pub fn fine_words(fine: u8) -> Option<&'static str> {
     Some(match fine {
         0 => "turned off",
-        1 => "the stream is not seen on the network",
+        1 => crate::words::screen::PAGE_STREAM_NOT_FOUND,
         2 => "the stream is found, not playing yet",
         3 => "playing",
         4 => "two sources on the network carry its name",
@@ -322,7 +322,7 @@ fn dropout_status(name: &str, rise: &Rise) -> Status {
     Status {
         kind: StatusKind::Dropouts,
         words: format!("Playing with dropouts · {total} in {}", last_span(m.ms)),
-        reason: format!("{name}: {}", parts.join(", ")),
+        reason: [name, ": ", &parts.join(", ")].concat(),
         heard_ms: None,
     }
 }
@@ -330,13 +330,15 @@ fn dropout_status(name: &str, rise: &Rise) -> Status {
 /// What a player says from what is known of one subscription (the page's `playerStatus`):
 /// its stream's name, whether its engine is reachable, its AnywayDevice state, its standard
 /// status and its rise. Only fine state 3 ("receiving"), or Running where no state was read,
-/// is playing.
+/// is playing. `found`: its engine hears the stream announced, as the matrix and the trace show it, so that
+/// where nothing arrives only its packets are missing.
 pub fn status_of(
     name: &str,
     reachable: bool,
     state: Option<&StateEntry>,
     endpoint: Option<&OcaMediaStreamEndpointStatus>,
     rise: Option<&Rise>,
+    found: bool,
 ) -> Status {
     use StatusKind::*;
     if !reachable {
@@ -356,7 +358,7 @@ pub fn status_of(
         if s.fine == 0 {
             return status(Silent, "Silent", "its subscription is turned off");
         }
-        let reason = fine_words(s.fine)
+        let reason = fine_words(s.fine + u8::from(found && s.fine == 1))
             .map(str::to_string)
             .unwrap_or_else(|| format!("state {}", s.fine));
         let mut out = status(NoSound, "No sound arriving", reason);
@@ -391,7 +393,7 @@ pub fn status_of(
 pub fn player_status(d: &Device, sub: Option<&Sub>) -> Status {
     let Some(sub) = sub else {
         if !d.reachable {
-            return status_of("", false, None, None, None);
+            return status_of("", false, None, None, None, false);
         }
         return status(StatusKind::Silent, "Silent", "nothing connected");
     };
@@ -402,7 +404,15 @@ pub fn player_status(d: &Device, sub: Option<&Sub>) -> Status {
         .find(|(id, _)| *id == sub.id)
         .map(|(_, s)| s);
     let rise = rises(&d.counter_reads).get(&sub.id).cloned();
-    status_of(&sub.name, d.reachable, state, endpoint, rise.as_ref())
+    let found = d.hears(&sub.name);
+    status_of(
+        &sub.name,
+        d.reachable,
+        state,
+        endpoint,
+        rise.as_ref(),
+        found,
+    )
 }
 
 /// A subscription's state as its routes are drawn (buildView's rule): [`player_status`] while

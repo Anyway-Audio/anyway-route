@@ -3,7 +3,7 @@
 
 //! The bound on the memory received audio takes, with real sessions on loopback, in a program of its own: the bound is the whole program's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -313,7 +313,7 @@ fn a_stream_joined_again_waits_for_all_it_had() {
 }
 
 /// An output given another channel, with room: the memory of the channel it had is kept for as
-/// long as the feed that plays it does, and goes with it. (Given back a pass too early, the
+/// long as the feed that has it may be heard, and goes with it. (Given back a pass too early, the
 /// output was silent for 180 ms.)
 #[test]
 fn a_replaced_channel_keeps_its_memory_until_its_feed_goes() {
@@ -323,18 +323,18 @@ fn a_replaced_channel_keeps_its_memory_until_its_feed_goes() {
         eprintln!("{e}: skipped");
         return;
     }
-    rig.run(100);
+    rig.run(400);
     let (one, two) = (audio_bytes(48_000, 1), audio_bytes(48_000, 2));
     assert_eq!(rig.report(1).audio_bytes, one);
     let change = Action::Refeed { id: 1 };
-    rig.runner.apply(&change, on([1])).unwrap();
-    // Nobody sends, so the new feed never sounds and the old one stays for its 2 s.
-    for _ in 0..10 {
+    for channel in [1, 2, 3, 0] {
+        rig.runner.apply(&change, on([channel])).unwrap();
+        // Nobody sends, so nobody has heard the feed before: it is taken back, and until the card has
+        // said so it may begin.
         assert_eq!(rig.report(1).audio_bytes, two);
         rig.run(100);
+        assert_eq!(rig.report(1).audio_bytes, one);
     }
-    rig.run(1_500);
-    assert_eq!(rig.report(1).audio_bytes, one);
     rig.runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
@@ -798,12 +798,26 @@ impl Random {
         Runner::new(Ipv4Addr::LOCALHOST, open)
     }
 
+    /// As the engine does before it applies an edit.
+    fn tell_wanted(&mut self) {
+        let mut wanted = vec![None; BLOCK_OUTPUTS + HEARD];
+        for (output, asked) in self.asked.outputs.iter().enumerate() {
+            let at = match output.checked_sub(ELSEWHERE) {
+                None => output,
+                Some(there) => BLOCK_OUTPUTS + there,
+            };
+            wanted[at] = asked.map(|(sub, _)| sub as u32);
+        }
+        self.runner.set_wanted(wanted, BTreeSet::new());
+    }
+
     fn join(&mut self, sub: usize) {
         self.join_anew(sub, false);
     }
 
     /// `over`: what plays goes on until the new session sounds, as when a path is added.
     fn join_anew(&mut self, sub: usize, over: bool) {
+        self.tell_wanted();
         let action = Action::Join {
             id: sub as u32,
             stream: self.streams[self.asked.of[sub]].clone(),
@@ -823,12 +837,14 @@ impl Random {
     }
 
     fn leave(&mut self, sub: usize) {
+        self.tell_wanted();
         self.joined[sub] = false;
         let _ = self.runner.apply(&Action::Leave { id: sub as u32 }, None);
     }
 
     /// As the core does after an edit: what has a map is joined, what has none is left.
     fn change(&mut self, sub: usize) {
+        self.tell_wanted();
         match (self.joined[sub], self.asked.map(sub)) {
             (true, None) => self.leave(sub),
             (true, map) => {
@@ -1031,6 +1047,15 @@ fn a_feed_that_goes_on_plays_no_channel_that_another_device_brings_back() {
 #[test]
 fn a_join_over_what_plays_leaves_the_memory_of_a_stream_that_starts_again() {
     random(532, 11);
+}
+
+/// The same, runs in which an output is given to a stream that there is no memory for beside what is
+/// heard, which gives way then; and in which what is given away is on an output that the device does not
+/// have, where nothing is heard to go on.
+#[test]
+fn what_is_still_heard_keeps_no_room_that_another_needs() {
+    random(1002, 1);
+    random(1016, 13);
 }
 
 fn random(seed: u64, steps: u64) {
@@ -1657,6 +1682,9 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         if waited < WAITED_MS {
             assert_eq!(silent_ms, [0; STORMING], "every {every_ms} ms");
         }
+        // A busy machine makes a hole as long as it held a thread off, and none longer.
+        let most_ms = silent_ms.iter().copied().max().unwrap_or(0) as u64;
+        assert!(most_ms <= waited, "{silent_ms:?} ms, {waited} ms waited");
     }
     stop.store(true, Ordering::Relaxed);
     for sender in senders {

@@ -97,6 +97,11 @@ fn stream_name(n: u32) -> String {
     format!("Lab Box {n:02} : 1")
 }
 
+/// Where a source sends: no address that a line may be given (239.69).
+fn source_group(interface: Ipv4Addr, stream: u32) -> Ipv4Addr {
+    Ipv4Addr::new(239, 70, interface.octets()[3], stream as u8)
+}
+
 /// Waits until a clock has a time.
 fn locked(service: &PtpService) -> ClockModel {
     loop {
@@ -151,6 +156,7 @@ fn source(o: &Options) -> Result<(), Failed> {
     for stream in first..first + o.get("streams", Some(1u32))? {
         let mut config = SendConfig::new(stream_name(stream), channels);
         config.domain = domain;
+        config.destination = Some(source_group(interface, stream));
         let model = locked(&service);
         let mut session = SendSession::open(interface, config, Some(service.clone()), model)?;
         println!(
@@ -567,6 +573,20 @@ fn receive(o: &Options) -> Result<(), Failed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line is given any address in 239.69: a source there may have a line's, which is then not sent, and
+    /// the line that carries the source is silent. (Once in some 270 starts of 16 lines.)
+    #[test]
+    fn a_source_is_never_at_an_address_a_line_may_have() {
+        let mut all = std::collections::BTreeSet::new();
+        for host in [21, 22] {
+            for stream in 1..=64 {
+                let at = source_group(Ipv4Addr::new(192, 0, 2, host), stream);
+                assert!(at.is_multicast() && at.octets()[..2] != [239, 69], "{at}");
+                assert!(all.insert(at), "{at} twice");
+            }
+        }
+    }
 
     #[test]
     fn a_sample_is_told_from_anothers_and_survives_a_float() {

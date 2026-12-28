@@ -1,0 +1,1 @@
+  <?xml version="1.0"?><xliff version="1.2"><file target-language="de"><body><trans-unit id="a"><source>b</source><target state="x">c &amp; <mrk>d</mrk><![CDATA[e]]></target></trans-unit></body></file></xliff>

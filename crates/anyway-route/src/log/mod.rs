@@ -20,7 +20,7 @@ pub mod granted;
 pub mod mark;
 pub mod report;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

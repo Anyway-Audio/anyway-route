@@ -316,6 +316,15 @@ mod tests {
         use anyway_stream::discovery::{EXPIRY_NS, MAX_SESSIONS};
         assert_eq!(SAP_MAX_SESSIONS, MAX_SESSIONS);
         assert_eq!(SAP_DROPS_OUTSTANDING_MS as i64 * 1_000_000, EXPIRY_NS);
+        // What the core has room for is all that can be held here, by either profile.
+        use anyway_route_core::profile::{Profile, RAVENNA_SESSIONS};
+        for profile in [Profile::Ordinary, Profile::Small] {
+            let mut limits = anyway_stream::discovery::DirectoryLimits::default();
+            limits.max_sessions = profile.announced();
+            let most = limits.most_sessions() + RAVENNA_SESSIONS;
+            assert_eq!(profile.heard(), most);
+        }
+        assert_eq!(RAVENNA_SESSIONS, anyway_stream::ravenna::MAX_ENTRIES);
     }
 
     fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {

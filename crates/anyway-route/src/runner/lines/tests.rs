@@ -157,7 +157,8 @@ impl Lab {
             let mut s = SendSession::open(interface, config, Some(gm.clone()), model).unwrap();
             streams.push(s.stream().clone());
             let (stop, late) = (stop.clone(), LATE.with_borrow(Arc::clone));
-            std::thread::spawn(move || {
+            let source = std::thread::Builder::new().name(format!("source {n}"));
+            let source = source.spawn(move || {
                 // In real time where the system lets it, as the line's own thread: a Mac wakes any other late.
                 promote_current_thread(1_000_000, 100_000);
                 let mut pattern = Pattern(n);
@@ -165,6 +166,7 @@ impl Lab {
                     late.packet(s.send_next(&mut pattern).late_ns);
                 }
             });
+            source.unwrap();
         }
         let sink = TestSink::new(2, 48_000);
         let mut runner = Runner::new(interface, Box::new(move || Ok(Box::new(sink.clone()))));
@@ -258,6 +260,14 @@ impl Lab {
         }
     }
 
+    /// Passes until `ms` have gone by, on a machine whose pauses last longer too: for what the lines do by time.
+    fn run_for(&mut self, ms: u64) {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(ms) {
+            self.run(10);
+        }
+    }
+
     /// Of the packets heard: every number once and in order, whatever changed.
     fn no_packet_is_lost(&self) {
         for pair in self.heard.windows(2) {
@@ -333,9 +343,10 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
         let of = |s, c| lab.count(0, (s, c)).0;
         let whole = of(1, 1) + of(1, 2) + of(2, 1) + of(2, 2);
         let silent = lab.count(0, (1, 1)).1;
-        // A change is a fade over one packet.
-        assert!(whole + 101 + all / 10 >= all, "{whole} of {all} whole");
-        assert!(silent <= all / 10, "{silent} of {all} silent");
+        // A change is a fade over one packet, and no more: the next tap was taken a shift before.
+        println!("measured: {whole} of {all} whole, {silent} silent, 100 changes");
+        assert!(whole + 101 + all / 50 >= all, "{whole} of {all} whole");
+        assert!(silent <= all / 50, "{silent} of {all} silent");
         assert!(
             lab.count(1, (2, 1)).0 > all * 9 / 10,
             "the other is untouched"
@@ -346,6 +357,53 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
         lab.heard.clear();
         lab.run(300);
         assert_eq!(lab.count(0, (1, 1)).1, lab.heard.len());
+    });
+}
+
+/// Another source is chosen, which nobody receives yet, and no line needs the one before any more: that
+/// one is sent on until the new one can be, however the join goes, but not for ever.
+#[test]
+fn a_change_to_a_source_not_received_yet_leaves_no_hole() {
+    judged(|| {
+        let Some(mut lab) = Lab::new(42_374, 90) else {
+            return;
+        };
+        let mut now = 1;
+        lab.join(now, false);
+        lab.route(Some((1, 1)), None);
+        lab.run(700);
+        for listens_ms in [0, 100, 400, 1_500] {
+            let next = 3 - now;
+            lab.heard.clear();
+            lab.runner.end_line_source(u32::from(now));
+            assert!(!lab.runner.has_line_source(u32::from(now)));
+            lab.route(Some((u32::from(next), 1)), None);
+            // Until it is known who sends it: for less than the 2 s for which the one before is kept.
+            lab.run_for(listens_ms);
+            lab.join(next, false);
+            lab.run(700);
+            lab.no_packet_is_lost();
+            let all = lab.heard.len();
+            let (old, silent, _) = lab.count(0, (now, 1));
+            let new = lab.count(0, (next, 1)).0;
+            println!("measured: joined after {listens_ms} ms: {silent} ms silent, {old} old, {new} new of {all}");
+            assert!(silent <= all / 100, "{silent} of {all} silent");
+            assert!(
+                old + new + 1 + all / 50 >= all && new > 500,
+                "{old} {new} of {all}"
+            );
+            now = next;
+        }
+        // Nobody sends the next: the one before goes after 2 s, and with it what was held for it.
+        lab.runner.end_line_source(u32::from(now));
+        lab.route(Some((77, 1)), None);
+        lab.run_for(1_000);
+        assert_eq!(lab.runner.lines.going.len(), 1);
+        lab.run_for(1_300);
+        assert_eq!(lab.runner.lines.going.len(), 0);
+        lab.heard.clear();
+        lab.run(200);
+        assert_eq!(lab.count(0, (now, 1)).1, lab.heard.len());
     });
 }
 
@@ -633,4 +691,90 @@ fn an_ear_tells_what_a_lines_packets_carry_and_how_old_they_are() {
         assert!((40..48 * 20).contains(&age), "{age} frames");
         lab.runner.listen_at_line(LINE, None, Listening::Closely);
     });
+}
+
+/// The source is joined anew over its running session, and before the lines play from the new one, another
+/// source is chosen: what is sent of the first goes on until the second is there.
+#[test]
+fn a_change_of_source_just_after_its_session_was_replaced_has_no_hole() {
+    judged(|| {
+        let Some(mut lab) = Lab::new(43_374, 96) else {
+            return;
+        };
+        let mut now = 1u8;
+        lab.join(now, false);
+        lab.route(Some((1, 1)), None);
+        lab.run(700);
+        for after in [0, 10, 20] {
+            let next = 3 - now;
+            lab.heard.clear();
+            lab.join(now, true);
+            lab.run(after);
+            lab.runner.end_line_source(u32::from(now));
+            lab.route(Some((u32::from(next), 1)), None);
+            lab.run(400);
+            lab.join(next, false);
+            lab.run(700);
+            let (_, silent, _) = lab.count(0, (now, 1));
+            let all = lab.heard.len();
+            assert!(silent <= all / 100, "{after} ms after: {silent} of {all}");
+            now = next;
+        }
+    });
+}
+
+/// Two unicast sources at one address and port of this computer: the system hands the packets of both to
+/// either session, so the one that is left ends at once, also where the patch had it or is to have it.
+#[test]
+fn a_unicast_source_ends_before_another_is_received_at_its_port() {
+    let of = |name: &str, session_id| StreamInfo {
+        name: name.into(),
+        origin: Ipv4Addr::LOCALHOST,
+        session_id,
+        session_version: 1,
+        destination: Ipv4Addr::LOCALHOST,
+        port: 5201,
+        ttl: 32,
+        payload_type: 97,
+        encoding: anyway_stream::proto::pcm::Encoding::L24,
+        sample_rate: 48_000,
+        channels: 2,
+        frames_per_packet: 48,
+        ref_clock: anyway_stream::proto::sdp::RefClock::Local,
+        media_clock_offset: Some(0),
+        source: None,
+    };
+    let join = |id: u32, over_running| Action::Join {
+        id,
+        stream: of("anyway-route port of a line", u64::from(id)),
+        second: None,
+        wait_for_ptp_ms: 0,
+        stream_clock: true,
+        listen: false,
+        watch: false,
+        from: [None; 2],
+        over_running,
+    };
+    let used = channel_set(&[1, 2]);
+    let none = Box::new(|| Err("no sound device".into()));
+    let mut runner = Runner::new(Ipv4Addr::LOCALHOST, none);
+    // Left first, then the other joined.
+    runner.apply_line(&join(1, false), used).unwrap();
+    runner.end_line_source(1);
+    assert_eq!(
+        runner.lines.going.len(),
+        1,
+        "for as long as nobody needs its port"
+    );
+    runner.apply_line(&join(2, false), used).unwrap();
+    assert_eq!(runner.lines.going.len(), 0);
+    // The other joined first.
+    runner.apply_line(&join(1, false), used).unwrap();
+    runner.end_line_source(2);
+    assert_eq!(runner.lines.going.len(), 0);
+    // Joined again over itself.
+    runner.apply_line(&join(1, true), used).unwrap();
+    assert!(runner.lines.sources[&1].held.replaced.is_empty());
+    assert!(runner.lines.sources[&1].held.session.is_some());
+    runner.stop_all();
 }

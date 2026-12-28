@@ -187,7 +187,7 @@ pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
     use crate::resolve::Fine;
     match fine {
         Fine::Disabled => "turned off",
-        Fine::Missing => "the stream is not seen on the network",
+        Fine::Missing => crate::words::screen::PAGE_STREAM_NOT_FOUND,
         Fine::Found => "the stream is found, not playing yet",
         Fine::Receiving => "playing",
         Fine::Conflict => "two sources on the network carry its name",
@@ -297,6 +297,14 @@ pub struct Device {
     /// The members it answered it does not have (the page's `unsupported`: "clock", "health",
     /// ...): what they would show is said to be not reported.
     pub unsupported: Vec<String>,
+}
+
+impl Device {
+    /// Whether it hears a stream of this name announced.
+    #[inline(never)]
+    pub(crate) fn hears(&self, name: &str) -> bool {
+        self.streams_seen.iter().any(|s| s.name == name)
+    }
 }
 
 /// What this controller may do on a device (AnywayDevice GetMyAccess): its role (1 viewer, 2

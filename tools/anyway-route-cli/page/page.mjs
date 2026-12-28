@@ -76,8 +76,8 @@ export const MAX_SETTABLE_PORTS = 64;
 export const portsSettable = (peer) =>
   Boolean(peer && peer.deviceInfo) && ((Number(peer.deviceInfo.caps) >>> CAPS.settablePorts) & 1) === 1;
 export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
-export const DANTE_ONLY = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
-export const DANTE_ONLY_SHORT = "Dante only";
+export const DANTE_ONLY = "To hear it here, turn on AES67 and create a multicast flow in Dante Controller";
+export const DANTE_ONLY_SHORT = "no AES67 flow";
 export function danteClockIdentity(aid) {
   return core.danteClockIdentity(String(aid ?? ""));
 }
@@ -739,6 +739,8 @@ export function deviceRoute(hash) {
 export function screenOf(width, height = width) {
   return width < 700 || (width < 1000 && height < 500) ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
+const NOT_FOUND = "\u0002missing";
+export const WORDS = Object.freeze({ page_receive: "Receive", page_send: "Send", page_level_sent: "Level sent" });
 export function readFocus(stored, devices) {
   return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
 }
@@ -1070,7 +1072,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "5dbcd5e37dcc47af";
+export const PAGE_ID = "d56a09d06b50d54b";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -1162,6 +1164,18 @@ export function staleNote(was, now) {
   if (was.engine !== "" && was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
   return "The engine serves a newer copy of this page. Reload the page.";
 }
+export const LINE_STANDS_BY = 5;
+export const lineWords = new Map();
+export const LINE_WORD = Object.freeze({ setUp: 8, toDo: 0x8000, inUse: 0x4000 });
+const lineWordKey = (l) => `${l.uid} ${l.receiver?.deviceId}`;
+export function noteLine(l, added = new Set()) {
+  const key = lineWordKey(l);
+  if (lineWords.has(key)) return false;
+  const toDo = added.has(l.receiver?.deviceId) || [...lineWords.keys()].some((k) => k.startsWith(`${l.uid} `));
+  if (!toDo && !l.channels.some((c) => c.source.channel)) return false;
+  lineWords.set(key, toDo ? LINE_WORD.toDo : LINE_WORD.inUse);
+  return true;
+}
 export function peerSnapshot(p) {
   const id = p.identity ?? null;
   const name = (id && (id.name || (p.isAnyway === false ? id.model : ""))) || "";
@@ -1182,7 +1196,7 @@ export function peerSnapshot(p) {
     sendStates: p.sendStates,
     streamsSeen: p.streamsSeen,
     devicesFound: p.devicesFound,
-    danteLines: p.danteLines ?? undefined,
+    danteLines: p.danteLines ? { ...p.danteLines, lines: p.danteLines.lines.map((l) => ({ ...l, flags: l.flags | lineWords.get(lineWordKey(l)) })) } : undefined,
     alerts: p.alerts,
     health: p.health,
     clock: p.clock,
@@ -2006,6 +2020,7 @@ export class Peer {
   callOp({ method, args }) {
     if (method !== "SetDanteRoute") return this.call(method, args);
     const [uid, channel, s] = args;
+    if (this.danteLines?.lines.find((l) => l.uid === uid)?.state === LINE_STANDS_BY) return Promise.reject(new Error("another computer sends to it: change it there"));
     const source = [["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.channel]];
     const bytes = inputBytes(["a", uid], ["h", channel], ...source);
     return this.callEngine(ENGINE_CALLS.setDanteRoute, 3, bytes, () => this.readMember("danteLines"), "danteLines");
@@ -2435,6 +2450,15 @@ export class Network {
       this.onChange();
     }
   }
+  async removeLine(key, uid) {
+    const its = (p) => p?.danteLines?.lines.find((l) => l.uid === uid);
+    const id = (p) => p?.deviceInfo?.aid;
+    const from = this.peer(key);
+    if (its(from)?.state !== LINE_STANDS_BY) {
+      for (const p of [...this.peers.values()]) if (p !== from && p.reachable && its(p) && id(p) !== id(from)) await this.changeLines(p.key, "removeDanteLine", ["a", uid]);
+    }
+    await this.changeLines(key, "removeDanteLine", ["a", uid]);
+  }
   async carryLines(c) {
     const to = [["h", 1], ["a", c.deviceId]];
     for (const key of c.stop) await this.changeLines(key, "setDanteChain", ...to);
@@ -2604,7 +2628,6 @@ function start() {
     behindShow: $("behind-show"),
     lines: $("lines"),
     linesBody: $("lines-body"),
-    linesKey: $("lines-key"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -2684,7 +2707,7 @@ function start() {
   }
   let lock = null;
   let mode = null;
-  let lockIs = { word: "", bad: "", quiet: "", planned: false, off: false, failed: false };
+  let lockIs = { word: "", bad: "", quiet: "", hint: "", planned: false, off: false, failed: false };
   let marks = new Map();
   let listOpen = false;
   const live = () => network.peer(network.homeKey)?.link.state === "live" && !network.checking;
@@ -2702,8 +2725,8 @@ function start() {
   function drawLock() {
     const read = lock && view ? lock.on("state", view.core, "", "", now(), live()) : "";
     if (!read) return;
-    const [[m, word, bad, quiet, done], planned, off, failed, list] = JSON.parse(read);
-    lockIs = { word, bad, quiet, planned, off, failed };
+    const [[m, word, bad, quiet, done, hint], planned, off, failed, list] = JSON.parse(read);
+    lockIs = { word, bad, quiet, hint, planned, off, failed };
     if (done) told = ["", done];
     if (m !== mode) {
       mode = m;
@@ -2933,9 +2956,10 @@ function start() {
     told = [strong, t];
     drawLine();
   };
+  const onMatrix = () => !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
   function drawLine() {
     const soon = lockIs.quiet.startsWith("Locks in");
-    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet];
+    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet || (onMatrix() ? lockIs.hint : "")];
     if (ui.status.title !== strong + t || (ui.status.firstElementChild === null) !== (strong === "")) {
       ui.status.replaceChildren(...(strong ? [el("b", "", strong)] : []), t);
       ui.status.title = strong + t;
@@ -3214,6 +3238,7 @@ function start() {
       r.ch ? [r.ch.key, r.ch.n, r.ch.label, r.ch.input] : 0,
     ]);
   }
+  const axes = () => [el("span", "axis", `${WORDS.page_receive} →`), el("span", "axis", `${WORDS.page_send} ↓`)];
   function buildHead(v, columns) {
     const table = ui.matrix;
     const thead = el("thead");
@@ -3221,15 +3246,15 @@ function start() {
     const h1 = el("tr", "h-device");
     const h2 = el("tr", "h-block");
     const h3 = el("tr", "h-channel");
-    const corner = (cls, t) => {
+    const corner = (cls, ...words) => {
       const th = el("th", `corner ${cls}`);
-      if (t) th.append(el("span", "axis", t));
+      th.append(...words);
       return th;
     };
-    h0.append(corner("c0", ""));
-    h1.append(corner("c1", ""));
-    h2.append(corner("c2", "Receive →"));
-    h3.append(corner("c3", "Send ↓"));
+    h0.append(corner("c0"));
+    h1.append(corner("c1"));
+    h2.append(corner("c2"));
+    h3.append(corner("c3", ...axes(), el("span", "sent", WORDS.page_level_sent)));
     const runs = (list, same) => {
       const out = [];
       for (const c of list) {
@@ -3319,18 +3344,18 @@ function start() {
             h3.append(foot);
             continue;
           }
-          const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
-          th2.append(el("span", "vb", blk.name));
+          const th2 = withEdge(el("th", d.line ? "blk dante" : "blk"), inBlock[0]);
+          if (blk.name) th2.append(el("span", "vb", blk.name));
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
           th2.classList.toggle("gone", blk.gone);
-          if (blk.words) th2.title = blk.gone ? blk.words : `${blk.name}: ${blk.words}`;
+          if (blk.words) th2.title = blk.gone || !blk.name ? blk.words : `${blk.name}: ${blk.words}`;
           h2.append(th2);
           for (const c of inBlock) {
             const th3 = withEdge(el("th", "ch"), c);
             th3.scope = "col";
             th3.dataset.col = c.ch.key;
-            th3.title = `${d.name} · ${c.ch.label}`;
+            th3.title = d.line ? c.ch.label : `${d.name} · ${c.ch.label}`;
             const nm = el("button", "name v", c.ch.short);
             nm.setAttribute("aria-label", c.ch.label);
             nm.type = "button";
@@ -3369,11 +3394,11 @@ function start() {
       if (r.note) {
         th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
       } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
+      th.classList.toggle("missing", r.device === NOT_FOUND);
     } else if (r.type === "group") {
       const g = r.group;
       const b = foldButton(r.key, g.name, g.title);
       if (g.detail) b.append(el("span", "detail", g.detail));
-      if (g.missing) b.append(el("span", "flag", "not seen"));
       if (g.shared) b.append(el("span", "flag", "≡"));
       th.append(b);
       tr.dataset.kind = g.kind;
@@ -3441,12 +3466,14 @@ function start() {
     const chars = Object.fromEntries([...new Set(runs.map((r) => `${r.name.toUpperCase()}${r.name}…`).join(""))].map((c) => [c, pen.measureText(c).width - 0.22]));
     const names = JSON.parse(core.shortNames(JSON.stringify(runs.map((r) => [r.name, r.w - 3])), JSON.stringify(chars)));
     const box = el("div", "in");
-    box.append(el("div", "sc", "Send ↓"));
+    const sc = el("div", "sc");
+    sc.append(...axes());
+    box.append(sc);
     runs.forEach((r, i) => {
       const d = el("div", "d");
       const n = el("div", "ns");
       for (const [c, w] of r.list) {
-        const x = el("span", "", c.ch ? String(c.ch.col.index) : "");
+        const x = el("span", "", c.ch ? String(c.device.line ? c.ch.n : c.ch.col.index) : "");
         x.style.width = `${w}px`;
         if (c.ch) x.dataset.col = c.key;
         n.append(x);
@@ -3602,7 +3629,7 @@ function start() {
       for (const [rk, m] of view.routes) {
         if (rk === r.key || !m.get(c.key)) continue;
         const was = JSON.parse(view.core.crossing(mode, rk, c.key) ?? "null");
-        word = `on, replaced ${was ? was.short.split(" → ")[0] : "another"}`;
+        word = `on, takes over from ${was ? was.short.split(" → ")[0] : "another"}`;
         asked.push([crossKey(rk, c.key), false]);
         break;
       }
@@ -4099,7 +4126,7 @@ function start() {
   }
   function drawTrace() {
     let tv = null;
-    const beside = screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
+    const beside = screen === "desktop" && onMatrix();
     const list = traced === null && lock !== null && (lockIs.planned ? listOpen || beside : listOpen && lockIs.failed);
     if (list) tv = needRest(queueDraw) ? listView() : { ...waitingTrace(restWords("list")), title: "List" };
     if (traced !== null && view && view.core && !needRest(queueDraw)) {
@@ -4635,10 +4662,17 @@ function start() {
       () => act(`${d.name}: remove ${what} on no output`, network.removeOrphans(d.key, ids)),
     );
   });
+  const DANTE_HELP = "https://github.com/Anyway-Audio/anyway-route/wiki/Dante-lines";
   let lineOpen = "";
-  const lineForm = { receiver: "", channels: 2 };
+  const lineChannels = new Map();
   let linesShown = "";
-  let linesBefore = null;
+  const linesAdded = new Set();
+  const SET_UP_KEY = "anyway-route-set-up";
+  try {
+    for (const [k, word] of JSON.parse(kept(SET_UP_KEY) || "[]")) lineWords.set(k, word);
+  } catch {
+  }
+  const keepLineWords = () => keep(SET_UP_KEY, JSON.stringify([...lineWords].slice(-256)));
   function showLine(key) {
     const number = Number(key.slice(key.lastIndexOf(" ") + 1));
     ui.lines.open = true;
@@ -4646,19 +4680,14 @@ function start() {
     draw();
     ui.lines.scrollIntoView({ block: "nearest" });
   }
-  function picker(label, options, value, change) {
-    const l = el("label", "field", label);
-    const s = el("select");
-    for (const [v, words] of options) s.append(new Option(words, v, false, String(v) === String(value)));
-    s.addEventListener("change", () => change(s.value));
-    s.dataset.focus = `pick ${label}`;
-    l.append(s);
-    return l;
-  }
   function drawLines(v) {
-    const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
+    const all = network.snapshots();
+    const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || all.some((x) => x.devicesFound?.some(isDanteFound))));
     ui.lines.hidden = !able;
-    ui.linesKey.hidden = !v.receives.some((d) => d.line);
+    if (all.flatMap((p) => p.danteLines?.lines ?? []).filter((l) => noteLine(l, linesAdded)).length) {
+      keepLineWords();
+      queueDraw();
+    }
     if (!able || !ui.lines.open) return;
     if (!needRest(queueDraw)) {
       text(ui.linesBody, restWords("view"));
@@ -4668,105 +4697,119 @@ function start() {
     const p = JSON.parse(v.core.linesPanel(network.homeKey));
     const free = mode !== "locked";
     if (lineOpen.startsWith("#")) lineOpen = p.rows.find((r) => `#${r.number}` === lineOpen)?.uid ?? "";
-    const added = linesBefore && p.rows.find((r) => !linesBefore.has(r.uid));
-    if (added) [lineOpen, linesBefore] = [added.uid, null];
-    if (!p.receivers.some((r) => r.deviceId === lineForm.receiver)) lineForm.receiver = p.receivers[0]?.deviceId ?? "";
-    const sig = JSON.stringify([p, free, lineOpen, lineForm]);
+    const sig = JSON.stringify([p, free, lineOpen, [...lineChannels]]);
     if (sig === linesShown) return;
     linesShown = sig;
-    const change = (what, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs));
-    const parts = [];
-    const button = (words, focus, reachable, press, cls = "small") => {
+    const change = (what, said, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs).then(() => said));
+    const [add, remove, done, you, controller, haveDone, noCheck, help, fromThen, matrix, see, hide, first] = p.words;
+    const button = (words, focus, able, press, cls = "small") => {
       const b = el("button", cls, words);
       b.type = "button";
       b.dataset.focus = focus;
-      b.disabled = !free || !reachable;
+      b.disabled = !able;
       if (!free) b.title = LOCKED_WHY;
       b.addEventListener("click", press);
       return b;
     };
-    if (p.rows.length) {
-      const list = el("div", "lines");
-      const role = (x, r) => (x.setAttribute("role", r), x);
-      role(list, "table").setAttribute("aria-label", "Dante lines");
-      const head = role(el("div", "ln head"), "row");
-      head.append(...["", "Receiver", "Name in Dante", "Address", "Channels", "State", ""].map((x) => role(el("span", "", x), "columnheader")));
-      list.append(head);
-      for (const r of p.rows) {
-        const row = role(el("div", "ln"), "row");
-        const name = el("button", "text");
-        name.type = "button";
-        name.dataset.focus = `name ${r.uid}`;
-        name.textContent = r.receiver;
-        name.setAttribute("aria-expanded", String(lineOpen === r.uid));
-        name.title = `What to do in Dante Controller for ${r.receiver}`;
-        name.addEventListener("click", () => {
-          lineOpen = lineOpen === r.uid ? "" : r.uid;
-          queueDraw();
-        });
-        const state = el("span", r.bad ? "bad" : "quiet", r.state);
-        if (r.accept) {
-          state.append(" ", button("It is the replacement", `accept ${r.uid}`, r.reachable, () => change(`${r.name}: ${r.receiver} accepted`, r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept])));
-        }
-        for (const s of r.right) {
-          const b = button("It is the right one", `right ${r.uid} ${s.channel}`, r.reachable, () => change(`${r.name}: ${s.stream} accepted`, r.engine, "setDanteRoute", ["a", r.uid], ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
-          b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
-          state.append(" ", b);
-        }
-        const gone = button("Remove", `remove ${r.uid}`, r.reachable, () => ask(r.standby ? `Remove ${r.name} from this computer? The one that sends it goes on: nothing changes for ${r.receiver}.` : `Remove ${r.name}? ${r.receiver} goes silent. A new line has another address: it has to be subscribed again in Dante Controller.`, () => change(`${r.name} removed`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
-        gone.setAttribute("aria-label", `Remove ${r.name}, ${r.receiver}`);
-        const cells = [el("span", "quiet", String(r.number)), el("span"), el("span", "", r.name), el("span", "", r.address), el("span", "", r.channels), state, el("span")];
-        cells[1].append(name);
-        cells[6].append(gone);
-        row.append(...cells.map((x) => role(x, "cell")));
-        list.append(row);
-        if (lineOpen === r.uid) {
-          const box = role(el("div", "once"), "row");
-          const all = role(el("div"), "cell");
-          const ol = el("ol");
-          for (const s of r.steps) ol.append(el("li", "", s));
-          all.append(el("p", "cap", `Once, in Dante Controller, for ${r.receiver}`), ol, el("p", "quiet", "From then on choose what it plays here, in the matrix. The address never changes."));
-          box.append(all);
-          list.append(box);
+    const box = (cls, ...nodes) => {
+      const x = el("div", cls);
+      x.append(...nodes);
+      return x;
+    };
+    const list = box("lines");
+    list.setAttribute("role", "list");
+    const item = (...nodes) => {
+      const x = box("ln", ...nodes);
+      x.setAttribute("role", "listitem");
+      list.append(x);
+    };
+    for (const r of p.rows) {
+      const can = free && r.reachable;
+      const open = !r.done || lineOpen === r.uid;
+      const toggle = () => {
+        lineOpen = open ? "" : r.uid;
+        queueDraw();
+      };
+      const name = r.done ? button(r.receiver, `name ${r.uid}`, true, toggle, "text") : el("span", "", r.receiver);
+      name.classList.add("who");
+      name.title = r.address;
+      const says = box("");
+      if (r.done || r.accept || (r.routed && r.sent)) for (const x of r.says) says.append(el("p", x.bad ? "bad" : "", x.text));
+      if (r.done) {
+        name.setAttribute("aria-expanded", String(open));
+        if (r.hint || open) {
+          const hint = el("p", "mute", `${r.hint} `);
+          hint.append(button(open ? hide : see, `see ${r.uid}`, true, toggle, "text"));
+          says.append(hint);
         }
       }
-      parts.push(list);
+      if (r.accept) says.append(button("It is the replacement", `accept ${r.uid}`, can, () => {
+        linesAdded.add(r.accept);
+        change(r.receiver, "accepted", r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept]);
+      }));
+      for (const s of r.right) {
+        const b = button("It is the right one", `right ${r.uid} ${s.channel}`, can, () => change(`${r.receiver}: ${s.stream}`, "accepted", r.engine, "setDanteRoute", ["a", r.uid], ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
+        b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
+        says.append(b);
+      }
+      const gone = button(remove, `remove ${r.uid}`, can, () => ask(r.removeAsk, () => act(r.receiver, network.removeLine(r.engine, r.uid).then(() => "removed"))), "text");
+      gone.setAttribute("aria-label", `${remove} ${r.receiver}`);
+      const cells = [name, says, gone];
+      if (open) {
+        const part = (cls, who, what, tag) => cells.push(box(`hop ${cls}`, el("span", "", who), what, el("span", "cap", tag)));
+        part("", r.computer, el("span", r.sends.bad ? "bad" : "", r.sends.text), r.sent ? done : "");
+        const steps = box("do");
+        for (let i = 0; i < r.steps.length; i += 4) {
+          const [where, what, value, more] = r.steps.slice(i);
+          const b = el("b", "", value);
+          if (more) b.append(" ", el("i", "", more));
+          steps.append(el("span", "mute", where), el("span", "", what), b);
+        }
+        const guide = el("a", "mute", help);
+        Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
+        const end = box("end");
+        if (!r.done) {
+          const said = () => {
+            lineWords.set(`${r.uid} ${r.deviceId}`, LINE_WORD.setUp);
+            keepLineWords();
+            queueDraw();
+          };
+          end.append(button(haveDone, `done ${r.uid}`, can, said), el("span", "mute", noCheck));
+        }
+        end.append(guide);
+        part("now", you, box("", el("h4", "", controller), steps, end), r.tag);
+        part("", fromThen, el("span", "", matrix), "");
+      }
+      item(...cells);
     }
-    if (p.note) parts.push(el("p", "bad", p.note));
-    if (p.carry.engine) {
-      const c = p.carry;
-      const here = c.engine === network.homeKey;
-      const ends = el("p");
-      ends.append(button(here ? "Carry them on this computer" : `Carry them on ${c.name}`, "carry", true, () => ask(c.question, () => act(`Dante lines carried by ${c.name}`, network.carryLines(c)), "Carry")));
-      parts.push(ends);
+    const c = p.carry;
+    const gone = c.engine && !c.stop.length;
+    for (const r of p.receivers) {
+      const name = el("a", "who dev", r.name);
+      name.href = deviceHash("host", r.host);
+      const cells = [name, el("span", "mute", r.remark)];
+      if (r.can) {
+        const s = el("select");
+        s.setAttribute("aria-label", r.name);
+        p.channels.forEach((words, i) => s.append(new Option(words, i + 1)));
+        s.value = lineChannels.get(r.deviceId) ?? 2;
+        s.dataset.focus = `pick ${r.deviceId}`;
+        s.addEventListener("change", () => lineChannels.set(r.deviceId, Number(s.value)));
+        const b = button(add, `add ${r.deviceId}`, free && !p.whyNot, () => {
+          linesAdded.add(r.deviceId);
+          change(r.name, "added", p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", Number(s.value)]);
+        });
+        b.setAttribute("aria-label", `${add} ${r.name}`);
+        cells.push(box("end", s, b));
+      }
+      item(...cells);
     }
-    const add = el("div", "add");
-    if (p.whyNot) add.append(el("p", "quiet", p.whyNot));
-    else {
-      const to = p.receivers.map((r) => [r.deviceId, r.name]);
-      add.append(
-        picker("Add a receiver", to, lineForm.receiver, (x) => (lineForm.receiver = x)),
-        picker("Channels", [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n]), lineForm.channels, (x) => (lineForm.channels = Number(x))),
-        button("Add", "add", true, () => {
-          const r = p.receivers.find((x) => x.deviceId === lineForm.receiver);
-          if (!r) return;
-          linesBefore = new Set(p.rows.map((x) => x.uid));
-          change(`Dante line for ${r.name}`, p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
-        }),
-      );
-    }
-    parts.push(add);
-    if (p.rows.length) {
-      const foot = el("p", "quiet", `Carried by ${p.carrier}. Delay to Dante: `);
-      p.delaysMs.forEach((ms, i) => {
-        if (i) foot.append(" · ");
-        if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));
-        else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(`Every Dante line gets a delay of ${ms} ms, with a short gap.`, () => change(`delay to Dante ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
-      });
-      parts.push(foot, el("p", "quiet", `Should ${p.carrier} fail, another computer can send them at the same addresses, by a copy of its dante.toml made before; without one they are made anew and subscribed again.`));
-    } else if (!p.whyNot) {
-      parts.push(el("p", "quiet", `${p.carrier} will carry them: it has to stay on.`));
-    }
+    const parts = [list];
+    const line = (words, cls = "quiet") => words && parts.push(el("p", cls, words));
+    line(p.note, "bad");
+    if (c.engine) parts.push(button(c.press, "carry", free, () => ask(c.question, () => act(c.press, network.carryLines(c)), c.press)));
+    if (!gone) line(p.whyNot);
+    line(p.rows.length ? p.keepOn : p.receivers.length ? first : "");
     const had = ui.linesBody.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
     ui.linesBody.replaceChildren(...parts);
     if (had) linesFocus(had);
@@ -4969,6 +5012,21 @@ function start() {
       { label: "Location", node: locationField(d, admin) },
       ...d.facts,
     ];
+    const dd = d.danteDelay;
+    if (dd) {
+      const node = el("span");
+      for (const ms of dd.choices) {
+        const b = el("button", ms === dd.now ? "text now" : "text", `${ms} ms`);
+        b.type = "button";
+        b.dataset.focus = `delay ${ms}`;
+        b.setAttribute("aria-pressed", String(ms === dd.now));
+        b.disabled = Boolean(op);
+        b.title = op;
+        b.addEventListener("click", () => ms !== dd.now && ask(dd.ask.replace("{ms}", ms), () => act(`${dd.label} ${ms} ms`, network.changeLines(d.id, "setDanteDelay", ["h", ms])), "Change"));
+        node.append(b, " ");
+      }
+      head.push({ label: dd.label, node });
+    }
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
     parts.push(block("Device", ...intro));
@@ -5627,6 +5685,7 @@ function start() {
   }
   const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
   const pre = (t) => el("span", "pre", t);
+  const rootName = (r) => (r.device === NOT_FOUND ? [document.createTextNode(r.name)] : [document.createTextNode(r.deviceName), pre(` · ${r.name}`)]);
   function openButton(tree, from, ...kids) {
     const b = el("button", "open");
     b.type = "button";
@@ -5669,7 +5728,7 @@ function start() {
         const where = prefix(location, r.place);
         rows.push(
           treeRow("branch", [
-            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
+            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), ...rootName(r), pre(b ? ` · ch ${b.channels}` : ""))),
             td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square)),
             blank(),
             blank(),
@@ -5715,7 +5774,7 @@ function start() {
         const g = el("span", "g");
         if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, `${r.deviceName} · ${r.name}`, r.folded));
         else g.textContent = "▸";
-        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
+        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), ...rootName(r), pre(` · ${r.count} ch`));
         const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square));
         if (!r.branches.length && !r.folded) state.append(document.createTextNode(" "), pre("· no receives"));
         rows.push(treeRow("root", [td("", g, name), state, blank(), blank(), td("", r.step.clock)]));
@@ -5767,7 +5826,7 @@ function start() {
       for (const { location, root: r } of h.above) {
         const w = prefix(location, r.place);
         const b = r.branches[0];
-        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`, r.step, r.square))));
+        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), ...rootName(r)], b ? ` · ch ${b.channels}` : "", r.step, r.square))));
       }
       items.push(li("root", el("span", "", `${h.located ? `${h.located} / ` : ""}${h.deviceName}${h.clock ? ` · clock ${h.clock}` : ""}`)));
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]])
@@ -5783,7 +5842,7 @@ function start() {
       items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
       for (const r of l.roots) {
         const row = el("span", "row");
-        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false);
+        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), ...rootName(r)], ` · ${r.count} ch`, r.step, r.square, false);
         if (r.branches.length || r.folded) {
           const b = el("button", "fold root-line");
           b.type = "button";
@@ -5942,7 +6001,7 @@ function start() {
     const empty = view.receives.length === 0 || !homeSeen;
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
-    $("levels-key").hidden = empty;
+    $("grid-key").hidden = empty;
     const { followed, of } = network.levelEngines;
     text($("levels-of"), followed < of ? `Levels of ${followed} of ${of} devices` : "");
     ui.matrix.parentElement.classList.toggle("phone-grid", small);

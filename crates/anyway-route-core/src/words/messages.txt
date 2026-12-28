@@ -1,5 +1,5 @@
-The sentences the engine sends with a number (src/words.rs): number, key, places, the
-sentence, an example, the translator's note.
+The sentences the engine sends with a number (words/, written by scripts/words.sh): number,
+key, places, the sentence, an example, the translator's note.
 From the first release whose engine answers GetAlertDetails these never change: what a
 number means, the order of its details, their kind, whether one is a list, the unit and
 the sign. The wording, the key, the note and how a value is written may change.
@@ -25,7 +25,7 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   0 changes: 3 count
   1 span: 4 duration, min0
   2 clocks: 2 literal, a list
-  PTP leader thrashing: {changes} changes in {span}, between {clocks}
+  {changes, plural, one {PTP leader thrashing: {changes} change in {span}, between {clocks}} other {PTP leader thrashing: {changes} changes in {span}, between {clocks}}}
   PTP leader thrashing: 3 changes in 10 min, between 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01
   note: Clocks take the lead from one another again and again. Three changes or more.
 
@@ -48,7 +48,7 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   2 count: 3 count
   3 last: 4 duration, ms1
   4 last_leader: 2 literal
-  PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} steps; last {last}, leader {last_leader})
+  {count, plural, one {PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} step; last {last}, leader {last_leader})} other {PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} steps; last {last}, leader {last_leader})}}
   PTP leader's time jumped: by 200.0 ms, leader 00-1D-C1-FF-FE-12-34-56 (the largest of 2 steps; last 1.5 ms, leader AC-DE-48-FF-FE-00-00-01)
   note: As alert_clock_leader_stepped, more than once: the largest jump, how many, and the last. Two or more.
 
@@ -67,7 +67,7 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   3 count: 3 count
   4 low: 4 duration, us0
   5 high: 4 duration, us0
-  PTP path delay jumped: {from} to {to}, leader {leader} ({count} changes, between {low} and {high})
+  {count, plural, one {PTP path delay jumped: {from} to {to}, leader {leader} ({count} change, between {low} and {high})} other {PTP path delay jumped: {from} to {to}, leader {leader} ({count} changes, between {low} and {high})}}
   PTP path delay jumped: 2025 µs to 400 µs, leader 00-1D-C1-FF-FE-12-34-56 (2 changes, between 400 µs and 2025 µs)
   note: As alert_clock_path_delay_jumped, more than once: the newest change, how many, and the shortest and longest delay moved to. Two or more.
 
@@ -81,7 +81,7 @@ most 1.5 of them off, and is meant to be shown with one decimal.
 1009 alert_clock_management_refused
   0 count: 3 count
   1 span: 4 duration, s0
-  PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span}
+  {count, plural, one {PTP traffic beyond what the leader states: {count} management message refused for its rate in {span}} other {PTP traffic beyond what the leader states: {count} management messages refused for their rate in {span}}}
   PTP traffic beyond what the leader states: 300 management messages refused for their rate in 10 s
   note: Management messages are a kind of PTP message. One or more.
 
@@ -97,3 +97,24 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   PTP leader refused: not in the trusted-leader list, so it is not followed: {clocks}
   PTP leader refused: not in the trusted-leader list, so it is not followed: 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01
   note: The trusted-leader list names the clocks that may lead. {clocks} are the ones refused, one or more.
+
+1012 alert_still_heard
+  0 next: 1 name
+  1 outputs: 1 name, a list
+  2 streams: 1 name, a list
+  {outputs} still on {streams}: {next} has not come
+  Out 1, Out 2 still on Desk Mix: Stage Left has not come
+  note: {next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more. One of the same name as {next} has its address after it.
+
+1013 alert_still_heard_many
+  0 next: 1 name
+  1 count: 3 count
+  2 streams: 1 name, a list
+  {count, plural, one {{count} output still on {streams}: {next} has not come} other {{count} outputs still on {streams}: {next} has not come}}
+  32 outputs still on Desk Mix: Stage Left has not come
+  note: As alert_still_heard, for more outputs than are named. Nine or more.
+
+1014 alert_clock_another_program
+  another PTP program runs on this computer: only one of them should serve
+  another PTP program runs on this computer: only one of them should serve
+  note: To serve: to give the time to other devices. Two programs on one computer may not hear each other, and then both give it.

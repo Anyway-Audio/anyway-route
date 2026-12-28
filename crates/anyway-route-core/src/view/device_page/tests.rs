@@ -625,17 +625,17 @@ fn a_device_page_says_its_card_ports_by_kind_and_its_streams_in_words() {
             .iter()
             .map(|g| g.kind.as_str())
             .collect::<Vec<_>>(),
-        ["App"]
+        ["Apps"]
     );
-    assert_eq!(p.send_lines[0].words, "2 ch · App 1-2 · Sending");
+    assert_eq!(p.send_lines[0].words, "2 ch · Apps 1-2 · Sending");
     assert_eq!(
         p.receive_lines
             .iter()
             .map(|r| (r.name.as_str(), r.words.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("Console mix", "Playing → App 1-2"),
-            ("Stage 1-8", "Playing → App 3-4")
+            ("Console mix", "Playing → Apps 1-2"),
+            ("Stage 1-8", "Playing → Apps 3-4")
         ]
     );
     assert_eq!(
@@ -954,7 +954,7 @@ fn a_computers_other_outputs_are_groups_on_its_page() {
     let groups = page.output_groups.iter();
     let groups: Vec<(&str, usize)> = groups.map(|g| (g.kind.as_str(), g.ports.len())).collect();
     let want = [
-        ("App", 2),
+        ("Apps", 2),
         ("Speakers: now Laptop", 2),
         ("USB", 2),
         ("TV", 2),

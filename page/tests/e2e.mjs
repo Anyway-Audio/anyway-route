@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 import { hands } from "./e2e-hands.mjs";
-import { danteLines, onDemand } from "./e2e-lines.mjs";
+import { clearPictures, danteCables, danteLines, dantePictures, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
@@ -440,7 +440,7 @@ async function startChrome(folder = "chrome") {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     },
-    // A finger held down and let go again (the long press); Firefox's BiDi touch source is the follow-up.
+    // A finger held down and let go again (the long press).
     async touchDown({ x, y }) {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
     },
@@ -622,6 +622,10 @@ async function startFirefox() {
       wheel: (p, dy) => send("input.performActions", { context, actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", ...at(p), deltaX: 0, deltaY: Math.round(dy) }] }] }),
       mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
       tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+      // A finger held down and let go again.
+      touchDown: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
+      touchMove: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }]),
+      touchUp: () => pointer("touch", [{ type: "pointerUp", button: 0 }]),
       key: (k) =>
         send("input.performActions", {
           context,
@@ -970,12 +974,12 @@ async function main() {
         rows: all('#matrix th.rh[data-row]').map((th) => th.querySelector('.lv')?.dataset.l),
         cols: all('#matrix th.ch .lv').length,
         sizes: [...new Set(all('#matrix th.rh .lv').map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height))],
-        key: document.getElementById('levels-key').textContent.replace(/\\s+/g, ' ').trim(),
+        key: document.querySelector('#matrix th.corner .sent').textContent.replace(/\\s+/g, ' ').trim(),
       };
     })()`);
     return m.rows.includes("silent") && m;
   });
-  ok(lit.cols === 0 && lit.rows.every(Boolean) && lit.sizes.length === 1 && lit.key.startsWith("Level sent:") && !/received/.test(lit.key), `each send channel's row has a mark of one size, no column has one, and the line under the matrix says "Level sent" (${JSON.stringify(lit)})`);
+  ok(lit.cols === 0 && lit.rows.every(Boolean) && lit.sizes.length === 1 && lit.key === "Level sent", `each send channel's row has a mark of one size, no column has one, and "Level sent" stands over them (${JSON.stringify(lit)})`);
   // Who does not see the marks hears them: a send channel's name says its level as the focus
   // comes to it (and every 10 s), and its header's title as the pointer does. A column says none.
   const named = await browser.evaluate(`(() => {
@@ -1007,6 +1011,18 @@ async function main() {
     return { built, same: was === loud && was === places() };
   })()`);
   ok(still.built === 0 && still.same, `two seconds of levels rebuild nothing, and the loudest move no crosspoint (${JSON.stringify(still)})`);
+
+  // The key under the matrix: every square there is, always; the shaded one looks as the cells do.
+  const under = await browser.evaluate(`(() => { const k = document.getElementById('grid-key'); return {
+    text: k.innerText.replace(/\\s+/g, ' ').trim(), shown: k.getClientRects().length > 0,
+    marks: [...k.querySelectorAll('.mk')].map((m) => m.dataset.kind),
+    seen: [...k.querySelectorAll('.mk')].every((m) => { const s = getComputedStyle(m); return m.getBoundingClientRect().width === 12 && (s.backgroundColor !== 'rgba(0, 0, 0, 0)' || s.boxShadow !== 'none'); }),
+    shade: [getComputedStyle(k.querySelector('[data-kind="own"]')).backgroundColor, getComputedStyle(document.querySelector('#matrix td.own')).backgroundColor],
+  }; })()`);
+  ok(under.shown && under.text === "plays not confirmed fault same device" && same(under.marks, ["playing", "unknown", "nosound", "dropouts", "own"]) && under.seen && under.shade[0] === under.shade[1], `the key under the matrix names every square (${JSON.stringify(under)})`);
+  // "1" over the column, its whole name for a screen reader and in the title.
+  const outs = await browser.evaluate(`[...document.querySelectorAll('#matrix th.ch[data-col] button.name')].slice(0, 2).map((b) => [b.textContent, b.getAttribute('aria-label'), b.closest('th').title])`);
+  ok(same(outs, [["1", "Out 1", "Engine A · Out 1"], ["2", "Out 2", "Engine A · Out 2"]]), `an output nobody named is its number, and in words its name (${JSON.stringify(outs)})`);
 
   // 4b. A device's own send on its own receive (the core's Crossing.own): dimmed, still a button
   // that patches (a loopback), its label the crossing's.
@@ -1071,7 +1087,7 @@ async function main() {
   const place = await browser.evaluate(`(() => {
     const m = document.getElementById('matrix');
     const heads = [...m.tHead.rows].map((r) => r.className);
-    const corners = [...m.querySelectorAll('th.corner')].map((t) => t.textContent.trim());
+    const corners = [...m.querySelectorAll('th.corner')].map((t) => [...t.querySelectorAll('.axis')].map((x) => x.textContent).join(' | '));
     const kinds = [...m.querySelectorAll('th.blk .vb')].map((e) => e.textContent);
     const col = () => m.querySelector('tr.h-loc button.fold');
     const row = () => m.querySelector('tr.loc button.fold');
@@ -1086,8 +1102,8 @@ async function main() {
     return { heads, corners, kinds, open, colFolded, rowFolded, first, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
   })()`);
   ok(
-    same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "Receive →", "Send ↓"]) && place.kinds.length > 0 && place.kinds.every((k) => k === "JACK" || k === "APP" || k === "Out"),
-    `four header rows, the corner's Receive → and Send ↓, a kind on each block (${JSON.stringify([place.heads, place.corners, place.kinds])})`,
+    same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "", "Receive → | Send ↓"]) && place.kinds.length === 0,
+    `four header rows, the corner's Receive → and Send ↓ together, no tag over ordinary outputs (${JSON.stringify([place.heads, place.corners, place.kinds])})`,
   );
   ok(
     place.open[0] === "true" && place.open[1].includes("▾") && place.open[2] === "true" && place.colFolded.loc === 1 && place.colFolded.name === 1 && place.colFolded.folded === 1 && place.colFolded.ch > 1 && place.colFolded.squares.ok,
@@ -1168,6 +1184,10 @@ async function main() {
   await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
   await until("back", () => same(routesOf(ca), routesBefore[0]));
 
+  // A send that nobody sees: one red heading, and nothing beside its name.
+  const lost = await browser.evaluate(`(() => { const th = [...document.querySelectorAll('#matrix tr.device th.rh')].find((t) => t.textContent.includes('Not found')); const g = th?.parentElement.nextElementSibling; const red = getComputedStyle(document.documentElement).getPropertyValue('--red').trim(); const p = document.createElement('i'); p.style.color = red; document.body.append(p); const want = getComputedStyle(p).color; p.remove(); return th && { red: getComputedStyle(th.querySelector('.fold-name')).color === want, others: [...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].filter((n) => getComputedStyle(n).color === want).length, group: g.querySelector('.flag') === null, title: g.querySelector('button.fold').title }; })()`);
+  ok(lost && lost.red && lost.others === 1 && lost.group && lost.title.includes("not found on the network"), `a send that nobody sees is under one red heading, Not found, said once (${JSON.stringify(lost)})`);
+
   // 7e. The focus narrows to a device and what it is connected to.
   const allRows = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
   await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = [...f.options].find((o) => o.textContent === 'Engine B').value; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -1177,7 +1197,7 @@ async function main() {
   });
   const kept = await browser.evaluate(`localStorage.getItem('anyway-route-focus')`);
   ok(
-    focused && same(focused, ["Engine B", "Engine C"]) && ["Engine A", "Not seen"].every((n) => allRows.includes(n) && !focused.includes(n)) && kept && kept !== "",
+    focused && same(focused, ["Engine B", "Engine C"]) && ["Engine A", "Not found"].every((n) => allRows.includes(n) && !focused.includes(n)) && kept && kept !== "",
     `focus on Engine B narrows the rows to its own and its feeds (${JSON.stringify([allRows, focused])}), and is kept`,
   );
   await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = ''; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -1328,7 +1348,7 @@ async function main() {
   );
   // Only the test's own engines: nothing of this computer's networks is on the page.
   const devices = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
-  ok(same(devices, ["Engine A", "Engine B", "Engine C", "Not seen"]), `only the test's engines send (${JSON.stringify(devices)})`);
+  ok(same(devices, ["Engine A", "Engine B", "Engine C", "Not found"]), `only the test's engines send (${JSON.stringify(devices)})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-desktop.png`));
   if (SHOTS) await screenshot(browser, join(SHOTS, `square-desktop.png`));
 
@@ -1657,7 +1677,7 @@ async function main() {
   await lockTo(browser, "direct");
   await lockTo(browser, "direct");
   const kitchenC2 = outputColKey(keyC, 2);
-  if (browser.touchDown) {
+  {
     const at = await cellAt(browser, "Kitchen line 1", kitchenC2);
     await settled(browser);
   await browser.touchDown(at);
@@ -1722,8 +1742,6 @@ async function main() {
     await sleep(400);
     ok(!shownName && JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]) === before, "a press on a sticky name in a scrolled phone grid shows no callout and routes nothing");
     await browser.evaluate(`(() => { const t = [...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Close'); if (t) t.click(); const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; })()`);
-  } else {
-    console.log("skip: the long press needs Chrome's Input.dispatchTouchEvent (Firefox: WebDriver BiDi touch actions are the follow-up)");
   }
   // A tap on a cell acts, on the nearest of them.
   await tap(browser, await cellAt(browser, "Kitchen line 1", kitchenC2));
@@ -2484,7 +2502,7 @@ async function mockupScene(browser) {
   // Stage 1-8 8 (Vox) to Laptop Rec 4, as the mockup's long press is on Vox.
   const vox = () => cellAt(browser, "Stage 1-8 8", outputColKey(keyLap, 4));
   await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; window.scrollTo(0, 0); })()`);
-  if (browser.touchDown) {
+  {
     // The long press on a playing crosspoint that stands in the grid as it opens (Stage's rows,
     // in name order, are below the fold): Console mix 1 to Laptop Rec 1, at the grid's right edge.
     const at = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Console mix 1", ${JSON.stringify(outputColKey(keyLap, 1))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
@@ -2501,10 +2519,6 @@ async function mockupScene(browser) {
     await browser.touchUp();
     await until("the callout gone", () => browser.evaluate(`!document.querySelector('.callout')`));
     ok(await browser.evaluate(`!document.querySelector('#matrix [data-press]')`), "the press's lights go with the finger");
-  } else {
-    console.log("skip: the phone's long-press callout needs Chrome's Input.dispatchTouchEvent; phone-matrix.png is the grid without it");
-    await shot("phone-matrix.png");
-    await dark("phone-matrix-dark.png");
   }
   // phone-trace: a tap on the same crosspoint, Locked: the sheet.
   await tap(browser, await vox());
@@ -2679,10 +2693,10 @@ async function soundOutputs(browser) {
     })()`);
   const stands = await until("the speakers in the matrix", async () => {
     const h = await heads();
-    return h.more && h.blocks.includes("Speakers") && h.blocks.includes("APP") ? h : null;
+    return h.more && h.blocks.includes("Speakers") && h.blocks.includes("Apps") ? h : null;
   }, 60000);
   const blocks = stands.blocks.filter(Boolean);
-  ok(blocks[1] === "Speakers" && blocks[2] === "APP" && stands.more === "▸3" && stands.open === "false" && !blocks.includes("Example USB"), `outputs: the Speakers and App stand, three others behind the fold (${JSON.stringify(stands)})`);
+  ok(blocks[0] === "Speakers" && blocks[1] === "Apps" && stands.more === "▸3" && stands.open === "false" && !blocks.includes("Example USB"), `outputs: the Speakers and Apps stand, three others behind the fold (${JSON.stringify(stands)})`);
   await pageRead(browser, 2);
 
   const left = `[...document.querySelectorAll('#matrix .h-channel th')].slice(0, 5).map((t) => Math.round(t.getBoundingClientRect().left))`;
@@ -3290,8 +3304,7 @@ async function movedUnderThePointer(browser) {
     ok(aimed || (r.length === 0 && said === words), `moved: ${what}: ${aimed ? "the route aimed at, kept in its place" : r.length === 0 ? "nothing, and the page says so" : `ANOTHER ROUTE ${JSON.stringify(r)}`} ("${said}")`);
     return aimed;
   };
-  const kinds = browser.touchDown ? [false, true] : [false];
-  for (const phone of kinds) {
+  for (const phone of [false, true]) {
     const kind = phone ? "a tap on the phone" : "the mouse";
     const down = (p) => (phone ? browser.touchDown(p) : browser.mouseDown(p));
     const up = (p) => (phone ? browser.touchUp() : browser.mouseUp(p));
@@ -3391,9 +3404,9 @@ async function movedUnderThePointer(browser) {
   }
 
   // The status line never moves the matrix: on a phone, words that would take three lines
-  // (long names, "on, replaced") once pushed every row down by one, outside any draw, and
+  // (long names, "on, takes over from") once pushed every row down by one, outside any draw, and
   // the next tap made another route.
-  if (browser.touchDown) {
+  {
     const L1 = "Wireless handheld microphone stage left four";
     const L2 = "Wireless headset microphone stage right six";
     await fresh(true);
@@ -3410,7 +3423,7 @@ async function movedUnderThePointer(browser) {
     await browser.touchDown(first);
     await browser.touchUp();
     await until("the long route replaced", () => same(routes(), [`${L1}: 1>1`]));
-    await until("said", async () => (await status()).includes("on, replaced"));
+    await until("said", async () => (await status()).includes("on, takes over from"));
     const [h1, after] = [await high(), await spot("Tree desk 2", 2)];
     ok(h1 === h0 && Math.abs(after.y - next.y) < 1, `moved: the status line keeps its height (${h0} then ${h1} px) and the rows their place (${next.y} then ${after.y}) whatever it says`);
     await browser.touchDown(next);
@@ -3574,7 +3587,8 @@ async function movedUnderThePointer(browser) {
     // finger, which says nothing before it lands.
     const looking = () => browser.evaluate(`document.documentElement.dataset.looking === "1"`);
     ok(await looking(), "moved: the page looks ten times a second while the mouse is in the window");
-    if (browser.touchDown) {
+    // WebDriver moves no pointer out of the window.
+    if (!FIREFOX) {
       for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
       await until("no routes", () => routes().length === 0);
       // At the page's top, where nothing scrolls by itself: what moves now has no event at all.
@@ -3697,7 +3711,6 @@ const lines = (browser, scene) => scene(browser, { ok, until, startEngine, check
 const take = (browser, scene = takes) =>
   scene(browser, {
     ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
-    touch: Boolean(browser.touchDown),
     startSecond: () => (FIREFOX ? browser.second() : startChrome("second")),
   });
 
@@ -3705,7 +3718,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
+    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), cables: (b) => lines(b, danteCables), dantepictures: (b) => lines(b, dantePictures), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3719,6 +3732,7 @@ try {
   await signalTree(browser);
   await lines(browser, onDemand);
   if (ISOLATED) await lines(browser, danteLines);
+  if (ISOLATED) await lines(browser, danteCables);
   await virtualCard(browser);
   await mockupScene(browser);
   await movedUnderThePointer(browser);

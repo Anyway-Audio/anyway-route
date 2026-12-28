@@ -3,11 +3,56 @@ resolver = "2"
 members = ["crates/*", "tools/*"]
 
 [workspace.package]
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 rust-version = "1.95"
 repository = "https://github.com/Anyway-Audio/anyway-route"
+
+# A computer with little memory holds the parts of the program's file that are in use: what steers, answers and
+# writes is built small, what receives, mixes and sends stays fast (`--profile small`, docs/running.md).
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[profile.release.package.anyway-route-core]
+opt-level = "s"
+
+[profile.release.package.anyway-route-cli]
+opt-level = "s"
+
+[profile.release.package.anyway-control-device]
+opt-level = "s"
+
+[profile.release.package.anyway-control-discovery]
+opt-level = "s"
+
+[profile.release.package.anyway-control-face]
+opt-level = "s"
+
+[profile.release.package.anyway-control-net]
+opt-level = "s"
+
+[profile.release.package.anyway-control-nmos]
+opt-level = "s"
+
+[profile.release.package.anyway-dns]
+opt-level = "s"
+
+[profile.release.package.clap_builder]
+opt-level = "s"
+
+[profile.release.package.serde_json]
+opt-level = "s"
+
+[profile.release.package.tokio]
+opt-level = "s"
+
+[profile.release.package.toml]
+opt-level = "s"
+
+[profile.release.package.toml_parser]
+opt-level = "s"
 
 # The routing page's module (scripts/page.sh): small, as anyway-control-web builds its own.
 [profile.wasm-release]
@@ -16,6 +61,34 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# It inherits those of the program too, and is to be the smallest.
+[profile.wasm-release.package.anyway-route-core]
+opt-level = "z"
+
+[profile.wasm-release.package.anyway-control-device]
+opt-level = "z"
+
+[profile.wasm-release.package.anyway-control-discovery]
+opt-level = "z"
+
+[profile.wasm-release.package.anyway-control-face]
+opt-level = "z"
+
+[profile.wasm-release.package.anyway-control-nmos]
+opt-level = "z"
+
+[profile.wasm-release.package.anyway-dns]
+opt-level = "z"
+
+[profile.wasm-release.package.serde_json]
+opt-level = "z"
+
+[profile.wasm-release.package.toml]
+opt-level = "z"
+
+[profile.wasm-release.package.toml_parser]
+opt-level = "z"
 
 # The audio path is optimized in debug builds too: unoptimized, one mixer of a few streams takes
 # most of a core, so that an engine or a test falls behind real time by itself.

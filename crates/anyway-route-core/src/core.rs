@@ -35,6 +35,7 @@ use crate::send_state::{
 };
 use crate::speakers::{self, SpeakersWere};
 use crate::store::{Loaded, Mode, Store, OLDER_KEPT};
+use crate::words::Said;
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
@@ -219,6 +220,10 @@ struct HeldBack {
 }
 
 pub struct Core {
+    /// Subscriptions that a person or a controller gave another stream since the engine last asked.
+    chosen: BTreeSet<u32>,
+    /// What is still heard on an output that is to play something else ([`Core::still_heard`]).
+    still: BTreeMap<u16, Still>,
     patch: Patch,
     /// The sound outputs beside the engine's card, as they are now.
     outputs: outputs::Outputs,
@@ -395,6 +400,25 @@ fn session_of(s: &Subscription) -> Option<(std::net::Ipv4Addr, u64)> {
     let sdp = anyway_stream_proto::sdp::Sdp::parse(s.paths.first()?.sdp.as_deref()?).ok()?;
     let stream = sdp.streams().into_iter().next()?;
     Some((stream.origin, stream.session_id))
+}
+
+/// How long a stream chosen may take before it is said that the one before is still heard.
+pub const STILL_HEARD_MS: u64 = 2_000;
+
+/// A stream heard now on outputs that are to play another, which has not come.
+pub struct HeardOn {
+    pub stream: String,
+    /// The origin its description gives.
+    pub from: std::net::Ipv4Addr,
+    pub outputs: Vec<u16>,
+}
+
+/// What is still heard on an output.
+struct Still {
+    /// The stream chosen for it.
+    next: String,
+    stream: String,
+    since_ms: u64,
 }
 
 /// The SAP directory's sessions at most (anyway-stream's `discovery::MAX_SESSIONS`).
@@ -823,9 +847,9 @@ impl Core {
         let held = running.sends_held.clone();
         let (mut sends, send_acts) = SendMachine::new_holding(&patch.sends, held, rules, now_ms);
         let mut seen = StreamsSeen::default();
-        resolver.set_most(patch.profile.announced());
+        resolver.set_most(patch.profile.heard());
         sends.set_most_announced(patch.profile.announced());
-        seen.set_most(patch.profile.announced());
+        seen.set_most(patch.profile.announced(), patch.profile.heard());
         let labels_path = labels::path_beside(store.path());
         let (labels, labels_unread) = labels::load(&labels_path);
         if let Some(line) = labels_unread {
@@ -863,6 +887,8 @@ impl Core {
             );
         }
         let mut core = Core {
+            chosen: BTreeSet::new(),
+            still: BTreeMap::new(),
             patch,
             send_name,
             resolver,
@@ -1620,6 +1646,108 @@ impl Core {
         Ok(id)
     }
 
+    /// The subscriptions given another stream since this was last asked: what they played before is
+    /// heard until the new one is there.
+    pub fn take_chosen(&mut self) -> BTreeSet<u32> {
+        std::mem::take(&mut self.chosen)
+    }
+
+    /// [`Patch::wanted`], but for the outputs whose stream is there without the channel chosen: nothing is
+    /// waited for on those, so what was heard there before is not to go on.
+    pub fn wanted(&self) -> Vec<Option<u32>> {
+        let mut out = self.patch.wanted();
+        for s in &self.patch.subscriptions {
+            let Some(state) = self.resolver.state(s.id) else {
+                continue;
+            };
+            let lacks = |channel: u16| {
+                let mut there = self.resolver.announced_as(&s.name).peekable();
+                state.not_sent.contains(&channel)
+                    || state.fine == Fine::FormatMismatch
+                        && there.peek().is_some()
+                        && there.all(|a| a.channels < channel)
+            };
+            for m in s.map.iter().filter(|m| lacks(m.channel)) {
+                let output = usize::from(m.output).checked_sub(1);
+                if let Some(of) = output.and_then(|o| out.get_mut(o)) {
+                    *of = of.filter(|id| *id != s.id);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether another name than the stream's was announced at one of its addresses since `since_ms`.
+    pub fn is_another_there(
+        &self,
+        of: &anyway_stream_proto::sdp::StreamInfo,
+        second: Option<&anyway_stream_proto::sdp::StreamInfo>,
+        since_ms: u64,
+    ) -> bool {
+        self.resolver.is_another_there(of, second, since_ms)
+    }
+
+    /// What is heard now on outputs that are to play something else, which has not come. Once a choice has
+    /// been waited for as long as [`STILL_HEARD_MS`], that is an alert about its subscription.
+    pub fn still_heard(&mut self, now_ms: u64, unix_ms: u64, heard: &[HeardOn]) {
+        if heard.is_empty() && self.still.is_empty() {
+            return;
+        }
+        let mut still = BTreeMap::new();
+        let mut told: BTreeMap<u32, (Vec<String>, Vec<String>)> = BTreeMap::new();
+        for (on, output) in heard
+            .iter()
+            .flat_map(|h| h.outputs.iter().map(move |o| (h, *o)))
+        {
+            let mut subs = self.patch.subscriptions.iter();
+            let next = subs.find(|s| s.enabled && s.map.iter().any(|m| m.output == output));
+            let Some(next) = next else {
+                continue;
+            };
+            // Another device's of the same name is told from it by its address.
+            let stream = match on.stream == next.name {
+                true => format!("{} ({})", on.stream, on.from),
+                false => on.stream.clone(),
+            };
+            let known = self.still.get(&output);
+            let known = known.filter(|k| k.next == next.name && k.stream == stream);
+            let since_ms = known.map_or(now_ms, |k| k.since_ms);
+            if now_ms.saturating_sub(since_ms) >= STILL_HEARD_MS {
+                let (outputs, streams) = told.entry(next.id).or_default();
+                outputs.push(
+                    self.patch
+                        .output_name(output)
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+                if !streams.contains(&stream) {
+                    streams.push(stream.clone());
+                }
+            }
+            still.insert(
+                output,
+                Still {
+                    next: next.name.clone(),
+                    stream,
+                    since_ms,
+                },
+            );
+        }
+        self.still = still;
+        let kind = AlertKind::StillHeard;
+        let standing = self.health.alerts().iter().filter(|a| a.kind == kind);
+        let mut ids: BTreeSet<u32> = standing.map(|a| a.endpoint).collect();
+        ids.extend(told.keys());
+        for id in ids {
+            let name = self.patch.get(id).map(|s| s.name.clone());
+            let said = told.get(&id).zip(name);
+            let said =
+                said.map(|((outputs, streams), name)| Said::still_heard(&name, outputs, streams));
+            let (changes, moved) = self.health.hold_said(kind, id, unix_ms, said);
+            self.take_held(unix_ms, changes, moved);
+        }
+    }
+
     /// Makes every route in `lines` as one edit ([`Patch::with_routes`]: Hold and Take, a saved
     /// set recalled; `set` is the set's name, for the history). One line's `expects` that no
     /// longer holds refuses all of it (`PatchError::Changed`). The patch is saved once; if it
@@ -2310,9 +2438,13 @@ impl Core {
         } else {
             None
         };
+        let another = old.name != sub.name || old.paths.first() != sub.paths.first();
         *s = Subscription { identity, ..sub };
         s.check_change(&old)?;
         self.commit(unix_ms, copy)?;
+        if another {
+            self.chosen.insert(id);
+        }
         self.route_sub(unix_ms, id, what);
         self.upsert_set(now_ms, unix_ms, id);
         for l in lost {
@@ -2438,6 +2570,7 @@ impl Core {
             true => Follow::Name,
             false => self.follow_of(&name, sdp.as_deref()),
         };
+        let was = self.patch.get(id).map(|s| (s.name.clone(), session_of(s)));
         self.edit(now_ms, unix_ms, (id, RouteChange::SourceSet), true, |s| {
             let same = s.name == name;
             let was = session_of(s);
@@ -2455,6 +2588,10 @@ impl Core {
                 s.identity = None;
             }
         })?;
+        let is = self.patch.get(id).map(|s| (s.name.clone(), session_of(s)));
+        if is != was {
+            self.chosen.insert(id);
+        }
         // A person chose this stream: whichever unit it comes from now is the right one.
         let acts = self.resolver.accept(now_ms, id);
         self.apply(now_ms, unix_ms, acts);
@@ -3271,8 +3408,11 @@ impl Core {
                     fine: state.map_or(Fine::Missing, |st| st.fine),
                     flags: state.map(|st| st.flags).unwrap_or_default(),
                     explained: state.is_some_and(|st| {
-                        use crate::resolve::Stranger::{Another, Left, Moved};
-                        matches!(st.stranger, Some(Moved(_) | Left(_) | Another(_)))
+                        use crate::resolve::Stranger::{Another, Left, Moved, NotIts};
+                        matches!(
+                            st.stranger,
+                            Some(Moved(_) | Left(_) | Another(_) | NotIts(_))
+                        )
                     }),
                     since_start: self
                         .dropouts
@@ -4106,6 +4246,15 @@ impl Core {
         self.identity
     }
 
+    /// Whether another PTP program (ptp4l, say) runs on this computer beside the engine's clock.
+    pub fn another_ptp(&mut self, unix_ms: u64, runs: bool) {
+        let said = runs.then(Said::another_ptp);
+        let (changes, moved) = self
+            .health
+            .hold_said(AlertKind::AnotherPtp, 0, unix_ms, said);
+        self.take_held(unix_ms, changes, moved);
+    }
+
     /// The engine was ended so often for a sound that stands still that it is ended for it no
     /// more (alert 32), until that has gone well for a while.
     pub fn sound_given_up(&mut self, unix_ms: u64, given_up: bool) {
@@ -4417,6 +4566,7 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
         Stranger::NotYet(a) => entry!(Error, Stream, "{} sends to {}'s address, and nothing says yet that it is {}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. {}", a, name, name, crate::resolve::NEWCOMER_MS / 1000, ROUTE_AGAIN),
         Stranger::Moved(a) => entry!(Error, Stream, "{} is announced from another address, {}, which sends, and nothing tells whether it is the same device (its address may have changed): not played. {}", name, a, ROUTE_AGAIN),
         Stranger::Left(a) => entry!(Error, Stream, "{} sends to {}'s address, but the device that sent {} is found at another address: not played. {}", a, name, name, ROUTE_AGAIN),
+        Stranger::NotIts(a) => entry!(Error, Stream, "{} sends to {}'s addresses, but it is not the one that sent {}: not played. {}", a, name, name, ROUTE_AGAIN),
         Stranger::Another(a) => entry!(Error, Stream, "{} sends to {}'s address, but it is another device than the one that sent {}: not played. {}", a, name, name, ROUTE_AGAIN),
         Stranger::Elsewhere(a) => entry!(Error, Stream, "{} sends to {}'s address, and nothing says that it is {}: not played", a, name, name),
         Stranger::Several(a) => entry!(Error, Stream, "{} and others send to {}'s address, and nothing tells which of them is {}: none is played", a, name, name),

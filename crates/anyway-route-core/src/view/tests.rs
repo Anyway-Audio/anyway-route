@@ -498,7 +498,7 @@ fn the_phone_list_offers_every_stream_and_shows_what_feeds_each_output() {
 
 #[test]
 fn a_stream_no_engine_sees_is_offered_and_shown_as_feeding() {
-    // view.test.mjs: a subscription to a stream no engine sees is listed under "Not seen".
+    // view.test.mjs: a subscription to a stream no engine sees is listed under "Not found".
     let a = with(
         engine("192.0.2.1:65000", "A"),
         vec![sub(2, "Gone", vec![to_output(3, 2)])],
@@ -710,7 +710,7 @@ fn fine_states_are_said_as_the_page_says_them() {
     // page.mjs FINE_WORDS, by fine number.
     let page = [
         (Fine::Disabled, "turned off"),
-        (Fine::Missing, "the stream is not seen on the network"),
+        (Fine::Missing, "the stream is not found on the network"),
         (Fine::Found, "the stream is found, not playing yet"),
         (Fine::Receiving, "playing"),
         (Fine::Conflict, "two sources on the network carry its name"),
