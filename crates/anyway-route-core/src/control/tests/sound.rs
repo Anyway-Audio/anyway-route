@@ -166,3 +166,81 @@ fn a_channel_taken_out_of_a_send_leaves_the_others_at_their_numbers() {
     let core = open(&d);
     assert_eq!(lock(&core).patch().sends[0].sources, [3, 0, 5]);
 }
+
+/// A plain AES70 client switches Identify on; the core is told; it ends by itself after 10 s, and a
+/// controller that switches it off ends it at once.
+#[test]
+fn identify_is_a_standard_object_that_ends_after_ten_seconds() {
+    use anyway_control_device::model::oca_identification_actuator as ia;
+    let d = Dir::new("sound-identify");
+    let core = open(&d);
+    let Face {
+        mut device,
+        objects,
+        ..
+    } = build(core.clone(), Arc::new(|| (5, 5_000)));
+    let mut p = Peer::connect(&mut device);
+    let identify = objects.identify.expect("a computer shows itself");
+    assert_eq!(
+        identify.ono(),
+        anyway_control_face::numbers::objects::IDENTIFY
+    );
+    let active = |p: &mut Peer, dev: &mut Device| -> bool {
+        let (on,): (bool,) = p.call(dev, identify.ono(), ia::GET_ACTIVE, &()).unwrap();
+        on
+    };
+    let mut since = None;
+    let mut look = |dev: &mut Device, now: u64| {
+        super::super::sound::identify_step(dev, identify, &core, now, &mut since);
+    };
+
+    assert!(!active(&mut p, &mut device));
+    look(&mut device, 1_000);
+    assert!(!lock(&core).identifying());
+    let () = p
+        .call(&mut device, identify.ono(), ia::SET_ACTIVE, &(true,))
+        .unwrap();
+    look(&mut device, 2_000);
+    assert!(lock(&core).identifying());
+    look(&mut device, 11_999);
+    assert!(active(&mut p, &mut device) && lock(&core).identifying());
+    look(&mut device, 12_000);
+    assert!(!active(&mut p, &mut device) && !lock(&core).identifying());
+
+    // Switched on again, and off by the controller.
+    let () = p
+        .call(&mut device, identify.ono(), ia::SET_ACTIVE, &(true,))
+        .unwrap();
+    look(&mut device, 13_000);
+    assert!(lock(&core).identifying());
+    let () = p
+        .call(&mut device, identify.ono(), ia::SET_ACTIVE, &(false,))
+        .unwrap();
+    look(&mut device, 14_000);
+    assert!(!lock(&core).identifying());
+    // The ten seconds are counted from the switching on: the old start is forgotten.
+    let () = p
+        .call(&mut device, identify.ono(), ia::SET_ACTIVE, &(true,))
+        .unwrap();
+    look(&mut device, 20_000);
+    look(&mut device, 29_000);
+    assert!(lock(&core).identifying());
+}
+
+/// What the Label says, and that a tone is for outputs with no route at all.
+#[test]
+fn identify_says_what_shows_and_a_tone_keeps_off_every_routed_output() {
+    let d = Dir::new("sound-identify-label");
+    let core = open(&d);
+    let (mut dev, t, x, mut p, h) = rig(&core);
+    assert_eq!(lock(&core).identify_label(), "Tone");
+    let (all, routed) = (lock(&core).unrouted_outputs(4), 4);
+    assert_eq!(all, [0, 1, 2, 3]);
+    let ep = endpoint("Desk", &[(1, 1), (2, 3)], 0);
+    add(&mut p, &mut dev, t, &ep, EpState::Running).unwrap();
+    let _ = (x, h, routed);
+    // A route to output 1 and 3 takes them out, whether it is on or not.
+    assert_eq!(lock(&core).unrouted_outputs(4), [1, 3]);
+    lock(&core).set_shows_screen(true);
+    assert_eq!(lock(&core).identify_label(), "Screen");
+}

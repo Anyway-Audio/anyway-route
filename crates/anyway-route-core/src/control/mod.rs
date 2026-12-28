@@ -275,6 +275,10 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
     if let Some(levels) = levels {
         tokio::spawn(levels.run(handle.clone(), objects, cell.clone()));
     }
+    // Identify: what a controller switches on is said to the core, and ended after 10 s (lane C, sound.rs).
+    if let Some(identify) = objects.identify {
+        tokio::spawn(sound::identify_task(handle.clone(), identify, cell.clone()));
+    }
     let woken = wake.clone();
     let announcer = handle.clone();
     tokio::spawn(async move {

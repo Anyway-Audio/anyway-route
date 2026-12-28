@@ -286,6 +286,8 @@ pub struct Core {
     metrics_url: String,
     /// What the sound devices opened directly count.
     card: crate::metrics::CardCounts,
+    /// Whether a controller has this computer show itself (see `core/identify.rs`).
+    identify: identify::State,
     /// How the engine is controlled, for the control network object: the OCP.1 port, the
     /// DNS-SD name announced and the interface served on, as the program last told.
     control_network: anyway_control_face::ControlNetworkFacts,
@@ -923,6 +925,7 @@ impl Core {
             web_url: String::new(),
             metrics_url: String::new(),
             card: Default::default(),
+            identify: Default::default(),
             control_network: Default::default(),
             clock: ClockState::default(),
             ptp_counts: None,
@@ -4591,6 +4594,7 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
 }
 
 pub mod delay;
+pub mod identify;
 pub mod outputs;
 mod send_at;
 pub use send_at::AddressTaken;

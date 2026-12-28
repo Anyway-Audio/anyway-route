@@ -2,13 +2,17 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! What a controller sets and reads of how the engine sounds: the delay chosen for a route, a send's
-//! address, a channel of a send with no input, and what shows the computer (Identify). Identify is not done yet.
+//! address, a channel of a send with no input, and what shows the computer (Identify).
 
+use anyway_control_device::controls::IdentificationActuator;
+use anyway_control_device::{Device, Handle};
 use anyway_control_face::{Applied, EndpointId, Latency, Refused as FaceRefused, SendAt};
+use anyway_control_net::device::DeviceHandle;
 
-use super::host::refused;
+use super::host::{refused, CoreCell};
+use crate::core::identify::ENDS_AFTER_MS;
 use crate::core::AddressTaken;
-use crate::core::Core;
+use crate::core::{lock, Core, Shared};
 use crate::patch::DELAY_US;
 
 /// The delays people chose, one for each such receiver; an automatic one is not listed.
@@ -57,8 +61,68 @@ pub(super) fn set_send_address(
 /// their numbers. (A patch file may hold one already: version 7.)
 pub(super) const TAKES_SEND_GAPS: bool = true;
 
-/// What shows this computer when a controller asks for it; `None`: nothing, and there is no such
-/// object.
-pub(super) fn identifies(_core: &Core) -> Option<String> {
-    None
+/// What shows this computer when a controller asks for it: the Label of the Identify object.
+pub(super) fn identifies(core: &Core) -> Option<String> {
+    Some(core.identify_label().to_string())
+}
+
+/// How often the Identify object is looked at: a tone starts and ends within this.
+pub(super) const IDENTIFY_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// One look at the Identify object, on the device's own thread: what a controller switched on or off is
+/// said to the core, and what has lasted [`ENDS_AFTER_MS`] is switched off (a controller is told, as
+/// when another switched it). `since` is when it was switched on, in the clock's milliseconds.
+pub(super) fn identify_step(
+    device: &mut Device,
+    object: Handle<IdentificationActuator>,
+    core: &Shared,
+    now_ms: u64,
+    since: &mut Option<u64>,
+) {
+    let active = device.with(object, |a, _| a.active());
+    match (active, *since) {
+        (true, None) => {
+            *since = Some(now_ms);
+            lock(core).set_identifying(true);
+        }
+        (true, Some(at)) if now_ms.saturating_sub(at) >= ENDS_AFTER_MS => {
+            device.with(object, |a, cx| a.set_active(cx, false));
+            *since = None;
+            lock(core).set_identifying(false);
+        }
+        (false, Some(_)) => {
+            *since = None;
+            lock(core).set_identifying(false);
+        }
+        _ => {}
+    }
+}
+
+/// Looks at the Identify object every [`IDENTIFY_LOOK`] until the server stops.
+pub(super) async fn identify_task(
+    handle: DeviceHandle,
+    object: Handle<IdentificationActuator>,
+    cell: CoreCell,
+) {
+    let mut every = tokio::time::interval(IDENTIFY_LOOK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut since = None;
+    loop {
+        every.tick().await;
+        let (core, clock) = (cell.core.clone(), cell.clock.clone());
+        let step = handle
+            .with(move |d| {
+                identify_step(d, object, &core, (clock)().0, &mut since);
+                since
+            })
+            .await;
+        match step {
+            Some(next) => since = next,
+            // The server has stopped; and the tone with it.
+            None => {
+                lock(&cell.core).set_identifying(false);
+                break;
+            }
+        }
+    }
 }
