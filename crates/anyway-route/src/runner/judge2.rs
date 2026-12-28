@@ -142,6 +142,8 @@ struct Out {
     /// Switched off, and what is heard may go on until then, as other outputs that its feed is heard on are
     /// to be played: silence takes a place more in the mixer.
     shares: u64,
+    /// As it was switched off a feed waited in vain, and nothing had come before that may take its place.
+    in_vain: bool,
     quiet_from: Option<u64>,
     bad: Option<(&'static str, u64, String)>,
     told_bad: Option<u64>,
@@ -183,15 +185,23 @@ struct J {
     lossy: u64,
     lasting: BTreeMap<(&'static str, usize), (u64, u64)>,
     full_at: [u64; 2],
+    /// By device: when every place in its mixer was that of a feed that is heard, the last time.
+    heard_at: [u64; 2],
     /// By device: when something came that may need a place in a full mixer, each for one.
     needs: [Vec<u64>; 2],
+    /// By device: the last of them.
+    needed_at: [Option<u64>; 2],
     /// By device: streams that were chosen back a moment ago, and fell silent as they came anew in a full mixer,
     /// and an output of each.
     fell: [BTreeMap<usize, usize>; 2],
 }
-/// An output that is switched off where what is heard is on others too may take a place more in a full mixer: the
-/// room comes within 250 ms, or something gives way; two passes of 50 ms and two blocks more, the fade and the guard.
-const OFF_IN_FULL: u64 = 400 * MS;
+/// An output that is switched off where what is heard is on others too may take a place more in a full mixer. The
+/// place of a feed that waits in vain is there at once: three passes of 50 ms, for the place to come back, for the
+/// silence to be added and for a change just before.
+const OFF_IN_FULL: u64 = 160 * MS;
+/// With all places those of feeds that are heard, one of them gives way after 250 ms; two passes of 50 ms and two
+/// blocks more, the fade and the guard.
+const OFF_ALL_HEARD: u64 = 400 * MS;
 /// For so long what came may still take the place of what is heard.
 const NEEDS: u64 = 3_000 * MS;
 const FELL: &str = "the choice played, and fell silent";
@@ -273,6 +283,7 @@ impl J {
             run: 0,
             hold: None,
             shares: 0,
+            in_vain: false,
             quiet_from: None,
             bad: None,
             told_bad: None,
@@ -297,7 +308,9 @@ impl J {
             lossy: 0,
             lasting: BTreeMap::new(),
             full_at: [0; 2],
+            heard_at: [0; 2],
             needs: [vec![], vec![]],
+            needed_at: [None; 2],
             fell: Default::default(),
         }
     }
@@ -505,8 +518,13 @@ impl J {
                     out.prior.insert(id);
                     None
                 } else if out.want.is_none() {
-                    let takes_room =
-                        self.full[c] && f < out.shares && f < out.since.max(up) + OFF_IN_FULL;
+                    // Also where all came to be heard only because the place was given to one of the others.
+                    let in_vain = out.in_vain && self.needed_at[c].is_none_or(|at| at < out.since);
+                    let heard = !in_vain && self.heard_at[c] > 0 && f < self.heard_at[c] + 300 * MS;
+                    let room = if heard { OFF_ALL_HEARD } else { OFF_IN_FULL };
+                    // Silence too listens to a device that goes on before it begins.
+                    let until = (out.since.max(up) + room).max(up + LISTENS);
+                    let takes_room = self.full[c] && f < out.shares && f < until;
                     (!takes_room).then_some("heard though off")
                 } else if out.came {
                     Some("another after the choice came")
@@ -606,15 +624,40 @@ impl J {
     }
     /// A mixer that holds as many feeds as it can takes no other: what is heard gives way for want of room.
     fn mind_full(&mut self) {
-        for (card, at) in self.cards.iter().zip(&mut self.full_at) {
-            if card.sink.feeds() >= MAX_FEEDS {
-                *at = self.f;
+        for c in 0..2 {
+            if self.cards[c].sink.feeds() < MAX_FEEDS {
+                continue;
+            }
+            self.full_at[c] = self.f;
+            let left = self.r.leaving.iter().map(|(_, h)| h);
+            let held = self.r.held.values().chain(left);
+            let mut feeds = held.filter_map(|h| h.plays.get(&c)).flat_map(Play::feeds);
+            if feeds.all(|f| f.heard) {
+                self.heard_at[c] = self.f;
             }
         }
+    }
+    /// Whether a feed holds a place in the mixer of device `c` for a stream that has sent nothing for as long as the
+    /// engine takes to call it quiet.
+    fn waits_in_vain(&self, c: usize) -> bool {
+        let absent = |h: &&Held| {
+            let quiet = GIVEN_QUIET_NS / 1_000_000 * MS as i64;
+            w(|w| {
+                let s = &w.s[num(&h.stream.name)];
+                !s.sends && s.next >= s.any + quiet
+            })
+        };
+        let waits = |h: &Held| {
+            h.plays
+                .get(&c)
+                .is_some_and(|p| p.waits_for(h.session_number))
+        };
+        self.r.held.values().filter(absent).any(waits)
     }
     /// Something came to device `c` that may need a place.
     fn needs(&mut self, c: usize) {
         self.needs[c].push(self.f);
+        self.needed_at[c] = Some(self.f);
     }
     /// What was heard on these outputs of device `c`, by its streams, fell silent for want of room: each has to
     /// have made it for something that came.
@@ -837,6 +880,9 @@ impl J {
     }
     fn act(&mut self, id: u32, over: bool) {
         self.sub_needs(id);
+        self.join(id, over);
+    }
+    fn join(&mut self, id: u32, over: bool) {
         let a = Action::Join {
             id,
             stream: self.stream(self.subs[&id].stream),
@@ -857,7 +903,7 @@ impl J {
         let s = self.subs.get_mut(&id).unwrap();
         (s.joined, s.since) = (true, f);
     }
-    /// A subscription is to play something else, or anew.
+    /// A subscription that was there is to play now, or anew.
     fn sub_needs(&mut self, id: u32) {
         let stream = self.subs[&id].stream;
         for c in 0..2 {
@@ -899,12 +945,11 @@ impl J {
         self.edited = self.f;
         let before: BTreeMap<u32, Option<Vec<Option<u16>>>> =
             self.subs.keys().map(|id| (*id, self.map(*id))).collect();
-        for (o, to) in new {
+        let is_new = |(o, to): &&(usize, Option<Id>)| self.outs[*o].want != *to;
+        let changed: Vec<_> = new.iter().filter(is_new).copied().collect();
+        for (o, to) in &changed {
             let up = self.cards[self.at(*o).0].stands;
             let (o, f) = (&mut self.outs[*o], self.f);
-            if o.want == *to {
-                continue;
-            }
             let was = o.want;
             let soon = f < o.since + SOON;
             if !soon && !up && o.came {
@@ -926,11 +971,18 @@ impl J {
             };
             (o.want, o.since, o.came) = (*to, f, false);
         }
-        // All that is switched off at once takes one place.
+        // Each stream that is to play more takes a place. All that is switched off at once takes one too, but that
+        // of a feed that waits in vain, if there is one. What it is told of later for the same change takes no other.
         for c in 0..2 {
-            if new.iter().any(|(o, to)| to.is_none() && self.at(*o).0 == c) {
-                self.needs(c);
-            }
+            let here = || changed.iter().filter(|(o, _)| self.at(*o).0 == c);
+            let more: BTreeSet<usize> = here().filter_map(|(_, to)| Some((*to)?.0)).collect();
+            let off: Vec<usize> = here().filter(|t| t.1.is_none()).map(|t| t.0).collect();
+            let in_vain = self.waits_in_vain(c);
+            let calm = self.needed_at[c].is_none_or(|at| at + 500 * MS < self.f);
+            let takes = usize::from(!off.is_empty() && !in_vain);
+            off.iter()
+                .for_each(|o| self.outs[*o].in_vain = in_vain && calm);
+            (0..more.len() + takes).for_each(|_| self.needs(c));
         }
         let used: BTreeSet<usize> = self.outs.iter().filter_map(|o| Some(o.want?.0)).collect();
         let gone: Vec<u32> = self
@@ -1007,9 +1059,8 @@ impl J {
                 0 => {
                     let _ = self.r.apply(&Action::Leave { id }, None);
                 }
-                1 => self.act(id, false),
+                1 => self.join(id, false),
                 _ => {
-                    self.sub_needs(id);
                     let m = self.map(id);
                     if let Err(e) = self.r.apply(&Action::Refeed { id }, m) {
                         self.say(format!("said {e}"));
@@ -1213,17 +1264,18 @@ fn one(seed: u64, steps: u64) -> J {
         // As many old ones heard as there can be: 32 streams, given to one that is not there, and others beside.
         w(|w| w.s[77].sends = false);
         // On the largest device each is heard on two outputs.
-        let near = 28 + rnd(5) as usize;
         let each = if outs[0] == 100 { 2 } else { 1 };
+        // There, the one chosen is not even found at times: it has no feed, and every place is that of one heard, as
+        // some of those beside are split too. Else its feed has the last place, and waits in vain.
+        let late = each == 2 && rnd(2) == 0;
+        let some = if each == 1 || late { rnd(5) } else { 4 };
+        let near = 28 + some as usize;
         let old = near * each;
         let all: Vec<_> = (0..old).map(|o| (o, Some((o / each, 0)))).collect();
         j.edit(&all, false, false);
         j.run(1_500);
         let mut n: Vec<_> = (0..old).map(|o| (o, Some((77, 0)))).collect();
         n.extend((old..outs[0].min(old + 31)).map(|o| (o, Some((o - old + near, 0)))));
-        // There, the one chosen is not even found at times: it has no feed, and every place is that of one heard, as
-        // some of those beside are split too.
-        let late = each == 2 && rnd(2) == 0;
         let more = if late { 33 - near } else { 0 };
         n.extend((0..more).map(|k| (95 + k, Some((near + k, 0)))));
         j.edit(&n, false, late);
@@ -1245,6 +1297,21 @@ fn one(seed: u64, steps: u64) -> J {
         j.run(1_500);
     }
     for step in 0..steps {
+        if full && rnd(3) == 0 {
+            // Many are switched off at once, and at times some of them on again a moment later.
+            let part = [1, 2, 3, 8][rnd(4) as usize];
+            let was: Vec<_> = j.outs.iter().map(|o| o.want).collect();
+            let on = (0..total).filter(|o| was[*o].is_some());
+            let off: Vec<usize> = on.filter(|_| rnd(part) == 0).collect();
+            let all: Vec<_> = off.iter().map(|o| (*o, None)).collect();
+            j.edit(&all, false, false);
+            j.run([0, 3, 12, 30, 50, 70, 110, 200][rnd(8) as usize]);
+            if rnd(3) > 0 {
+                let back = off.iter().step_by(1 + rnd(3) as usize);
+                let back: Vec<_> = back.map(|o| (*o, was[*o])).collect();
+                j.edit(&back, false, false);
+            }
+        }
         match rnd(20) {
             0..=9 => {
                 let several = if kind >= 3 { 1 + rnd(4) } else { 1 };
@@ -1325,7 +1392,9 @@ fn one(seed: u64, steps: u64) -> J {
                     j.lossy = u64::MAX / 2;
                 }
                 w(|w| (w.s[n].sends, w.s[n].loses) = (on, loses));
-                (0..2).for_each(|c| j.needs(c));
+                if on {
+                    (0..2).for_each(|c| j.needs(c));
+                }
                 j.say(format!("stream {n} sends {on} loses {loses}"));
             }
         }
@@ -1560,22 +1629,46 @@ fn switched_off(j: &mut J, off: &[usize]) -> (u64, Vec<usize>) {
     (on, fell.collect())
 }
 
-/// 32 streams on two outputs each play on, as the one chosen for them is not there, and the mixer is full. However
-/// many of the outputs are switched off at once, all are silent soon, and no other is.
+/// 32 streams on two outputs each play on, as the one chosen for them is not there, and the mixer is full.
+fn full_in_pairs(guarded: bool, every: u64) -> J {
+    W.set(None);
+    let mut j = J::new([100, 3], 78, [480, 480], guarded, every, 5);
+    w(|w| w.s[77].sends = false);
+    let all: Vec<_> = (0..64).map(|o| (o, Some((o / 2, 0)))).collect();
+    j.edit(&all, false, false);
+    j.run(2_000);
+    let mut n: Vec<_> = (0..64).map(|o| (o, Some((77, 0)))).collect();
+    n.extend((64..95).map(|o| (o, Some((o - 30, 0)))));
+    j.edit(&n, false, false);
+    j.run(3_000);
+    assert_eq!(j.cards[0].sink.feeds(), MAX_FEEDS);
+    j
+}
+
+/// The judge itself: what is switched off excuses one stream that falls silent where every place is heard, and none
+/// where a feed waits in vain; a stream that is chosen excuses one, however often the engine is told of it.
+#[test]
+fn one_need_excuses_one_silence() {
+    let excused = |mut j: J, edit: &[(usize, Option<Id>)]| {
+        j.run(3_100);
+        j.needs[0].clear();
+        j.edit(edit, false, false);
+        let needs = j.needs[0].len();
+        j.gave_way(0, (0..=needs).map(|stream| (stream, stream)).collect());
+        assert_eq!(j.found.len(), 1, "one more than was needed");
+        needs
+    };
+    assert_eq!(excused(all_heard(), &[(0, None), (2, None)]), 1);
+    assert_eq!(excused(full_in_pairs(false, 2_400), &[(0, None)]), 0);
+    let two = [(0, None), (70, Some((41, 0)))];
+    assert_eq!(excused(full_in_pairs(false, 2_400), &two), 1);
+}
+
+/// However many of the outputs are switched off at once, all are silent soon, and no other is.
 #[test]
 fn outputs_switched_off_at_once_in_a_full_mixer_silence_no_other() {
     for (every, many) in [(480, 32), (2_400, 1), (2_400, 8), (2_400, 16), (2_400, 32)] {
-        W.set(None);
-        let mut j = J::new([100, 3], 78, [480, 480], many == 16, every, 5);
-        w(|w| w.s[77].sends = false);
-        let all: Vec<_> = (0..64).map(|o| (o, Some((o / 2, 0)))).collect();
-        j.edit(&all, false, false);
-        j.run(2_000);
-        let mut n: Vec<_> = (0..64).map(|o| (o, Some((77, 0)))).collect();
-        n.extend((64..95).map(|o| (o, Some((o - 30, 0)))));
-        j.edit(&n, false, false);
-        j.run(3_000);
-        assert_eq!(j.cards[0].sink.feeds(), MAX_FEEDS);
+        let mut j = full_in_pairs(many == 16, every);
         let off: Vec<usize> = (0..many).map(|k| k * 2).collect();
         let (on, fell) = switched_off(&mut j, &off);
         let pass = every / MS;
