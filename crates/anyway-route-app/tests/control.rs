@@ -5604,3 +5604,246 @@ fn a_clock_that_was_locked_and_is_unsure_is_never_said_to_be_locked() {
     });
     assert_eq!(page()["clocks"], serde_json::json!([]));
 }
+
+fn cell(core: &MobileCore, id: &str, name: &str, output: u16) -> String {
+    let (row, col) = (row_of(core, name, 1), column_of(id, output));
+    serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string()
+}
+
+fn playing(id: u32, name: &str, output: u16) -> Subscription {
+    let mut s = other_stream(id, output);
+    (s.label, s.name) = (name.into(), name.into());
+    s
+}
+
+/// "Slow", which sends Aa, Bb and Cc, and plays Aa on output 1, Bb on 3 and Cc on 4; and the phone
+/// with Bb planned on 1 and Cc on 2, its TAKE pressed: the changes have a second to go, each way.
+fn a_slow_take(dir: &Folder) -> (Face, Way, Arc<MobileCore>, std::thread::JoinHandle<()>) {
+    let face = Face::serve_loud(dir, "l.toml", "Slow", Mode::Normal, 0, true, 4, None);
+    {
+        let mut c = lock(&face.core);
+        for name in ["Aa", "Bb", "Cc"] {
+            let send = NewSend {
+                name: name.into(),
+                sources: vec![1],
+                enabled: true,
+            };
+            c.add_send(5_000, 6_000, send).unwrap();
+        }
+        for (id, name, out) in [(41, "Aa", 1), (42, "Bb", 3), (43, "Cc", 4)] {
+            c.add(5_000, 6_000, playing(id, name, out)).unwrap();
+        }
+    }
+    let (way, core, id) = Way::another(dir, &face, false);
+    into_edit(&core);
+    for (name, out) in [("Bb", 1), ("Cc", 2)] {
+        let cell = cell(&core, &id, name, out);
+        press_edit(&core, cell);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    way.there_and_back(1_000);
+    until("TAKE", || {
+        let s = lock_state(&core);
+        s["word"] == "Take 2" && s["off"] == false
+    });
+    assert!(press_lock(&core));
+    let took = {
+        let core = core.clone();
+        std::thread::spawn(move || core.take())
+    };
+    std::thread::sleep(Duration::from_millis(1_000));
+    (face, way, core, took)
+}
+
+fn remove(core: &mut Core, name: &str) {
+    let mut all = core.patch().subscriptions.iter();
+    let id = all.find(|s| s.name == name).unwrap().id;
+    core.set_map(5_000, 6_000, id, vec![]).ok();
+    core.remove(5_000, 6_000, id).ok();
+    assert!(!core.patch().subscriptions.iter().any(|s| s.name == name));
+}
+
+/// A TAKE planned again after half of it was made.
+#[test]
+fn a_take_planned_again_ends_what_it_began() {
+    let dir = Folder::new("again-take");
+    let (face, way, core, took) = a_slow_take(&dir);
+    remove(&mut lock(&face.core), "Cc");
+    took.join().unwrap();
+    way.there_and_back(0);
+    until("both are made", || lock_list(&core)["title"] == "2 taken");
+    assert_eq!(played_on(&face, 2), ["Cc"]);
+    assert_eq!(played_on(&face, 1), ["Bb"], "one stream on output 1");
+}
+
+/// The same, and somebody puts another on an output of the take meanwhile: theirs stays, the list
+/// says what is there, and it is taken off only once that is planned again.
+#[test]
+fn a_take_never_takes_off_what_somebody_put_there_since() {
+    let dir = Folder::new("since-take");
+    let (face, way, core, took) = a_slow_take(&dir);
+    {
+        let mut c = lock(&face.core);
+        remove(&mut c, "Cc");
+        c.add(5_000, 6_000, playing(50, "Other", 2)).unwrap();
+    }
+    took.join().unwrap();
+    way.there_and_back(0);
+    until("one is made", || {
+        lock_list(&core)["title"] == "1 of 2 taken"
+    });
+    assert_eq!(played_on(&face, 1), ["Bb"]);
+    assert_eq!(played_on(&face, 2), ["Other"], "theirs stays");
+    let step = lock_list(&core)["steps"][0].clone();
+    let is = |key: &str| step[key].as_str().unwrap().to_string();
+    assert!(is("red").contains("changed since"), "{step}");
+    assert!(is("after").contains("Now on Other"), "{step}");
+    // The second press.
+    core.lock().again(&core.route_view());
+    until("TAKE", || {
+        let s = lock_state(&core);
+        s["word"] == "Take 1" && s["off"] == false
+    });
+    assert!(press_lock(&core));
+    core.take();
+    assert_eq!(played_on(&face, 2), ["Cc"]);
+}
+
+/// What somebody else put on the very output is said, also when a pick is planned again, and is
+/// not taken off.
+#[test]
+fn somebody_on_the_output_is_said_after_planning_again() {
+    let dir = Folder::new("some-again");
+    let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+    let (way, core, id) = Way::another(&dir, &face, false);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    way.there_and_back(2_000);
+    let press = {
+        let (core, id) = (core.clone(), id.clone());
+        std::thread::spawn(move || want(&core, &id, 2, true))
+    };
+    std::thread::sleep(Duration::from_secs(2));
+    {
+        let mut c = lock(&face.core);
+        let sub = c.patch().subscriptions[0].id;
+        c.remove(5_000, 6_000, sub).unwrap();
+        c.add(5_000, 6_000, other_stream(40, 2)).unwrap();
+    }
+    let said = press.join().unwrap().unwrap_err();
+    assert!(said.to_string().contains("Somebody changed this"), "{said}");
+    assert_eq!(played_on(&face, 2), ["Other"], "theirs stays");
+}
+
+/// "Finder" lists the engines `all`.
+fn finds(finder: &Face, all: &[&Face]) {
+    let one = |f: &&Face| FoundEngine {
+        addresses: Vec::new(),
+        name: "Desk".into(),
+        ws_url: String::new(),
+        address: f.id(),
+        aid: [0; 16],
+        caps: 0,
+    };
+    let all = all.iter().map(one).collect();
+    lock(&finder.core).set_engines(1_000, all);
+}
+
+fn a_desk(dir: &Folder, file: &str) -> Face {
+    let face = Face::serve(dir, file, "Desk", Mode::Normal);
+    let identity = anyway_route_core::core::Identity {
+        aid: [7; 16],
+        caps: 0,
+    };
+    lock(&face.core).set_identity(identity);
+    face
+}
+
+/// Two boxes of one image (one device ID, one name), both listed; the one planned on goes.
+#[test]
+fn a_take_never_goes_to_a_clone() {
+    let dir = Folder::new("clone");
+    let (a, b) = (a_desk(&dir, "a.toml"), a_desk(&dir, "b.toml"));
+    let c = Face::serve(&dir, "c.toml", "Finder", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &a);
+    finds(&c, &[&b]);
+    mirror_whole(&core, &c);
+    let up = |n: usize| core.devices().iter().filter(|d| d.reachable).count() == n;
+    until("both are listed", || up(3));
+    let id = a.id();
+    into_edit(&core);
+    let cell = crossing_from(&core, &c.id(), &id, 1);
+    press_edit(&core, cell);
+    a.gone();
+    let grey = || {
+        let all = core.devices();
+        all.iter().any(|d| d.id == id && !d.reachable)
+    };
+    until("it is away", grey);
+    // As long as the clone would take to connect again as that one.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        assert!(grey() && up(2), "{:?}", core.devices());
+        lock_state(&core);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if press_lock(&core) {
+        core.take();
+    }
+    assert!(played_on(&b, 1).is_empty(), "made on the other");
+}
+
+/// A box with the ID and the name of the one planned on is found once that one is gone: nothing
+/// tells which it is. The row says so, and nothing is made until it is planned again.
+#[test]
+fn a_take_waits_for_another_press_where_the_device_may_be_another() {
+    let dir = Folder::new("maybe");
+    let a = a_desk(&dir, "a.toml");
+    let c = Face::serve(&dir, "c.toml", "Finder", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &a);
+    mirror_whole(&core, &c);
+    let id = a.id();
+    into_edit(&core);
+    let cell = crossing_from(&core, &c.id(), &id, 1);
+    press_edit(&core, cell.clone());
+    until("it is planned", || lock_state(&core)["word"] == "Take 1");
+    a.gone();
+    until("it is away", || {
+        let all = core.devices();
+        all.iter().any(|d| d.id == id && !d.reachable)
+    });
+    let b = a_desk(&dir, "b.toml");
+    finds(&c, &[&b]);
+    until("its row answers again", || {
+        let all = core.devices();
+        all.iter().any(|d| d.id == id && d.reachable)
+    });
+    let note = core.device_note(id.clone()).unwrap();
+    assert!(note.contains("now at another address"), "{note}");
+    // Pressed before the lock was drawn anew, or after: nothing is made.
+    if press_lock(&core) {
+        core.take();
+    }
+    assert!(played_on(&b, 1).is_empty(), "made unasked");
+    lock_state(&core);
+    if press_lock(&core) {
+        core.take();
+    }
+    assert!(played_on(&b, 1).is_empty(), "made unasked");
+    let list = lock_list(&core).to_string();
+    assert!(list.contains("is another device now"), "{list}");
+    if lock_state(&core)["mode"] == "locked" {
+        into_edit(&core);
+    }
+    press_edit(&core, cell);
+    until("it is planned again", || {
+        let s = lock_state(&core);
+        s["word"] == "Take 1" && s["off"] == false
+    });
+    assert_eq!(core.device_note(id), None, "looked at");
+    assert!(press_lock(&core));
+    core.take();
+    assert!(!played_on(&b, 1).is_empty());
+}

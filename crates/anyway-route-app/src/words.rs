@@ -597,6 +597,19 @@ pub fn another_by_now(now: &str, was: &str) -> String {
     fill(screen::APP_OTHER_NOW, &[("device", &now), ("was", &was)])
 }
 
+/// Of the row of `device`: what says its ID answers at `address`, where it was not before, and
+/// nothing tells whether it is the same one or a copy.
+pub fn at_another_address(device: &str, address: &str) -> String {
+    let places = [("address", address), ("device", &short_name(device))];
+    fill(screen::APP_ELSEWHERE_NOW, &places)
+}
+
+/// The same where `device` answers at the address of `was`, with its ID and another name.
+pub fn by_another_name(device: &str, was: &str) -> String {
+    let (now, was) = (short_name(device), short_name(was));
+    fill(screen::APP_RENAMED_NOW, &[("device", &now), ("was", &was)])
+}
+
 /// An act on `device`, which states no ID and has connected again since it was read.
 pub fn connected_anew(device: &str) -> String {
     fill(

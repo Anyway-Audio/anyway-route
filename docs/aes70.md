@@ -181,7 +181,6 @@ announce a stream and send one (see the README).
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
 | 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
-
 | 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | One method: a channel map changed by what is to differ |
 
 The objects, roles and numbers are the device core's register: anyway-control's

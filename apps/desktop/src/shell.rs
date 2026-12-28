@@ -122,7 +122,9 @@ struct Shell {
     /// The app's own page shows the clocks, not the engines.
     clocks: AtomicBool,
     /// What the core was told of that last.
-    clocks_told: AtomicBool,
+    /// And by which of the looks at whether they are to be seen ([`Shell::tell_clocks`]).
+    clocks_told: Mutex<(u64, bool)>,
+    clocks_looks: AtomicU64,
     /// What is wrong with the address typed.
     error: Mutex<String>,
     /// A refresh is on its way to the user interface's thread.
@@ -268,7 +270,8 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         titled: Mutex::default(),
         lost: Mutex::default(),
         clocks: AtomicBool::new(false),
-        clocks_told: AtomicBool::new(false),
+        clocks_told: Mutex::default(),
+        clocks_looks: AtomicU64::new(0),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
         way: AtomicU64::new(0),
@@ -878,11 +881,20 @@ impl Shell {
     /// window not in the tray.
     fn tell_clocks(&self, app: &AppHandle) {
         let Some(core) = self.core() else { return };
+        let look = self.clocks_looks.fetch_add(1, Ordering::SeqCst) + 1;
         let window = app.get_webview_window(WINDOW);
         let seen = window
             .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
         let show = self.clocks.load(Ordering::SeqCst) && seen && lock(&self.guard).on_own_page();
-        if self.clocks_told.swap(show, Ordering::SeqCst) != show {
+        // Held until the core is told, and never by an older look than the last: two threads
+        // would leave it asking, or not, by what is over. (The window is not asked meanwhile: the
+        // main thread, which answers for it, may wait here.)
+        let mut told = lock(&self.clocks_told);
+        if look < told.0 {
+            return;
+        }
+        let was = std::mem::replace(&mut *told, (look, show)).1;
+        if was != show {
             core.show_clocks(show);
         }
     }
@@ -1008,6 +1020,8 @@ impl Shell {
     /// The app's own page is there: into sight with it, and on to the engine's.
     fn own_is_there(&self, window: &WebviewWindow) -> tauri::Result<()> {
         self.alive(window.app_handle());
+        // Chosen over an engine's page, or before the page came back: nobody has asked for them.
+        self.tell_clocks(window.app_handle());
         self.draw_own(window);
         if self.covered.swap(false, Ordering::SeqCst) {
             web(window).show()?;
@@ -1321,7 +1335,6 @@ fn close(app: &AppHandle) {
             let shell = on.state::<Shell>();
             if there && lock(&shell.tray).is_some() {
                 said("window", w.hide());
-                shell.tell_clocks(&on);
                 shell.tell_clocks(&on);
                 return;
             }

@@ -228,6 +228,10 @@ pub const FOUND_KEEP: Duration = Duration::from_secs(60);
 /// silent: then it leaves the list by itself ([`Inner::leave`]).
 pub const LEAVE_AFTER: Duration = Duration::from_secs(600);
 
+/// How long after a device went silent another that says its ID, at another address and by another
+/// name, is another one for certain: nobody moves and renames a device within that.
+pub const APART_WITHIN: Duration = Duration::from_secs(30);
+
 /// The most addresses kept of what the phone's own browser heard ([`Control::found_nearby`]),
 /// mirrored or not. A new one past it is not kept, only counted, so that what is kept keeps its
 /// turn; but one on the default port takes the place of another port's.
@@ -244,6 +248,20 @@ pub type ReachNow = Arc<dyn Fn() -> Reach + Send + Sync>;
 
 /// The found devices to start mirroring (id and name), and the ids to drop.
 type Judged = (Vec<(String, String)>, Vec<String>);
+
+/// See [`Control::snapshot_and_twins`].
+pub(crate) type Snapshot = (
+    Vec<Device>,
+    BTreeMap<String, [u8; 16]>,
+    BTreeMap<String, u64>,
+);
+
+/// The connection somebody answers on: where it led to, and which running device they say they are.
+#[derive(Clone, Copy, Default)]
+struct On {
+    at: Option<SocketAddr>,
+    run: Option<[u8; 16]>,
+}
 
 /// A found device's place among the mirrored ones.
 struct Place {
@@ -902,6 +920,22 @@ struct Inner {
     conns: BTreeMap<String, u64>,
     /// By device: which running one it says it is, on the connection up now.
     instances: BTreeMap<String, [u8; 16]>,
+    /// By device: the running one it was when it said so last, connected or not.
+    ran: BTreeMap<String, [u8; 16]>,
+    /// By device: when the connection up now, or the last one, began, by the steady clock in ms.
+    began: BTreeMap<String, u64>,
+    /// By device: the address whose connection was its own last.
+    last: BTreeMap<String, String>,
+    /// The device IDs that more than one device says, as was seen: each of those is told by its
+    /// address too from then on ([`Inner::apart`]).
+    copied: BTreeSet<[u8; 16]>,
+    /// By device: the connection on which one that says its ID answered at another address than
+    /// before, or by another name there, where nothing told whether it is that one
+    /// ([`Control::snapshot_and_twins`]). Or on which it was listed anew.
+    moves: BTreeMap<String, u64>,
+    /// Those of them of which that is still to be said, as nobody has acted on them since: with
+    /// the name it went by, where that is what is another.
+    moved: BTreeMap<String, Option<String>>,
     /// By device: that it does not answer on the connection up now, though it stands.
     old: BTreeMap<String, Old>,
     /// Asks the engines for their clocks ([`Control::show_clocks`]).
@@ -1083,6 +1117,13 @@ impl Inner {
             view.unsaved += usize::from(why.is_some());
             let mut said: Vec<String> = Vec::new();
             said.extend(why);
+            if let Some(was) = self.moved.get(&d.id).filter(|_| d.reachable) {
+                let name = d.shown_name();
+                said.push(match was {
+                    Some(was) => words::by_another_name(&name, was),
+                    None => words::at_another_address(&name, &self.last_place(&d.id)),
+                });
+            }
             if let Some(id) = device_id(d) {
                 match first.get(&id) {
                     Some(a) => {
@@ -1106,6 +1147,14 @@ impl Inner {
             view.shown.push(d.id.clone());
         }
         view
+    }
+
+    /// The devices shown, in their order.
+    fn in_order<'a>(&'a self, view: &'a View) -> impl Iterator<Item = &'a Device> {
+        let by: BTreeMap<&str, &Device> = self.devices.iter().map(|d| (d.id.as_str(), d)).collect();
+        view.shown
+            .iter()
+            .filter_map(move |id| by.get(id.as_str()).copied())
     }
 
     /// Why `id`, one of the person's own that is not `kept`, is not saved.
@@ -1206,6 +1255,10 @@ impl Inner {
             let Some(aid) = self.is.get(&d.id).and_then(|is| is.aid) else {
                 continue;
             };
+            // Two devices are two entries.
+            if self.copied.contains(&aid) {
+                continue;
+            }
             let own = self.found.is_own(&d.id);
             let last = || saved.get(d.id.as_str()).copied().unwrap_or(0);
             let turn = if own { last() } else { usize::MAX - n };
@@ -1223,8 +1276,8 @@ impl Inner {
     /// The device listed that `is`, which answers at `place`, is. By its ID, at any address; with
     /// none, by its name at this one. The person's own at this very address goes first, then
     /// another of theirs. One that is connected at another address is not taken: two answer.
-    /// None: it is a new one.
-    fn its_row(&self, place: &str, is: &Is) -> Option<String> {
+    /// Nor is one that is another for all that is known ([`Inner::apart`]). None: it is a new one.
+    fn its_row(&self, place: &str, is: &Is, on: On) -> Option<String> {
         let saved = self.saved_order();
         let rank = |(n, d): (usize, &Device)| {
             let id = d.id.as_str();
@@ -1233,12 +1286,14 @@ impl Inner {
             }
             let (own, here) = (self.found.is_own(id), place_in(id) == place);
             let rank = match self.is.get(id) {
-                Some(was) if was.is_now(is, here) => match (own, here) {
-                    (true, true) => 0,
-                    (true, false) => 2,
-                    (false, true) => 3,
-                    (false, false) => 4,
-                },
+                Some(was) if was.is_now(is, here) && !self.apart(id, place, is, on) => {
+                    match (own, here) {
+                        (true, true) => 0,
+                        (true, false) => 2,
+                        (false, true) => 3,
+                        (false, false) => 4,
+                    }
+                }
                 // Whoever answers first at an address the person added is the one meant.
                 None if own && here => 1,
                 None if id == place && self.may_have(place, is) => 5,
@@ -1251,6 +1306,80 @@ impl Inner {
         };
         let best = self.devices.iter().enumerate().filter_map(rank).min();
         best.map(|(.., n)| self.devices[n].id.clone())
+    }
+
+    /// The address whose connection was device `id`'s last, in this run or, as is kept of one that
+    /// was used, before it; else the one in its key.
+    fn last_place(&self, id: &str) -> String {
+        let kept = || self.used.as_ref().and_then(|used| used.last_place(id));
+        let last = self.last.get(id).map(String::as_str);
+        last.or_else(kept).unwrap_or(place_in(id)).to_string()
+    }
+
+    /// Whether `place`, which leads to `on`, is where device `id` was last.
+    fn was_there(&self, id: &str, place: &str, on: On) -> bool {
+        let last = self.last_place(id);
+        let same = |at: SocketAddr| {
+            let its = self.at.get(id).copied();
+            its.or_else(|| anyway_route_core::reach::literal(&last)) == Some(at)
+        };
+        last == place || on.at.is_some_and(same)
+    }
+
+    /// Whether who answers on `on` is the very running device that device `id` was.
+    fn is_running(&self, id: &str, on: On) -> bool {
+        on.run.is_some() && self.ran.get(id).copied() == on.run
+    }
+
+    /// Whether `is`, which says the ID of device `id` and answers at `place`, is another one for
+    /// all that is known. **An ID alone does not make two the same**: boxes made from one image
+    /// have one. At another address than that one's last it is another where two that say the ID
+    /// were seen to answer at the same time, or where its name is another too and that one has
+    /// only just gone silent. At that very address too, by another name, once it is known that two
+    /// say the ID. Never where both say that they are the same running device.
+    fn apart(&self, id: &str, place: &str, is: &Is, on: On) -> bool {
+        let Some(aid) = is.aid else {
+            return false;
+        };
+        if self.is_running(id, on) {
+            return false;
+        }
+        let renamed = self.is.get(id).is_some_and(|was| was.renamed(is));
+        if self.was_there(id, place, on) {
+            return renamed && self.copied.contains(&aid);
+        }
+        let just = self.left.get(id);
+        let just = just.is_some_and(|at| at.elapsed() < APART_WITHIN);
+        self.copied.contains(&aid) || (just && renamed)
+    }
+
+    /// Notes, as device `id` is about to lose its connection, whether another that says its ID
+    /// answered while it did: then those are two.
+    fn tell_apart(&mut self, id: &str) {
+        let Some(aid) = self.is.get(id).and_then(|is| is.aid) else {
+            return;
+        };
+        let others = self
+            .way
+            .keys()
+            .filter(|o| *o != id && self.is.get(*o).is_some_and(|is| is.aid == Some(aid)));
+        // Something came from `a` once `b` had connected.
+        let after = |a: &str, b: &str| {
+            let came = self.clients.get(a).map(Link::came);
+            came.zip(self.began.get(b))
+                .is_some_and(|(came, began)| came >= *began)
+        };
+        let two = |o: &String| {
+            let one = self
+                .ran
+                .get(id)
+                .zip(self.ran.get(o))
+                .is_some_and(|(a, b)| a == b);
+            !one && after(id, o) && after(o, id)
+        };
+        if others.into_iter().any(two) {
+            self.copied.insert(aid);
+        }
     }
 
     /// Whether the plain address `place` may be the key of `is`: no other has had it.
@@ -1313,19 +1442,48 @@ impl Inner {
     }
 
     /// `is` answers on the connection to `place` (which led to `at`): that connection is
-    /// from now on the device's that it says it is, and nobody else's. The device, the
-    /// connection's number, and the lists to write.
+    /// from now on the device's that it says it is, and nobody else's. `run`: which running
+    /// device it is ([`Watched::instance`]). The device, the connection's number, and the lists to
+    /// write.
     fn answers(
         &mut self,
         place: &str,
         is: Is,
         at: SocketAddr,
+        run: Option<[u8; 16]>,
     ) -> (String, u64, Vec<crate::known::Note>) {
-        let id = match self.its_row(place, &is) {
-            Some(id) => id,
+        let on = On { at: Some(at), run };
+        if let Some(aid) = is.aid {
+            let same = |id: &&String| self.is.get(*id).is_some_and(|was| was.aid == Some(aid));
+            let mut silent = self.left.keys().filter(same);
+            if silent.any(|id| self.apart(id, place, &is, on)) {
+                self.copied.insert(aid);
+            }
+        }
+        let mut notes = Vec::new();
+        let id = match self.its_row(place, &is, on) {
+            Some(id) => {
+                let id = self.plain_again(id, place, &is, &mut notes);
+                // Never more than an address until now: nothing planned there is of this one.
+                if !self.is.contains_key(&id) {
+                    self.moves.insert(id.clone(), self.conn_serial + 1);
+                }
+                let was = self.is.get(&id).filter(|was| was.aid.is_some());
+                let was = was.filter(|_| !self.is_running(&id, on));
+                let here = self.was_there(&id, place, on);
+                if let Some(was) = was.filter(|was| !here || was.renamed(&is)) {
+                    let name = here.then(|| was.name.clone());
+                    self.moves.insert(id.clone(), self.conn_serial + 1);
+                    self.moved.insert(id.clone(), name);
+                }
+                id
+            }
             None => {
                 self.make_room();
                 let id = self.new_key(place, &is);
+                // One that left the list may have had this key: what was planned on that one is
+                // not for this one.
+                self.moves.insert(id.clone(), self.conn_serial + 1);
                 self.list(&id, None, String::new());
                 id
             }
@@ -1337,7 +1495,18 @@ impl Inner {
         let conn = self.conn_serial;
         self.conns.insert(id.clone(), conn);
         self.way.insert(id.clone(), place.to_string());
+        self.last.insert(id.clone(), place.to_string());
+        self.began.insert(id.clone(), crate::awake::steady_ms());
         self.at.insert(id.clone(), at);
+        match run {
+            Some(run) => {
+                self.instances.insert(id.clone(), run);
+                self.ran.insert(id.clone(), run);
+            }
+            None => {
+                self.ran.remove(&id);
+            }
+        }
         self.old.remove(&id);
         self.left.remove(&id);
         // Who it is, it says anew on this connection.
@@ -1345,9 +1514,43 @@ impl Inner {
             d.info = None;
         }
         let was = self.is.get(&id).cloned();
-        let notes = self.says(&id, is, was);
+        notes.extend(self.says(&id, is, was));
         self.fold(&id);
         (id, conn, notes)
+    }
+
+    /// Device `id`, whose key is one of its own because `place` was another's ([`Inner::typed`]),
+    /// answers there for the first time and is the one that had it: `place` is its key again, as
+    /// earlier versions read it. Its key now.
+    fn plain_again(
+        &mut self,
+        id: String,
+        place: &str,
+        is: &Is,
+        notes: &mut Vec<crate::known::Note>,
+    ) -> String {
+        let typed = place_in(&id) == place && id != place && !self.is.contains_key(&id);
+        let taken = self.devices.iter().any(|d| d.id == place);
+        if !typed || taken || !self.may_have(place, is) {
+            return id;
+        }
+        let Some(n) = self.devices.iter().position(|d| d.id == id) else {
+            return id;
+        };
+        let name = self.devices[n].found_name.clone();
+        let own = self.found.own.remove(&id);
+        notes.extend(self.known.as_mut().and_then(|k| k.forget(&id)));
+        self.drop_row(&id);
+        self.list(place, None, name);
+        if let Some(d) = self.devices.pop() {
+            self.devices.insert(n, d);
+        }
+        self.moves.insert(place.to_string(), self.conn_serial + 1);
+        if own {
+            self.found.own.insert(place.to_string());
+            notes.extend(self.known.as_mut().and_then(|k| k.note(place)));
+        }
+        place.to_string()
     }
 
     /// Those only found that are device `id`, by its ID or by its name at its address, and do not
@@ -1356,6 +1559,9 @@ impl Inner {
         let Some(is) = self.is.get(id).cloned() else {
             return;
         };
+        if is.aid.is_some_and(|aid| self.copied.contains(&aid)) {
+            return;
+        }
         let known = |id: &str| {
             let mut entries = self.known.iter().flat_map(|k| k.entries());
             entries.any(|e| e.id == id)
@@ -1519,6 +1725,7 @@ impl Inner {
 
     /// Device `id` has no connection any more: it stays listed as it was, not found.
     fn off(&mut self, id: &str) {
+        self.tell_apart(id);
         self.way.remove(id);
         self.conns.remove(id);
         self.clients.remove(id);
@@ -1553,11 +1760,29 @@ impl Inner {
 
     /// Device `id` has just gone silent. Where it answers at another address already (it has
     /// moved), by an entry nobody chose: that connection ends, and the next is this device's.
-    /// Where it is only found itself, and listed by another key: that one is the entry.
+    /// Where it is only found itself, and listed by another key: that one is the entry. Nothing
+    /// where those are two devices with one ID ([`Inner::apart`]).
     fn meets(&mut self, id: &str) {
-        let Some(aid) = self.is.get(id).and_then(|is| is.aid) else {
+        let Some(is) = self.is.get(id).cloned() else {
             return;
         };
+        let Some(aid) = is.aid else {
+            return;
+        };
+        let runs = |a: &str, b: &str| {
+            let both = self.ran.get(a).zip(self.ran.get(b));
+            both.is_some_and(|(a, b)| a == b)
+        };
+        let mut up = self.way.keys().filter(|o| *o != id);
+        if up.any(|o| {
+            let another = |o: &Is| o.aid == Some(aid) && o.renamed(&is);
+            self.is.get(o).is_some_and(another) && !runs(id, o)
+        }) {
+            self.copied.insert(aid);
+        }
+        if self.copied.contains(&aid) {
+            return;
+        }
         let same = self.is.iter().filter(|(_, is)| is.aid == Some(aid));
         let others: Vec<String> = same.map(|x| x.0.clone()).filter(|o| o != id).collect();
         if others.is_empty() {
@@ -1620,7 +1845,17 @@ impl Inner {
     fn drop_row(&mut self, id: &str) {
         self.off(id);
         self.left.remove(id);
-        self.is.remove(id);
+        let is = self.is.remove(id);
+        if let Some(aid) = is.and_then(|is| is.aid) {
+            if !self.is.values().any(|is| is.aid == Some(aid)) {
+                self.copied.remove(&aid);
+            }
+        }
+        self.ran.remove(id);
+        self.began.remove(id);
+        self.last.remove(id);
+        self.moves.remove(id);
+        self.moved.remove(id);
         self.writing.remove(id);
         self.reads.remove(id);
         self.at.remove(id);
@@ -1961,10 +2196,12 @@ impl Control {
     }
 
     /// [`Control::snapshot`], and by id the device ID of each that does not keep it there.
-    pub(crate) fn snapshot_and_twins(&self) -> (Vec<Device>, BTreeMap<String, [u8; 16]>) {
-        let (view, mut all) = {
+    /// Last, by id, the number of the connection on which each says the ID of one that was at
+    /// another address before, where nothing tells whether it is that one ([`Control::moves`]).
+    pub(crate) fn snapshot_and_twins(&self) -> Snapshot {
+        let (view, mut all, moves) = {
             let mut inner = lock(&self.inner);
-            (inner.view(), inner.devices.clone())
+            (inner.view(), inner.devices.clone(), inner.moves.clone())
         };
         let place: BTreeMap<&str, usize> = view.shown.iter().map(String::as_str).zip(0..).collect();
         all.retain(|d| place.contains_key(d.id.as_str()));
@@ -1977,7 +2214,13 @@ impl Control {
                 twins.insert(d.id.clone(), std::mem::take(&mut info.aid));
             }
         }
-        (all, twins)
+        (all, twins, moves)
+    }
+
+    /// By device: the last connection on which what answers for it may be another with its ID.
+    /// What was planned before is for the person to plan again.
+    pub(crate) fn moves(&self) -> BTreeMap<String, u64> {
+        lock(&self.inner).moves.clone()
     }
 
     /// When what is shown of device `id` was good last, by the steady clock: as it last answered,
@@ -2156,7 +2399,10 @@ impl Control {
         let id = {
             let mut guard = lock(&self.inner);
             let same = |d: &&Device| d.id.eq_ignore_ascii_case(&place);
-            let listed = guard.devices.iter().find(same).map(|d| d.id.clone());
+            // One that has this address for its key and is at another now is not the one meant.
+            let elsewhere = |d: &&Device| guard.way.get(&d.id).is_some_and(|way| *way != place);
+            let listed = guard.devices.iter().find(same).filter(|d| !elsewhere(d));
+            let listed = listed.map(|d| d.id.clone());
             // Never more than an address that was heard, and once another device's key.
             let bare = |id: &String| {
                 let blank = !guard.is.contains_key(id) && !guard.found.is_own(id);
@@ -2211,6 +2457,10 @@ impl Control {
             let mut inner = lock(&self.inner);
             for id in ids {
                 notes.extend(inner.uses(id, true));
+                // The person has acted on what answers there.
+                if inner.moved.remove(id).is_some() {
+                    inner.changed();
+                }
             }
         }
         for note in notes {
@@ -2268,8 +2518,18 @@ impl Control {
             let mut guard = lock(&self.inner);
             let inner = &mut *guard;
             // One that is connected at another address too is the same one, by its ID.
-            let same = |(id, was): (&String, &Is)| was.is_now(&is, false).then(|| id.clone());
-            let id = inner.its_row(&place, &is);
+            let two = |id: &String, was: &Is| {
+                let copied = is.aid.is_some_and(|aid| inner.copied.contains(&aid));
+                copied || was.renamed(&is) || !inner.way.contains_key(id)
+            };
+            let same = |(id, was): (&String, &Is)| {
+                (was.is_now(&is, false) && !two(id, was)).then(|| id.clone())
+            };
+            let on = On {
+                at: literal,
+                run: None,
+            };
+            let id = inner.its_row(&place, &is, on);
             let id = id.or_else(|| inner.is.iter().find_map(same));
             let id = id.unwrap_or_else(|| inner.new_key(&place, &is));
             if !inner.way.contains_key(&id) {
@@ -2377,15 +2637,29 @@ impl Control {
         (place, number): (&str, u64),
         is: Is,
         link: &Link,
-        at: SocketAddr,
+        On { at, run }: On,
     ) -> Option<(String, u64)> {
+        let at = at?;
         let (id, conn, notes) = {
             let mut inner = lock(&self.inner);
             if !inner.is_task(place, number) {
                 return None;
             }
-            let its = inner.answers(place, is, at);
+            let aid = is.aid;
+            let its = inner.answers(place, is, at, run);
             inner.clients.insert(its.0.clone(), link.clone());
+            // Asked now, each that says the same ID and is connected tells by its answer that it
+            // is there beside this one ([`Inner::tell_apart`]).
+            let same = |(id, _): &(&String, &Link)| {
+                let is = inner.is.get(*id);
+                **id != its.0 && aid.is_some() && is.is_some_and(|is| is.aid == aid)
+            };
+            for (_, other) in inner.clients.iter().filter(same) {
+                let other = other.clone();
+                self.rt.spawn(async move {
+                    let _ = other.call(oca_device_manager::get_device_name(1)).await;
+                });
+            }
             its
         };
         for note in notes {
@@ -2672,9 +2946,12 @@ impl Control {
             // What a Dante channel was given is not given again.
             let mut given = Vec::new();
             let mut again = 0;
-            let (mut outcome, somebody) = 'planned: loop {
+            // Kept over every round: whether somebody else was at what this changes.
+            let mut somebody = false;
+            // What somebody else has put on an output between two rounds, by the output.
+            let mut theirs: BTreeSet<Port> = BTreeSet::new();
+            let mut outcome = 'planned: loop {
                 let mut heard = Some(hears.mark());
-                let mut somebody = false;
                 let calls = plan(&seen, &this.mirrors())?.map_err(CoreError::refused)?;
                 if calls.is_empty() && !settle.armed {
                     return Ok(());
@@ -2682,6 +2959,11 @@ impl Control {
                 this.write_begins(&id, |d| d.endpoints_stale = true);
                 settle.armed = true;
                 let mut touched = Touched::by(&calls, &read);
+                // Theirs is not taken off unasked: what is there now is for the person to see.
+                // (A take leaves such a line out by itself, and goes on with the others.)
+                if !touched.outputs.is_disjoint(&theirs) {
+                    break Err(CoreError::refused(words::SOMEBODY));
+                }
                 let steps = if joins {
                     // Another entry of the same map is somebody else's own affair.
                     touched.ids.clear();
@@ -2689,6 +2971,8 @@ impl Control {
                 } else {
                     calls.into_iter().map(single::Step::Whole).collect()
                 };
+                // What this round has put on an output itself.
+                let mut sets: BTreeSet<Port> = BTreeSet::new();
                 for step in steps {
                     if given.contains(&step) {
                         continue;
@@ -2699,33 +2983,38 @@ impl Control {
                     // phone's doing, if it is other than what was read.
                     if let Some(from) = heard.take() {
                         let lists = hears.since(from);
-                        somebody = lists.iter().any(|list| touched.changed_in(list, &read));
+                        somebody |= lists.iter().any(|list| touched.changed_in(list, &read));
                     }
                     if let single::Step::Whole(model::Call::DanteRoute { .. }) = step {
                         given.push(step.clone());
                     }
-                    let Err(refused) = made else { continue };
+                    let Err(refused) = made else {
+                        sets.extend(step.sets());
+                        continue;
+                    };
                     let gone = matches!(refused, NotMade::Refused(OcaStatus::ParameterOutOfRange));
                     if let (true, true, Some(of)) =
                         (joins && gone, again < single::AGAIN_MOST, step.of())
                     {
                         // The next plan is of what the engine holds without it.
+                        let before = std::mem::take(&mut read);
                         read = match this.read_now(&id, &client).await {
                             Ok(read) => read,
                             // What was made before this step may stand.
                             Err(CoreError::Unreachable) => {
-                                break 'planned (Err(CoreError::refused(UNANSWERED)), somebody)
+                                break 'planned Err(CoreError::refused(UNANSWERED))
                             }
                             Err(other) => return Err(other),
                         };
                         if !read.iter().any(|e| e.id_internal == of) {
                             again += 1;
+                            theirs.extend(come(&before, &read).difference(&sets));
                             continue 'planned;
                         }
                     }
-                    break 'planned (Err(refused.said()), somebody);
+                    break 'planned Err(refused.said());
                 }
-                break (Ok(()), somebody);
+                break Ok(());
             };
             if somebody && outcome.is_ok() {
                 outcome = Err(CoreError::refused(words::SOMEBODY));
@@ -2772,8 +3061,23 @@ pub(crate) struct Metered {
 async fn ask_clocks(control: Control) {
     let mut turn = tokio::time::interval(CLOCK_POLL);
     turn.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut asks: tokio::task::JoinSet<(String, Link, Result<_, Error>)> =
+        tokio::task::JoinSet::new();
+    // Those that have not answered yet.
+    let mut waits: BTreeSet<String> = BTreeSet::new();
     loop {
-        turn.tick().await;
+        tokio::select! {
+            Some(said) = asks.join_next() => {
+                // (A task that ended in a panic says nothing, not even whose it was.)
+                let Ok((id, link, said)) = said else { continue };
+                waits.remove(&id);
+                if let Ok(Some(said)) = said {
+                    clock_said(&control, &id, &link, said);
+                }
+                continue;
+            }
+            _ = turn.tick() => {}
+        }
         let links: Vec<(String, Link)> = {
             let inner = lock(&control.inner);
             let engines = inner.devices.iter();
@@ -2782,33 +3086,33 @@ async fn ask_clocks(control: Control) {
             let link = |d: &Device| Some((d.id.clone(), inner.clients.get(&d.id)?.clone()));
             engines.filter_map(link).collect()
         };
-        // All at once: one that does not answer holds up no other.
-        let mut asks = tokio::task::JoinSet::new();
+        // Each by itself: one that does not answer holds up no other, now or at the next turn.
         for (id, link) in links {
+            if !waits.insert(id.clone()) {
+                continue;
+            }
             asks.spawn(async move {
                 let said = answered(&link, link.call(get(objects::DEVICE, dv::GET_CLOCK))).await;
                 (id, link, said)
             });
         }
-        while let Some(said) = asks.join_next().await {
-            let Ok((id, link, Ok(Some(said)))) = said else {
-                continue;
-            };
-            let said: DeviceClockEntry = said;
-            let mut inner = lock(&control.inner);
-            // Of this very connection: another device may answer there by now.
-            if !inner.clients.get(&id).is_some_and(|l| l.is(&link)) {
-                continue;
-            }
-            let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
-                continue;
-            };
-            if d.clock.as_ref() != Some(&said) {
-                d.clock = Some(said);
-                drop(inner);
-                (control.changed)();
-            }
-        }
+    }
+}
+
+/// Engine `id` said, on `link`, how far off its clock is.
+fn clock_said(control: &Control, id: &str, link: &Link, said: DeviceClockEntry) {
+    let mut inner = lock(&control.inner);
+    // Of this very connection: another device may answer there by now.
+    if !inner.clients.get(id).is_some_and(|l| l.is(link)) {
+        return;
+    }
+    let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
+        return;
+    };
+    if d.clock.as_ref() != Some(&said) {
+        d.clock = Some(said);
+        drop(inner);
+        (control.changed)();
     }
 }
 
@@ -2849,9 +3153,13 @@ impl Control {
 
     /// The engines that are connected, as the matrix has them, for their levels. `known`: the
     /// version of each whose keys the caller has.
+    ///
+    /// In the order of the rows drawn, and only those drawn: where two have one row, it shows the
+    /// level of the one it is drawn for.
     pub(crate) fn metered(&self, known: &BTreeMap<String, u64>) -> Vec<Metered> {
-        let inner = lock(&self.inner);
-        let engines = inner.devices.iter();
+        let mut inner = lock(&self.inner);
+        let shown = inner.view();
+        let engines = inner.in_order(&shown);
         let engines = engines.filter(|d| d.reachable && d.engine == Some(true));
         let metered = engines.filter_map(|d| {
             let (link, reads) = (inner.clients.get(&d.id)?, inner.reads.get(&d.id)?);
@@ -3133,6 +3441,22 @@ impl Touched {
         };
         of(&said) != of(read)
     }
+}
+
+/// The ports at which an endpoint has a channel in `now` that it had not in `before`.
+fn come(before: &Endpoints, now: &Endpoints) -> BTreeSet<Port> {
+    let all = |list: &Endpoints| {
+        let each = list.iter().flat_map(|e| {
+            let of = move |(channel, port)| (e.id_internal, channel, port);
+            entries(&e.channel_map.0).into_iter().map(of)
+        });
+        each.collect::<BTreeSet<_>>()
+    };
+    let new = all(now)
+        .difference(&all(before))
+        .copied()
+        .collect::<Vec<_>>();
+    new.into_iter().map(|(_, _, port)| port).collect()
 }
 
 /// The entries of a map: the stream's channel, and the port it is at.
@@ -3523,8 +3847,20 @@ async fn session(control: &Control, task: (&str, u64), at: SocketAddr, client: &
     let Ok((who, name)) = who_answers(client).await else {
         return false;
     };
+    // An older device has no such method, and refuses: then nothing is known.
+    let run = match engine {
+        true => client.call(get(objects::DEVICE, GET_INSTANCE)).await,
+        false => Ok(None),
+    };
+    let Ok(run) = run.or_else(soft) else {
+        return false;
+    };
+    let on = On {
+        at: Some(at),
+        run: run.filter(|run: &[u8; 16]| *run != [0; 16]),
+    };
     let is = Is::new(who.map(|w| w.aid), &name);
-    let Some((id, conn)) = control.answers(task, is, client, at) else {
+    let Some((id, conn)) = control.answers(task, is, client, on) else {
         return false;
     };
     let id = id.as_str();
@@ -3560,24 +3896,6 @@ async fn session(control: &Control, task: (&str, u64), at: SocketAddr, client: &
     let mut parts = vec![Part::Manager];
     if engine {
         parts.extend([Part::Transport, Part::Device, Part::Engine]);
-    }
-    let page = control.settings.web_page;
-    if page {
-        // An older device has no such method, and refuses: then nothing is known.
-        let Ok(said) = client
-            .call(get(objects::DEVICE, GET_INSTANCE))
-            .await
-            .or_else(soft)
-        else {
-            return false;
-        };
-        let mut inner = lock(&control.inner);
-        if inner.conns.get(id) == Some(&conn) {
-            match said.filter(|i: &[u8; 16]| *i != [0; 16]) {
-                Some(i) => inner.instances.insert(id.to_string(), i),
-                None => inner.instances.remove(id),
-            };
-        }
     }
     let ticket = control.ticket(id);
     let read = read_parts(client, &parts, &control.settings).await;
@@ -4584,7 +4902,7 @@ mod tests {
         }
         let new = lock(&control.inner).tasks[id].0;
         let (at, is) = (id.parse().unwrap(), Is::new(None, "Amp"));
-        lock(&control.inner).answers(id, is, at);
+        lock(&control.inner).answers(id, is, at, None);
         control.update(id, |d| d.reachable = true);
         assert!(!control.lost(id, old));
         assert!(control.mirrors()[0].reachable);
@@ -4671,6 +4989,14 @@ mod tests {
     pub(super) fn says(control: &Control, id: &str, reachable: bool, aid: [u8; 16]) {
         let row = connects(control, id, id, Some(aid));
         control.update(&row, |d| d.reachable = reachable);
+        if !reachable {
+            lock(&control.inner).off(&row);
+        }
+    }
+
+    /// The device "Desk" with the ID 7 7 7 answers at `id` (or did).
+    fn says_as(control: &Control, id: &str, reachable: bool) {
+        let row = connects(control, id, "Desk", Some([7; 16]));
         if !reachable {
             lock(&control.inner).off(&row);
         }
@@ -4943,15 +5269,15 @@ mod tests {
         let (_rt, control, dir) = told();
         let (own, stranger) = ("192.0.2.41:65000", "192.0.2.66:65000");
         control.add(own);
-        says(&control, own, true, [7; 16]);
-        says(&control, own, false, [7; 16]);
+        says_as(&control, own, true);
+        says_as(&control, own, false);
         control.found_nearby("192.0.2.66", 65000, "Stranger".into());
-        says(&control, stranger, true, [7; 16]);
+        says_as(&control, stranger, true);
         // Its own is silent: by the ID it is one device, listed once, where it answers.
         assert_eq!(ids(&control.snapshot()), [own]);
         assert_eq!(control.place_of(own), stranger);
         // Both answer: they are two, whatever either says.
-        says(&control, own, true, [7; 16]);
+        says_as(&control, own, true);
         let shown = control.snapshot();
         assert_eq!(shown.len(), 2);
         // As the app lists them, which would fold two that say one ID.
@@ -4959,7 +5285,7 @@ mod tests {
         let line = control.found_note().unwrap();
         assert!(line.contains("says it is the same device as"), "{line}");
         for d in &shown {
-            assert_eq!(control.note_of(&d.id).as_ref(), Some(&line));
+            assert!(control.note_of(&d.id).unwrap().ends_with(&line));
         }
         control.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
@@ -4967,7 +5293,8 @@ mod tests {
 
     /// Of two of the person's own with one ID (cards cloned from one image, or one device at two
     /// addresses, which cannot be told apart) both are there while both answer, and a line says
-    /// so; else they are one entry: the one that answers, or the one added last.
+    /// so; else they are one entry: the one that answers, or the one added last. (Where it was seen
+    /// that they are two, each stays: `swaps.rs`.)
     #[test]
     fn every_own_entry_is_listed_whatever_ids_are_said() {
         let (_rt, control, dir) = told();
@@ -4975,8 +5302,8 @@ mod tests {
         control.add(a);
         control.add(b);
         for (a_on, b_on) in [(true, true), (true, false), (false, true), (false, false)] {
-            says(&control, a, a_on, [7; 16]);
-            says(&control, b, b_on, [7; 16]);
+            says_as(&control, a, a_on);
+            says_as(&control, b, b_on);
             let shown = control.snapshot();
             let both = a_on && b_on;
             let one = if a_on { a } else { b };
@@ -5708,7 +6035,7 @@ mod tests {
             let at = anyway_route_core::reach::literal(place);
             let at = at.or_else(|| inner.at.get(place).copied());
             let at = at.unwrap_or_else(|| "192.0.2.99:65000".parse().unwrap());
-            let (id, _, notes) = inner.answers(place, Is::new(aid, name), at);
+            let (id, _, notes) = inner.answers(place, Is::new(aid, name), at, None);
             drop(inner);
             notes.into_iter().for_each(crate::known::Note::write);
             id

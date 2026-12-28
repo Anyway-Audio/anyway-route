@@ -74,8 +74,8 @@ fnv64 c5581f642c4bcfd3 crates/anyway-route-core/src/unit.rs
 fnv64 ee53386a955de683 crates/anyway-route-core/src/view.rs
 fnv64 550826cf641aeb34 crates/anyway-route-core/src/view/alerts.rs
 fnv64 dc2db02e9d1baa1b crates/anyway-route-core/src/view/alerts/tests.rs
-fnv64 71ef4aa3e074ff4d crates/anyway-route-core/src/view/clock_page.rs
-fnv64 fbb097341c260c96 crates/anyway-route-core/src/view/clock_page/tests.rs
+fnv64 3e8d120efe5de3b1 crates/anyway-route-core/src/view/clock_page.rs
+fnv64 7260748a9e9fb8bb crates/anyway-route-core/src/view/clock_page/tests.rs
 fnv64 981d71c0cfdca6b2 crates/anyway-route-core/src/view/clocks.rs
 fnv64 a3537bffe4c32844 crates/anyway-route-core/src/view/clocks/tests.rs
 fnv64 165c79a039d26449 crates/anyway-route-core/src/view/device_page.rs
@@ -113,7 +113,7 @@ fnv64 98cb57cd3187a937 crates/anyway-route-core/src/words.rs
 fnv64 e6fbb28f92effa79 crates/anyway-route-core/src/words/messages.txt
 fnv64 7b46715100d827da crates/anyway-route-core/src/words/reader.rs
 fnv64 182d7af44bd6e7a0 crates/anyway-route-core/src/words/reader_tests.rs
-fnv64 d8cad39794835657 crates/anyway-route-core/src/words/screen.rs
+fnv64 8233f9809bbc4ff0 crates/anyway-route-core/src/words/screen.rs
 fnv64 c049c11cad6fe3b3 crates/anyway-route-core/src/words/table.rs
 fnv64 ae15460b2599f695 crates/anyway-route-core/src/words/tests.rs
 fnv64 5b2bfecb85533b85 tools/anyway-route-page/src/answers.rs

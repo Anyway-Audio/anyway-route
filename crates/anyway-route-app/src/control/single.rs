@@ -46,6 +46,17 @@ impl Step {
             Step::Whole(_) => None,
         }
     }
+
+    /// The ports it puts something on.
+    pub(super) fn sets(&self) -> BTreeSet<super::Port> {
+        let map = match self {
+            Step::Change { set, .. } => set,
+            Step::Whole(model::Call::SetMap { map, .. }) => map,
+            Step::Whole(model::Call::Add { endpoint }) => &endpoint.channel_map.0,
+            Step::Whole(_) => return BTreeSet::new(),
+        };
+        entries(map).into_iter().map(|(_, port)| port).collect()
+    }
 }
 
 /// `calls`, planned from the endpoints `read`, for an engine with the object. A subscription goes
