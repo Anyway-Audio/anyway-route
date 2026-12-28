@@ -3,27 +3,36 @@
 
 //! What the engine shows of AnywayRoutes, and its changes: a Take, the sets it keeps, the place of
 //! the computer. The object, its checks and its numbers are the face's
-//! (`anyway_control_face::routes`). Nothing of the three is done yet: each answers NotImplemented,
-//! and only ChangeEndpointChannelMap works, which is a change of one map.
+//! (`anyway_control_face::routes`). The place is not done yet: it answers NotImplemented.
+//! What a Take does is the core's (`core::takes`).
 
 use anyway_control_face::routes::RoutesFacts;
 use anyway_control_face::wire::{PlaceEntry, SetEntry, TakeEntry};
 use anyway_control_face::{Applied, Refused as FaceRefused};
 
 use super::host::EngineHost;
+use crate::core::takes::TakeRefused;
 use crate::core::Core;
 
 /// `Host::routes`: what a controller reads.
-impl RoutesFacts for EngineHost<'_> {}
+impl RoutesFacts for EngineHost<'_> {
+    fn takes(&self) -> bool {
+        true
+    }
+}
 
 /// Several outputs' sources at once, all or none.
 pub(super) fn take(
-    _core: &mut Core,
-    _now_ms: u64,
-    _unix_ms: u64,
-    _take: TakeEntry,
+    core: &mut Core,
+    now_ms: u64,
+    unix_ms: u64,
+    take: TakeEntry,
 ) -> Result<Applied, FaceRefused> {
-    Err(FaceRefused::NotImplemented)
+    match core.take_routes(now_ms, unix_ms, &take) {
+        Ok(answer) => Ok(Applied::Take(answer)),
+        Err(TakeRefused::NoSuchSet) => Err(FaceRefused::Unknown),
+        Err(TakeRefused::Refused(e)) => Err(super::host::refused(e)),
+    }
 }
 
 /// Keeps a set, or the mark of a deleted one.

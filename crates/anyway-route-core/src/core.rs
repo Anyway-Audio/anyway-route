@@ -354,6 +354,8 @@ pub struct Core {
     /// The resolver they are in; None while there is none.
     line_resolver: Option<Box<Resolver>>,
     source_acts: Vec<Action>,
+    /// The Takes answered lately, and what puts back what each changed.
+    takes: takes::Takes,
 }
 
 /// The capability bits of an engine: sends and receives AES67, follows streams by name, has
@@ -961,6 +963,7 @@ impl Core {
             line_routes: BTreeMap::new(),
             line_resolver: None,
             source_acts: Vec::new(),
+            takes: takes::Takes::default(),
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
         match mode {
@@ -4580,6 +4583,7 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
 }
 
 pub mod outputs;
+pub mod takes;
 #[cfg(test)]
 mod tests;
 

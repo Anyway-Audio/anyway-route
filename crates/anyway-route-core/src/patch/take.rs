@@ -64,6 +64,15 @@ pub struct MapLine {
     pub to: Option<(MapStream, u16)>,
 }
 
+/// A stream a take routes, as a new subscription to it starts ([`Patch::routed`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TakeSource {
+    pub name: String,
+    pub follow: Follow,
+    pub identity: Option<String>,
+    pub sdp: Option<String>,
+}
+
 /// A patch with the routes of a take made ([`Patch::with_routes`]), and what differs from the
 /// patch it was made from.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,12 +188,24 @@ impl Patch {
             keys.insert(id, sub.stream_key());
             copy.subscriptions.push(sub);
         }
+        let outputs = lines.iter().map(|l| l.output);
+        let played = self.played_in(&copy, outputs);
+        self.edited(copy, played)
+    }
+
+    /// Of `outputs`, those that play something else in `copy`: what they played, and what they
+    /// play there.
+    pub(crate) fn played_in(
+        &self,
+        copy: &Patch,
+        outputs: impl Iterator<Item = u16>,
+    ) -> Vec<(u16, Played, Played)> {
         // Two devices' streams of one name read alike by the name alone.
         let plays = |p: &Patch, output: u16| -> Played {
             let (s, channel) = p.playing(output)?;
             let key = s.stream_key();
             let alike = |s: &Subscription| s.name == key.name && s.stream_key() != key;
-            let twice = [self, p]
+            let twice = [self, copy]
                 .into_iter()
                 .any(|p| p.subscriptions.iter().any(alike));
             let name = match key.origin {
@@ -193,10 +214,10 @@ impl Patch {
             };
             Some((name, channel))
         };
-        let of = |l: &MapLine| (l.output, plays(self, l.output), plays(&copy, l.output));
-        let played = lines.iter().map(of).filter(|(_, was, now)| was != now);
-        let played = played.collect();
-        self.edited(copy, played)
+        outputs
+            .map(|o| (o, plays(self, o), plays(copy, o)))
+            .filter(|(_, was, now)| was != now)
+            .collect()
     }
 
     /// This patch with every route in `lines` made, as one edit: the routes a take asks for
@@ -246,81 +267,25 @@ impl Patch {
                 }
             }
         }
-        let mut copy = self.clone();
+        let mut sources: Vec<TakeSource> = Vec::new();
+        let mut made = Vec::with_capacity(lines.len());
         for l in lines {
-            let holder = copy
-                .subscriptions
-                .iter()
-                .find(|s| s.map.iter().any(|e| e.output == l.output))
-                .map(|s| s.id);
-            match &l.to {
-                None => {
-                    let Some(h) = holder else { continue };
-                    copy.drop_output(h, l.output);
-                }
-                Some((name, channel)) => {
-                    let entry = MapEntry {
-                        output: l.output,
-                        channel: *channel,
-                    };
-                    let held = holder.and_then(|h| copy.get(h));
-                    if held.is_some_and(|h| h.name == *name && h.enabled && h.map.contains(&entry))
-                    {
-                        continue;
-                    }
-                    let target = match held {
-                        Some(h) if h.name == *name => Some(h.id),
-                        _ => {
-                            let mut mine = copy.subscriptions.iter().filter(|s| s.name == *name);
-                            let first = mine.clone().next().map(|s| s.id);
-                            mine.find(|s| s.enabled).map(|s| s.id).or(first)
-                        }
-                    };
-                    // A new subscription's redundant set is the lowest none has, counted
-                    // before the one that had the output goes: as the clicks leave it, which
-                    // add the new one first.
-                    let free_set = {
-                        let taken =
-                            |n: &u16| copy.subscriptions.iter().any(|s| s.redundant_set == *n);
-                        (1..=u16::MAX).find(|n| !taken(n)).unwrap_or(0)
-                    };
-                    if let Some(h) = holder.filter(|h| Some(*h) != target) {
-                        copy.drop_output(h, l.output);
-                    }
-                    match target.and_then(|t| copy.get_mut(t)) {
-                        Some(t) => {
-                            t.map.retain(|e| e.output != l.output);
-                            t.map.push(entry);
-                            t.enabled = true;
-                        }
-                        None => {
-                            if copy.last_id == u32::MAX {
-                                return Err(PatchError::TooMany(self.profile.subscriptions()));
-                            }
-                            let id = copy.next_id();
-                            let sub = Subscription {
-                                id,
-                                label: String::new(),
-                                name: name.clone(),
-                                identity: None,
-                                follow: Some(Follow::Name),
-                                enabled: true,
-                                last_ptp: false,
-                                redundant_set: free_set,
-                                map: vec![entry],
-                                paths: vec![PathEntry {
-                                    endpoint: id,
-                                    sdp: None,
-                                }],
-                            };
-                            sub.check()?;
-                            copy.last_id = id;
-                            copy.subscriptions.push(sub);
-                        }
-                    }
-                }
-            }
+            let to = l.to.as_ref().map(|(name, channel)| {
+                let at = sources.iter().position(|s| s.name == *name);
+                let at = at.unwrap_or_else(|| {
+                    sources.push(TakeSource {
+                        name: name.clone(),
+                        follow: Follow::Name,
+                        identity: None,
+                        sdp: None,
+                    });
+                    sources.len() - 1
+                });
+                (at, *channel)
+            });
+            made.push((l.output, to));
         }
+        let copy = self.routed(&made, &sources, &|s, at| s.name == sources[at].name)?;
         let outputs = lines
             .iter()
             .filter_map(|l| {
@@ -331,9 +296,93 @@ impl Patch {
         self.edited(copy, outputs)
     }
 
+    /// A copy with each of `lines` made in turn by the rules of one click (see
+    /// [`Patch::with_routes`]): an output, and the place in `sources` of the stream it is to
+    /// play, with the channel. `is`: whether a subscription of this patch is to that source. The
+    /// outputs and channels have been checked.
+    pub(crate) fn routed(
+        &self,
+        lines: &[(u16, Option<(usize, u16)>)],
+        sources: &[TakeSource],
+        is: &dyn Fn(&Subscription, usize) -> bool,
+    ) -> Result<Patch, PatchError> {
+        let mut copy = self.clone();
+        // The subscriptions made here, and what each is to.
+        let mut made: BTreeMap<u32, usize> = BTreeMap::new();
+        for &(output, to) in lines {
+            let has = |s: &&Subscription| s.map.iter().any(|e| e.output == output);
+            let holder = copy.subscriptions.iter().find(has).map(|s| s.id);
+            let Some((source, channel)) = to else {
+                if let Some(h) = holder {
+                    copy.drop_output(h, output);
+                }
+                continue;
+            };
+            let entry = MapEntry { output, channel };
+            let to_it = |s: &&Subscription| match made.get(&s.id) {
+                Some(of) => *of == source,
+                None => is(s, source),
+            };
+            let held = holder.and_then(|h| copy.get(h)).filter(to_it);
+            if held.is_some_and(|h| h.enabled && h.map.contains(&entry)) {
+                continue;
+            }
+            let target = held.map(|h| h.id).or_else(|| {
+                let mut its = copy.subscriptions.iter().filter(to_it);
+                let first = its.clone().next().map(|s| s.id);
+                its.find(|s| s.enabled).map(|s| s.id).or(first)
+            });
+            // A new subscription's redundant set is the lowest none has, counted before the one
+            // that had the output goes: as the clicks leave it, which add the new one first.
+            let redundant_set = copy.free_set();
+            if let Some(h) = holder.filter(|h| Some(*h) != target) {
+                copy.drop_output(h, output);
+            }
+            if let Some(t) = target.and_then(|t| copy.get_mut(t)) {
+                if !t.map.contains(&entry) {
+                    t.map.retain(|e| e.output != output);
+                    t.map.push(entry);
+                }
+                t.enabled = true;
+                continue;
+            }
+            if copy.last_id == u32::MAX {
+                return Err(PatchError::TooMany(self.profile.subscriptions()));
+            }
+            let id = copy.next_id();
+            let of = &sources[source];
+            let sub = Subscription {
+                id,
+                label: String::new(),
+                name: of.name.clone(),
+                identity: of.identity.clone(),
+                follow: Some(of.follow),
+                enabled: true,
+                last_ptp: false,
+                redundant_set,
+                map: vec![entry],
+                paths: vec![PathEntry {
+                    endpoint: id,
+                    sdp: of.sdp.clone(),
+                }],
+            };
+            sub.check()?;
+            copy.last_id = id;
+            made.insert(id, source);
+            copy.subscriptions.push(sub);
+        }
+        Ok(copy)
+    }
+
+    /// The lowest redundant set no subscription has.
+    pub(crate) fn free_set(&self) -> u16 {
+        let taken = |n: &u16| self.subscriptions.iter().any(|s| s.redundant_set == *n);
+        (1..=u16::MAX).find(|n| !taken(n)).unwrap_or(0)
+    }
+
     /// `copy`, made from this patch, as an edit: what differs. More subscriptions than the profile
     /// takes refuse it.
-    pub(super) fn edited(
+    pub(crate) fn edited(
         &self,
         copy: Patch,
         outputs: Vec<(u16, Played, Played)>,

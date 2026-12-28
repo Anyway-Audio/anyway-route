@@ -5354,6 +5354,15 @@ impl Resolver {
         self.held.iter().filter(its).map(from)
     }
 
+    /// The streams announced now, each host's own first (one restarted, once: rules 17 and 20),
+    /// with the device IDs DNS-SD finds where it is sent from.
+    pub(crate) fn heard_now(
+        &self,
+    ) -> impl Iterator<Item = (&StreamInfo, Option<&BTreeSet<String>>)> {
+        let all = self.sources.iter().chain(&self.by_others);
+        all.map(|s| (&s.stream, self.devices.get(&sender(&s.stream))))
+    }
+
     /// The name of every stream announced now.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.held.iter().map(|a| a.stream.name.as_str())
