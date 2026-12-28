@@ -117,7 +117,6 @@ fn up(at: u8, aid: u8, name: &str, conn: u64, n: u8) -> Watched {
         attention: false,
         failed: Vec::new(),
         warned: Vec::new(),
-        other: None,
     }
 }
 
@@ -581,26 +580,10 @@ fn one_renamed_while_the_app_was_closed_is_taken_by_one_press() {
     assert_eq!((names(&s), on(&b).is_some()), (vec![("Stage", "ok")], true));
 }
 
-/// Taken in the place of one that is gone: that one goes from the list by the same press, unless
-/// the two are known to be two.
+/// One that is there by another name, of the same ID: one entry, unless the two are known to be
+/// two.
 #[test]
 fn what_is_taken_in_the_place_of_another_leaves_no_ghost_of_it() {
-    // Another ID at the address: the mirror says who, and nothing else of it.
-    let mut b = bench("taken-other");
-    let mut desk = up(10, 7, "Desk", 1, 1);
-    desk.own = true;
-    let s = b.see(std::slice::from_ref(&desk));
-    b.choose(&s, "Desk");
-    b.see(std::slice::from_ref(&desk));
-    let mut w = down(10, 7, "Desk");
-    let (aid, name) = (Some([8; 16]), "Lobby".to_string());
-    w.other = Some(control::Other { aid, name });
-    b.see(&[w]);
-    b.inside.taken_at("192.0.2.10:65000");
-    let mut lobby = up(10, 8, "Lobby", 2, 2);
-    lobby.own = true;
-    let s = b.see(&[lobby]);
-    assert_eq!((names(&s), on(&b).is_some()), (vec![("Lobby", "ok")], true));
     // One ID, another name; seen elsewhere before, or not.
     for known in [false, true] {
         let mut b = bench(&format!("taken-{known}"));
@@ -789,12 +772,14 @@ fn one_saved_at_another_address_too_stays_when_its_place_is_taken() {
     b.see(&[own(up(12, 7, "Desk", 1, 1))]);
     b.see(&[down(12, 7, "Desk"), own(up(10, 7, "Desk", 2, 1))]);
     assert_eq!(on(&b).as_deref(), Some("192.0.2.10:65000"));
-    let mut w = down(10, 7, "Desk");
-    let (aid, name) = (Some([8; 16]), "Lobby".to_string());
-    w.other = Some(control::Other { aid, name });
-    b.see(&[w, down(12, 7, "Desk")]);
-    b.inside.taken_at("192.0.2.10:65000");
-    let s = b.see(&[own(up(10, 8, "Lobby", 3, 3)), down(12, 7, "Desk")]);
+    // Another there: it has a row of its own, and the window does not go to it unasked.
+    let mut lobby = up(10, 8, "Lobby", 3, 3);
+    lobby.id = "192.0.2.10:65000#08".into();
+    let all = [down(10, 7, "Desk"), down(12, 7, "Desk"), lobby];
+    let s = b.see(&all);
+    assert_eq!((on(&b), offer(&s)), (None, None));
+    b.choose(&s, "Lobby");
+    let s = b.see(&all);
     assert_eq!(s.summary, "2 engines, 1 does not answer");
     assert!(
         s.engines[0].state.starts_with("does not answer since"),

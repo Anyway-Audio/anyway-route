@@ -218,97 +218,51 @@ mod tests {
     fn bare(name: &str) -> Is {
         Is::new(None, name)
     }
-    const NOBODY: fn(&Is) -> bool = |_| false;
 
     #[test]
-    fn a_device_never_used_is_never_asked_about() {
+    fn one_is_told_by_its_id_and_without_one_by_name_and_address() {
         let mut used = Used::default();
-        assert_eq!(used.taken_from("a", &id(1, "Pi"), NOBODY), None);
-        used.yes("a", &id(1, "Pi"));
-        assert_eq!(used.taken_from("b", &id(2, "Booth"), NOBODY), None);
-        assert_eq!(used.taken_from("b", &bare("Booth"), NOBODY), None);
+        used.yes("a", "a", &id(1, "Stage left"));
+        used.yes("b", "b", &bare("Amp"));
+        assert!(used.has("z", &id(1, "Renamed")), "moved, renamed");
+        assert!(!used.has("a", &id(2, "Stage left")));
+        assert!(!used.has("a", &bare("Stage left")), "no ID any more");
+        assert!(used.has("b", &bare("Amp")));
+        assert!(!used.has("a", &bare("Amp")), "elsewhere");
+        assert!(!used.has("b", &bare("Desk")));
+        assert!(!used.has("b", &id(3, "Amp")), "an ID now");
     }
 
+    /// The file of builds 3 and 4: what was used is listed by the address it was used at last,
+    /// one whose address went to another waits to be found, and a "no" says nothing any more.
     #[test]
-    fn another_at_the_address_or_by_the_name_of_a_used_one_is_asked_about() {
-        let mut used = Used::default();
-        used.yes("a", &id(1, "Stage left"));
-        let was = Some("Stage left".to_string());
-        // At its address, by any name; and by its name, at any address.
-        assert_eq!(used.taken_from("a", &id(2, "FOH"), NOBODY), was);
-        assert_eq!(used.taken_from("a", &id(2, "Stage left"), NOBODY), was);
-        assert_eq!(used.taken_from("b", &id(2, "Stage left"), NOBODY), was);
-        // A used one that states an ID is not told by its name alone.
-        assert_eq!(used.taken_from("a", &bare("Stage left"), NOBODY), was);
-        // Itself: renamed, moved.
-        assert_eq!(used.taken_from("a", &id(1, "Stage right"), NOBODY), None);
-        assert_eq!(used.taken_from("b", &id(1, "Stage left"), NOBODY), None);
-        // While the used one is there itself, a second of its name is no replacement of it.
-        let there = |is: &Is| is.same(&id(1, ""));
-        assert_eq!(used.taken_from("b", &id(2, "Stage left"), there), None);
-    }
-
-    #[test]
-    fn one_with_no_id_is_told_by_its_name() {
-        let mut used = Used::default();
-        used.yes("a", &bare("Amp"));
-        assert_eq!(used.taken_from("a", &bare("Amp"), NOBODY), None);
-        assert_eq!(
-            used.taken_from("a", &bare("Booth"), NOBODY),
-            Some("Amp".into())
-        );
-        assert_eq!(
-            used.taken_from("a", &id(1, "Amp"), NOBODY),
-            Some("Amp".into())
-        );
-        // One that gave no name either: nothing tells it from another such.
-        used.yes("b", &bare(""));
-        assert_eq!(used.taken_from("b", &bare("Desk"), NOBODY), None);
-        assert_eq!(
-            used.taken_from("b", &id(1, "Desk"), NOBODY),
-            Some(String::new())
-        );
-    }
-
-    #[test]
-    fn an_answer_stays_over_a_restart_until_the_id_changes() {
+    fn a_file_of_an_earlier_build_is_read() {
         let dir = std::env::temp_dir().join(format!("anyway-used-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE);
-        let _ = std::fs::remove_file(&path);
-        let mut used = Used::load(path.clone());
-        used.yes("a", &id(1, "Stage left")).unwrap().write();
-        assert!(used.yes("a", &id(1, "Stage left")).is_none(), "no news");
-        used.no(&id(2, "FOH")).unwrap().write();
-        let mut used = Used::load(path.clone());
-        assert!(used.refused(&id(2, "FOH")) && !used.refused(&id(1, "")));
-        assert!(used.taken_from("a", &id(2, "FOH"), NOBODY).is_some());
-        // Said yes after all: both are known from now on, whichever of them answers there.
-        used.yes("a", &id(2, "FOH")).unwrap().write();
-        let used = Used::load(path);
-        for n in [1, 2] {
-            assert_eq!(used.taken_from("a", &id(n, "FOH"), NOBODY), None);
-        }
-        assert_eq!(
-            used.taken_from("a", &id(3, "FOH"), NOBODY),
-            Some("FOH".into())
+        let hex = |n: u8| Who::hex(&[n; 16]);
+        let text = format!(
+            "# the devices this phone has used, and those it was told not to use\n\
+             yes {} Stage left\n at a\n at b\nyes - Amp\n at c\nyes {} Moved\nno {} Lobby\nbroken\n at d\n",
+            hex(1), hex(2), hex(3)
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_damaged_line_costs_only_itself() {
-        let dir = std::env::temp_dir().join(format!("anyway-used-bad-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(FILE);
-        let hex = "01".repeat(16);
-        std::fs::write(
-            &path,
-            format!("{HEAD}\nyes zz Bad\n at a\nyes {hex} Pi\n at b\n???\n at c\n"),
-        )
-        .unwrap();
+        std::fs::write(&path, text).unwrap();
+        let mut used = Used::load(path.clone());
+        let list = vec![
+            ("b".to_string(), id(1, "Stage left")),
+            ("c".into(), bare("Amp")),
+        ];
+        assert_eq!(used.list(), list);
+        assert!(used.has("x", &id(2, "Moved")));
+        assert!(!used.has("x", &id(3, "Lobby")));
+        // Its key is kept from now on, wherever it goes.
+        used.yes("e", "b", &id(1, "Stage left")).unwrap().write();
+        used.yes("e", "b", &id(1, "Stage left"));
         let used = Used::load(path);
-        assert!(!used.at("a") && used.at("b") && !used.at("c"));
+        assert!(used
+            .list()
+            .contains(&("b".to_string(), id(1, "Stage left"))));
+        assert!(used.has("x", &id(2, "Moved")), "carried over");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2803,33 +2803,31 @@ fn an_engine_added_while_connected_is_known_again() {
     until("Alpha is gone", || !core.devices()[0].reachable);
     let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
     named(&b, 2);
-    until("Bravo is asked about", || {
-        core.question(id.clone()).is_some()
-    });
+    let there = |name: &str| {
+        let mut rows = core.devices().into_iter();
+        rows.find(|d| d.reachable && d.name == name).map(|d| d.id)
+    };
+    until("Bravo has a row of its own", || there("Bravo").is_some());
     // What was read about Alpha does nothing to Bravo.
-    assert!(matches!(
-        core.use_this_one(alpha.clone()),
-        Err(CoreError::Refused { .. })
-    ));
     assert!(matches!(
         core.pair(alpha.clone(), None),
         Err(CoreError::Refused { .. })
     ));
-    let bravo = core.shown_device(id.clone()).unwrap();
+    let bravo = core.shown_device(there("Bravo").unwrap()).unwrap();
+    let bravo = anyway_route_app::ShownDevice {
+        id: id.clone(),
+        ..bravo
+    };
     assert!(
         matches!(core.forget(bravo), Err(CoreError::Refused { .. })),
         "it is Alpha that is saved"
     );
     // Bravo goes: nobody else answers there any more.
     b.gone();
-    until("no other device answers", || {
-        core.question(id.clone()).is_none()
-    });
+    until("nobody answers", || there("Bravo").is_none());
     let c = Face::serve_at(&dir, "c.toml", "Charlie", Mode::Normal, port);
     named(&c, 3);
-    until("Charlie is asked about", || {
-        core.question(id.clone()).is_some()
-    });
+    until("Charlie is there", || there("Charlie").is_some());
     // Forget is about the saved one.
     assert_eq!(core.saved_device(id.clone()).unwrap().name, "Alpha");
     let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{port}");
@@ -2841,23 +2839,17 @@ fn an_engine_added_while_connected_is_known_again() {
     let charlie = core
         .ask_engine(format!("anyway://engine?v=1&a=127.0.0.1:{port}"))
         .unwrap();
-    // Alpha is saved there: not in its place without the person's word, both names shown.
-    assert!(matches!(
-        core.pair(charlie.clone(), None),
-        Err(CoreError::Refused { .. })
-    ));
-    let saved = core.pair_replaces(charlie.clone()).unwrap();
-    assert_eq!(saved.name, "Alpha");
-    core.pair(charlie, Some(saved)).unwrap();
+    // Alpha is saved there, and stays: Charlie is saved beside it.
+    assert_eq!(core.pair_replaces(charlie.clone()), None);
+    let new = core.pair(charlie, None).unwrap();
     let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
-    assert!(kept.contains(&"03".repeat(16)), "saved at once: {kept}");
-    assert!(!kept.contains(&"01".repeat(16)), "in Alpha's place: {kept}");
-    until("the row is Charlie's", || {
-        let row = &core.devices()[0];
-        row.reachable && row.name == "Charlie"
-    });
-    assert_eq!(core.question(id.clone()), None);
+    for n in ["01", "03"] {
+        assert!(kept.contains(&n.repeat(16)), "saved at once: {kept}");
+    }
+    assert_eq!(there("Charlie"), Some(new));
     core.forget(core.saved_device(id).unwrap()).unwrap();
+    let left: Vec<String> = core.devices().into_iter().map(|d| d.name).collect();
+    assert_eq!(left, ["Charlie"]);
 }
 
 /// Listening goes on when the person adds, by its name, the very engine it plays from by the
@@ -4509,15 +4501,15 @@ fn the_owners_way_from_a_first_start_to_a_restart() {
     let ear = |ear: Ear, channel: u16| cell(col_key(LISTEN_DEVICE, ear.output()), channel);
 
     // One press, and it is heard.
-    assert_eq!(pressed(&core, "direct", &ear(Ear::Left, 1)).1, None);
+    pressed(&core, "direct", &ear(Ear::Left, 1));
     assert_eq!(core.listen_patch().left.map(|s| s.channel), Some(1));
 
     assert!(!press_lock(&core));
     assert_eq!(lock_state(&core)["mode"], "locked");
     assert!(!press_lock(&core));
     assert_eq!(lock_state(&core)["mode"], "edit");
-    assert_eq!(pressed(&core, "edit", &cell(col_key(&id, 1), 1)).1, None);
-    assert_eq!(pressed(&core, "edit", &ear(Ear::Right, 2)).1, None);
+    pressed(&core, "edit", &cell(col_key(&id, 1), 1));
+    pressed(&core, "edit", &ear(Ear::Right, 2));
     assert!(played_on(&face, 1).is_empty() && core.listen_patch().right.is_none());
     press_take(&core, "Take 2");
     core.take();
@@ -4545,7 +4537,6 @@ fn the_owners_way_from_a_first_start_to_a_restart() {
     drop(core);
     let core = phone(&dir);
     found(&core, "Booth");
-    assert!(core.question(id.clone()).is_none());
     assert_eq!(played_on(&face, 1), ["Stage"]);
     stop.store(true, Ordering::Relaxed);
 }
@@ -4815,17 +4806,29 @@ fn read_whole(core: &MobileCore, face: &Face, name: &str) -> bool {
     })
 }
 
-/// What a press answers: what was done in words, and the device to be asked about first.
-fn pressed(core: &MobileCore, mode: &str, cell: &str) -> (String, Option<String>) {
+/// What a press answers: what was done, in words.
+fn pressed(core: &MobileCore, mode: &str, cell: &str) -> String {
     let said = core.act(mode.into(), cell.into()).unwrap();
     let said: serde_json::Value = serde_json::from_str(&said).unwrap();
-    let text = |k: &str| said[k].as_str().map(String::from);
-    (text("said").unwrap_or_default(), text("ask"))
+    said["said"].as_str().unwrap_or_default().to_string()
 }
 
-/// A press soon after another device came in the place of one is held back: a second later it is not.
-fn settled() {
-    std::thread::sleep(Duration::from_millis(1_100));
+/// The row of the device called `name` that is there now, once it is read.
+fn there(core: &MobileCore, name: &str) -> String {
+    let find = || {
+        let mut rows = core.devices().into_iter();
+        let id = rows.find(|d| d.reachable && d.name == name)?.id;
+        let read = !core.device(id.clone())?.outputs.is_empty();
+        read.then_some(id)
+    };
+    until(name, || find().is_some());
+    find().unwrap()
+}
+
+/// Whether the device of row `id` is listed and not found.
+fn not_found(core: &MobileCore, id: &str) -> bool {
+    let rows = core.devices();
+    rows.iter().any(|d| d.id == id && !d.reachable)
 }
 
 /// The owner's first evening with the phone, 2026-12-28: a first start, two engines only found (the
@@ -4858,7 +4861,6 @@ fn from_a_first_start_what_is_only_found_is_planned_taken_and_plays() {
         let made = core.set_port_name(id.clone(), output, 1, name.into());
         assert_eq!(made, Ok(()));
     }
-    assert!(core.question(id.clone()).is_none());
     assert!(
         !core.can_forget(id.clone()),
         "used, and not saved as theirs"
@@ -4867,13 +4869,9 @@ fn from_a_first_start_what_is_only_found_is_planned_taken_and_plays() {
 
     let core = phone(&dir);
     found_whole(&core, &mac, "Mac mini");
-    assert!(
-        core.question(id.clone()).is_none(),
-        "renamed by the app itself"
-    );
     // In Direct at once: off again.
     let cell = crossing_from(&core, &pi_found(&core, &pi), &id, 1);
-    assert_eq!(pressed(&core, "direct", &cell).1, None);
+    pressed(&core, "direct", &cell);
     assert!(played_on(&mac, 1).is_empty());
 }
 
@@ -4882,122 +4880,7 @@ fn pi_found(core: &MobileCore, pi: &Face) -> String {
     pi.id()
 }
 
-/// Another device answers at the address of one that was used. It is shown as what it is, and a press
-/// on it is asked about before anything is planned or switched, in Edit and in Direct, as the one that
-/// receives and as the one that sends. "Not now" is not asked again, nor is "Use it", also after a
-/// restart; a third device is.
-#[test]
-fn another_device_in_the_place_of_a_used_one_is_asked_about_once_before_it_is_planned_on() {
-    let dir = Folder::new("open-other");
-    let desk = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
-    let stage = Face::serve(&dir, "b.toml", "Stage left", Mode::Normal);
-    let (id, port) = (stage.id(), stage.port);
-    let core = phone(&dir);
-    found_whole(&core, &desk, "Desk");
-    found_whole(&core, &stage, "Stage left");
-    let onto = |core: &MobileCore| crossing_from(core, &desk.id(), &id, 1);
-    pressed(&core, "direct", &onto(&core));
-    assert_eq!(played_on(&stage, 1), ["Desk"]);
-    stage.gone();
-    let foh = Face::serve_at(&dir, "c.toml", "FOH", Mode::Normal, port);
-    until("FOH is read there", || read_whole(&core, &foh, "FOH"));
-    settled();
-    let iso = anyway_route_core::view::isolated;
-    let q = core.question(id.clone()).unwrap();
-    let ask = format!(
-        "{} answers where {} was. Use it?",
-        iso("FOH"),
-        iso("Stage left")
-    );
-    assert_eq!((q.ask.as_str(), q.asked), (ask.as_str(), false));
-    assert_eq!((q.yes.as_str(), q.no.as_str()), ("Use it", "Not now"));
-    assert_eq!(
-        pressed(&core, "direct", &onto(&core)),
-        (String::new(), Some(id.clone()))
-    );
-    let from = crossing_from(&core, &id, &desk.id(), 1);
-    assert_eq!(pressed(&core, "direct", &from).1, Some(id.clone()));
-    // Its fields, by whatever way: refused, in the same words.
-    assert_eq!(
-        core.set_location(id.clone(), "Here".into()),
-        Err(CoreError::Refused {
-            reason: q.said.clone()
-        })
-    );
-    core.not_now(q.shown);
-    into_edit(&core);
-    assert_eq!(pressed(&core, "edit", &onto(&core)).1, Some(id.clone()));
-    // And an ear that would play what it sends.
-    let from: serde_json::Value = serde_json::from_str(&from).unwrap();
-    let heard = serde_json::json!({
-        "type": "cell", "row": from["row"], "col": col_key(LISTEN_DEVICE, 1),
-    });
-    let ear = pressed(&core, "edit", &heard.to_string());
-    assert_eq!(ear.1, Some(id.clone()));
-    assert_eq!(lock_state(&core)["word"], "Edit", "nothing is planned");
-    assert!(core.question(id.clone()).unwrap().asked);
-    assert!(played_on(&foh, 1).is_empty() && played_on(&desk, 1).is_empty());
-    drop(core);
-
-    let core = phone(&dir);
-    found_whole(&core, &desk, "Desk");
-    found_whole(&core, &foh, "FOH");
-    let q = core.question(id.clone()).unwrap();
-    assert!(q.asked, "the answer stays");
-    core.use_this_one(q.shown.clone()).unwrap();
-    assert!(core.question(id.clone()).is_none());
-    assert_eq!(core.use_this_one(q.shown.clone()), Err(CoreError::NotFound));
-    pressed(&core, "direct", &onto(&core));
-    assert_eq!(played_on(&foh, 1), ["Desk"]);
-    foh.gone();
-    let third = Face::serve_at(&dir, "d.toml", "Stage left", Mode::Normal, port);
-    until("a third is read there", || {
-        read_whole(&core, &third, "Stage left")
-    });
-    settled();
-    // What was read of FOH does nothing to it.
-    assert!(core.question(id.clone()).is_some_and(|q| !q.asked));
-    assert!(matches!(
-        core.use_this_one(q.shown),
-        Err(CoreError::Refused { .. })
-    ));
-    assert_eq!(pressed(&core, "direct", &onto(&core)).1, Some(id.clone()));
-    assert!(played_on(&third, 1).is_empty());
-}
-
-/// A replacement of the same name at another address is asked about as well; a second device of that
-/// name beside the first is not.
-#[test]
-fn another_device_of_a_used_ones_name_is_asked_about_while_that_one_is_gone() {
-    let dir = Folder::new("open-name");
-    let desk = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
-    let pi = Face::serve(&dir, "b.toml", "Pi", Mode::Normal);
-    let core = phone(&dir);
-    found_whole(&core, &desk, "Desk");
-    found_whole(&core, &pi, "Pi");
-    pressed(
-        &core,
-        "direct",
-        &crossing_from(&core, &desk.id(), &pi.id(), 1),
-    );
-    let other = Face::serve(&dir, "c.toml", "Pi", Mode::Normal);
-    found_whole(&core, &other, "Pi");
-    assert!(core.question(other.id()).is_none(), "both are there");
-    pi.gone();
-    until("the used one is gone, and it is asked", || {
-        core.question(other.id()).is_some()
-    });
-    let q = core.question(other.id()).unwrap();
-    let iso = anyway_route_core::view::isolated;
-    let ask = format!("Another device answers as {}. Use it?", iso("Pi"));
-    assert_eq!(q.ask, ask);
-    let cell = crossing_from(&core, &desk.id(), &other.id(), 1);
-    assert_eq!(pressed(&core, "direct", &cell).1, Some(other.id()));
-    assert!(played_on(&other, 1).is_empty());
-}
-
 /// Planned on one device, and another is there by the TAKE: nothing reaches it, and the list says so.
-/// Only then is it asked about, at the next press.
 #[test]
 fn a_take_never_reaches_another_device_than_the_one_it_was_planned_on() {
     let dir = Folder::new("open-take");
@@ -5014,9 +4897,7 @@ fn a_take_never_reaches_another_device_than_the_one_it_was_planned_on() {
     press_edit(&core, crossing_from(&core, &desk.id(), &desk.id(), 2));
     stage.gone();
     let other = Face::serve_at(&dir, "c.toml", "Stage left", Mode::Normal, port);
-    until("the other is read there", || {
-        read_whole(&core, &other, "Stage left")
-    });
+    assert_ne!(there(&core, "Stage left"), format!("127.0.0.1:{port}"));
     until("both are out of the take", || {
         lock_state(&core)["word"] == "Take 1"
     });
@@ -5026,39 +4907,57 @@ fn a_take_never_reaches_another_device_than_the_one_it_was_planned_on() {
     assert!(played_on(&desk, 1).is_empty());
     assert_eq!(played_on(&desk, 2), ["Desk"]);
     let l = lock_list(&core).to_string();
-    assert!(l.contains("Stage left is another device now"), "{l}");
+    assert!(l.contains("Stage left"), "{l}");
 }
 
-/// A press within a second of another device coming in a place is not taken for it, though neither
-/// was ever used.
+/// Another device answers at the address of one that was used: a row of its own, under its own
+/// name, and it is planned on and switched at once. The used one stays, not found, with its route;
+/// no act on it reaches the other, and when it is back, at any address, its row lives again.
 #[test]
-fn a_press_as_another_device_comes_is_held_back() {
-    let dir = Folder::new("open-came");
-    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
-    let port = a.port;
+fn another_device_at_a_used_ones_address_works_at_once_and_takes_nothing_of_it() {
+    let dir = Folder::new("open-other");
+    let desk = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let stage = Face::serve(&dir, "b.toml", "Stage left", Mode::Normal);
+    let (old, port) = (stage.id(), stage.port);
+    let identity = lock(&stage.core).identity();
     let core = phone(&dir);
-    found_whole(&core, &a, "Alpha");
-    a.gone();
-    let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
-    until("Bravo is read there", || read_whole(&core, &b, "Bravo"));
-    let cell = crossing_of(&core, &b.id(), 1);
-    assert_eq!(
-        core.act("direct".into(), cell.clone()),
-        Err(CoreError::Refused {
-            reason: anyway_route_core::view::PRESS_MOVED.into()
-        })
-    );
-    settled();
-    assert_eq!(
-        pressed(&core, "direct", &cell).1,
-        None,
-        "never used: not asked"
-    );
-    assert_eq!(played_on(&b, 1), ["Bravo"]);
+    found_whole(&core, &desk, "Desk");
+    found_whole(&core, &stage, "Stage left");
+    let onto = |id: &str| crossing_from(&core, &desk.id(), id, 1);
+    let on_old = onto(&old);
+    pressed(&core, "direct", &on_old);
+    assert_eq!(played_on(&stage, 1), ["Desk"]);
+    stage.gone();
+    let foh = Face::serve_at(&dir, "c.toml", "FOH", Mode::Normal, port);
+    let new = there(&core, "FOH");
+    assert_ne!(new, old);
+    assert!(not_found(&core, &old));
+    assert_eq!(core.device_note(new.clone()), None);
+    // What is on the screen since before, whatever is done with it.
+    assert!(core.act_to("direct".into(), on_old, false).is_err());
+    assert!(core.set_name(old.clone(), "X".into()).is_err());
+    assert!(core.set_location(old.clone(), "X".into()).is_err());
+    assert!(played_on(&foh, 1).is_empty());
+    pressed(&core, "direct", &onto(&new));
+    assert_eq!(played_on(&foh, 1), ["Desk"]);
+    assert_eq!(core.set_location(new.clone(), "Here".into()), Ok(()));
+    let page = core.route_view().device_page(new.clone()).unwrap();
+    assert!(page.contains(&format!("127.0.0.1:{port}\"")), "{page}");
+    // It is back, elsewhere.
+    let back = Face::serve(&dir, "b2.toml", "Stage left", Mode::Normal);
+    lock(&back.core).set_identity(identity);
+    core.found_nearby("127.0.0.1".into(), back.port, "Stage left".into());
+    until("its row lives again", || {
+        core.devices().iter().any(|d| d.id == old && d.reachable)
+    });
+    assert_eq!(there(&core, "Stage left"), old);
+    assert_eq!(core.set_location(old.clone(), "There".into()), Ok(()));
+    assert_eq!(core.devices().len(), 3);
+    assert_eq!(core.shown_device(old).unwrap().address, back.id());
 }
 
-/// A device without an ID is told by its name: the same name again is not asked about, another is, and
-/// a rename from the app or on its own connection is none.
+/// A device without an ID is told by its name at its address: the same name again is the same one,
+/// another is another; a rename on its own connection is none.
 #[test]
 fn a_device_without_an_id_is_told_by_its_name() {
     let dir = Folder::new("open-bare");
@@ -5066,23 +4965,21 @@ fn a_device_without_an_id_is_told_by_its_name() {
     let (id, port) = (a.id(), a.port);
     let core = phone(&dir);
     found_whole(&core, &a, "Amp");
-    assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
     assert_eq!(core.set_name(id.clone(), "Amp 2".into()), Ok(()));
     assert_eq!(core.set_location(id.clone(), "There".into()), Ok(()));
     a.gone();
     let b = Face::serve_with(&dir, "b.toml", "Amp 2", Mode::Normal, port, false);
     until("the same name", || read_whole(&core, &b, "Amp 2"));
-    assert!(core.question(id.clone()).is_none());
     b.gone();
-    let c = Face::serve_with(&dir, "c.toml", "Booth", Mode::Normal, port, false);
-    until("another name", || read_whole(&core, &c, "Booth"));
-    let q = core.question(id.clone()).unwrap();
-    assert!(core.set_location(id.clone(), "Here".into()).is_err());
-    core.use_this_one(q.shown).unwrap();
-    assert_eq!(core.set_location(id, "Here".into()), Ok(()));
+    let _c = Face::serve_with(&dir, "c.toml", "Booth", Mode::Normal, port, false);
+    let booth = there(&core, "Booth");
+    assert_ne!(booth, id);
+    assert!(not_found(&core, &id));
+    assert!(core.set_location(id, "Here".into()).is_err());
+    assert_eq!(core.set_location(booth, "Here".into()), Ok(()));
 }
 
-/// A used engine whose device ID was not read at first is taken for another only until it says it.
+/// An engine whose device ID could not be read at first is another by its name, until it says it.
 #[test]
 fn a_device_that_says_its_id_late_is_itself_again() {
     let dir = Folder::new("open-late");
@@ -5094,53 +4991,12 @@ fn a_device_that_says_its_id_late_is_itself_again() {
     assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
     a.gone();
     let b = Face::serve_with(&dir, "a2.toml", "Alpha", Mode::Normal, port, false);
-    until("taken for another", || core.question(id.clone()).is_some());
+    assert_ne!(there(&core, "Alpha"), id);
     lock(&b.core).set_identity(identity);
     until("Alpha is itself again", || {
-        core.question(id.clone()).is_none()
+        core.devices().iter().any(|d| d.id == id && d.reachable)
     });
     assert_eq!(core.set_location(id, "There".into()), Ok(()));
-}
-
-/// One the person added is saved, and asked about in the same way: the row says what is there, and its
-/// own name is what Forget names.
-#[test]
-fn another_engine_at_a_saved_address_is_asked_about() {
-    let dir = Folder::new("open-saved");
-    let row = |core: &MobileCore| core.devices().into_iter().next().unwrap();
-    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
-    let (id, port) = (a.id(), a.port);
-    let core = phone(&dir);
-    add_live(&core, "127.0.0.1", port);
-    assert!(core.question(id.clone()).is_none(), "whoever answers first");
-    a.gone();
-    until("Alpha is gone", || !row(&core).reachable);
-    let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
-    until("Bravo is read there", || read_whole(&core, &b, "Bravo"));
-    let q = core.question(id.clone()).unwrap();
-    assert_eq!(core.device_note(id.clone()), Some(q.said));
-    assert_eq!(core.saved_device(id.clone()).unwrap().name, "Alpha");
-    drop(core);
-
-    let core = phone_elsewhere(&dir);
-    until("asked after a restart", || {
-        core.question(id.clone()).is_some()
-    });
-    core.use_this_one(core.shown_device(id.clone()).unwrap())
-        .unwrap();
-    assert_eq!(
-        (core.question(id.clone()), core.device_note(id.clone())),
-        (None, None)
-    );
-    assert_eq!(core.saved_device(id.clone()).unwrap().name, "Bravo");
-    let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
-    assert!(
-        kept.contains(" Bravo") && !kept.contains(" Alpha"),
-        "{kept}"
-    );
-    // Forgotten, it is as one never seen.
-    core.forget(core.saved_device(id.clone()).unwrap()).unwrap();
-    assert!(core.devices().is_empty());
 }
 
 /// The device's page has what the engine says of itself: the phone asks for it.

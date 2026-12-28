@@ -387,23 +387,6 @@ impl World {
     }
 
     fn choose(&mut self, id: &str) {
-        let inside = &self.bench.inside;
-        let other = inside.rows.values().find_map(|r| {
-            let (w, other) = r.other()?;
-            (known_by(other.aid, &w.id, &other.name) == id).then(|| w.id.clone())
-        });
-        if let Some(row) = other {
-            let at: u8 = row[8..10].parse().unwrap();
-            let who = self.engines.iter().find(|e| e.runs && e.at == at);
-            let who = who.map(|e| (e.aid, e.name.clone()));
-            self.say(format!("takes the other at {at}: {who:?}"));
-            self.saved.insert(at, who);
-            let had = self.rows();
-            self.bench.inside.taken_at(&addr(at));
-            (self.meant, self.meant_as) = (None, (at, String::new()));
-            self.replaced(had, at);
-            return;
-        }
         let on = |e: &Eng| e.gone == 0 && e.seen.is_some() && e.row == id;
         let Some(n) = self.engines.iter().position(on) else {
             return;
@@ -490,14 +473,10 @@ impl World {
                     None => true,
                 };
                 if !same {
-                    // Another: kept, and offered.
-                    let aid = (e.aid != 0).then_some([e.aid; 16]);
-                    self.up.remove(&conn);
-                    w = self.silent(e.at);
-                    w.other = Some(control::Other {
-                        aid,
-                        name: e.name.clone(),
-                    });
+                    // Another: a row of its own, beside the one that is gone.
+                    out.push(self.silent(e.at));
+                    w.own = false;
+                    w.id = format!("{}#{}", addr(e.at), e.aid);
                 } else {
                     let who = Some((e.aid, e.name.clone()));
                     self.saved.insert(e.at, who);

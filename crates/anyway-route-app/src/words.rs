@@ -875,15 +875,7 @@ pub(crate) mod tests {
             assert!(said.chars().count() <= 120, "{key}: {said}");
             n += 1;
         }
-        assert!(n > 25, "{n}");
-        assert_eq!(
-            another_ask("Stage left", "Stage left"),
-            "Another device answers as \u{2068}Stage left\u{2069}. Use it?"
-        );
-        assert_eq!(
-            another_ask("FOH", ""),
-            "\u{2068}FOH\u{2069} answers at an address you used before. Use it?"
-        );
+        assert!(n > 16, "{n}");
         for said in [
             crate::control::UNANSWERED,
             crate::take::TURNED,
