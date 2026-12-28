@@ -182,7 +182,7 @@ announce a stream and send one (see the README).
 | 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 
-| 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | One method: a channel map changed by what is to differ |
+| 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | A channel map changed by what is to differ; several outputs at once, sets of routes and the place of a computer are not implemented yet |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
@@ -1052,8 +1052,10 @@ the WebURL is never raised: a controller reads it again when it connects again.
 
 ### AnywayRoutes (role `Anyway Routes`)
 
-Anyway Route's own class (class index 7, class ID `1.2.65535.0.0.7`, class version 1, under
-OcaAgent): a channel map changed by what is to be different. SetEndpointChannelMap gives a map
+A class of the register (class index 7, class ID `1.2.65535.0.0.7`, class version 2, under
+OcaAgent). What version 2 added (Take, the sets, the place of a computer: 3.2 to 3.9) answers
+NotImplemented in this version, and so do AnywayDevice's GetChecks and GetReport and AnywayEngine's
+GetClocksHeard. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
 whole, so of two controllers that change one stream's outputs at the same instant, the later takes
 the earlier one's change back, and both are told OK. That method stays as the standard has it. An
 engine without this object has only that one.

@@ -213,4 +213,8 @@ impl EngineFacts for EngineHost<'_> {
             }
         }));
     }
+
+    fn clocks_heard(&self, start: u32, count: u16, out: &mut Vec<ClockHeardEntry>) -> Option<Page> {
+        checks::clocks_heard(self.core, start, count, out)
+    }
 }

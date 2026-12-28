@@ -12,9 +12,11 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 
 use anyway_control_face::numbers::{caps, clock_role};
+use anyway_control_face::routes::RoutesFacts;
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, ClockPointEntry, DanteLinesEntry, EventEntry, FoundDeviceEntry,
-    HealthEntry, LinkHealthEntry, OutputGroupEntry, StreamSeenEntry, WireTime,
+    AlertEntry, CheckEntry, ClockEntry, ClockHeardEntry, ClockPointEntry, DanteLinesEntry,
+    EventEntry, FoundDeviceEntry, HealthEntry, LinkHealthEntry, OutputGroupEntry, ReportEntry,
+    StreamSeenEntry, WireTime,
 };
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
@@ -26,7 +28,7 @@ use anyway_control_face::{
 };
 use anyway_stream_proto::sdp::Sdp;
 
-use super::dante;
+use super::{checks, dante, routes, sound};
 use crate::core::outputs::OutputState;
 use crate::core::{lock, Core, NewSend, Notice, Refused, Shared};
 use crate::event_log::{LogEvent, EVENT_LOG_VERSION};
@@ -93,8 +95,8 @@ impl HostCell for CoreCell {
 }
 
 /// The core, with the time the face is called at.
-struct EngineHost<'a> {
-    core: &'a mut Core,
+pub(super) struct EngineHost<'a> {
+    pub(super) core: &'a mut Core,
     now: FaceTime,
 }
 
@@ -210,8 +212,34 @@ impl anyway_control_face::Host for EngineHost<'_> {
         })
     }
 
-    /// The engine keeps no link offset and does not know a send's input latency: none.
-    fn latencies(&self, _f: &mut dyn FnMut(EndpointId, Latency)) {}
+    /// The delays people chose; a send's input latency is not known.
+    fn latencies(&self, f: &mut dyn FnMut(EndpointId, Latency)) {
+        sound::latencies(self.core, f);
+    }
+
+    fn takes_send_gaps(&self) -> bool {
+        sound::TAKES_SEND_GAPS
+    }
+
+    fn moves_sends(&self) -> bool {
+        sound::MOVES_SENDS
+    }
+
+    fn identifies(&self) -> Option<String> {
+        sound::identifies(self.core)
+    }
+
+    fn checks(&self) -> Option<Vec<CheckEntry>> {
+        checks::checks(self.core)
+    }
+
+    fn report(&self) -> Result<ReportEntry, FaceRefused> {
+        checks::report(self.core)
+    }
+
+    fn routes(&self) -> Option<&dyn RoutesFacts> {
+        Some(self)
+    }
 
     fn stream_facts(&self, sdp: &str) -> Option<StreamFacts> {
         stream_facts(sdp)
@@ -247,6 +275,8 @@ impl anyway_control_face::Host for EngineHost<'_> {
                 Notice::Event(_) => &[FaceNotice::Event],
                 Notice::Ports => &[FaceNotice::Ports],
                 Notice::Lines => &[FaceNotice::DanteLines],
+                Notice::Sets => &[FaceNotice::Sets],
+                Notice::Checks => &[FaceNotice::Checks],
             };
             for m in more {
                 if !out.contains(m) {

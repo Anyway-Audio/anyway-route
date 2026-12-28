@@ -12,13 +12,9 @@ first uses it; a released number is never reused; a withdrawn row stays.
 
 ## AnywayRoutes (class index 7)
 
-Anyway Route's own class, object role `Anyway Routes`, class version 1
-([aes70.md](aes70.md#anywayroutes-role-anyway-routes)). Its row in the device core's register
-follows; index 7 is taken by it.
-
-| ID | Member | Class version |
-|---|---|---|
-| m 3.1 | ChangeEndpointChannelMap(Endpoint, Set, Clear) | 1 |
+Was Anyway Route's own class in version 1 (m 3.1, ChangeEndpointChannelMap). Since version 2 it is in
+the register with the others; its object is `Anyway Routes`, number 64001, as before
+([aes70.md](aes70.md#anywayroutes-role-anyway-routes)).
 
 ## Withdrawn: AnywayRouteSubscriptions (class index 1)
 

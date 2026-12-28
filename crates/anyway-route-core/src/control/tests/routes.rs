@@ -5,7 +5,7 @@
 //! others'.
 
 use super::*;
-use crate::control::routes::{CHANGE_ENDPOINT_CHANNEL_MAP, ROLE};
+use anyway_control_face::numbers::{roles::ROUTES as ROLE, routes::CHANGE_ENDPOINT_CHANNEL_MAP};
 
 type Entries = Vec<(u16, OcaPortID)>;
 

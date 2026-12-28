@@ -175,6 +175,10 @@ pub enum Notice {
     Ports,
     /// The Dante lines, or the state of one, changed (see `Core::lines`).
     Lines,
+    /// The list of the sets kept changed.
+    Sets,
+    /// A check's result or text changed (at most once a second).
+    Checks,
 }
 
 /// What a new patch is made of when there is no patch file yet.
