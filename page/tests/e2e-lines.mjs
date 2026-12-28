@@ -11,7 +11,7 @@ import dgram from "node:dgram";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf } from "../page.mjs";
+import { newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, routePlan, sendsOf } from "../page.mjs";
 
 /** Stands between a page and the module's second part: `slow` for so many ms, or `gone`. */
 const BETWEEN = (how) => `(() => {
@@ -208,6 +208,89 @@ export async function dantePictures(browser, t) {
     await until("in the head", () => browser.evaluate(`document.querySelector('#matrix th.blk.dante.gone')?.textContent === 'Silent'`));
     await sleep(5000);
     await shot("built-4");
+  } finally {
+    still();
+  }
+}
+
+/**
+ * The pictures of the matrix and its key, with several devices: a computer, a desk, two amps with ordinary
+ * outputs, a Dante device, a send that nobody sees and an output that is silent; as wide as the design's, in
+ * the dark, and on a phone: E2E_SCENE=clearpictures with SCREENSHOTS.
+ */
+export async function clearPictures(browser, t) {
+  const { until, startEngine, checker, freePort, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS } = t;
+  cable([HERE, THERE]);
+  const web = await freePort(HERE);
+  const set = [
+    ["Booth", HERE, "", "Playback", ["--page", PAGE, "--card", "null"]],
+    ["FOH desk", THERE, "Front of House", "FOH mix", []],
+    ["Stage rack", THERE, "Stage", "Vocals", []],
+    ["Lobby speakers", THERE, "", "", []],
+  ];
+  const [engines, peers] = [[], []];
+  for (const [i, [name, at, place, send, more]] of set.entries()) {
+    const extra = i ? ["--no-announce", "--allow-page", `http://${HERE}:${web}`] : [];
+    engines.push(await startEngine(`cp${i}`, ["--domain", "42", ...extra, ...more], i ? await freePort(at) : web, { name, at }));
+    const p = await checker(engines[i]);
+    peers.push(p);
+    if (!i) for (const output of [true, false]) for (const op of portCountPlan(p, output, 2).ops) await p.call(op.method, op.args);
+    await until("its channels", () => portsOf(p.snapshot()).inputs.length === 2 && portsOf(p.snapshot()).outputs.length === 2);
+    for (const [k, n] of ["Left", "Right"].entries()) await p.setPortName(false, k + 1, n);
+    if (place) await p.setRole(place);
+    if (send) for (const op of newSendPlan(p, send, [1, 2]).ops) await p.call(op.method, op.args);
+  }
+  const [booth, , , lobby] = peers;
+  const still = await announced(AMPS.slice(0, 1));
+  try {
+    // What Lobby speakers plays is on no network.
+    for (const op of routePlan(lobby.snapshot(), { name: "Lobby mic", channel: 1, output: 1 }, true).ops) await lobby.call(op.method, op.args);
+    await until("a line can be made", () => booth.danteLines && !booth.danteLines.wait && (booth.devicesFound ?? []).some((d) => d.name === "Stage left amp"), 60000);
+    const url = `http://${HERE}:${web}/?${engines.slice(1).map((e) => `engine=${encodeURIComponent(e.ws)}`).join("&")}`;
+    const open = async (phone) => {
+      await viewport(browser, phone, phone ? 390 : 1280, phone ? 844 : 1000);
+      await browser.navigate("about:blank");
+      await browser.navigate(url);
+      await until("the page", () => browser.evaluate(`document.querySelectorAll('#matrix th.device:not(.lost)').length >= 4 && !document.getElementById('lines').hidden && !document.querySelector('#matrix').textContent.includes('—')`), 30000);
+    };
+    const press = async (row, e, output) => {
+      await settled(browser);
+      const at = await cellAt(browser, row, outputColKey(normalUrl(e.ws), output));
+      await settled(browser);
+      await browser.click(at);
+      await sleep(1500);
+    };
+    const shot = async (name) => {
+      await browser.evaluate(`document.activeElement?.blur(); window.scrollTo(0, 0)`);
+      if (browser.move) await browser.move({ x: 5, y: 5 });
+      await sleep(1500);
+      await screenshot(browser, join(SHOTS, `${name}.png`));
+    };
+    await open(false);
+    await lockTo(browser, "direct");
+    await browser.evaluate(`document.getElementById('lines').open = true`);
+    const add = `[...document.querySelectorAll('#lines-body button')].find((b) => b.textContent === 'Add')`;
+    await until("Add", () => browser.evaluate(`Boolean(${add})`), 30000);
+    await browser.evaluate(`${add}.click()`);
+    const line = await until("the line", () => booth.danteLines?.lines[0]);
+    await until("done", () => browser.evaluate(`Boolean([...document.querySelectorAll('#lines-body button')].find((b) => b.textContent === 'I have done this' && (b.click(), true)))`), 30000);
+    for (const [row, i, output] of [["Playback 1", 1, 1], ["Playback 2", 1, 2], ["FOH mix 1", 2, 1], ["FOH mix 2", 2, 2], ["Vocals 1", 0, 1], ["Vocals 1", 0, 2]]) await press(row, engines[i], output);
+    for (const n of [1, 2]) await press(`FOH mix ${n}`, engines[0], 40000 + 8 * (line.number - 1) + n - 1);
+    await until("sent", () => booth.danteLines.lines[0].channels.every((c) => c.state === 2 && !c.text), 60000);
+    // As the page opens, a while after.
+    await sleep(6000);
+    for (const [name, phone, dark] of [["built-light", false, false], ["built-dark", false, true], ["built-phone", true, false], ["built-phone-dark", true, true]]) {
+      if (browser.dark) await browser.dark(dark);
+      await open(phone);
+      await sleep(2500);
+      await shot(name);
+    }
+    await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.maxHeight = '360px'; g.scrollTop = 1e4; })()`);
+    await shot("built-phone-scrolled");
+    if (browser.dark) await browser.dark(false);
+    await open(false);
+    await browser.evaluate(`location.hash = '#tree'`);
+    await shot("built-tree");
   } finally {
     still();
   }

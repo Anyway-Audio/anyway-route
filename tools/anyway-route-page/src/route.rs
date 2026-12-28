@@ -695,7 +695,7 @@ impl Lock {
                 };
                 let marks = s.marks.iter().map(|m| texts(m)).collect();
                 Value::Array(vec![
-                    texts(&[mode.into(), s.word, s.bad, s.quiet, s.done]),
+                    texts(&[mode.into(), s.word, s.bad, s.quiet, s.done, s.hint.into()]),
                     s.planned.into(),
                     s.off.into(),
                     s.failed.into(),

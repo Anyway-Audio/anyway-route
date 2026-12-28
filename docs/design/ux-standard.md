@@ -100,7 +100,8 @@ names, depending on where one stands.
 **Channel kind, by position (maintainer accepted the grouping; the group names are a
 proposal).** Within each device's columns (and in its device page) physical channels come
 first, then a hairline, then the virtual ones; the vertical header names each group in small
-capitals, `JACK` and `APP`. No new marks, no colour.
+capitals, `JACK` and `APP`. No new marks, no colour. (Changed by the maintainer on 2026-12-27: over the
+columns `APP` is `APPS`, and an ordinary output has no tag; Focus, below, is **Show**.)
 
 ```
             Stagebox A   Laptop

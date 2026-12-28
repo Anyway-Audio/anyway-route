@@ -12,8 +12,8 @@ use crate::{Source, ABOUT, EN};
 
 /// The most characters of a sentence, or of one form of it, where `about.json` names no other.
 pub const ROOM: usize = 300;
-/// How the key of a sentence begins that a screen alone shows (the page's panel of Dante devices).
-pub const SCREEN: &str = "dante_";
+/// How the key of a sentence begins that a screen alone shows (the page, and its panel of Dante devices).
+pub const SCREEN: [&str; 2] = ["dante_", "page_"];
 /// The most details a message has (`DETAILS_MAX` in the core).
 const DETAILS_MAX: usize = 12;
 
@@ -110,14 +110,16 @@ pub fn source(source: &Source) -> Vec<String> {
             fault(format!("in {ABOUT}, and not in {EN}"));
             continue;
         };
-        let known = key.starts_with("alert_") || key.starts_with(SCREEN);
+        let of_screen = SCREEN.iter().any(|s| key.starts_with(s));
+        let known = key.starts_with("alert_") || of_screen;
         if !is_name(key) || !known {
             fault(format!(
-                "a key is a to z, 0 to 9 and _, and so far begins with alert_ or {SCREEN}"
+                "a key is a to z, 0 to 9 and _, and so far begins with alert_, {}",
+                SCREEN.join(" or ")
             ));
         }
         match about.number {
-            None if key.starts_with(SCREEN) => {
+            None if of_screen => {
                 let plain = |p: &Place| p.how == How::Plain && !p.is_list();
                 let plural = Sentence::of(english).is_ok_and(|s| s.count.is_some());
                 if plural || !about.places.iter().all(plain) {
@@ -125,7 +127,7 @@ pub fn source(source: &Source) -> Vec<String> {
                 }
             }
             None => fault("the engine sends it, so it needs a number".into()),
-            Some(_) if key.starts_with(SCREEN) => {
+            Some(_) if of_screen => {
                 fault("a screen alone shows it, so it has no number".into());
             }
             Some(number) => {

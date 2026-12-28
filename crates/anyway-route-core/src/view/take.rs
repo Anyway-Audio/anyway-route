@@ -548,7 +548,7 @@ impl Edit {
         first: bool,
     ) -> Result<Edit, Not> {
         const ANOTHER: &str = " is another device now";
-        const NOT_SEEN: &str = " not seen";
+        const NOT_FOUND: &str = " not found";
         let mut e = self.clone();
         let d = read(devices, &self.device, &self.device_name)?;
         e.who = who_at(d, self.output);
@@ -556,7 +556,7 @@ impl Edit {
             return not(Fit::Changed, &self.device_name, ANOTHER);
         }
         if super::lines::port(d, self.output).is_none() {
-            return not(Fit::Gone, &self.receive(), NOT_SEEN);
+            return not(Fit::Gone, &self.receive(), NOT_FOUND);
         }
         // Another line has its number.
         if !first && e.who != self.who {
@@ -581,7 +581,7 @@ impl Edit {
             }
         } else if self.on && rows.is_some() {
             match row {
-                None => return not(Fit::Gone, &self.short, NOT_SEEN),
+                None => return not(Fit::Gone, &self.short, NOT_FOUND),
                 Some(r) if r.device != self.row.device => {
                     return not(Fit::Changed, &self.short, SINCE);
                 }
@@ -735,6 +735,8 @@ pub struct State {
     pub bad: String,
     /// What is said when nothing else is.
     pub quiet: String,
+    /// Locked, with nothing at all to say, and something here can be edited: how to begin.
+    pub hint: &'static str,
     /// Part of the last take was not taken: the list says which.
     pub failed: bool,
     /// What the last check found done already, by another's doing: said once.
@@ -777,6 +779,8 @@ pub struct Take {
     last: Vec<Taken>,
     ended: Option<String>,
     done: String,
+    /// Whether any device takes edits, as of the last check.
+    editable: bool,
 }
 
 impl Default for Take {
@@ -792,6 +796,7 @@ impl Default for Take {
             last: Vec::new(),
             ended: None,
             done: String::new(),
+            editable: false,
         }
     }
 }
@@ -952,6 +957,7 @@ impl Take {
     /// Every edit against what the devices say now. `live`: the page's own link.
     pub fn check(&mut self, m: &Matrix, devices: &[Device], now: u64, live: bool) {
         self.done.clear();
+        self.editable = live && devices.iter().any(can_edit);
         if self.edits.is_empty() && self.last.is_empty() {
             return;
         }
@@ -1345,8 +1351,14 @@ impl Take {
             Mode::Edit => "Edits wait for TAKE".into(),
             Mode::Direct => "Each press switches at once".into(),
         };
+        let begins = self.mode == Mode::Locked && quiet.is_empty() && self.editable;
         State {
             mode: self.mode,
+            hint: if begins {
+                crate::words::screen::PAGE_PRESS_LOCKED
+            } else {
+                ""
+            },
             word: self.word(),
             planned,
             off: !why_not.is_empty(),
@@ -1611,6 +1623,13 @@ fn fit(k: &Known, e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
     }
 }
 
+/// Whether an edit of `d` is taken at all: it answers, its patch is not pinned, no other controller
+/// has it locked, and this one may do more than look. (That it is being read again is for a moment.)
+fn can_edit(d: &Device) -> bool {
+    let access = d.access.is_none_or(|a| !a.locked && a.role >= 2);
+    d.reachable && d.endpoints.is_some() && !super::pinned(d) && access
+}
+
 /// What each device is called over its columns in the phone's short header: `names` with the
 /// width each has (px), measured by `px`. The first that fits, and that no other device could be
 /// read as: the whole name; its first words; cut at the end; later words; cut in the middle. A
@@ -1677,16 +1696,14 @@ pub fn short_names(names: &[(String, f64)], px: &dyn Fn(char) -> f64) -> Vec<Str
     (0..names.len()).map(one).collect()
 }
 
-/// The column touched last, in words: its device and output, then its kind and its place.
+/// The column touched last, in words: its device and output, then its tag and its place.
 pub fn column_words(m: &Matrix, col: &str) -> Option<(String, String)> {
     for d in m.receives.iter().flat_map(|l| &l.devices) {
         for b in &d.blocks {
             if let Some(c) = b.channels.iter().find(|c| c.key == col) {
                 let mut rest = String::new();
-                let kind = match (b.kind, b.name.as_str()) {
-                    // (Alone it has no label over its columns.)
-                    (BlockKind::Jack, "" | "JACK") => "Jack",
-                    (BlockKind::App, "APP") => "App",
+                let kind = match b.kind {
+                    BlockKind::App => b.name.as_str(),
                     _ => "",
                 };
                 let place = if d.located == super::location::NO_LOCATION {

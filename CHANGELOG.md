@@ -66,7 +66,15 @@ listed at its end.
   to the page of the computer that sends. "I have done this" is remembered by the browser so far.
 - **Devices that send nothing** are listed last on the Send side, under **Not sending**, not under "No
   location"; Dante devices only under **Dante**, also those that only another computer finds.
-- A sound device's outputs have no label JACK over them where they are the only ones.
+- **The page says how to begin and what its squares mean.** "Press LOCKED to edit" stands on the line under
+  the tabs while there is nothing else to say. One line under the matrix names every square, always: plays,
+  not confirmed, fault, same device. **Level sent** stands over the bars, and **Receive** and **Send** are
+  together at the corner, larger. A computer's own sends are no longer shaded on the Dante devices it sends to.
+- **Fewer tags over the columns.** APP is **Apps** (programs on that computer), JACK is gone, and an output
+  that nobody named is "1", not "Out 1"; its title, a screen reader, the trace and the alerts say "Out 1" still.
+- **A send that nobody sees is under one red heading, Not found**, on the page and the phone, in the trace and
+  in the reason, "the stream is not found on the network". It was "Not seen", said twice.
+- **Focus** is called **Show**.
 - The alert about too much PTP traffic says "1 management message refused for its rate" for one message,
   not "1 management messages".
 - The numbered alerts have their sentences in `words/`, ready for other languages, with Pirate as the first. No

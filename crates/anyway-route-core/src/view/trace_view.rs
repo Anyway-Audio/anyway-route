@@ -62,7 +62,7 @@ pub struct Line {
     pub problem: bool,
 }
 
-/// One step. `kind` is "Jack", "App", "Send", "Receive" or "Listen" (drawn in small capitals);
+/// One step. `kind` is "Jack", "Apps", "Send", "Receive" or "Listen" (drawn in small capitals);
 /// `dest` marks where the sound ends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,10 +146,7 @@ fn say(text: impl Into<String>) -> Line {
 }
 
 pub(super) fn kind_word(k: Option<ChannelKind>) -> &'static str {
-    match k {
-        Some(ChannelKind::App) => "App",
-        _ => "Jack",
-    }
+    k.unwrap_or(ChannelKind::Jack).word()
 }
 
 /// A channel of a step in words, as its block is named: an app's "app 1", a jack's "in 1" or

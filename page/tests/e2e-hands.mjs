@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { deviceHash, newSendPlan, normalUrl, outputColKey, pickPlan, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
-import { pageOf } from "./e2e-take.mjs";
+import { BEGIN, pageOf } from "./e2e-take.mjs";
 
 export async function hands(browser, t) {
   const { ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, lockTo } = t;
@@ -196,7 +196,7 @@ export async function hands(browser, t) {
     await shut();
     await page.open(3, { keep: true });
     l = await page.lock();
-    ok(l.word === "Locked" && l.line === "", `failed: seen, a reload ends it (${js(l)})`);
+    ok(l.word === "Locked" && l.line === BEGIN, `failed: seen, a reload ends it (${js(l)})`);
   });
 
   // --- 3. slid off the button with it still down: nothing, however long it stays down

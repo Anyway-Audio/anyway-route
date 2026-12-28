@@ -71,5 +71,17 @@
   "dante_no_other": "No other Dante vessel on the horizon",
   "dante_full": "All {most} berths be taken",
   "dante_looking": "Scannin’ the horizon, up to 35 s",
-  "dante_elsewhere": "{computer} already fires at Dante vessels ({name}): add it there. If that ship be sunk for good, wait five minutes."
+  "dante_elsewhere": "{computer} already fires at Dante vessels ({name}): add it there. If that ship be sunk for good, wait five minutes.",
+  "page_press_locked": "Press LOCKED to take the helm",
+  "page_show": "Spy",
+  "page_receive": "Catch",
+  "page_send": "Fire",
+  "page_level_sent": "Roar o’ the guns",
+  "page_plays": "sings",
+  "page_not_confirmed": "no word back",
+  "page_fault": "foul wind",
+  "page_same_device": "same ship",
+  "page_apps": "Shipmates",
+  "page_not_found": "Lost at sea",
+  "page_stream_not_found": "the stream be nowhere on the horizon"
 }

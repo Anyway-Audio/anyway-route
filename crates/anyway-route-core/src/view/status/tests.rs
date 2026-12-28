@@ -199,7 +199,7 @@ fn playing_only_while_the_engine_says_it_receives() {
     }
     assert!(status_of_sub(&playing("Stage", 1))
         .reason
-        .contains("not seen on the network"));
+        .contains("not found on the network"));
     let mut heard = playing("Stage", 1);
     heard.states[0].last_heard_unix_ms = 1_797_625_169_000;
     // The time it was last heard is its own field: each screen says it in its own local time.

@@ -238,7 +238,7 @@ fn status(kind: StatusKind, words: &str, reason: impl Into<String>) -> Status {
 pub fn fine_words(fine: u8) -> Option<&'static str> {
     Some(match fine {
         0 => "turned off",
-        1 => "the stream is not seen on the network",
+        1 => crate::words::screen::PAGE_STREAM_NOT_FOUND,
         2 => "the stream is found, not playing yet",
         3 => "playing",
         4 => "two sources on the network carry its name",

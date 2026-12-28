@@ -71,5 +71,17 @@
   "dante_no_other": "757df94802e4333e eef5f0ebd3d2aa93",
   "dante_full": "3af18d5b30ac8c97 adc644d6909dba89",
   "dante_looking": "a83304f3a1ec5967 903ff8be7325c3e5",
-  "dante_elsewhere": "373556a6536cfbf1 779c1b32dc8d7887"
+  "dante_elsewhere": "373556a6536cfbf1 779c1b32dc8d7887",
+  "page_press_locked": "79cf0320d3510b45 1a23e96c424e1553",
+  "page_show": "716a6024e3fe999c 9869b619faba503d",
+  "page_receive": "6c1a4c6048c47fa2 8171caa185ffa6cc",
+  "page_send": "57adf424d57c8a0f d19ef684ee6b5c99",
+  "page_level_sent": "b4bb914888de3ec1 494eb124b6e38c31",
+  "page_plays": "fd82fc4e16801030 2b748f4f5dfebbd7",
+  "page_not_confirmed": "f84c2f670572f74f fc84328eb0c71cdd",
+  "page_fault": "8e54e4c1bcb53cdf 1ab157210072850b",
+  "page_same_device": "2d8e849e19fa13ef fc89e6581f947e9b",
+  "page_apps": "f7eeef8b4d6e602d 28e902ea9037dda3",
+  "page_not_found": "0a11c2ffb8309d1a 561c057bc57aff33",
+  "page_stream_not_found": "1701b8d6ae2dffe3 345d452070eb983c"
 }

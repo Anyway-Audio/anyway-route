@@ -678,7 +678,7 @@ fn a_screens_own_sentence_has_no_number() {
     for (key, number, why) in [
         ("dante_a", "\"number\": 1000, ", "has no number"),
         ("alert_a", "", "needs a number"),
-        ("other_a", "", "begins with alert_ or dante_"),
+        ("other_a", "", "begins with alert_, dante_ or page_"),
     ] {
         let faults = make(&files(key, number, "to {who}")).faults;
         assert!(faults.iter().any(|f| f.contains(why)), "{faults:?}");

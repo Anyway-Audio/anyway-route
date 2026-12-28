@@ -442,5 +442,54 @@
       { "name": "computer", "kind": "literal", "example": "192.0.2.10" },
       { "name": "name", "kind": "name", "example": "Anyway Out 1" }
     ]
+  },
+  "page_press_locked": {
+    "note": "On the line under the tabs when nothing else is said there. LOCKED is the word on the button at the top right.",
+    "keep": ["LOCKED"],
+    "places": []
+  },
+  "page_show": {
+    "note": "Before a list of devices, the first of which is “All devices”: which of them the matrix shows.",
+    "places": []
+  },
+  "page_receive": {
+    "note": "At the matrix’s corner, before an arrow to the right: the devices in the columns receive.",
+    "places": []
+  },
+  "page_send": {
+    "note": "At the matrix’s corner, before an arrow down: the devices in the rows send.",
+    "places": []
+  },
+  "page_level_sent": {
+    "note": "Over the small bars beside each channel: how loud what it sends is. Very little room: two short words.",
+    "places": []
+  },
+  "page_plays": {
+    "note": "Under the matrix, after a black square: the sound arrives and is played.",
+    "places": []
+  },
+  "page_not_confirmed": {
+    "note": "Under the matrix, after a grey square: it is sent, and nobody says whether it is played; or its state is not known.",
+    "places": []
+  },
+  "page_fault": {
+    "note": "Under the matrix, after two red outlines, thin (no sound arrives) and thick (sound was lost).",
+    "places": []
+  },
+  "page_same_device": {
+    "note": "Under the matrix, after a shaded square: the row and the column are the same device.",
+    "places": []
+  },
+  "page_apps": {
+    "note": "Over the columns of a computer’s virtual sound card: the sound goes to programs on that computer, not to an output one can hear.",
+    "places": []
+  },
+  "page_not_found": {
+    "note": "In place of a device’s name, over the sends that something is connected to and that nobody sees on the network. Not “offline”: only that it is not seen is known.",
+    "places": []
+  },
+  "page_stream_not_found": {
+    "note": "Why nothing plays. It may stand in brackets after another sentence, so it begins with a small letter.",
+    "places": []
   }
 }
