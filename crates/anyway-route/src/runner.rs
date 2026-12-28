@@ -4011,12 +4011,11 @@ pub(crate) mod tests {
         until_playing(&mut runner, &mut card);
         assert_eq!((first.slot.users(), second.slot.users()), (1, 0));
         runner.set_hears(vec![second.clone()]);
-        for _ in 0..200 {
+        let began = Instant::now();
+        while first.slot.users() > 0 && began.elapsed() < DEADLINE {
             card.run();
             report(&mut runner);
-            if first.slot.users() == 0 {
-                break;
-            }
+            std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!((first.slot.users(), second.slot.users()), (0, 1));
         let after = card.run_blocks(30)[10 * BLOCK * 2..].to_vec();
