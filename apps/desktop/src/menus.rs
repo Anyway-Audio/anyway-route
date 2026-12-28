@@ -77,6 +77,7 @@ pub enum Act {
     Open,
     Choose(String),
     Other,
+    Clocks,
     Reload,
     Browser,
     ZoomIn,
@@ -88,9 +89,10 @@ pub enum Act {
     Quit,
 }
 
-const ACTS: [(&str, Act); 11] = [
+const ACTS: [(&str, Act); 12] = [
     ("open", Act::Open),
     ("other", Act::Other),
+    ("clocks", Act::Clocks),
     ("reload", Act::Reload),
     ("browser", Act::Browser),
     ("zoom-in", Act::ZoomIn),
@@ -151,6 +153,7 @@ pub fn engine_menu(shown: &Shown) -> Vec<Item> {
     items.extend([
         Item::Line,
         act("other", words::ALL_ENGINES, Some("CmdOrCtrl+L")),
+        act("clocks", words::CLOCK, Some("CmdOrCtrl+K")),
         act("browser", words::IN_BROWSER, None),
     ]);
     items

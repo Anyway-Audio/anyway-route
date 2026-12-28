@@ -119,6 +119,10 @@ struct Shell {
     /// The engines that do not answer as the app's own page has them, and the number of that list:
     /// each other one has another.
     lost: Mutex<(u64, Vec<String>)>,
+    /// The app's own page shows the clocks, not the engines.
+    clocks: AtomicBool,
+    /// What the core was told of that last.
+    clocks_told: AtomicBool,
     /// What is wrong with the address typed.
     error: Mutex<String>,
     /// A refresh is on its way to the user interface's thread.
@@ -263,6 +267,8 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         begun: Instant::now(),
         titled: Mutex::default(),
         lost: Mutex::default(),
+        clocks: AtomicBool::new(false),
+        clocks_told: AtomicBool::new(false),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
         way: AtomicU64::new(0),
@@ -729,6 +735,24 @@ impl Shell {
                 }
                 return self.asked(app);
             }
+            (_, Ask::Clocks(show)) => {
+                self.clocks.store(show, Ordering::SeqCst);
+                self.tell_clocks(app);
+                if show {
+                    // No engine's page comes over them; what is wrong with one is said on.
+                    let stay = self.stays();
+                    later(app, Duration::ZERO, move |app| {
+                        let shell = app.state::<Shell>();
+                        if let Some(w) = app.get_webview_window(WINDOW) {
+                            said("own page", shell.pick(&w));
+                        }
+                        if stay != Away::Opening {
+                            *lock(&shell.stay) = stay;
+                        }
+                    });
+                }
+                return refresh_soon(app);
+            }
             (None, ask) => {
                 *lock(&self.asked_before) = Some(ask);
                 return self.asked(app);
@@ -746,6 +770,7 @@ impl Shell {
                 return self.asked(app);
             }
             (Some(core), Ask::Choose(id)) => {
+                self.clocks.store(false, Ordering::SeqCst);
                 core.choose(&id);
                 String::new()
             }
@@ -845,7 +870,21 @@ impl Shell {
                 said("the page", self.go(&window, &new.view));
             }
         }
+        self.tell_clocks(app);
         self.draw_own(&window);
+    }
+
+    /// The clocks are asked for only while they are to be seen: on the app's own page, with its
+    /// window not in the tray.
+    fn tell_clocks(&self, app: &AppHandle) {
+        let Some(core) = self.core() else { return };
+        let window = app.get_webview_window(WINDOW);
+        let seen = window
+            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+        let show = self.clocks.load(Ordering::SeqCst) && seen && lock(&self.guard).on_own_page();
+        if self.clocks_told.swap(show, Ordering::SeqCst) != show {
+            core.show_clocks(show);
+        }
     }
 
     /// The window's title: the engine, and what is wrong in the app itself, over an engine's page
@@ -1162,6 +1201,9 @@ impl Shell {
                 "not": l.not,
                 "bad": l.bad,
             })),
+            "tabs": [words::ENGINES, words::CLOCK],
+            "on_clocks": self.clocks.load(Ordering::SeqCst),
+            "clocks": shown.clocks,
             "error": *lock(&self.error),
             "forget": {
                 "lost": lost.len(),
@@ -1235,6 +1277,10 @@ fn window_event(app: &AppHandle, event: &WindowEvent) {
     let Some(shell) = app.try_state::<Shell>() else {
         return;
     };
+    // Out of sight, or back.
+    if matches!(event, WindowEvent::Focused(_)) {
+        shell.tell_clocks(app);
+    }
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
@@ -1275,6 +1321,8 @@ fn close(app: &AppHandle) {
             let shell = on.state::<Shell>();
             if there && lock(&shell.tray).is_some() {
                 said("window", w.hide());
+                shell.tell_clocks(&on);
+                shell.tell_clocks(&on);
                 return;
             }
             said("window", w.minimize());
@@ -1315,7 +1363,14 @@ fn do_act(app: &AppHandle, act: Act) {
         Act::Choose(_) | Act::Quit => {}
         Act::Other => {
             open(app);
+            shell.clocks.store(false, Ordering::SeqCst);
             said("own page", shell.pick(&w));
+        }
+        Act::Clocks => {
+            open(app);
+            shell.clocks.store(true, Ordering::SeqCst);
+            said("own page", shell.pick(&w));
+            shell.tell_clocks(app);
         }
         Act::Reload => {
             // By its address, so that a page that failed to load is loaded, and not its error.

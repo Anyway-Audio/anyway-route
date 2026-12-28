@@ -602,5 +602,196 @@
   "app_fewer": {
     "note": "The same column while they are open: a tap folds them away.",
     "places": []
+  },
+  "app_clock": {
+    "note": "The name of the apps' page about the clocks, in the row of pages: Matrix, Tree, Clock. One word.",
+    "places": []
+  },
+  "app_clock_leads": {
+    "note": "Heading on the clock page over the one clock that all others follow. Never the word master.",
+    "places": []
+  },
+  "app_clock_follow": {
+    "note": "Heading over the devices that take their time from the clock above.",
+    "places": []
+  },
+  "app_clock_off": {
+    "note": "Heading over a column of times such as 41 µs: how far each device is from the clock it follows.",
+    "places": []
+  },
+  "app_clock_on_their_own": {
+    "note": "Heading over devices that follow no clock and run on their own time.",
+    "places": []
+  },
+  "app_clock_idle": {
+    "note": "Heading over devices whose clock does not run at the moment. That is no fault.",
+    "places": []
+  },
+  "app_clock_silent": {
+    "note": "Heading over devices that do not report their clock. That is no fault.",
+    "places": []
+  },
+  "app_clock_in_step": {
+    "note": "The one sentence on top of the clock page: all is well. In step: they keep the same time.",
+    "places": []
+  },
+  "app_clock_all_follow": {
+    "note": "Under it: the clock that leads.",
+    "places": [
+      { "name": "leader", "kind": "name", "example": "Stage left" }
+    ]
+  },
+  "app_clock_only": {
+    "note": "On top of the clock page: one device leads and nobody follows it. No fault.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_clock_nothing": {
+    "note": "On top of the clock page: nothing is known.",
+    "places": []
+  },
+  "app_clock_none_runs": {
+    "note": "On top of the clock page: every device says that its clock does not run. No fault.",
+    "places": []
+  },
+  "app_clock_rivals": {
+    "note": "On top of the clock page, a fault: only one clock may lead. The count is 2 or more.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_rivals_line": {
+    "note": "Under it: what to do.",
+    "places": []
+  },
+  "app_clock_several": {
+    "note": "On top of the clock page: groups of devices follow different clocks. The count is 2 or more.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_several_line": {
+    "note": "Under it: what it means.",
+    "places": []
+  },
+  "app_clock_out_one": {
+    "note": "On top of the clock page, a fault: one device does not keep the others' time.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_clock_out_more": {
+    "note": "The same for several: the worst one is named.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_nobody": {
+    "note": "On top of the clock page, a fault: no clock leads.",
+    "places": []
+  },
+  "app_clock_nobody_line": {
+    "note": "Under it: what it means.",
+    "places": []
+  },
+  "app_clock_unanswered_one": {
+    "note": "A line on the clock page, below what those that answer say.",
+    "places": []
+  },
+  "app_clock_unanswered": {
+    "note": "The same for 2 or more.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_locked": {
+    "note": "Under a device's name: it keeps the time of the clock it follows. The word on the display of sound devices.",
+    "places": []
+  },
+  "app_clock_locked_unnamed": {
+    "note": "The same for a device that does not say which clock it follows.",
+    "places": []
+  },
+  "app_clock_unlocked": {
+    "note": "Under a device's name, a fault: it hears the leading clock and does not keep its time, or is not sure that it does.",
+    "places": []
+  },
+  "app_clock_alone": {
+    "note": "Under a device's name: it follows nobody.",
+    "places": []
+  },
+  "app_clock_off_unknown": {
+    "note": "In the column of times: the device does not say how far off it is.",
+    "places": []
+  },
+  "app_clock_not_said": {
+    "note": "Under a device's name. No fault.",
+    "places": []
+  },
+  "app_clock_dante": {
+    "note": "The same for a Dante device.",
+    "places": []
+  },
+  "app_clock_no_answer": {
+    "note": "Under a device's name: nothing is known of its clock now.",
+    "places": []
+  },
+  "app_clock_unnamed": {
+    "note": "In place of a clock's name: the devices that follow it do not say which it is.",
+    "places": []
+  },
+  "app_clock_numbered": {
+    "note": "In place of the name of a clock that is no device in the list: its number on the network.",
+    "places": [
+      { "name": "identity", "kind": "literal", "example": "00-00-5E-FF-FE-00-53-01" }
+    ]
+  },
+  "app_clock_domain": {
+    "note": "Beside a clock's name, only where several lead: the number of its PTP domain, or several numbers.",
+    "places": [
+      { "name": "domain", "kind": "literal", "example": "0" }
+    ]
+  },
+  "app_clock_reference": {
+    "note": "What a leading clock says of itself: it is set by an outside reference, such as satellites. We do not know which.",
+    "places": []
+  },
+  "app_clock_reference_lost": {
+    "note": "What a leading clock says of itself: it had an outside reference, and has none now.",
+    "places": []
+  },
+  "app_clock_no_reference": {
+    "note": "What a leading clock says of itself: nothing sets it from outside. For sound alone that is enough.",
+    "places": []
+  },
+  "app_clock_class": {
+    "note": "What a leading clock says of itself, where its class has no words: a number from the PTP standard.",
+    "places": [
+      { "name": "class", "kind": "literal", "example": "135" }
+    ]
+  },
+  "app_clock_accuracy": {
+    "note": "What a leading clock says of itself. It is its word, not ours.",
+    "places": [
+      { "name": "within", "kind": "literal", "example": "100 ns" }
+    ]
+  },
+  "app_clock_best": {
+    "note": "After it: of the clocks that say how good they are, this one says the best.",
+    "places": []
+  },
+  "app_clock_set": {
+    "note": "After it: a person has set this device to lead, so it does whether or not it is the best.",
+    "places": []
+  },
+  "app_clock_not_told": {
+    "note": "Of a leading clock of which nothing else is known.",
+    "places": []
+  },
+  "app_clock_phone": {
+    "note": "At the foot of the clock page, about the phone the app runs on.",
+    "places": []
   }
 }

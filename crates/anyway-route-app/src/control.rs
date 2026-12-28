@@ -167,6 +167,9 @@ pub const POLL: Duration = Duration::from_secs(5);
 
 /// The most items a page of StreamsSeen or DevicesFound asks for, and the most pages read.
 const PAGE_ITEMS: u16 = 64;
+/// How often an engine is asked how far off its clock is, while that is on the screen: as often
+/// as the routing page does.
+pub const CLOCK_POLL: Duration = Duration::from_secs(2);
 const PAGES_MOST: u32 = 32;
 /// The Dante lines asked for: as many as an engine has at most.
 const LINES_MOST: u16 = 16;
@@ -901,6 +904,8 @@ struct Inner {
     instances: BTreeMap<String, [u8; 16]>,
     /// By device: that it does not answer on the connection up now, though it stands.
     old: BTreeMap<String, Old>,
+    /// Asks the engines for their clocks ([`Control::show_clocks`]).
+    clocks: Option<tokio::task::JoinHandle<()>>,
     /// The app is in the background: no device is asked anything for the sake of asking.
     background: bool,
     /// The last connection number given.
@@ -2586,8 +2591,8 @@ impl Control {
     /// Stops every task and closes every connection.
     pub fn shutdown(&self) {
         let mut inner = lock(&self.inner);
-        if let Some(watch) = inner.watch.take() {
-            watch.abort();
+        for task in [inner.watch.take(), inner.clocks.take()] {
+            task.iter().for_each(|t| t.abort());
         }
         for (_, (_, t)) in std::mem::take(&mut inner.tasks) {
             t.abort();
@@ -2763,6 +2768,50 @@ pub(crate) struct Metered {
     pub(crate) keys: Option<[Vec<String>; 2]>,
 }
 
+/// See [`Control::show_clocks`].
+async fn ask_clocks(control: Control) {
+    let mut turn = tokio::time::interval(CLOCK_POLL);
+    turn.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        turn.tick().await;
+        let links: Vec<(String, Link)> = {
+            let inner = lock(&control.inner);
+            let engines = inner.devices.iter();
+            let engines = engines.filter(|d| d.reachable && d.engine == Some(true));
+            let engines = engines.filter(|_| !inner.background);
+            let link = |d: &Device| Some((d.id.clone(), inner.clients.get(&d.id)?.clone()));
+            engines.filter_map(link).collect()
+        };
+        // All at once: one that does not answer holds up no other.
+        let mut asks = tokio::task::JoinSet::new();
+        for (id, link) in links {
+            asks.spawn(async move {
+                let said = answered(&link, link.call(get(objects::DEVICE, dv::GET_CLOCK))).await;
+                (id, link, said)
+            });
+        }
+        while let Some(said) = asks.join_next().await {
+            let Ok((id, link, Ok(Some(said)))) = said else {
+                continue;
+            };
+            let said: DeviceClockEntry = said;
+            let mut inner = lock(&control.inner);
+            // Of this very connection: another device may answer there by now.
+            if !inner.clients.get(&id).is_some_and(|l| l.is(&link)) {
+                continue;
+            }
+            let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
+                continue;
+            };
+            if d.clock.as_ref() != Some(&said) {
+                d.clock = Some(said);
+                drop(inner);
+                (control.changed)();
+            }
+        }
+    }
+}
+
 /// The matrix's row of each channel of `d`'s sends, and its column of each output, in the order
 /// of the engine's lists of levels (docs/design/live-levels.md).
 fn level_keys(d: &Device) -> [Vec<String>; 2] {
@@ -2782,6 +2831,20 @@ fn level_keys(d: &Device) -> [Vec<String>; 2] {
 impl Control {
     pub(crate) fn runtime(&self) -> &Handle {
         &self.rt
+    }
+
+    /// The clocks are on the screen, or not any more. An engine says by itself when anything of its
+    /// clock changes but how far off it is; while they are on the screen it is asked for that,
+    /// every [`CLOCK_POLL`], and never while the app is in the background.
+    pub fn show_clocks(&self, show: bool) {
+        let mut inner = lock(&self.inner);
+        if show == inner.clocks.is_some() {
+            return;
+        }
+        let ask = show.then(|| self.rt.spawn(ask_clocks(self.clone())));
+        if let Some(old) = std::mem::replace(&mut inner.clocks, ask) {
+            old.abort();
+        }
     }
 
     /// The engines that are connected, as the matrix has them, for their levels. `known`: the

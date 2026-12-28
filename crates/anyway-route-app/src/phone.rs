@@ -1138,6 +1138,11 @@ impl MobileCore {
         self.control.set_background(background);
     }
 
+    /// The clock page is on the screen, or not any more ([`control::Control::show_clocks`]).
+    pub fn show_clocks(&self, show: bool) {
+        self.control.show_clocks(show);
+    }
+
     /// The levels at the matrix's rows and columns ([`crate::levels`]): which are on the
     /// screen, and who is told of their marks.
     pub fn levels(&self) -> &crate::levels::Levels {

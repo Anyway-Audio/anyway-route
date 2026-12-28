@@ -7,6 +7,7 @@
 
 const APP: &[&str] = &[
     include_str!("../../anyway-route-app/src/api.rs"),
+    include_str!("../../anyway-route-app/src/levels.rs"),
     include_str!("../../anyway-route-app/src/phone.rs"),
     include_str!("../../anyway-route-app/src/pairing.rs"),
     include_str!("../../anyway-route-app/src/listen_life.rs"),

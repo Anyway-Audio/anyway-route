@@ -96,6 +96,48 @@ pub const APP_CODE_SILENT_ONE: &str = "The engine did not answer at any address 
 pub const APP_PAIR_ELSEWHERE: &str = "This phone cannot reach that address. Is it on the engine’s network?";
 pub const APP_MORE: &str = "{count} more";
 pub const APP_FEWER: &str = "Fewer";
+pub const APP_CLOCK: &str = "Clock";
+pub const APP_CLOCK_LEADS: &str = "Leads";
+pub const APP_CLOCK_FOLLOW: &str = "Follow it";
+pub const APP_CLOCK_OFF: &str = "Off by";
+pub const APP_CLOCK_ON_THEIR_OWN: &str = "On their own";
+pub const APP_CLOCK_IDLE: &str = "Run no clock now";
+pub const APP_CLOCK_SILENT: &str = "Do not say";
+pub const APP_CLOCK_IN_STEP: &str = "Everyone is in step";
+pub const APP_CLOCK_ALL_FOLLOW: &str = "All follow {leader}";
+pub const APP_CLOCK_ONLY: &str = "Only {device} runs a clock";
+pub const APP_CLOCK_NOTHING: &str = "No device says anything of its clock";
+pub const APP_CLOCK_NONE_RUNS: &str = "No clock runs here now";
+pub const APP_CLOCK_RIVALS: &str = "{count} clocks lead at once";
+pub const APP_CLOCK_RIVALS_LINE: &str = "There must be only one. Most often two devices do not hear each other: look at the network and at firewalls.";
+pub const APP_CLOCK_SEVERAL: &str = "{count} separate clocks are in use";
+pub const APP_CLOCK_SEVERAL_LINE: &str = "Devices on different clocks can drift apart.";
+pub const APP_CLOCK_OUT_ONE: &str = "{device} is not in step";
+pub const APP_CLOCK_OUT_MORE: &str = "{device} and {count} more are not in step";
+pub const APP_CLOCK_NOBODY: &str = "Nobody leads";
+pub const APP_CLOCK_NOBODY_LINE: &str = "Each device runs on its own time.";
+pub const APP_CLOCK_UNANSWERED_ONE: &str = "1 device does not answer. Its clock is not known.";
+pub const APP_CLOCK_UNANSWERED: &str = "{count} devices do not answer. Their clocks are not known.";
+pub const APP_CLOCK_LOCKED: &str = "Locked";
+pub const APP_CLOCK_LOCKED_UNNAMED: &str = "Locked, but does not say to which clock";
+pub const APP_CLOCK_UNLOCKED: &str = "Hears the clock, but is not locked";
+pub const APP_CLOCK_ALONE: &str = "Hears no clock, runs on its own time";
+pub const APP_CLOCK_OFF_UNKNOWN: &str = "not said";
+pub const APP_CLOCK_NOT_SAID: &str = "Does not report its clock";
+pub const APP_CLOCK_DANTE: &str = "Dante device: does not report its clock";
+pub const APP_CLOCK_NO_ANSWER: &str = "Does not answer";
+pub const APP_CLOCK_UNNAMED: &str = "A clock without a name";
+pub const APP_CLOCK_NUMBERED: &str = "Clock {identity}";
+pub const APP_CLOCK_DOMAIN: &str = "Domain {domain}";
+pub const APP_CLOCK_REFERENCE: &str = "Locked to a time reference.";
+pub const APP_CLOCK_REFERENCE_LOST: &str = "Has lost its time reference, and runs on.";
+pub const APP_CLOCK_NO_REFERENCE: &str = "Names no time reference.";
+pub const APP_CLOCK_CLASS: &str = "Says it is of class {class}.";
+pub const APP_CLOCK_ACCURACY: &str = "Says it is right to within {within}.";
+pub const APP_CLOCK_BEST: &str = "Best clock here.";
+pub const APP_CLOCK_SET: &str = "Set to lead.";
+pub const APP_CLOCK_NOT_TOLD: &str = "Does not say how good it is.";
+pub const APP_CLOCK_PHONE: &str = "This phone needs no clock. It plays what arrives.";
 
 /// By tag, then by key.
 pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
@@ -193,5 +235,47 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("app_pair_elsewhere", "This phone cannot sail to that berth. Is she in the engine’s waters?"),
         ("app_more", "{count} more, arr"),
         ("app_fewer", "Fewer"),
+        ("app_clock", "Clock"),
+        ("app_clock_leads", "Steers"),
+        ("app_clock_follow", "In her wake"),
+        ("app_clock_off", "Adrift by"),
+        ("app_clock_on_their_own", "Lone sailors"),
+        ("app_clock_idle", "No glass runnin’"),
+        ("app_clock_silent", "Keep mum"),
+        ("app_clock_in_step", "All hands be in step"),
+        ("app_clock_all_follow", "All hands follow {leader}"),
+        ("app_clock_only", "Only {device} keeps a glass"),
+        ("app_clock_nothing", "Nary a soul speaks of her clock"),
+        ("app_clock_none_runs", "No glass runs aboard"),
+        ("app_clock_rivals", "{count} captains steer at once"),
+        ("app_clock_rivals_line", "There be room for one alone. Most oft two ships cannot hear each other: look to the network and to firewalls."),
+        ("app_clock_several", "{count} glasses run apart"),
+        ("app_clock_several_line", "Ships on different glasses can drift apart."),
+        ("app_clock_out_one", "{device} be out of step"),
+        ("app_clock_out_more", "{device} and {count} more be out of step"),
+        ("app_clock_nobody", "No captain aboard"),
+        ("app_clock_nobody_line", "Every ship sails by her own glass."),
+        ("app_clock_unanswered_one", "1 ship does not answer. Her clock be unknown."),
+        ("app_clock_unanswered", "{count} ships do not answer. Their clocks be unknown."),
+        ("app_clock_locked", "Locked"),
+        ("app_clock_locked_unnamed", "Locked, but will not say to which glass"),
+        ("app_clock_unlocked", "Hears the bell, but be not locked"),
+        ("app_clock_alone", "Hears no bell, sails by her own glass"),
+        ("app_clock_off_unknown", "not told"),
+        ("app_clock_not_said", "Speaks not of her clock"),
+        ("app_clock_dante", "Dante vessel: speaks not of her clock"),
+        ("app_clock_no_answer", "Does not answer"),
+        ("app_clock_unnamed", "A glass without a name"),
+        ("app_clock_numbered", "Glass {identity}"),
+        ("app_clock_domain", "Waters {domain}"),
+        ("app_clock_reference", "Locked to a true star."),
+        ("app_clock_reference_lost", "Has lost her star, and sails on."),
+        ("app_clock_no_reference", "Names no star."),
+        ("app_clock_class", "Says she be of class {class}."),
+        ("app_clock_accuracy", "Says she be true to within {within}."),
+        ("app_clock_best", "Finest glass here."),
+        ("app_clock_set", "Ordered to steer."),
+        ("app_clock_not_told", "Will not say how fine she be."),
+        ("app_clock_phone", "This spyglass needs no clock. It plays what drifts in."),
     ]),
 ];

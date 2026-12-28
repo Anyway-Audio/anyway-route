@@ -31,6 +31,8 @@ use anyway_control_face::wire::{
 };
 
 pub mod alerts;
+#[cfg(feature = "phone")]
+pub mod clock_page;
 pub mod clocks;
 pub mod device_page;
 pub mod fold;

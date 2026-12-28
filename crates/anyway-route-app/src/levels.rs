@@ -43,14 +43,14 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 /// The root block.
 const ROOT: u32 = 100;
 
-/// What a mark looks like: the states differ in shape, not only in colour.
+/// What the mark of a row or column looks like: the states differ in shape, not only in colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LevelState {
     /// Nothing is known of it: a dotted line. Never drawn as silence.
     NotMeasured,
     /// An empty frame.
     Silent,
-    /// A bar in the frame.
+    /// A bar in the frame, `bar` twelfths of it long.
     Signal,
     /// The bar full, with a mark at its end.
     Clip,
@@ -59,10 +59,10 @@ pub enum LevelState {
 /// One row's or column's mark.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LevelMark {
-    /// The row's or the column's key, as the shell gave it.
+    /// The matrix's key of the row or column, as `show_levels` was given it.
     pub key: String,
     pub state: LevelState,
-    /// The bar's length in twelfths (`BAR_STEPS`): 0 with no signal, 12 with a clip.
+    /// The bar's length in twelfths: 0 with no signal, 12 with a clip.
     pub bar: u8,
 }
 

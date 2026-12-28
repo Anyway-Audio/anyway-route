@@ -14,8 +14,8 @@ use anyway_route_core::view::status::{Status, StatusKind};
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
-    address_host, alerts, dante_found, dante_key, device_page, display_name, fold, location, lock,
-    sample, trace, trace_view, tree, Device,
+    address_host, alerts, clock_page, dante_found, dante_key, device_page, display_name, fold,
+    location, lock, sample, trace, trace_view, tree, Device,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -241,6 +241,16 @@ impl RouteView {
         to_json(&alerts::alert_list(&self.devices))
     }
 
+    /// The clock page (`clock_page::ClockPage`): whether everyone keeps one time, who leads, who
+    /// follows and how far off, and who does not say. A device that does not answer says nothing.
+    pub fn clocks(&self) -> String {
+        to_json(&clock_page::clock_page(
+            &self.devices,
+            |id| self.old.contains_key(id),
+            true,
+        ))
+    }
+
     /// Engine `id` opened; None for a device that is no engine.
     pub fn device_page(&self, id: String) -> Option<String> {
         let mut page = device_page::device_page(&self.matrix, &self.devices, &id)?;
@@ -446,6 +456,14 @@ mod tests {
     }
 
     const LEFT: &str = "o\u{1}\u{2}listen\u{1}1";
+
+    /// The sample's clocks, which the app's sample view shows.
+    #[test]
+    fn the_samples_clocks_are_a_page() {
+        let page: Value = serde_json::from_str(&RouteView::sample().clocks()).unwrap();
+        assert_eq!(page["title"], "Everyone is in step");
+        assert_eq!(page["clocks"][0]["follow"][1]["off"], "12 µs");
+    }
 
     #[test]
     fn the_sample_view_draws_listen_first_and_its_json_is_the_cores() {

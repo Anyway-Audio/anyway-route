@@ -5528,3 +5528,79 @@ fn levels_cost() {
     // Each fits in one packet of a Wi-Fi.
     assert!((both.0 - none.0) / (both.1 - none.1) < 1_400, "{both:?}");
 }
+
+/// The clock page over a real connection: a clock that was locked and is not sure any more is said not
+/// to be, at once and by itself; how far off it is, is asked for only while the page is shown;
+/// and an engine that stops answering says nothing of its clock.
+#[test]
+fn a_clock_that_was_locked_and_is_unsure_is_never_said_to_be_locked() {
+    use anyway_route_core::network::{ClockQuality, ClockRole, ClockState};
+    let dir = Folder::new("clocks");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let set = |locked: bool, off: i64| {
+        lock(&face.core).set_clock(ClockState {
+            domain: 4,
+            role: ClockRole::Following,
+            locked,
+            leader: Some("00-00-5E-FF-FE-00-53-01".into()),
+            leader_quality: Some(ClockQuality {
+                priority1: 128,
+                class: 6,
+                accuracy: 0x21,
+                variance: 0x4e5d,
+            }),
+            offset_ns: Some(off),
+            ..ClockState::default()
+        });
+    };
+    set(true, 41_000);
+    let (way, core, _) = Way::another(&dir, &face, false);
+    let page =
+        || -> serde_json::Value { serde_json::from_str(&core.route_view().clocks()).unwrap() };
+    let row = |p: &serde_json::Value| {
+        let row = &p["clocks"][0]["follow"][0];
+        [&row["state"], &row["off"]].map(|v| v.as_str().unwrap_or_default().to_string())
+    };
+    until("locked", || row(&page()) == ["Locked", "41 µs"]);
+    let p = page();
+    assert_eq!(
+        (p["title"].as_str(), p["ok"].as_bool()),
+        (Some("Everyone is in step"), Some(true))
+    );
+
+    // Nobody looks: how far off it is, is asked by nobody.
+    set(true, 12_000);
+    let asked = way.commands();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((way.commands(), row(&page())[1].as_str()), (asked, "41 µs"));
+    core.show_clocks(true);
+    until("asked", || row(&page()) == ["Locked", "12 µs"]);
+    set(true, 9_000);
+    until("asked again", || row(&page()) == ["Locked", "9 µs"]);
+    core.set_background(true);
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = way.commands();
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(way.commands(), asked, "asked in the background");
+    core.set_background(false);
+    core.show_clocks(false);
+
+    // It is not sure any more. Said by the engine itself, whether or not the page is shown.
+    let at = Instant::now();
+    set(false, 900_000);
+    until("unsure", || row(&page())[0] != "Locked");
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+    let p = page();
+    assert_eq!(p["title"], "Desk is not in step");
+    assert_eq!(row(&p), ["Hears the clock, but is not locked", "900 µs"]);
+    set(true, 5_000);
+    until("locked again", || page()["ok"] == true);
+
+    // The engine stands still: what it said last is not said to be so now.
+    core.show_clocks(true);
+    way.hangs(true);
+    until("it says nothing", || {
+        page()["silent"][0]["state"] == "Does not answer"
+    });
+    assert_eq!(page()["clocks"], serde_json::json!([]));
+}

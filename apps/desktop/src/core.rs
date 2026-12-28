@@ -6,6 +6,8 @@
 //! and the desktops; the shell draws them. A trait, so that the shell's tests can say what the
 //! core says (src/fake.rs).
 
+#[cfg_attr(not(any(test, feature = "fake-core")), allow(unused_imports))]
+pub use anyway_route_app::desktop::ClockPage;
 pub use anyway_route_app::desktop::{Config, Engine, Notice, Shown, View};
 pub use anyway_route_app::{alerts, links, page_life, words};
 
@@ -19,6 +21,7 @@ pub trait Core: Send + Sync {
     fn choose_address(&self, address: &str) -> Result<(), String>;
     fn forget(&self, id: &str);
     fn forget_lost(&self, ids: &[String]);
+    fn show_clocks(&self, show: bool);
     fn notices(&self) -> Vec<Notice>;
 }
 
@@ -43,6 +46,10 @@ impl Core for anyway_route_app::desktop::App {
         self.forget_lost(ids);
     }
 
+    fn show_clocks(&self, show: bool) {
+        self.show_clocks(show);
+    }
+
     fn notices(&self) -> Vec<Notice> {
         self.notices()
     }
@@ -64,5 +71,6 @@ pub fn nothing() -> Shown {
         answered: None,
         trouble: None,
         brief: None,
+        clocks: None,
     }
 }

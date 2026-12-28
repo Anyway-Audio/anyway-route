@@ -170,6 +170,8 @@ pub const OPEN_APP: &str = "Open Anyway";
 pub const ABOUT_APP: &str = "About Anyway";
 pub const CLOSE_WINDOW: &str = "Close window";
 pub const ALL_ENGINES: &str = "All engines, or by address…";
+/// The page of the clocks, in a menu and over it.
+pub const CLOCK: &str = screen::APP_CLOCK;
 pub const IN_BROWSER: &str = "Open in the browser";
 pub const RELOAD: &str = "Reload";
 pub const ZOOM_IN: &str = "Zoom in";

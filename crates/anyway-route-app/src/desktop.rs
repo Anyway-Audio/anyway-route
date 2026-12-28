@@ -78,6 +78,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use anyway_route_core::view::clock_page::clock_page;
+pub use anyway_route_core::view::clock_page::ClockPage;
 use anyway_route_core::view::{isolated, name_order};
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +133,8 @@ pub struct Shown {
     pub trouble: Option<String>,
     /// The same in a few words, for the window's title ([`words::title`]).
     pub brief: Option<&'static str>,
+    /// The clock page, while it is on the screen ([`App::show_clocks`]).
+    pub clocks: Option<ClockPage>,
 }
 
 /// One engine in the list.
@@ -318,6 +322,7 @@ enum Act {
     Address(String),
     Forget(String),
     ForgetLost(Vec<String>),
+    Clocks(bool),
 }
 
 /// What the app's thread and the shell's calls share.
@@ -518,6 +523,16 @@ impl App {
         self.shared.poke(Some(Act::ForgetLost(ids.to_vec())));
     }
 
+    /// The clock page is on the screen, or not any more: while it is, [`Shown::clocks`] has it,
+    /// and each engine is asked every 2 s how far off its clock is, which none says by itself.
+    pub fn show_clocks(&self, show: bool) {
+        #[cfg(feature = "sample")]
+        if self.sample.is_some() {
+            return;
+        }
+        self.shared.poke(Some(Act::Clocks(show)));
+    }
+
     /// The notifications due now, each handed over once. Grouping, engines that come and go, and
     /// quiet after the computer woke are settled here ([`crate::watch`]): show what comes.
     pub fn notices(&self) -> Vec<Notice> {
@@ -586,6 +601,7 @@ fn nothing() -> Shown {
         answered: None,
         trouble: None,
         brief: None,
+        clocks: None,
     }
 }
 
@@ -829,6 +845,8 @@ struct Inside {
     typed: BTreeSet<String>,
     /// The last time nothing was watched.
     gap: Option<Event>,
+    /// The clock page is on the screen.
+    clocks: bool,
 }
 
 impl Inside {
@@ -871,6 +889,7 @@ impl Inside {
             runtime,
             typed: BTreeSet::new(),
             gap: last,
+            clocks: false,
         }
     }
 
@@ -925,6 +944,10 @@ impl Inside {
                 });
             }
             Act::Choose(id) => self.choose_id(&id),
+            Act::Clocks(show) => {
+                self.clocks = show;
+                self.control.show_clocks(show);
+            }
             Act::Forget(id) => {
                 self.forget(&id);
             }
@@ -1603,6 +1626,10 @@ impl Inside {
             answered,
             trouble: self.disk.trouble(),
             brief: self.disk.brief(),
+            clocks: self.clocks.then(|| {
+                let old = self.control.old();
+                clock_page(&self.control.snapshot(), |id| old.contains_key(id), false)
+            }),
         }
     }
 

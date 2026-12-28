@@ -393,6 +393,13 @@ impl MobileCore {
         self.0.levels().show(keys)
     }
 
+    /// The clock page (`RouteView.clocks`) is on the screen, or not any more: while it is, each
+    /// engine is asked every 2 s how far off its clock is, which no engine says by itself. Not
+    /// while the app is in the background. Returns at once.
+    pub fn show_clocks(&self, show: bool) {
+        self.0.show_clocks(show)
+    }
+
     /// The mark of each row and column on the screen, as the observer was told them last: for a
     /// screen drawn anew.
     pub fn level_marks(&self) -> Vec<api::LevelMark> {
