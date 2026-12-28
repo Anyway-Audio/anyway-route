@@ -121,16 +121,12 @@ struct DevicePageView: View {
     private var trust: some View {
         let id = state.id
         let note = model.deviceNote(id)
-        let question = model.question(id)
-        if note != nil || question != nil || model.canForget(id) {
+        if note != nil || model.canForget(id) {
             VStack(alignment: .leading, spacing: 0) {
                 hairline
                 if let note {
                     Text(verbatim: note).pageText().foregroundStyle(Style.attention)
                         .padding(.vertical, Style.unit)
-                }
-                if let question {
-                    trustButton(question.yes) { model.use(question) }
                 }
                 if model.canForget(id) {
                     trustButton("Forget") { model.askForget(id) }

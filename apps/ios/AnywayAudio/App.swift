@@ -42,10 +42,6 @@ struct AnywayAudioApp: App {
         if UserDefaults.standard.bool(forKey: "fake-show-contacts") { FakeCore.shown = core as? FakeCore }
         // UI tests: the engine a code leads to answers by this name.
         if let name = UserDefaults.standard.string(forKey: "fake-answer-as") { (core as? FakeCore)?.answerAs = name }
-        // UI tests: another device answers where the used `id` did.
-        if let id = UserDefaults.standard.string(forKey: "fake-other") {
-            (core as? FakeCore)?.otherAnswers(id, name: "Monitors")
-        }
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))

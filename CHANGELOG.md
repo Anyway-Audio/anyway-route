@@ -12,9 +12,11 @@ listed at its end.
 ### Changed: the iPhone and iPad app
 
 - **Every device that is found can be used at once.** Nothing has to be added or allowed first: no "Add as
-  mine", no "Allow changes". The app asks only where another device answers under the name or at the address
-  of one it has used, and states another device ID: once, at the tap, before anything is planned on it. "Not
-  now" is not asked again. A device that states no ID is told by its name.
+  mine", no "Allow changes". Nor does the app ask about a device
+  that has another's address or name by now: that is a row of its own, and works at once. One you added or used
+  stays, grey, "not found", with its routes; nothing planned for it goes to the other, and it lives again when
+  it is back, at any address. **Remove** takes it away. A device that was only found leaves the list after ten
+  silent minutes. The desktop app does the same.
 - **A device's page has a lock of its own, Locked or Edit, never Direct.** A touch on a field while it is
   locked points to the lock. Its model, version, page, metrics, state and access are read now; what a device
   does not say has no line. Its groups of channels stand side by side, each numbered from 1, and scroll with a
@@ -129,10 +131,9 @@ listed at its end.
   that a new one is not saved. `forget` lets go of a device; the app offers it on the
   device's page.
 - **An address is not a device.** The phone saves which device each one a person added or used is (its
-  device ID and name). When another answers there one day, it is shown as what it is, nothing is changed on it
-  and nothing of it is played until the person says to use it. Every act a person is asked about (Use it,
-  Forget, pair) takes the device as they read about it, and does nothing but say so when another is there by
-  then.
+  device ID and name). When another answers there one day, that is a row of its own: nothing done to the old
+  one's row reaches it. Every act a person is asked about (Forget, pair) takes the device as they read about
+  it, and does nothing but say so when another is there by then.
 - **What the phone's own Bonjour browser hears is held to the rule for found devices.** The iPhone app
   gives it to the core (`found_nearby`) by the service's name, and tells it again of what it
   still hears every 20 s; it learns each address by DNS-SD and no longer opens a connection to

@@ -205,14 +205,6 @@ protocol RouteCore: AnyObject, Sendable {
     /// Device `device` as it is saved, for the question before "Forget" (while another answers
     /// there, the saved one's name). nil: no such row.
     func savedDevice(device: String) -> Shown?
-    /// What is to be asked before anything is planned on device `device`: another one answers under
-    /// the name or at the address of one this phone has used. nil: nothing, as for every device that
-    /// is only found. Asked once (`DeviceQuestion.asked`).
-    func question(device: String) -> DeviceQuestion?
-    /// "Use it": the device asked about is used from now on. Refused when it is a third by now.
-    func useThisOne(shown: Shown) throws(CoreError)
-    /// "Not now": nothing changes on it, and it is not asked about again.
-    func notNow(shown: Shown)
     /// "Forget": the device the person read about (`savedDevice`) is theirs no more; its pairing
     /// keys go too. Refused for one only found, or when another is saved there.
     func forget(shown: Shown) throws(CoreError)
@@ -301,9 +293,6 @@ extension RouteCore {
         devices().first { $0.id == device }.map { Shown(id: $0.id, address: $0.id, deviceId: "", name: $0.name) }
     }
     func savedDevice(device: String) -> Shown? { shownDevice(device: device) }
-    func question(device: String) -> DeviceQuestion? { nil }
-    func notNow(shown: Shown) {}
-    func useThisOne(shown: Shown) throws(CoreError) { throw .notFound }
     func forget(shown: Shown) throws(CoreError) { throw .notFound }
     func deviceNote(device: String) -> String? { nil }
     func pairReplaces(shown: Shown) -> Shown? { nil }
@@ -362,22 +351,6 @@ struct Shown: Sendable, Equatable, Hashable {
     /// The connection it was read on (0: none): an answer about one that says no device ID is of
     /// what is on that connection.
     var connection: UInt64 = 0
-}
-
-/// Another device answers in the place of one this phone has used: what is asked, in the core's
-/// words, before anything is planned on it.
-struct DeviceQuestion: Sendable, Equatable {
-    /// What answers now, given back with the answer.
-    let shown: Shown
-    /// "Another device answers as Stage left. Use it?"
-    let ask: String
-    /// The answers' buttons.
-    let yes: String
-    let no: String
-    /// The person has said no already: not asked again, `said` stands there with `yes` beside it.
-    let asked: Bool
-    /// "Another device answers as Stage left."
-    let said: String
 }
 
 /// One device of the link's panel.

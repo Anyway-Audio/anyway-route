@@ -128,16 +128,6 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func savedDevice(device: String) -> Shown? { core.savedDevice(device: device).map(Shown.init) }
 
-    func question(device: String) -> DeviceQuestion? {
-        core.question(device: device).map {
-            DeviceQuestion(shown: Shown($0.shown), ask: $0.ask, yes: $0.yes, no: $0.no, asked: $0.asked, said: $0.said)
-        }
-    }
-
-    func notNow(shown: Shown) { core.notNow(shown: shown.rust) }
-
-    func useThisOne(shown: Shown) throws(CoreError) { try mapped { try core.useThisOne(shown: shown.rust) } }
-
     func forget(shown: Shown) throws(CoreError) { try mapped { try core.forget(shown: shown.rust) } }
 
     func deviceNote(device: String) -> String? { core.deviceNote(device: device) }

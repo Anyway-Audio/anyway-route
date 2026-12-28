@@ -461,7 +461,8 @@ pub fn kept_as(id: &str) -> Option<String> {
     if let Some((place, which)) = id.split_once('#') {
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '.';
         let ok = !which.is_empty() && which.len() <= 600 && which.chars().all(plain);
-        return Some(format!("{}#{which}", kept_as(place)?)).filter(|_| ok);
+        let place = kept_as(place)?;
+        return ok.then(|| format!("{place}#{which}"));
     }
     if let Some(at) = anyway_route_core::reach::literal(id) {
         return Some(at.to_string());

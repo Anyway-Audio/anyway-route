@@ -661,8 +661,6 @@ enum Tap: Decodable, Equatable, Sendable {
 struct Acted: Decodable, Equatable, Sendable {
     let said: String
     let open: Open?
-    /// Nothing was done: this device's question (`RouteCore.question`) comes first.
-    var ask: String? = nil
 }
 
 /// Why a device has no page (the core's `device_page::NoPage`), and the words drawn in its place.
