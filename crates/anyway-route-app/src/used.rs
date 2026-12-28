@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The devices this phone has used, and what the person answered about others that came in their
-//! place. A device that is found can be used at once: nobody makes it theirs first. What is kept
-//! here is only so that **another device is never taken for one that was used**: when a device
-//! answers at the address or by the name of a used one and states another device ID, the person is
-//! asked, once, before anything is planned on it ([`crate::control`]).
+//! The devices this phone has used: something was planned, changed or listened to there, or the
+//! person chose it. A device that is found can be used at once. What is kept here is so that one
+//! that was used **stays listed when it is not found**, and by the same key at the next start,
+//! which what was planned on it names ([`crate::control`]).
 //!
-//! A device is told by its ID. One that states none is told by its name, for want of anything
-//! better: two of one name and no ID are one to this phone.
+//! A device is told by its ID. One that states none is told by its name at one address, for want
+//! of anything better.
 //!
-//! The file: a line `yes` or `no`, the ID (`-` for none) and the name, then a line ` at` for each
-//! address it was used at. A line that cannot be read is passed over.
+//! The file: a line `yes`, the ID (`-` for none) and the name, then a line ` at` for each
+//! address it was used at, and a line ` key`. A line that cannot be read is passed over; so is
+//! one with `no`: an earlier version asked about a device in the place of another, and kept
+//! there who was not to be used. Such a one is a device like any other now.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ use crate::known::{kept_name, Note, Who};
 /// The file in the core's state directory.
 pub const FILE: &str = "used-devices.txt";
 
-const HEAD: &str = "# the devices this phone has used, and those it was told not to use";
+const HEAD: &str = "# the devices this phone has used";
 
 /// The most kept, the ones used last.
 const MOST: usize = 512;
@@ -53,25 +54,26 @@ impl Is {
         }
     }
 
-    pub fn same(&self, other: &Is) -> bool {
-        match (self.aid, other.aid) {
+    /// Whether `now` is this device: the same ID; or neither has one, and it answers by the same
+    /// name at the same address (`here`). One that gave no name either says its name now.
+    pub fn is_now(&self, now: &Is, here: bool) -> bool {
+        match (self.aid, now.aid) {
             (Some(a), Some(b)) => a == b,
-            (None, None) => self.named(&other.name),
+            (None, None) => {
+                let name = display_name(&self.name);
+                here && (self.name.is_empty() || name == display_name(&now.name))
+            }
             _ => false,
         }
-    }
-
-    fn named(&self, name: &str) -> bool {
-        display_name(&self.name) == display_name(name)
     }
 }
 
 struct One {
     is: Is,
-    /// Used; false: the person said not to.
-    yes: bool,
-    /// Where it was used, the last one last. An address is of one device only.
+    /// Where it was used, the last one last.
     at: Vec<String>,
+    /// Its key in the list ([`crate::control`]); "": the last address, as before there was one.
+    key: String,
 }
 
 /// The list, and where it is kept.
@@ -109,6 +111,12 @@ impl Used {
                 }
                 continue;
             }
+            if let Some(key) = line.strip_prefix(" key ") {
+                if let Some(one) = used.ones.last_mut().filter(|_| after_one) {
+                    one.key = key.trim().to_string();
+                }
+                continue;
+            }
             let one = Used::read(line);
             after_one = one.is_some();
             used.ones.extend(one);
@@ -117,12 +125,7 @@ impl Used {
     }
 
     fn read(line: &str) -> Option<One> {
-        let (word, rest) = line.split_once(' ')?;
-        let yes = match word {
-            "yes" => true,
-            "no" => false,
-            _ => return None,
-        };
+        let rest = line.strip_prefix("yes ")?;
         let (id, name) = rest.split_once(' ').unwrap_or((rest, ""));
         let aid = match id {
             "-" => None,
@@ -131,114 +134,77 @@ impl Used {
         };
         Some(One {
             is: Is::new(aid, name),
-            yes,
             at: Vec::new(),
+            key: String::new(),
         })
     }
 
-    fn list(&self) -> Option<Note> {
+    fn note(&self) -> Option<Note> {
         let file = self.file.as_ref()?;
         let mut text = format!("{HEAD}\n");
         for one in &self.ones {
-            let word = if one.yes { "yes" } else { "no" };
             let id = one.is.aid.map_or_else(|| "-".to_string(), |a| Who::hex(&a));
-            text.push_str(&format!("{word} {id} {}\n", one.is.name));
+            text.push_str(&format!("yes {id} {}\n", one.is.name));
             for place in &one.at {
                 text.push_str(&format!(" at {place}\n"));
+            }
+            if !one.key.is_empty() {
+                text.push_str(&format!(" key {}\n", one.key));
             }
         }
         Some(Note::of(file, text))
     }
 
-    /// Whether `is` was used at `place`.
+    /// Which of them `is`, at `place`, is.
+    fn of(&self, place: &str, is: &Is) -> Option<usize> {
+        let at = |o: &One| o.at.iter().any(|p| p == place);
+        self.ones.iter().position(|o| o.is.is_now(is, at(o)))
+    }
+
+    /// Whether `is` was used: anywhere, or, with no ID, at `place`.
     pub fn has(&self, place: &str, is: &Is) -> bool {
-        let one = self.ones.iter().find(|o| o.yes && o.is.same(is));
-        one.is_some_and(|o| o.at.iter().any(|p| p == place))
+        self.of(place, is).is_some()
     }
 
-    /// Whether anything was used at `place`.
-    pub fn at(&self, place: &str) -> bool {
-        self.of(place).is_some()
+    /// Each device used, by its key. One whose address was given to another by an earlier version
+    /// has none: it is known again once it is found.
+    pub fn list(&self) -> Vec<(String, Is)> {
+        let key = |o: &One| match o.key.is_empty() {
+            true => o.at.last().cloned(),
+            false => Some(o.key.clone()),
+        };
+        let all = self.ones.iter();
+        all.filter_map(|o| Some((key(o)?, o.is.clone()))).collect()
     }
 
-    fn of(&self, place: &str) -> Option<&One> {
-        self.ones.iter().find(|o| o.at.iter().any(|p| p == place))
-    }
-
-    /// The name of the used device whose place `is` has taken at `place`: whose address it answers
-    /// at, or by whose name; "" for one that gave no name. None: nothing is to be asked. `up`:
-    /// whether a device is there itself now; then another of its name stands beside it, not in
-    /// its place.
-    pub fn taken_from(&self, place: &str, is: &Is, up: impl Fn(&Is) -> bool) -> Option<String> {
-        if self.ones.iter().any(|o| o.yes && o.is.same(is)) {
-            return None;
-        }
-        if let Some(was) = self.of(place) {
-            // One that gave neither an ID nor a name says its name now: nothing tells it apart.
-            let nothing = was.is.aid.is_none() && was.is.name.is_empty();
-            return (!nothing || is.aid.is_some()).then(|| was.is.name.clone());
-        }
-        if is.name.is_empty() {
-            return None;
-        }
-        let mut its = self.ones.iter().filter(|o| o.yes && o.is.named(&is.name));
-        let was = its.next()?;
-        let there = up(&was.is) || its.any(|o| up(&o.is));
-        (!there).then(|| was.is.name.clone())
-    }
-
-    /// The person said not to use `is`.
-    pub fn refused(&self, is: &Is) -> bool {
-        self.ones.iter().any(|o| !o.yes && o.is.same(is))
-    }
-
-    /// `is` is used at `place` from now on. The list to write; None when it says so already.
-    pub fn yes(&mut self, place: &str, is: &Is) -> Option<Note> {
-        let at = self.ones.iter().position(|o| o.is.same(is));
-        let old = at.map(|i| self.ones.remove(i));
+    /// `is`, listed by `key`, is used at `place` from now on. The list to write; None when it says
+    /// so already.
+    pub fn yes(&mut self, place: &str, key: &str, is: &Is) -> Option<Note> {
+        let old = self.of(place, is).map(|i| self.ones.remove(i));
+        let last = |o: &One| o.at.last().is_some_and(|p| p == place);
         let news = !old
             .as_ref()
-            .is_some_and(|o| o.yes && o.is == *is && o.at.last().is_some_and(|p| p == place));
-        let mut places = old.map_or_else(Vec::new, |o| o.at);
-        for one in &mut self.ones {
-            one.at.retain(|p| p != place);
-        }
-        places.retain(|p| p != place);
-        places.push(place.to_string());
-        let over = places.len().saturating_sub(PLACES);
-        places.drain(..over);
-        self.put(One {
+            .is_some_and(|o| o.is == *is && last(o) && o.key == key);
+        let mut at = old.map_or_else(Vec::new, |o| o.at);
+        at.retain(|p| p != place);
+        at.push(place.to_string());
+        let over = at.len().saturating_sub(PLACES);
+        at.drain(..over);
+        self.ones.push(One {
             is: is.clone(),
-            yes: true,
-            at: places,
+            at,
+            key: key.to_string(),
         });
-        news.then(|| self.list()).flatten()
-    }
-
-    /// The person said not to use `is`: they are not asked again. The list to write.
-    pub fn no(&mut self, is: &Is) -> Option<Note> {
-        if self.ones.iter().any(|o| o.is.same(is)) {
-            return None;
-        }
-        self.put(One {
-            is: is.clone(),
-            yes: false,
-            at: Vec::new(),
-        });
-        self.list()
-    }
-
-    fn put(&mut self, one: One) {
-        self.ones.push(one);
         let over = self.ones.len().saturating_sub(MOST);
         self.ones.drain(..over);
+        news.then(|| self.note()).flatten()
     }
 
-    /// What was used at `place` is forgotten. The list to write.
-    pub fn forget(&mut self, place: &str) -> Option<Note> {
-        let before = self.ones.len();
-        self.ones.retain(|o| !o.at.iter().any(|p| p == place));
-        (self.ones.len() < before).then(|| self.list()).flatten()
+    /// `is`, at `place`, is forgotten. The list to write.
+    pub fn forget(&mut self, place: &str, is: &Is) -> Option<Note> {
+        let at = self.of(place, is)?;
+        self.ones.remove(at);
+        self.note()
     }
 }
 

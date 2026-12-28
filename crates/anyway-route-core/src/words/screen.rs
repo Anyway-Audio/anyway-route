@@ -74,16 +74,7 @@ pub const PAGE_SAME_DEVICE: &str = "same device";
 pub const PAGE_APPS: &str = "Apps";
 pub const PAGE_NOT_FOUND: &str = "Not found";
 pub const PAGE_STREAM_NOT_FOUND: &str = "the stream is not found on the network";
-pub const APP_SAME_NAME_ASK: &str = "Another device answers as {device}. Use it?";
-pub const APP_SAME_NAME: &str = "Another device answers as {device}.";
-pub const APP_IN_PLACE_ASK: &str = "{device} answers where {was} was. Use it?";
-pub const APP_IN_PLACE: &str = "{device} answers where {was} was.";
-pub const APP_UNNAMED_ASK: &str = "{device} answers at an address you used before. Use it?";
-pub const APP_UNNAMED: &str = "{device} answers at an address you used before.";
-pub const APP_USE_IT: &str = "Use it";
-pub const APP_NOT_NOW: &str = "Not now";
 pub const APP_OTHER_NOW: &str = "Not done: {device} answers there now, not {was}. Look again.";
-pub const APP_SAVED_THERE: &str = "Not done: {was} is saved at this address. Scan the code of {device} again.";
 pub const APP_CONNECTED_ANEW: &str = "Not done: {device} has connected again since. Look again.";
 pub const APP_ONLY_FOUND: &str = "It was found on the network and is not saved. It leaves the list by itself.";
 pub const APP_NO_ROUTES: &str = "This device takes no routes. Only Anyway Route engines do.";
@@ -180,16 +171,7 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_apps", "Shipmates"),
         ("page_not_found", "Lost at sea"),
         ("page_stream_not_found", "the stream be nowhere on the horizon"),
-        ("app_same_name_ask", "Another ship flies the colours o’ {device}. Take her?"),
-        ("app_same_name", "Another ship flies the colours o’ {device}."),
-        ("app_in_place_ask", "{device} lies where {was} lay. Take her?"),
-        ("app_in_place", "{device} lies where {was} lay."),
-        ("app_unnamed_ask", "{device} lies in a berth ye used before. Take her?"),
-        ("app_unnamed", "{device} lies in a berth ye used before."),
-        ("app_use_it", "Take her"),
-        ("app_not_now", "Not now, matey"),
         ("app_other_now", "Belayed: {device} answers there now, not {was}. Look again."),
-        ("app_saved_there", "Belayed: {was} has this berth. Scan the code o’ {device} again."),
         ("app_connected_anew", "Belayed: {device} has come alongside anew. Look again."),
         ("app_only_found", "She was spied on the horizon and is in no log. She leaves the list by herself."),
         ("app_no_routes", "This ship takes no orders. Only Anyway Route engines do."),

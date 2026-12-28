@@ -643,8 +643,15 @@ fn known_by(aid: Option<[u8; 16]>, place: &str, name: &str) -> String {
 fn place(w: &Watched, nics: &[find::Nic]) -> String {
     match w.at.or_else(|| anyway_route_core::reach::literal(&w.id)) {
         Some(at) if find::is_here(nics, at.ip()) => format!("here:{}", at.port()),
-        _ => w.id.clone(),
+        _ => whereabouts(w),
     }
+}
+
+/// Where a device is, to show: the address it is at, or was last, or the name it was added by.
+fn whereabouts(w: &Watched) -> String {
+    let key = control::place_in(&w.id);
+    let written = anyway_route_core::reach::literal(key).and(w.at);
+    written.map_or_else(|| key.to_string(), |at| at.to_string())
 }
 
 /// Whether `a` and `b`, which answer both, are one engine: one ID, and the number it drew at its
@@ -750,11 +757,6 @@ impl Row {
         twin.into_iter().chain(own.unwrap_or_default()).collect()
     }
 
-    /// The person saved it at no address but `row`: it goes with that one.
-    fn only_at(&self, row: &str) -> bool {
-        self.rows.iter().all(|w| !w.own || w.id == row)
-    }
-
     /// Typed, and nobody has answered there yet.
     fn blank(&self) -> bool {
         self.aid.is_none() && self.name.is_empty() && !self.was_up
@@ -764,21 +766,11 @@ impl Row {
         self.rows.iter().any(|r| r.own)
     }
 
-    fn other(&self) -> Option<(&Watched, &control::Other)> {
-        if self.up() {
-            return None;
-        }
-        let other = |r: &'_ Watched| r.other.is_some();
-        let r = self.rows.iter().find(|r| other(r))?;
-        Some((r, r.other.as_ref()?))
-    }
-
     /// Its state in words, and whether there is nothing to see to.
     fn state(&self, clock: &LocalClock, now: u64) -> (String, bool) {
         let first = self.rows.first().filter(|r| r.up);
         let Some(r) = first else {
             let said = match self.lost_at {
-                _ if self.other().is_some() => words::ANOTHER.to_string(),
                 Some(at) => format!("does not answer since {}", words::time(clock, at, now)),
                 None => words::NOT_YET.to_string(),
             };
@@ -968,18 +960,6 @@ impl Inside {
     }
 
     fn choose_id(&mut self, id: &str) {
-        // The other device at a saved one's address.
-        let other = self.rows.values().find_map(|row| {
-            let (r, other) = row.other()?;
-            (known_by(other.aid, &r.id, &other.name) == id).then(|| r.id.clone())
-        });
-        if let Some(row) = other {
-            let taken = self.control.shown_now(&row);
-            if taken.is_some_and(|shown| self.control.use_this(&shown).is_ok()) {
-                self.taken_at(&row);
-            }
-            return;
-        }
         let first = self.rows.get(id).and_then(|r| r.rows.first());
         if let Some(first) = first.filter(|w| w.up && !w.own) {
             // Kept from now on. Refused when it is another by this very moment: the next look
@@ -988,31 +968,17 @@ impl Inside {
                 let _ = self.control.add_shown(&shown);
             }
         }
-        // Taken in the place of the one chosen, which is gone: that one goes from the list, unless
-        // this one was elsewhere before. Then they are two.
+        // The one chosen by another name, by its ID: one device, one entry. Any other stays listed.
         let new = self.rows.get(id).filter(|r| r.places.len() == 1);
         let replaced = new.and_then(|new| {
             let old = self.rows.values().find(|r| self.is_chosen(r))?;
-            let there = old.places[0] == new.places[0] && old.only_at(&new.rows.first()?.id);
+            let there = old.places[0] == new.places[0] && old.aid.is_some() && old.aid == new.aid;
             (old.id != new.id && !old.up() && new.up() && there).then(|| old.id.clone())
         });
         self.choose_row(id);
         if let Some(old) = replaced {
             self.rows.remove(&old);
         }
-    }
-
-    /// The person took the other device at the address `row`, one of theirs: whoever goes on
-    /// answering there on that connection. The one that was there is not theirs any more.
-    fn taken_at(&mut self, row: &str) {
-        self.rows
-            .retain(|_, r| r.up() || r.places[0] != row || !r.only_at(row));
-        self.choose(Chosen {
-            id: None,
-            place: row.to_string(),
-            row: row.to_string(),
-            name: String::new(),
-        });
     }
 
     /// The window goes to the row `id`, where it answers now.
@@ -1243,7 +1209,7 @@ impl Inside {
             if row.rows.is_empty() {
                 let mut last = held.remove(&row.id).unwrap_or_default();
                 for w in &mut last {
-                    (w.up, w.conn, w.own, w.other) = (false, 0, false, None);
+                    (w.up, w.conn, w.own) = (false, 0, false);
                 }
                 row.rows = last;
             }
@@ -1403,7 +1369,7 @@ impl Inside {
         for r in self.rows.values_mut().filter(|r| r.up()) {
             r.again = false;
             if let Some(aid) = r.aid {
-                let said = words::name_at(&r.name, &r.rows[0].id);
+                let said = words::name_at(&r.name, &whereabouts(&r.rows[0]));
                 let twin = (r.born, r.id.clone(), r.name.clone(), r.instance, said);
                 by_aid.entry(aid).or_default().push(twin);
             }
@@ -1657,7 +1623,7 @@ impl Inside {
                 let apart = match (port, r.rows.first()) {
                     // The only one here: "this computer" says it.
                     (Some(_), _) if ours == 1 => continue,
-                    (Some(_), Some(w)) if same > 1 => words::short(&w.id),
+                    (Some(_), Some(w)) if same > 1 => words::short(&whereabouts(w)),
                     (Some(port), _) => words::port(port),
                     (None, _) => words::short(&r.places[0]),
                 };
@@ -1667,8 +1633,8 @@ impl Inside {
         all
     }
 
-    /// What answers in place of the engine chosen, called `name`, in words and offered: another at
-    /// its address, itself at another, or one that says its ID.
+    /// Where the engine chosen, called `name`, answers now, in words and offered: itself at another
+    /// address, or one that says its ID. Never another device: that has a row of its own.
     fn instead(&self, chosen: &Chosen, row: Option<&Row>, name: &str) -> Option<View> {
         let say = |heading, lines, r: &Row| {
             let offer = Some((r.id.clone(), words::use_it(&r.name)));
@@ -1679,22 +1645,16 @@ impl Inside {
             })
         };
         let up = || self.rows.values().filter(|r| r.up());
-        let there =
-            |r: &&Row| !self.is_chosen(r) && r.rows.iter().any(|w| w.up && w.id == chosen.row);
-        if let Some(r) = up().find(there) {
-            let who = words::other_who(&r.name, Some(&isolated(name)));
-            return say(words::other_here(&chosen.row), vec![who], r);
-        }
         if let Some(r) = row.filter(|r| r.up()) {
-            let now = words::now_at(name, &r.rows[0].id);
-            return say(now, vec![words::was_at(&chosen.row)], r);
+            let now = words::now_at(name, &whereabouts(&r.rows[0]));
+            return say(now, vec![words::was_at(control::place_in(&chosen.row))], r);
         }
         let hex = |r: &&Row| {
             r.aid
                 .is_some_and(|a| chosen.id == Some(crate::known::Who::hex(&a)))
         };
         let r = up().find(hex)?;
-        let who = words::same_id(&[words::name_at(&r.name, &r.rows[0].id)]);
+        let who = words::same_id(&[words::name_at(&r.name, &whereabouts(&r.rows[0]))]);
         say(words::lost(name), vec![who], r)
     }
 
@@ -1753,13 +1713,11 @@ impl Inside {
             return offer;
         }
         if let Some(what) = self.no_engines.get(&chosen.row) {
-            return say(words::no_engine(what, &chosen.row), Vec::new(), None);
-        }
-        if let Some((w, other)) = row.and_then(Row::other) {
-            let id = known_by(other.aid, &w.id, &other.name);
-            let offer = Some((id, words::use_it(&other.name)));
-            let who = words::other_who(&other.name, Some(&shown));
-            return say(words::other_here(&w.id), vec![who], offer);
+            return say(
+                words::no_engine(what, control::place_in(&chosen.row)),
+                Vec::new(),
+                None,
+            );
         }
         let (heading, mut lines) = match row.and_then(|r| r.lost_at) {
             Some(at) => (

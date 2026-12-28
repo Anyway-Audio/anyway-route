@@ -500,64 +500,11 @@
     "note": "Why nothing plays. It may stand in brackets after another sentence, so it begins with a small letter.",
     "places": []
   },
-  "app_same_name_ask": {
-    "note": "A question on the phone, before anything is planned: a device with another ID goes by the name of one that was used. The buttons are app_use_it and app_not_now.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_same_name": {
-    "note": "The same said, on the device’s page and where a press was refused; the button beside it is app_use_it.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_in_place_ask": {
-    "note": "As app_same_name_ask, when the other device has another name: it has the network address of the one that was used.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" },
-      { "name": "was", "kind": "name", "example": "Stage left" }
-    ]
-  },
-  "app_in_place": {
-    "note": "The same said.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" },
-      { "name": "was", "kind": "name", "example": "Stage left" }
-    ]
-  },
-  "app_unnamed_ask": {
-    "note": "As app_in_place_ask, when the one that was used gave no name.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_unnamed": {
-    "note": "The same said.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_use_it": {
-    "note": "The button that says yes to app_same_name_ask and its like.",
-    "places": []
-  },
-  "app_not_now": {
-    "note": "The button that says no to them. Nothing changes, and it is not asked again.",
-    "places": []
-  },
   "app_other_now": {
     "note": "The device a person was asked about has been replaced by another meanwhile.",
     "places": [
       { "name": "device", "kind": "name", "example": "FOH" },
       { "name": "was", "kind": "name", "example": "Stage left" }
-    ]
-  },
-  "app_saved_there": {
-    "note": "Pairing by a code: another device is saved at that address, and the question did not name it.",
-    "places": [
-      { "name": "was", "kind": "name", "example": "Stage left" },
-      { "name": "device", "kind": "name", "example": "FOH" }
     ]
   },
   "app_connected_anew": {

@@ -74,23 +74,33 @@ pub struct RouteView {
     pub(crate) matrix: Matrix,
     /// By id of a device that is connected and does not answer: the line that says so.
     old: Arc<BTreeMap<String, String>>,
+    /// Where each device is, by id.
+    at: Arc<BTreeMap<String, String>>,
     /// Whether any device is connected and answers ([`crate::take::Lock`]).
     pub(crate) live: bool,
 }
 
 impl RouteView {
     pub(crate) fn of(devices: Vec<Device>, listen: ListenOptions) -> Arc<RouteView> {
-        RouteView::of_old(devices, BTreeMap::new(), listen, BTreeMap::new())
+        RouteView::of_old(
+            devices,
+            BTreeMap::new(),
+            listen,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
     }
 
     /// [`RouteView::of`] where the devices in `old` do not answer, each with the line that says
     /// so: their routes are shown as they were, and no state of them. `twins`: the device ID of
-    /// each that has none in `devices` because another one there says the same.
+    /// each that has none in `devices` because another one there says the same. `at`: where each
+    /// is, which its id does not say of one that has moved.
     pub(crate) fn of_old(
         mut devices: Vec<Device>,
         twins: BTreeMap<String, [u8; 16]>,
         listen: ListenOptions,
         old: BTreeMap<String, String>,
+        at: BTreeMap<String, String>,
     ) -> Arc<RouteView> {
         for d in devices.iter_mut().filter(|d| old.contains_key(&d.id)) {
             d.states.clear();
@@ -127,6 +137,7 @@ impl RouteView {
             asked,
             matrix,
             old: Arc::new(old),
+            at: Arc::new(at),
             live,
         })
     }
@@ -166,6 +177,7 @@ impl RouteView {
             asked: Arc::clone(&self.asked),
             matrix: fold::focus(&self.matrix, &device),
             old: Arc::clone(&self.old),
+            at: Arc::clone(&self.at),
             live: self.live,
         })
     }
@@ -235,6 +247,10 @@ impl RouteView {
         if let Some(line) = self.old.get(&id) {
             let state = page.facts.iter_mut().filter(|f| f.label == "State");
             state.for_each(|f| (f.value, f.problem) = (line.clone(), false));
+        }
+        if let Some(at) = self.at.get(&id) {
+            let address = page.facts.iter_mut().filter(|f| f.label == "Address");
+            address.for_each(|f| f.value = at.clone());
         }
         page.facts = device_page::told(std::mem::take(&mut page.facts));
         Some(to_json(&page))
