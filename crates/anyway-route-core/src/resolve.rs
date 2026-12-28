@@ -874,9 +874,9 @@ struct Sub {
     /// not theirs.
     rival: Option<Ipv4Addr>,
     not_rival: Option<Ipv4Addr>,
-    /// Rule 21: the second path's sender of the unit it is known by, also while another plays in its
-    /// place.
-    its_second: Option<Ipv4Addr>,
+    /// Rule 21: the second path's sender of the unit it is known by, and where that is sent to, also
+    /// while another plays in its place.
+    its_second: Option<(Address, Ipv4Addr)>,
     /// Rule 22: whom a person accepted while it played on the second path alone.
     accepted: Option<Ipv4Addr>,
     /// Rule 8: its packets are not as described: joined, and shown as a format mismatch.
@@ -3097,7 +3097,7 @@ impl Sub {
             None => [first.zip(unit.from), None],
         };
         let its = unit.last.is_some_and(|l| Some(l.from.0) == unit.from);
-        self.its_second = self.known[1].filter(|_| its).map(|(_, a)| a);
+        self.its_second = self.known[1].filter(|_| its);
         self.certain = [true; 2];
     }
 
@@ -3123,19 +3123,22 @@ impl Sub {
         unit.from.filter(|_| unit.by.is_some())
     }
 
-    /// Rule 21: the addresses that the unit it is known by sends its second path from, as far as is
-    /// known: the one that was played, else its first path's, or its description's origin.
-    fn its_seconds(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
-        let unit = self.unit.as_ref();
-        let unit = unit.filter(|u| !u.disputed && u.by.is_some());
-        let of = move |u: &Unit| [self.its_second, u.from, u.session.map(|(origin, _)| origin)];
-        let of = unit.map(of).into_iter().flatten().flatten();
-        of.chain(self.device_at.iter().copied())
+    /// Rule 21: who sent the second path of the unit it is known by to `at`.
+    fn its_second_at(&self, at: Option<Address>) -> Option<Ipv4Addr> {
+        self.its_second
+            .filter(|(to, _)| Some(*to) == at)
+            .map(|(_, a)| a)
     }
 
-    /// Whether what plays on the second path is from the unit it is known by.
+    /// Rule 21: whether what plays on the second path may be from the unit it is known by, as far as
+    /// all that is known of that tells.
     fn is_its_second(&self, a: Ipv4Addr) -> bool {
-        self.its_seconds().any(|b| b == a)
+        let unit = self.unit.as_ref();
+        let unit = unit.filter(|u| !u.disputed && u.by.is_some());
+        let origin = unit.and_then(|u| u.session).map(|(origin, _)| origin);
+        let from = unit.and_then(|u| u.from);
+        self.device_at.contains(&a)
+            || [self.its_second.map(|(_, a)| a), from, origin].contains(&Some(a))
     }
 
     /// The address its unit was last known to send from.
@@ -3349,7 +3352,7 @@ fn group(
             // The unit known is known wherever its stream moves, and after others played.
             false => {
                 let unit = sub.known_unit().filter(|_| path == 0);
-                let second = sub.its_seconds().chain(sub.accepted);
+                let second = sub.its_second_at(Some(at)).into_iter().chain(sub.accepted);
                 let second = second.filter(|_| path == 1);
                 let device = sub.device_at.iter().copied();
                 device.chain(unit).chain(second).collect()
@@ -3602,7 +3605,9 @@ fn settle(
                 next = Some(from);
                 let untold = from[0].filter(|a| !one.bare && !who::is_certain(one, *a));
                 // In the place of the one known, or after a dispute; else it is the first.
-                let newcomer = |a| one.waited == Some(a) && (one.known.is_some() || one.disputed);
+                let newcomer_at =
+                    |g: &Group, a| g.waited == Some(a) && (g.known.is_some() || g.disputed);
+                let newcomer = |a| newcomer_at(one, a);
                 doubt = untold.map(|a| Doubt {
                     since_ms: now,
                     weak: one.own.is_none() || newcomer(a),
@@ -3610,11 +3615,11 @@ fn settle(
                 });
                 // The second path alone, by nothing but its name announced there.
                 let alone = from[1].filter(|_| from[0].is_none()).zip(two);
-                if alone.is_some_and(|(b, g)| !g.bare && !who::is_certain(g, b)) {
+                if let Some((b, g)) = alone.filter(|(b, g)| !g.bare && !who::is_certain(g, *b)) {
                     doubt = Some(Doubt {
                         since_ms: now,
-                        weak: false,
-                        newcomer: false,
+                        weak: newcomer_at(g, b),
+                        newcomer: newcomer_at(g, b),
                     });
                 }
             } else if from == [None; 2] {
@@ -4045,9 +4050,10 @@ fn weigh_unit(
     // The second path alone: an announcement of its name gives it there, or it is the address the
     // unit known sends from. Never the time it has played.
     let second = j.from[1].filter(|_| from.is_none());
+    let plays_known = |b| [sub.known_unit(), sub.its_second_at(at[1])].contains(&Some(b));
     let given = second.zip(at[1]).is_some_and(|(b, at)| {
         let (own, _) = announced_at(sub, sources, at);
-        own.iter().any(|s| claims(s).any(|c| c == b)) || sub.is_its_second(b)
+        own.iter().any(|s| claims(s).any(|c| c == b)) || plays_known(b)
     });
     let known = from.is_some() && from == sub.known_unit();
     let told = known || from.is_some() && sure(0) || j.from[1].is_some() && sure(1) || given;
@@ -4099,6 +4105,7 @@ fn weigh_unit(
         let unit = sub.unit.clone().unwrap_or_default();
         let twin = unit
             .last
+            .filter(|l| l.at == first)
             .is_some_and(|l| Some(l.from.0) == unit.from && l.from.1 == Some(b));
         let (own, _) = at[1].map_or_else(Default::default, |at| announced_at(sub, sources, at));
         // By the announcement that gives it.
@@ -4107,7 +4114,8 @@ fn weigh_unit(
         let its = given.is_some() && unit.session == given;
         let device = device_of(devices, b, unit.device.as_ref());
         let same = device.is_some() && device == unit.device;
-        let same = same || sub.is_its_second(b) || sub.accepted == Some(b);
+        let its_own = [sub.known_unit(), sub.its_second_at(at[1]), sub.accepted];
+        let same = same || its_own.contains(&Some(b));
         let at = at[1].filter(|_| sub.certain[1]);
         if unit.is_known() && !(twin || its || same) {
             sub.doubted(b, false, false, false);
@@ -4116,7 +4124,7 @@ fn weigh_unit(
         if unit.is_known() {
             sub.recognised();
             if twin || its || device.is_some() && device == unit.device {
-                sub.its_second = at.map(|_| b).or(sub.its_second);
+                sub.its_second = at.map(|at| (at, b)).or(sub.its_second);
             }
             return;
         }
@@ -4131,7 +4139,7 @@ fn weigh_unit(
             });
             sub.confirm("it is told to be its own");
             if let Some(learned) = learned {
-                sub.its_second = at.map(|_| b);
+                sub.its_second = at.map(|at| (at, b));
                 remember_unit(sub, learned, acts);
             }
             return;
@@ -4261,7 +4269,7 @@ fn weigh_unit(
     remember_unit(sub, kept, acts);
     let its = from.is_some() && from == sub.known_unit();
     if let Some(second) = sub.known[1].filter(|_| its && sub.certain[1]) {
-        sub.its_second = Some(second.1);
+        sub.its_second = Some(second);
     }
 }
 

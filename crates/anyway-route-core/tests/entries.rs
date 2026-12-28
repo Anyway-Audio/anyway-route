@@ -2087,7 +2087,8 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 let from = format!("from={};", host(u.from));
                 let known = identity.as_deref().is_some_and(|k| k.contains(&from));
                 // Its second port's own address is known once it has been played from there.
-                let second = u.own2.then(|| format!(",{}@", u.at(1)));
+                let first = group(u.group, false);
+                let second = u.own2.then(|| format!(",{}@{first}:", u.at(1)));
                 let second = second.is_none_or(|a| identity.as_deref().unwrap_or("").contains(&a));
                 known && second && second_here(u) && here(u.group)
             };
