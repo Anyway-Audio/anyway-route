@@ -17,6 +17,7 @@
 #   scripts/test-short-break.sh                  a few breaks of each length
 #   SHORT_BREAK_TIMES=50 scripts/test-short-break.sh
 #   SHORT_BREAK_MS="5 999"                  only these lengths
+#   SHORT_BREAK_WATCH="tcpdump -lni cable igmp"  run at the switch meanwhile
 #   SHORT_BREAK_LISTENS=15                  the switch takes nothing for 2 x 15 s
 #                                           after the link is up (spanning tree)
 #   ANYWAY_TEST_BIN=PATH                     a test program built already
@@ -76,6 +77,11 @@ if [ "${1:-}" = --inside ]; then
     for l in lo far ask; do in_sender ip link set "$l" up; done
     # It filters only once its neighbours have had time to answer (10 s).
     sleep $((2 * ${SHORT_BREAK_LISTENS:-0} + 14))
+    if [ -n "${SHORT_BREAK_WATCH:-}" ]; then
+        # shellcheck disable=SC2086
+        nsenter -t "$switch" -n $SHORT_BREAK_WATCH &
+        peers="$peers $!"
+    fi
     ANYWAY_TEST_ONE=192.0.2.10 ANYWAY_TEST_PEER=192.0.2.1 \
         ANYWAY_TEST_PEER_NETNS=/proc/$sender/ns/net ANYWAY_TEST_SWITCH_NETNS=/proc/$switch/ns/net \
         "$binary" --ignored --exact a_stream_is_heard_again_at_once_after_a_break_of_any_length --nocapture
