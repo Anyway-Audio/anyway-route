@@ -118,9 +118,12 @@
 //!   join listens first (`Action::Join::listen`): the runner reports who sends in windows of
 //!   [`LISTEN_MS`], and the table in `who` decides, here alone. A second path that is closed or down
 //!   while the first plays is looked at once a second, and joined over the session that runs once
-//!   its sender is known. While the second plays alone, by a sender that no announcement gives (also
-//!   one a person routed), the sender of the only announcement of the name on the first path is
-//!   played as soon as it sends something else there. A session that falls silent stays with its senders for as long as the
+//!   its sender is known. While the second plays alone, by a sender that no announcement gives and of
+//!   which nothing is known, the sender of the only announcement of the name on the first path is
+//!   played as soon as it sends something else there. The unit it is known by plays on, and so does
+//!   one that a person accepted while it played there, with alert 24 up at once. Where another has
+//!   taken the place of the unit known and is gone again, that one is played on the path it still
+//!   sends on. A session that falls silent stays with its senders for as long as the
 //!   table would take them again, and is listened beside. A sender that an announcement of its
 //!   name gives, or that a person routed,
 //!   is kept in the patch ([`Unit::by`]); one that has only played for long is not. An entry is
@@ -871,6 +874,11 @@ struct Sub {
     /// not theirs.
     rival: Option<Ipv4Addr>,
     not_rival: Option<Ipv4Addr>,
+    /// Rule 21: the second path's sender of the unit it is known by, and where that is sent to, also
+    /// while another plays in its place.
+    its_second: Option<(Address, Ipv4Addr)>,
+    /// Rule 22: whom a person accepted while it played on the second path alone.
+    accepted: Option<Ipv4Addr>,
     /// Rule 8: its packets are not as described: joined, and shown as a format mismatch.
     misread: bool,
     /// Rule 21: its name has been announced at some time.
@@ -1039,6 +1047,8 @@ impl Sub {
             hints: Vec::new(),
             rival: None,
             not_rival: None,
+            its_second: None,
+            accepted: None,
             misread: false,
             ever: false,
             follow: None,
@@ -1130,6 +1140,7 @@ impl Sub {
     /// Rules 20 to 22: nothing is known of who sends.
     fn forget_unit(&mut self) {
         self.unit = None;
+        (self.its_second, self.accepted) = (None, None);
         self.known = [None; 2];
         self.strange = None;
         self.confirmed = [None; 2];
@@ -3069,6 +3080,7 @@ impl Sub {
     /// known by.
     fn know(&mut self) {
         let first = self.stored.as_ref().map(address);
+        self.its_second = None;
         let Some(unit) = self.unit.as_ref() else {
             return;
         };
@@ -3084,6 +3096,8 @@ impl Sub {
             }
             None => [first.zip(unit.from), None],
         };
+        let its = unit.last.is_some_and(|l| Some(l.from.0) == unit.from);
+        self.its_second = self.known[1].filter(|_| its);
         self.certain = [true; 2];
     }
 
@@ -3093,6 +3107,7 @@ impl Sub {
     fn dispute(&mut self, acts: &mut Vec<Action>) {
         self.known = [None; 2];
         self.vouched = false;
+        (self.its_second, self.accepted) = (None, None);
         let unit = self.unit.clone().unwrap_or_default();
         let disputed = Unit {
             last: None,
@@ -3106,6 +3121,17 @@ impl Sub {
     fn known_unit(&self) -> Option<Ipv4Addr> {
         let unit = self.unit.as_ref().filter(|u| !u.disputed)?;
         unit.from.filter(|_| unit.by.is_some())
+    }
+
+    /// Rule 21: whether what plays on the second path is from the unit it is known by.
+    fn is_its_second(&self, a: Ipv4Addr) -> bool {
+        let unit = self.unit.as_ref().filter(|u| !u.disputed && u.by.is_some());
+        unit.is_some_and(|u| {
+            u.from == Some(a)
+                || u.session.is_some_and(|(origin, _)| origin == a)
+                || self.its_second.is_some_and(|(_, b)| b == a)
+                || self.device_at.contains(&a)
+        })
     }
 
     /// The address its unit was last known to send from.
@@ -3318,7 +3344,10 @@ fn group(
             true => Vec::new(),
             // The unit known is known wherever its stream moves, and after others played.
             false => {
-                let unit = sub.known_unit().filter(|_| path == 0);
+                let second = sub.its_second.filter(|(to, _)| path == 1 && *to == at);
+                let second = second.map(|(_, a)| a);
+                let accepted = sub.accepted.filter(|_| path == 1);
+                let unit = sub.known_unit().into_iter().chain(second).chain(accepted);
                 sub.device_at.iter().copied().chain(unit).collect()
             }
         },
@@ -3494,6 +3523,8 @@ fn settle(
     let mut said: Option<Who> = None;
     // The first path's sender, where its description's filter named another.
     let mut moved: Option<Ipv4Addr> = None;
+    // One that its announcement gives, on the first path beside the second's that plays on.
+    let mut beside: Option<Ipv4Addr> = None;
     if !multicast {
         if joined_now {
             next = Some([None; 2]);
@@ -3610,21 +3641,26 @@ fn settle(
                         let same = who::second(two, [&heard[0], &heard[1]], Some(a), frames);
                         over = same == Some(b);
                         let unsure = sub.confirmed[1].is_none() || sub.doubt.is_some();
-                        // One that no announcement gives, also by a person's word, gives way as on one
-                        // path: to the sender of the only announcement of the name there, when it is
-                        // heard to send something else. (Where that announcement is for the second path
-                        // too, only when its own second path is heard beside.)
+                        // One that no announcement gives, while the only announcement of the name on the
+                        // first path gives another, which is heard to send something else. (Where that
+                        // is for the second path too, only when its own second path is heard beside.)
                         let gives = |n| two.own.as_ref().is_some_and(|own| own.contains(&n));
-                        let ungiven = !one.bare
+                        let ungiven = who == Who::Play(a)
+                            && !one.bare
                             && j.from[0].is_none()
                             && one.senders == [a]
                             && heard[1].iter().any(|h| h.from == b)
                             && (same.is_some() || !gives(a))
+                            && !over
                             && !gives(b)
-                            && !two.device.contains(&b)
                             && two.filter != Some(b);
+                        // The unit known plays on. Whom a person accepted does too, and that is said.
+                        let known = sub.is_its_second(b);
+                        let accepted = sub.accepted == Some(b);
+                        beside = Some(a).filter(|_| ungiven && accepted && !known);
+                        let told = unsure && who::is_told(one, a);
                         let yields =
-                            who == Who::Play(a) && (ungiven || unsure && who::is_told(one, a));
+                            who == Who::Play(a) && !accepted && (told || ungiven && !known);
                         if (over || yields) && j.from != [Some(a), same] {
                             next = Some([Some(a), same]);
                             moved = (who == Who::Moved(a)).then_some(a);
@@ -3649,7 +3685,7 @@ fn settle(
         let plays = next.unwrap_or(j.from)[0];
         let heard = steady(&look.paths[0]);
         let ungiven = next.is_none() && !listens && sub.is_ungiven(sources);
-        sub.rival = yields_to(one, plays, &heard).filter(|_| ungiven);
+        sub.rival = yields_to(one, plays, &heard).filter(|_| ungiven).or(beside);
         sub.start_seen(&heard, plays, &stream);
     }
     let Some(j) = sub.joined.as_ref() else {
@@ -3996,7 +4032,8 @@ fn weigh_unit(
         // Alert 29 says that.
         return;
     }
-    if let (Some(a), Some(b)) = (from, sub.rival.filter(|b| sub.not_rival != Some(*b))) {
+    let rival = sub.rival.filter(|b| sub.not_rival != Some(*b));
+    if let (Some(a), Some(b)) = (from.or(j.from[1]), rival) {
         // It may be the other announcement's; or a unit renamed or replaced, whose old one stands.
         let line = entry!(
             Warn,
@@ -4044,13 +4081,17 @@ fn weigh_unit(
         let its = given.is_some() && unit.session == given;
         let device = device_of(devices, b, unit.device.as_ref());
         let same = device.is_some() && device == unit.device;
-        let same = same || sub.known_unit() == Some(b);
+        let same = same || sub.known_unit() == Some(b) || sub.accepted == Some(b);
+        let at = at[1].filter(|_| sub.certain[1]);
         if unit.is_known() && !(twin || its || same) {
             sub.doubted(b, false, false, false);
             return;
         }
         if unit.is_known() {
             sub.recognised();
+            if twin || its || device.is_some() && device == unit.device {
+                sub.its_second = at.map(|at| (at, b)).or(sub.its_second);
+            }
             return;
         }
         if !unit.is_known() {
@@ -4064,6 +4105,7 @@ fn weigh_unit(
             });
             sub.confirm("it is told to be its own");
             if let Some(learned) = learned {
+                sub.its_second = at.map(|at| (at, b));
                 remember_unit(sub, learned, acts);
             }
             return;
@@ -4191,6 +4233,10 @@ fn weigh_unit(
     };
     sub.accept_next = false;
     remember_unit(sub, kept, acts);
+    let its = from.is_some() && from == sub.known_unit();
+    if let Some(second) = sub.known[1].filter(|_| its && sub.certain[1]) {
+        sub.its_second = Some(second);
+    }
 }
 
 /// Stores the unit, and whom it played, when either changed.
@@ -4204,6 +4250,10 @@ fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
         }
     }
     if sub.unit.as_ref().and_then(|u| u.from) != unit.from {
+        if sub.unit.as_ref().is_some_and(|u| u.from.is_some()) {
+            // Another's.
+            sub.its_second = None;
+        }
         (sub.from_ms, sub.from_told) = (sub.now_ms, false);
         sub.with_it.clear();
         sub.beside.clear();
@@ -4722,6 +4772,12 @@ impl Resolver {
             let person = sub.unit.as_ref().is_some_and(|u| u.by == Some(By::Person));
             let same = person && plays.is_some() && plays == sub.known_unit();
             sub.not_rival = sub.rival.or(sub.not_rival.filter(|_| same));
+            let receiving = sub.state.fine == Fine::Receiving;
+            let alone = sub
+                .joined
+                .as_ref()
+                .filter(|j| receiving && j.from[0].is_none());
+            sub.accepted = alone.and_then(|j| j.from[1]);
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
@@ -4796,6 +4852,7 @@ impl Resolver {
         remember_unit(sub, moved, &mut acts);
         (sub.known, sub.certain) = ([None; 2], [false; 2]);
         (sub.confirmed, sub.doubt) = ([None; 2], None);
+        (sub.its_second, sub.accepted) = (None, None);
         (sub.silence, sub.begun, sub.start) = (None, None, None);
         sub.before = None;
         sub.say(entry!(
