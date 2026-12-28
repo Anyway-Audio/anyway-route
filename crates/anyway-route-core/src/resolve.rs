@@ -879,8 +879,9 @@ struct Sub {
     its_second: Option<([Option<Address>; 2], Ipv4Addr)>,
     /// Rule 21: the second path's sender known was heard with the first's, or is at its address.
     paired: bool,
-    /// Rule 22: whom a person accepted while it played on the second path alone.
-    accepted: Option<Ipv4Addr>,
+    /// Rule 22: whom a person accepted while it played on the second path alone, and where: a yes
+    /// ends where the stream moves.
+    accepted: Option<([Option<Address>; 2], Ipv4Addr)>,
     /// Rule 8: its packets are not as described: joined, and shown as a format mismatch.
     misread: bool,
     /// Rule 21: its name has been announced at some time.
@@ -3134,6 +3135,12 @@ impl Sub {
         here.map(|(_, a)| a)
     }
 
+    /// Rule 22: whom a person accepted on the second path alone, where the two are sent to now.
+    fn accepted_here(&self) -> Option<Ipv4Addr> {
+        let here = self.accepted.filter(|(at, _)| *at == self.paths_at());
+        here.map(|(_, a)| a)
+    }
+
     /// Rule 21: from where the unit it is known by may send the second path, by all that is known of
     /// it. (That it does, only [`Sub::its_second_here`] and its own address say.)
     fn its_seconds(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
@@ -3373,7 +3380,7 @@ fn group(
             // The unit known is known wherever its stream moves, and after others played.
             false => {
                 let unit = sub.known_unit().filter(|_| path == 0);
-                let second = sub.its_seconds().chain(sub.accepted);
+                let second = sub.its_seconds().chain(sub.accepted_here());
                 let second = second.filter(|_| path == 1);
                 let device = sub.device_at.iter().copied();
                 device.chain(unit).chain(second).collect()
@@ -3612,7 +3619,7 @@ fn settle(
         let accepted_alone = two.is_some()
             && (first_down || j.from[0].is_none())
             && j.from[1].is_some()
-            && j.from[1] == sub.accepted;
+            && j.from[1] == sub.accepted_here();
         if j.listening || silent {
             let (from, first) = match two {
                 Some(two) => who::both([one, two], [&heard[0], &heard[1]], frames),
@@ -4148,7 +4155,7 @@ fn weigh_unit(
         let its = given.is_some() && unit.session == given;
         let device = device_of(devices, b, unit.device.as_ref());
         let same = device.is_some() && device == unit.device;
-        let its_own = [sub.known_unit(), sub.its_second_here(), sub.accepted];
+        let its_own = [sub.known_unit(), sub.its_second_here(), sub.accepted_here()];
         let same = same || its_own.contains(&Some(b));
         let at = at[1].filter(|_| sub.certain[1]);
         if unit.is_known() && !(twin || its || same) {
@@ -4322,10 +4329,8 @@ fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
         }
     }
     if sub.unit.as_ref().and_then(|u| u.from) != unit.from {
-        if sub.unit.as_ref().is_some_and(|u| u.from.is_some()) {
-            // Another's.
-            sub.its_second = None;
-        }
+        // Another's, or it may be: what is heard beside the new one is learned anew.
+        sub.its_second = sub.its_second.filter(|(_, a)| Some(*a) == unit.from);
         (sub.from_ms, sub.from_told) = (sub.now_ms, false);
         sub.with_it.clear();
         sub.beside.clear();
@@ -4848,7 +4853,7 @@ impl Resolver {
             let first_down = sub.path_down.is_some_and(|(p, _)| p == 0);
             let alone = sub.joined.as_ref();
             let alone = alone.filter(|j| receiving && (first_down || j.from[0].is_none()));
-            sub.accepted = alone.and_then(|j| j.from[1]);
+            sub.accepted = alone.and_then(|j| j.from[1]).map(|a| (sub.paths_at(), a));
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");

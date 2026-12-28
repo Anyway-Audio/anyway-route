@@ -593,11 +593,13 @@ impl W {
     fn says_yes(&mut self) {
         let yes = self.alone_now();
         let again = yes.is_some() && yes == self.said_yes;
-        self.told_beside = again && self.told_beside || self.alerts().contains("24");
         (self.yes, self.said_yes) = (yes, yes);
         let alone = |i: &usize| self.from[0].is_none() || !self.units[*i].sends(0);
         let alone = self.plays.filter(alone);
-        self.pressed = alone.map(|i| (i, self.units[i].at(1), self.units[i].group));
+        let pressed = alone.map(|i| (i, self.units[i].at(1), self.units[i].group));
+        let again = again || pressed.is_some() && pressed == self.pressed;
+        self.told_beside = again && self.told_beside || self.alerts().contains("24");
+        self.pressed = pressed;
     }
     /// What alert 24 asks now.
     fn asked(&self) -> Option<String> {
@@ -2109,7 +2111,9 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
             format!("WRONG right one there too {right} | a person pressed before {person} | {} | gives its address {} | Pulpit announced there {first} | alert {:?}", w.unheard(i).unwrap_or("ANNOUNCED"), u.from == u.origin, alerts.iter().map(|a| a[..2].to_string()).collect::<Vec<_>>())
         });
         if wrong.as_ref().map(|(c, _)| c) != class.as_ref() {
-            if let Some((c, s)) = wrong.take() {
+            // (That the first path is back is in a report, 100 ms after what is announced there.)
+            let told = |(_, s): &(String, u64)| !ports || w.now - s > 100;
+            if let Some((c, s)) = wrong.take().filter(told) {
                 t.add(c, w.now - s, seed, s, &w.log, &tail);
             }
             wrong = class.map(|c| (c, w.now));
