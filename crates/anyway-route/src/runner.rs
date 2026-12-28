@@ -4023,7 +4023,17 @@ pub(crate) mod tests {
         assert!((level - LEVEL_DB).abs() < 1.5, "heard at {level:.2} dBFS");
         // Gone: the subscription is joined on the network again, and the ring is given back.
         runner.set_hears(Vec::new());
+        let began = Instant::now();
+        while second.slot.users() > 0 && began.elapsed() < DEADLINE {
+            card.run();
+            report(&mut runner);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(second.slot.users(), 0);
+        assert_eq!(
+            runner.held[&1].session.as_ref().map(Session::hears),
+            Some(None)
+        );
         runner.stop_all();
         stop.store(true, Ordering::Relaxed);
         for feeder in feeders {
