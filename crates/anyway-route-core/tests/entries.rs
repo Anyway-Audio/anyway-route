@@ -160,8 +160,9 @@ struct W {
     off: Option<usize>,
     given: bool,
     /// Whom a person accepted while it played on the second path alone, and who has not left the
-    /// place since.
+    /// place since; and since when only the second path of what plays is sent on.
     yes: Option<usize>,
+    alone: Option<u64>,
     id: u32,
 }
 impl Drop for W {
@@ -216,6 +217,7 @@ impl W {
             off: None,
             given: false,
             yes: None,
+            alone: None,
             id: 0,
         }
     }
@@ -463,6 +465,8 @@ impl W {
                 }
             }
         }
+        let alone = self.plays.is_some_and(|i| !self.units[i].sends(0));
+        self.alone = self.alone.or(Some(self.now)).filter(|_| alone);
         let Some(i) = self.plays else { return };
         let u = &self.units[i];
         let start = self
@@ -523,7 +527,8 @@ impl W {
         let [only] = there.as_slice() else {
             return false;
         };
-        let its = |u: &&U| u.on && u.origin == u.from && u.name == 0 && **only == &info(&u.sdp());
+        let its =
+            |u: &&U| u.sends(0) && u.origin == u.from && u.name == 0 && **only == &info(&u.sdp());
         let right = self.units.iter().find(its);
         // One announced under the name too, played on its second path, stays: a known limit.
         let other = |u: &U| {
@@ -569,7 +574,11 @@ impl W {
         let from = self
             .plays
             .map(|i| format!("from={};", host(self.units[i].from)));
+        // From an address of its second port, which nothing has given yet, it cannot be told.
+        let second = self.plays.and_then(|i| self.units[i].from2);
+        let untold = self.from[0].is_none() && second.is_some();
         from.is_some_and(|f| known.contains(&f))
+            && !untold
             && known.contains("by=person")
             && !known.contains("disputed")
     }
@@ -1632,6 +1641,14 @@ fn ports_down(g: &mut Rng, now: u64) -> Vec<(u64, u8)> {
     plan
 }
 
+/// The address of the second port of the device at `n`, which no first port has.
+fn second_of(n: u8) -> u8 {
+    match 191 + n % 60 {
+        200 => 251,
+        n => n,
+    }
+}
+
 /// One step of that. `new`: an address nobody has had.
 fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
     let it = w.plays.unwrap_or(0);
@@ -1676,7 +1693,7 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
             w.word = true;
             w.yes = w
                 .plays
-                .filter(|i| w.from[0].is_none() || !w.units[*i].sends(0));
+                .filter(|_| w.alone.is_some_and(|t| w.now - t >= 2_000));
             w.change(Change::SetSource {
                 id,
                 stream: StreamRef {
@@ -1695,6 +1712,7 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
             (v.down, v.session, v.next) = ([false; 2], *session, next);
             if v.origin != v.from || g.one_in(2) {
                 (v.origin, v.from) = (new, new);
+                v.from2 = v.from2.map(|_| second_of(new));
             }
         }
         5 => match g.below(3) {
@@ -1741,7 +1759,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
         w.units[u].next = 100 + g.below(4_000);
         if ports {
             w.units[u].twice = i == 0 || more.one_in(2);
-            w.units[u].from2 = more.one_in(2).then_some(from.wrapping_add(60));
+            w.units[u].from2 = more.one_in(2).then_some(second_of(from));
         }
     }
     // Two streams of one device: one address sends both, to two groups.
@@ -1831,12 +1849,14 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 8 => {
                     if u.origin != u.from {
                         w.units[i].from = new;
+                        w.units[i].from2 = u.from2.map(|_| second_of(new));
                     }
                 }
                 9 => {
                     if u.origin == u.from {
                         w.units[i].on = false;
                         (w.units[i].from, w.units[i].origin) = (new, new);
+                        w.units[i].from2 = u.from2.map(|_| second_of(new));
                         w.run(4_000);
                         w.units[i].on = true;
                         w.units[i].next = w.now + 300;
@@ -1855,7 +1875,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                     w.word = true;
                     w.yes = w
                         .plays
-                        .filter(|i| w.from[0].is_none() || !w.units[*i].sends(0));
+                        .filter(|_| w.alone.is_some_and(|t| w.now - t >= 2_000));
                     w.change(Change::SetSource {
                         id,
                         stream: StreamRef {
@@ -1887,6 +1907,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 let (from, origin) = (w.units[i.min(1)].from, w.units[i.min(1)].origin);
                 for v in &mut w.units[..2] {
                     (v.from, v.origin) = (from, origin);
+                    v.from2 = v.from2.map(|_| second_of(from));
                 }
                 if w.units[0].group == w.units[1].group {
                     w.units[1].group = (w.units[0].group + 1 + g.below(2) as usize) % 3;
@@ -1994,6 +2015,9 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 t.add(what.into(), 100, seed, w.now, &w.log, &tail);
             }
         }
+        let second = w.at.as_ref().and_then(|(_, b)| b.as_ref());
+        let second = second.map(|s| s.destination);
+        let second_here = |u: &U| u.sends(1) && Some(group(u.group, true)) == second;
         if ports {
             let named = |s: &StreamInfo| s.name == "Pulpit";
             let place = |s: &StreamInfo| {
@@ -2005,9 +2029,6 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 .held
                 .values()
                 .any(|(s, _)| !named(s) && place(s).is_some_and(here));
-            let second = w.at.as_ref().and_then(|(_, b)| b.as_ref());
-            let second = second.map(|s| s.destination);
-            let second_here = |u: &U| u.sends(1) && Some(group(u.group, true)) == second;
             // Whom a person accepted there plays for as long as it sends there, and nowhere else.
             let gone = |i: usize| {
                 let u = &w.units[i];
@@ -2046,7 +2067,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
         let there: Vec<&U> = w
             .units
             .iter()
-            .filter(|u| (u.sends(0) || two && u.sends(1)) && Some(group(u.group, false)) == at)
+            .filter(|u| (u.sends(0) || second_here(u)) && Some(group(u.group, false)) == at)
             .collect();
         let said = state.taken.is_some()
             || state.stranger.is_some()
