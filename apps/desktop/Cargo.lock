@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-desktop"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyway-route-app",
  "anyway-route-core",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-app"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyway-control-client",
  "anyway-control-discovery",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",
@@ -189,9 +189,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3da3ef84fe71b55d63bea0915729aebd7b674569a26c96dfca20b4d6b6c1ea36"
+checksum = "6744f77422e44b126d374870bd4398caf2b2abc022ca36be90eaed278f33c4fe"
 dependencies = [
  "anyway-dns",
 ]

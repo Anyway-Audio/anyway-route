@@ -1,6 +1,6 @@
 # The sentences, and their languages
 
-Everything a person reads from the engine by number is written here; so far that is the clock's alerts, and that a stream is still heard. The words of the page's panel **Dante** and what the routing page says around its matrix are here too: their keys begin with `dante_` and `page_`, those of the apps with `app_`, they have no number, as no engine sends them, and they go to `words/screen.rs` of the core. They have plain places so far, and no plural. Those that stand in `page/index.html` name their key there (`data-word`), and `page/tests/words.test.mjs` compares the two.
+Everything a person reads from the engine by number is written here; so far that is the clock's alerts, and that a stream is still heard. The words of the page's panel **Dante** and what the routing page says around its matrix are here too: their keys begin with `dante_` and `page_`, they have no number, as no engine sends them, and they go to `words/screen.rs` of the core. They have plain places so far, and no plural. Those that stand in `page/index.html` name their key there (`data-word`), and `page/tests/words.test.mjs` compares the two.
 
 | File | What it is |
 |---|---|

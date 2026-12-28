@@ -184,6 +184,8 @@ pub struct DevicePage {
     pub settable: bool,
     /// "Virtual card, 2 in, 4 out", "Sound device, …", or a dash while its kind is not read.
     pub card: String,
+    /// The delay to its Dante devices; none where it sends to none.
+    pub dante_delay: Option<super::lines::Delay>,
     pub sends: Vec<PageSend>,
     pub receives: Vec<PageReceive>,
     pub send_lines: Vec<PageLine>,
@@ -629,10 +631,10 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         } else {
             let k = kind.map_or("Out", ChannelKind::word);
             #[cfg(feature = "phone")]
-            let to = outputs_line(d, k, &indices);
+            let said = format!("{} → {}", status.words, outputs_line(d, k, &indices));
             #[cfg(not(feature = "phone"))]
-            let to = format!("{k} {}", channel_ranges(&indices));
-            format!("{} → {to}", status.words)
+            let said = format!("{} → {k} {}", status.words, channel_ranges(&indices));
+            said
         };
         receive_lines.push(PageLine {
             name: name.clone(),
@@ -775,6 +777,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         card,
         inputs,
         outputs,
+        dante_delay: super::lines::delay(d),
         sends,
         receives,
         send_lines,

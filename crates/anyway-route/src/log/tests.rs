@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-use std::fs::{File, TryLockError};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -57,6 +56,20 @@ impl Time for Hands {
     }
 }
 
+/// A program that a test starts has every open file of this one, with its lock, for the moment until it
+/// runs: a log that has ended would be held for so long. So none starts while a log is opened.
+static STARTS: Mutex<()> = Mutex::new(());
+
+pub(crate) fn started(program: &mut std::process::Command) -> std::process::Child {
+    let _one = lock(&STARTS);
+    program.spawn().unwrap()
+}
+
+fn open(o: Options) -> (Log, Option<Line>) {
+    let _none = lock(&STARTS);
+    Log::open(o)
+}
+
 struct Dir(PathBuf);
 
 impl Dir {
@@ -81,16 +94,7 @@ impl Dir {
     }
 
     fn open(&self, time: &Arc<Hands>) -> Log {
-        // Tests beside this one start programs, and each has every open file, with its lock, for
-        // the moment until it runs: a log that has ended may be held for so long.
-        let began = Instant::now();
-        while File::open(names(&self.0, "patch").log)
-            .is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
-        {
-            assert!(began.elapsed() < SOON);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let (log, trouble) = Log::open(self.options(time));
+        let (log, trouble) = open(self.options(time));
         assert_eq!(trouble, None);
         log
     }
@@ -163,7 +167,7 @@ fn a_file_that_cannot_be_written_costs_entries_and_says_how_many() {
     // A folder where the file goes.
     let file = names(&d.0, "patch").log;
     std::fs::create_dir_all(&file).unwrap();
-    let (log, trouble) = Log::open(d.options(&t));
+    let (log, trouble) = open(d.options(&t));
     assert!(trouble.unwrap().contains("cannot be written"));
     let long = "x".repeat(900);
     for n in 0..200 {
@@ -456,7 +460,7 @@ fn a_quiet_day_with_a_clock_that_drifts_says_nothing_and_a_sleep_is_told() {
 fn two_logs_of_one_name_do_not_write_one_file() {
     let (d, t) = (Dir::new("two"), Hands::new());
     let first = d.open(&t);
-    let (second, trouble) = Log::open(d.options(&t));
+    let (second, trouble) = open(d.options(&t));
     assert!(trouble.unwrap().contains("another program writes the log"));
     second.say("of the second");
     second.flush(SOON);
@@ -467,7 +471,7 @@ fn two_logs_of_one_name_do_not_write_one_file() {
     // Another patch's in the same folder has files of its own.
     let mut other = d.options(&t);
     other.stem = "stage".into();
-    assert_eq!(Log::open(other).1, None);
+    assert_eq!(open(other).1, None);
 }
 
 #[test]
@@ -524,7 +528,7 @@ fn a_panic_on_a_thread_that_may_not_wait_is_noted_by_the_writer() {
 #[test]
 fn without_a_folder_nothing_is_written() {
     let (d, t) = (Dir::new("none"), Hands::new());
-    let (log, trouble) = Log::open(Options {
+    let (log, trouble) = open(Options {
         folder: None,
         state: None,
         ..d.options(&t)
@@ -572,17 +576,22 @@ fn an_entry_is_in_the_file_though_the_program_is_killed_at_once() {
     use std::io::BufRead;
     let d = Dir::new("killed");
     for n in 1..=100 {
-        let mut child = program("says_a_line_and_waits", &d.0).spawn().unwrap();
+        let mut child = started(&mut program("says_a_line_and_waits", &d.0));
         let out = std::io::BufReader::new(child.stdout.take().unwrap());
         let said = out
             .lines()
             .map_while(Result::ok)
             .any(|l| l.contains("said"));
         assert!(said);
-        std::thread::sleep(Duration::from_millis(20));
+        // Some ms on a quiet computer; the program does nothing more for it.
+        let there = || d.said().iter().filter(|l| *l == "the last line").count();
+        let asked = Instant::now();
+        while there() < n && asked.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         child.kill().unwrap();
         child.wait().unwrap();
-        let there = d.said().iter().filter(|l| *l == "the last line").count();
+        let there = there();
         // The mark counts the starts of ten minutes, and later ones leave out their ordinary lines.
         assert_eq!(there, n);
         // There if it was written before the kill.
@@ -606,7 +615,9 @@ fn panics_on_its_main_thread() {
 #[test]
 fn a_panic_on_the_main_thread_is_noted_with_the_way_there() {
     let d = Dir::new("main");
-    let done = program("panics_on_its_main_thread", &d.0).status().unwrap();
+    let done = started(&mut program("panics_on_its_main_thread", &d.0))
+        .wait()
+        .unwrap();
     assert!(done.success());
     let note = std::fs::read_to_string(crash_file(&d.0, "patch")).unwrap();
     assert!(note.contains("thread main") && note.contains("the fault that ends it"));
@@ -679,7 +690,7 @@ fn sixteen_dante_lines_that_fail_at_once_are_all_told() {
 /// `streams`: those of the lines and those of the patch.
 fn all_lines_fail(tag: &str, small: bool, lines: u32, streams: u32) {
     let (d, t) = (Dir::new(tag), Hands::new());
-    let (log, trouble) = Log::open(Options {
+    let (log, trouble) = open(Options {
         small,
         ..d.options(&t)
     });
@@ -854,10 +865,10 @@ fn two_logs_in_one_folder_never_tell_of_each_others_end() {
         }
     };
     // The first runs, and the second beside it is stopped in order, several times.
-    let (first, trouble) = Log::open(of("a"));
+    let (first, trouble) = open(of("a"));
     assert_eq!(trouble, None);
     for _ in 0..3 {
-        let (second, trouble) = Log::open(of("b"));
+        let (second, trouble) = open(of("b"));
         assert!(trouble.is_some());
         second.end(How::Stopped, "".into(), SOON);
         t.go(1_000);
@@ -873,10 +884,10 @@ fn two_logs_in_one_folder_never_tell_of_each_others_end() {
     }
     t.go(1_000);
     // The second has the folder of logs to itself, and is stopped in order there.
-    let (second, trouble) = Log::open(of("b"));
+    let (second, trouble) = open(of("b"));
     assert_eq!(trouble, None);
     second.end(How::Stopped, "".into(), SOON);
-    let (first, _) = Log::open(of("a"));
+    let (first, _) = open(of("a"));
     first.flush(SOON);
     let said = d.said();
     let told = said.iter().rfind(|l| l.contains("the run before")).unwrap();
@@ -889,7 +900,7 @@ fn a_run_that_ends_writes_what_it_kept_if_the_disk_can_again() {
     let (d, t) = (Dir::new("last-write"), Hands::new());
     let file = names(&d.0, "patch").log;
     std::fs::create_dir_all(&file).unwrap();
-    let (log, trouble) = Log::open(d.options(&t));
+    let (log, trouble) = open(d.options(&t));
     assert!(trouble.is_some());
     log.say("said meanwhile");
     log.flush(SOON);
@@ -938,7 +949,7 @@ fn a_disk_that_does_not_answer_holds_neither_the_start_nor_the_end() {
     let (d, t) = (Dir::new("hangs"), Hands::new());
     let held = lock(&t.held);
     let began = Instant::now();
-    let (log, trouble) = Log::open(d.options(&t));
+    let (log, trouble) = open(d.options(&t));
     assert!(trouble.unwrap().contains("does not answer"));
     // Far more than there is room for: one line waits for it, and not each.
     for _ in 0..2_000 {

@@ -13,6 +13,7 @@
 //! list before it. The engines need nothing new for a take: [`take_plan`] makes all of one
 //! engine's edits into the fewest of the calls every engine has.
 
+use super::lines::is_line;
 use super::lock::{cross, receive_words, Mode};
 use super::matrix::{col_key, output_fault, BlockKind, Matrix, RowKind};
 use super::trace::{input_step, rows_of, send_of, RowAt};
@@ -266,7 +267,7 @@ pub(super) fn planned(
     let mut on_lines = Vec::new();
     let mut others: Vec<Line> = Vec::new();
     for (output, to) in lines {
-        if super::lines::is_line(*output) {
+        if is_line(*output) {
             on_lines.extend(super::lines::call(d, *output, to.as_ref())?);
         } else {
             others.push((*output, to.clone()));
@@ -278,7 +279,7 @@ pub(super) fn planned(
             false => planned(k, d, &others)?,
         };
         let mut also = also.into_iter();
-        let mut of = |output: u16| match super::lines::is_line(output) {
+        let mut of = |output: u16| match is_line(output) {
             true => Also::default(),
             false => also.next().unwrap_or_default(),
         };
@@ -608,7 +609,9 @@ impl Edit {
             return not(f, &self.receive(), SINCE);
         }
         let to = receive_words(devices, &self.device, self.output);
-        e.out = to[d.name.len()..].trim_start().to_string();
+        // (A Dante line's is the Dante device's name, without the computer's.)
+        let out = to.strip_prefix(&d.name).filter(|_| !is_line(self.output));
+        e.out = out.unwrap_or(&to).trim_start().to_string();
         e.device_name.clone_from(&d.name);
         e.was_words = plays_words(rows.unwrap_or_default(), devices, &e.was);
         (e.from, e.short) = row_words(devices, &e.row);
@@ -705,13 +708,16 @@ impl Edit {
     }
 
     fn receive(&self) -> String {
-        format!("{} {}", self.device_name, self.out)
+        match is_line(self.output) {
+            true => self.out.clone(),
+            false => [&self.device_name, " ", &self.out].concat(),
+        }
     }
 
     /// "Keys R → Console Out 2", "Main R → Laptop Out 2 · off".
     fn said(&self) -> String {
         let off = if self.on { "" } else { " · off" };
-        format!("{} → {}{off}", self.short, self.receive())
+        [&self.short, " → ", &self.receive(), off].concat()
     }
 }
 
@@ -1010,7 +1016,7 @@ impl Take {
         if let Some(e) = self.edits.iter().find(|e| e.fit == Fit::Waits) {
             // A plan a reload kept waits until its devices are read.
             return if e.why.is_empty() {
-                format!("{} is being read", e.device_name)
+                [&e.device_name, " is being read"].concat()
             } else {
                 e.why.clone()
             };
@@ -1020,7 +1026,7 @@ impl Take {
         }
         // One take at a time: the one before has not been answered yet.
         if let Some(t) = self.last.iter().find(|t| !t.answered) {
-            return format!("The last TAKE waits for {}", t.edit.device_name);
+            return ["The last TAKE waits for ", &t.edit.device_name].concat();
         }
         if self.count_at.is_some_and(|at| now < at + REST_MS) {
             return "The list has just changed".into();
@@ -1221,7 +1227,7 @@ impl Take {
         if n >= self.edits.len() {
             return String::new();
         }
-        format!("{} · dropped", self.edits.remove(n).said())
+        [&self.edits.remove(n).said(), " · dropped"].concat()
     }
 
     /// A press on the crossing of `row` and `col` in Edit: planned, dropped or, when it had
@@ -1259,7 +1265,7 @@ impl Take {
             edit.moved_from(&self.edits[i]);
         }
         if let Some(why) = d.and_then(|d| planned(&k, d, &[edit.line()]).err()) {
-            return format!("{}: {why}", edit.said());
+            return [&edit.said(), ": ", &why].concat();
         }
         if let Some(i) = at {
             self.edits.remove(i);
@@ -1269,7 +1275,7 @@ impl Take {
         bring(&k, &mut self.edits, devices);
         let also = &self.edits[at].also;
         if !also.is_empty() {
-            said = format!("{said} · also starts: {also}");
+            said = [&said, " · also starts: ", also].concat();
         }
         said
     }
@@ -1372,7 +1378,7 @@ impl Take {
                 return Ok(calls);
             };
             t.answered = true;
-            t.error = format!("{}{SINCE}", t.edit.receive());
+            t.error = [&t.edit.receive(), SINCE].concat();
         }
     }
 
@@ -1509,7 +1515,7 @@ impl Take {
             };
             let after = match e.out_of_it() {
                 true => String::new(),
-                _ => format!("was {}{}", e.was_words, e.note),
+                _ => ["was ", &e.was_words, &e.note].concat(),
             };
             // One that waits says why, as one that is out does.
             let after = if e.why.is_empty() {
@@ -1525,7 +1531,7 @@ impl Take {
                 red: e.why.clone(),
                 after,
                 also: also_line("also starts: ", e),
-                cancel: format!("Drop: {}", e.said()),
+                cancel: ["Drop: ", &e.said()].concat(),
             });
         }
         if self.nothing() {
@@ -1546,7 +1552,7 @@ impl Take {
                 let e = &t.edit;
                 let (mark, red, after) = if taken {
                     let mark = if e.on { "playing" } else { "none" };
-                    (mark, String::new(), format!("was {}", e.was_words))
+                    (mark, String::new(), ["was ", &e.was_words].concat())
                 } else {
                     let why = if t.error.is_empty() {
                         "not done"
@@ -1554,10 +1560,9 @@ impl Take {
                         &t.error
                     };
                     let after = t.now.as_ref().map_or_else(String::new, |(p, w)| {
-                        let plays = if p.is_empty() { "Off" } else { "Plays " };
-                        let what = if p.is_empty() { "" } else { w };
-                        let same = if *p == e.was { " as before" } else { "" };
-                        format!(". {plays}{what}{same}")
+                        // What it is to play: whether that is heard is not known here.
+                        let how = if *p == e.was { ". Stays " } else { ". Now " };
+                        [how, if p.is_empty() { "" } else { "on " }, w].concat()
                     });
                     ("refused", why.to_string(), after)
                 };
@@ -1569,9 +1574,9 @@ impl Take {
                     },
                     out: e.out.clone(),
                     what: if e.on {
-                        format!("{} ← {}", e.device_name, e.from)
+                        [&e.device_name, " ← ", &e.from].concat()
                     } else {
-                        format!("{} · off", e.device_name)
+                        [&e.device_name, " · off"].concat()
                     },
                     mark,
                     red,
@@ -1701,7 +1706,7 @@ fn also_line(words: &str, e: &Edit) -> String {
     if e.also.is_empty() {
         return String::new();
     }
-    format!("{words}{}", e.also)
+    [words, &e.also].concat()
 }
 
 /// How `e` stands against what the devices say now; its words anew while it holds.
@@ -1821,7 +1826,12 @@ pub fn column_words(m: &Matrix, col: &str) -> Option<(String, String)> {
                         rest.push_str(t);
                     }
                 }
-                return Some((format!("{} · {}", d.name, c.label), rest));
+                // A Dante line's is called by the device's name already.
+                let what = match b.kind {
+                    BlockKind::Line => c.label.clone(),
+                    _ => [&d.name, " · ", &c.label].concat(),
+                };
+                return Some((what, rest));
             }
         }
     }

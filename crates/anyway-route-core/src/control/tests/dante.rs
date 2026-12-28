@@ -416,7 +416,7 @@ fn the_lines_are_carried_here_once_chosen() {
         caps: ENGINE_CAPS,
     };
     lock(&a.core).carry_lines(100_000, 0, identity, Ipv4Addr::new(192, 0, 2, 11));
-    assert!(a.lines().text.contains("carries the Dante lines"));
+    assert!(a.lines().text.contains("sends to the Dante devices"));
     a.now.store(140_000, Ordering::Relaxed);
     let (id, ssrc) = {
         let mut core = lock(&a.core);

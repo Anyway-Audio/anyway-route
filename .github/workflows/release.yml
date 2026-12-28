@@ -203,16 +203,14 @@ jobs:
       - name: Build Anyway.driver at the pinned commit
         id: driver
         env:
-          # Anyway Stream's macos-driver/build.sh at v0.1.0-beta.15 (as it was at beta.7), whose lines the cross
-          # build below follows.
+          # Anyway Stream's macos-driver/build.sh at v0.1.0-beta.17 (as it was at beta.7), whose lines the
+          # cross build below follows.
           BUILD_SH_SHA256: ed372e5cfa08ae47c95740985cebe36b91b7af1d3349002b44af774b834f1844
         run: |
           set -euo pipefail
-          bridge=$(awk '/^name = "anyway-card-bridge"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          scripts/check-stream-pin.sh
           set -- $(grep -v '^#' packaging/macos/anyway-stream.pin)
           tag=$1 commit=$2
-          [ -n "$bridge" ] || { echo "::error::anyway-card-bridge is not in Cargo.lock"; exit 1; }
-          [ "$tag" = "v$bridge" ] || { echo "::error::packaging/macos/anyway-stream.pin names $tag, Cargo.lock's anyway-card-bridge is $bridge"; exit 1; }
           src="$RUNNER_TEMP/anyway-stream"
           git init --quiet "$src"
           git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "refs/tags/${tag}:refs/tags/${tag}"

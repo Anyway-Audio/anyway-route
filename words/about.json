@@ -402,9 +402,17 @@
     ]
   },
   "dante_remove_spare_ask": {
-    "note": "A question; this computer only stands by.",
+    "note": "A question; {computer} only stands by, or has a copy of what was removed on the one that sends.",
     "places": [
-      { "name": "device", "kind": "name", "example": "Stage left amp" }
+      { "name": "device", "kind": "name", "example": "Stage left amp" },
+      { "name": "computer", "kind": "name", "example": "Booth" }
+    ]
+  },
+  "dante_removed_on": {
+    "note": "In place of what is sent, on a computer that stands by; {other} is the one that sends to the others.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Rack" },
+      { "name": "computer", "kind": "name", "example": "Booth" }
     ]
   },
   "dante_carry_here": {

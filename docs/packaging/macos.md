@@ -25,7 +25,8 @@ It installs:
 `anyway-card-bridge` the program is built on (Stream's `macos-driver/build.sh`), so the driver
 and the program share one shared-memory layout. The commit is pinned in
 `packaging/macos/anyway-stream.pin`; the job "Anyway Card driver" refuses to build unless its
-tag is `v` and the bridge's version in `Cargo.lock`, and the tag still names that commit. It
+tag is `v` and the bridge's version in `Cargo.lock` (`scripts/check-stream-pin.sh`, which every
+CI run checks too), and the tag still names that commit. It
 builds on a runner of its own, which reads no secret; the build job then signs the driver with
 the Developer ID Application certificate. The package's preinstall
 removes the driver in place (whatever build it was: one installed by hand with Stream's

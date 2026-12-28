@@ -261,10 +261,9 @@ pub struct Device {
     /// The Dante lines (AnywayEngine class version 5, GetDanteLines, all pages of it). `None`: not
     /// read, or it does not do them.
     pub dante: Option<DanteLinesEntry>,
-    /// Whether it is the one that carries those lines, where `info` does not tell (feature
-    /// `phone`): an app forgets a device's ID with its connection, and shows of two that say one ID
+    /// Whether it is the one that carries those lines, where `info` does not tell (read with
+    /// feature `phone` alone): an app forgets a device's ID with its connection, and shows of two that say one ID
     /// only the first with it. None: `info` tells.
-    #[cfg(feature = "phone")]
     pub carries_lines: Option<bool>,
     pub alerts: Vec<AlertEntry>,
     pub health: Option<HealthEntry>,
@@ -304,6 +303,14 @@ pub struct Device {
     /// The members it answered it does not have (the page's `unsupported`: "clock", "health",
     /// ...): what they would show is said to be not reported.
     pub unsupported: Vec<String>,
+}
+
+impl Device {
+    /// Whether it hears a stream of this name announced.
+    #[inline(never)]
+    pub(crate) fn hears(&self, name: &str) -> bool {
+        self.streams_seen.iter().any(|s| s.name == name)
+    }
 }
 
 /// What this controller may do on a device (AnywayDevice GetMyAccess): its role (1 viewer, 2
@@ -1131,25 +1138,28 @@ pub fn isolated(name: &str) -> String {
 
 /// A name in a line drawn beside other names: isolated ([`isolated`]) in the apps (feature
 /// `phone`), as it is on the routing page.
+#[cfg(feature = "phone")]
 fn drawn(name: &str) -> String {
-    if cfg!(feature = "phone") {
-        isolated(name)
-    } else {
-        name.to_string()
-    }
+    isolated(name)
+}
+#[cfg(not(feature = "phone"))]
+fn drawn(name: &str) -> &str {
+    name
 }
 
 /// A send's channel, "<name> <channel>", its name as drawn beside others ([`drawn`]).
+#[cfg(feature = "phone")]
 fn send_drawn(label: &str) -> String {
-    if !cfg!(feature = "phone") {
-        return label.to_string();
-    }
     match label.rsplit_once(' ') {
         Some((name, ch)) if !ch.is_empty() && ch.bytes().all(|b| b.is_ascii_digit()) => {
             format!("{} {ch}", drawn(name))
         }
         _ => drawn(label),
     }
+}
+#[cfg(not(feature = "phone"))]
+fn send_drawn(label: &str) -> &str {
+    label
 }
 
 /// Sorts `v` by `cmp`, stably, as `sort_by` does. Every list the view sorts goes through this one

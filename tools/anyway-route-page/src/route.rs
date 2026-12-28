@@ -695,7 +695,7 @@ impl Lock {
                 };
                 let marks = s.marks.iter().map(|m| texts(m)).collect();
                 Value::Array(vec![
-                    texts(&[mode.into(), s.word, s.bad, s.quiet, s.done]),
+                    texts(&[mode.into(), s.word, s.bad, s.quiet, s.done, s.hint.into()]),
                     s.planned.into(),
                     s.off.into(),
                     s.failed.into(),
@@ -1015,11 +1015,11 @@ impl RouteView {
                 }
                 lock::Tap::Edit => json!({ "type": "edit" }),
                 lock::Tap::Open { open } => json!({ "type": "open", "open": open }),
-                // The page's matrix has no Listen columns (it never asks for them).
-                lock::Tap::Listen { ear, source } => {
-                    json!({ "type": "listen", "ear": ear, "source": source })
-                }
                 lock::Tap::Nothing { why } => json!({ "type": "nothing", "why": why }),
+                // Built with the apps in one workspace there is one more, the phone's Listen; the
+                // page's matrix has no such columns.
+                #[allow(unreachable_patterns)]
+                _ => Value::Null,
             })
         })
     }

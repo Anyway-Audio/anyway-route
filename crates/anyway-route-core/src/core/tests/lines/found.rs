@@ -403,14 +403,14 @@ fn a_line_that_is_not_sent_says_why() {
         ("another carries them and is not there", |r| {
             let rack = Computer { id: computer(9), name: "Rack".into() };
             r.c.set_line_carriers(r.now, r.now, vec![rack]).unwrap();
-        }, "Rack carries the Dante lines, and it is not heard"),
+        }, "Rack sends to the Dante devices, and it is not heard"),
         ("this computer with a new device ID", |r| {
             r.c.stopping(r.now, r.now);
             r.sessions.clear();
             r.open.clear();
             r.listens.clear();
             r.c = start(&r.d, r.now, false, computer(8));
-        }, "press Carry them on this computer"),
+        }, "press Send from this computer"),
         ("a send of the patch file has its address", |r| {
             r.c.set_inputs(r.now, r.now, vec!["In 1".into()]).unwrap();
             let mic = NewSend { name: "Mic".into(), sources: vec![1], enabled: true };
@@ -520,7 +520,7 @@ fn why_a_channel_is_silent_is_the_true_reason() {
     put_file(&mut r, &d);
     r.run(20_000);
     let said = r.alert(AlertKind::LineSilent).unwrap();
-    assert!(!said.contains("no packets"), "{said}");
+    assert!(!said.contains("no audio arrives"), "{said}");
     assert!(
         said.contains("not received: the lines carry 32 different sources already"),
         "{said}"
@@ -1002,7 +1002,7 @@ fn a_source_that_led_ptp_and_is_off_brings_no_packets() {
         assert_eq!(r.alert(AlertKind::LineOtherClock), None);
     }
     let said = r.alert(AlertKind::LineSilent).unwrap();
-    assert!(said.contains("X: no packets"), "{said}");
+    assert!(said.contains("X: no audio arrives"), "{said}");
     // It is back, and does not follow the new one: now it is the clock.
     r.units[0].on = true;
     r.announce(0);

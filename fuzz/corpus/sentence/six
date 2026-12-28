@@ -1,0 +1,2 @@
+
+{count, plural, zero {PTP {by} {leader} {last} {last_leader}} one {PTP {by} {leader} {last} {last_leader}} two {PTP {by} {leader} {last} {last_leader}} few {PTP {by} {leader} {last} {last_leader} {count}} many {PTP {by} {leader} {last} {last_leader} {count}} other {# PTP {by} {leader} {last} {last_leader}}}

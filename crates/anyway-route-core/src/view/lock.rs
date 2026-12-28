@@ -7,8 +7,12 @@
 //! route's state, a send, a receive, a clock, an alert) opens what it comes from in every mode.
 //! Every screen opens locked.
 
+// `drawn` gives a String to the phone and what it was given to the page.
+#![cfg_attr(not(feature = "phone"), allow(clippy::borrow_deref_ref))]
+
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "phone")]
 use super::listen::{Ear, ListenSource};
 #[cfg(feature = "phone")]
 use super::matrix::LISTEN_DEVICE;
@@ -111,6 +115,7 @@ pub enum Tap {
     },
     /// Toggle `source` on the phone's `ear` (`ListenPatch::toggle`): no engine is called. Only
     /// the phone's build makes one (feature `phone`).
+    #[cfg(feature = "phone")]
     Listen {
         ear: Ear,
         source: ListenSource,
@@ -210,8 +215,14 @@ pub fn crossing(
 ) -> Option<Crossing> {
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
-    let (receiver, out_name) = receive_names(devices, &device, output);
-    let to = format!("{} {}", drawn(&receiver), drawn(&out_name));
+    let plain = receive_words(devices, &device, output);
+    #[cfg(not(feature = "phone"))]
+    let to = &plain;
+    #[cfg(feature = "phone")]
+    let to = &{
+        let (receiver, out_name) = receive_names(devices, &device, output);
+        [&*drawn(&receiver), " ", &*drawn(&out_name)].concat()
+    };
     let route = m.route(row, col);
     let send = display_name(&r.name);
     let n = r.channel;
@@ -226,25 +237,38 @@ pub fn crossing(
     let then = match tap(m, devices, mode, &target) {
         // The route's state first, when there is one: "playing · let go to trace".
         Tap::Open { .. } => match route {
-            Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
+            Some(s) => [&s.words.to_lowercase(), " · let go to trace"].concat(),
             None => "let go to trace".to_string(),
         },
         Tap::Edit => "Edits wait for TAKE".to_string(),
-        Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } if route.is_some() => {
-            "let go to disconnect".to_string()
+        #[cfg(feature = "phone")]
+        Tap::Listen { .. } if route.is_some() => "let go to disconnect".to_string(),
+        #[cfg(feature = "phone")]
+        Tap::Listen { .. } => "let go to connect".to_string(),
+        Tap::Plan { plan: Ok(_), .. } if route.is_some() => "let go to disconnect".to_string(),
+        Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
+        Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => {
+            ["cannot route: ", &why].concat()
         }
-        Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } => "let go to connect".to_string(),
-        Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
     // What is read out, in order: the names as they are.
-    let label = label_words(&format!("{send} {n} → {receiver} {out_name}"), route);
-    let short = format!(
-        "{} → {to}",
-        super::send_drawn(&super::take::row_words(devices, &r).1)
-    );
+    let label = label_words(&format!("{send} {n} → {plain}"), route);
+    let short = [
+        &*super::send_drawn(&super::take::row_words(devices, &r).1),
+        " → ",
+        to,
+    ]
+    .concat();
     Some(Crossing {
-        from: format!("{} · {} · {channel}", drawn(&r.device_name), drawn(&send)),
-        to: format!("→ {to}"),
+        from: [
+            &*drawn(&r.device_name),
+            " · ",
+            &*drawn(&send),
+            " · ",
+            &channel,
+        ]
+        .concat(),
+        to: ["→ ", to].concat(),
         state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
         then,
         label,
@@ -261,7 +285,7 @@ fn is_own(r: &RowAt, device: &str, output: u16) -> bool {
 /// A receive in words: "{receiver} {output}".
 pub(super) fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
     let (name, out_name) = receive_names(devices, device, output);
-    format!("{name} {out_name}")
+    [&name, " ", &out_name].concat()
 }
 
 /// A receive's two names, as they are. One of the phone's ears is said by its side (feature
@@ -273,26 +297,30 @@ fn receive_names(devices: &[Device], device: &str, output: u16) -> (String, Stri
     }
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
+    let line = receiver.and_then(|d| super::lines::line_at(d, output));
     let out_name = receiver
         .and_then(|d| super::lines::port(d, output).map(|p| p.name))
         .unwrap_or_else(|| format!("Out {output}"));
-    (name, out_name)
+    match line {
+        // The Dante device's own name: the computer that sends to it is not where it is heard.
+        Some((line, channel)) => (display_name(&line.receiver.name), channel.to_string()),
+        None => (name, out_name),
+    }
 }
 
 /// v2's cell aria-label: the short words, then on with the route's words (and its reason when
 /// it is not playing), or off.
 fn label_words(short: &str, route: Option<&Status>) -> String {
     match route {
-        Some(s) => format!(
-            "{short}: on, {}{}",
-            s.words.to_lowercase(),
-            if s.reason.is_empty() || s.kind == StatusKind::Playing {
-                String::new()
-            } else {
-                format!(" ({})", s.reason)
-            }
-        ),
-        None => format!("{short}: off"),
+        Some(s) => {
+            let quiet = s.reason.is_empty() || s.kind == StatusKind::Playing;
+            let why = match quiet {
+                true => [""; 3],
+                false => [" (", &s.reason, ")"],
+            };
+            [short, ": on, ", &s.words.to_lowercase(), &why.concat()].concat()
+        }
+        None => [short, ": off"].concat(),
     }
 }
 
@@ -334,7 +362,7 @@ pub fn labels(
                 .map(|(col, to)| {
                     let (r, from, (device, output, to)) = (r?, from.as_ref()?, to.as_ref()?);
                     let route = routes.and_then(|cs| cs.get(col));
-                    let label = label_words(&format!("{from} → {to}"), route);
+                    let label = label_words(&[from, " → ", to].concat(), route);
                     Some((label, is_own(r, device, *output)))
                 })
                 .collect()
@@ -463,7 +491,7 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             let gone = |x: &&Device| x.id == c.from && !x.reachable;
             if let Some(x) = devices.iter().find(gone).filter(|_| c.shared && !c.on) {
                 return Tap::Plan {
-                    plan: Err(format!("{} is not reachable", x.name)),
+                    plan: Err([&x.name, " is not reachable"].concat()),
                     also: String::new(),
                     device: c.device,
                 };

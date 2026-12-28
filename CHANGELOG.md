@@ -140,6 +140,147 @@ listed at its end.
 - **No device takes another's place on the phone for what it says of itself.** One found that
   claims the device ID of one the person added is listed beside it, and a line says so; so are
   two of the person's own that answer at once with one ID (cards cloned from one image).
+## 0.1.0-beta.9 (2026-12-28)
+
+What a user notices first:
+
+- **Choosing another source no longer silences the output.** What plays goes on until the new sound is there.
+- **A Dante device on the page is one row that says who does what,** in three steps.
+- **The page says how to begin and what its squares mean,** with fewer words and tags.
+- **Less memory:** `--profile small` keeps within its 32 MB again.
+
+Before the update:
+
+- **Update all computers together,** as with every beta.
+- **The patch file stays as it is.** To go back to 0.1.0-beta.8, install it (on Windows,
+  remove this version first); it reads the same files.
+- **On Linux, a computer in two networks hears streams only by the network it was started on** (`--interface`, and
+  `--second-interface` for a second path). A stream that reached 0.1.0-beta.8 by the other network, as the same
+  multicast group was in use in both, is silent now. Start the engine on the network that the stream comes by.
+- **On the page, "Dante lines" is now "Dante",** "Carry them on this computer" is "Send from this computer", and
+  "Focus" is "Show".
+
+Known limits:
+
+- **"I have done this" is known only to the browser it was pressed in.** Another browser asks again for a Dante
+  device that nothing is routed to yet, and may not ask when you have accepted a replacement.
+- **A sound device plays 64 sources at a time at most,** those that play on for an output still waiting for its new
+  one counted too. If you chose and hear all 64, which takes a device with more than 64 outputs, a new one stays
+  silent until you take one of them away, and an output you switch off can play on until then.
+- **The times below were measured on a PC with a simulated sound card,** not on a Raspberry Pi or another small
+  board, and not at the output of a real device. The memory of `--profile small` was measured on a PC too; the
+  figures for a Raspberry Pi in [docs/running.md](docs/running.md) are those of an earlier version.
+- **Two unicast streams that are both sent to one address and port of this computer** cannot be told apart by it: while
+  both are sent, either may be heard under the name of the one you chose. Give each a port of its own.
+- **A stream over two paths can play the wrong device, very rarely.** It takes all of this: the stream's device is off;
+  another device, heard on the second path only, was renamed and is still announced under the old name; and somebody
+  routes the stream again just then. When the right device comes back, the wrong one plays on. An alert says so after
+  some three minutes, and routing the stream again cures it. 0.1.0-beta.8 has it too.
+- **After a restart of the engine** an output is silent until its source comes: what it played before is not kept.
+- **PTP by address was not tried with a grandmaster of another make.**
+- **No screen offers another language yet,** though the alerts are ready for it.
+- **Those of 0.1.0-beta.8 stand:** no real Dante device has been tried, nor a sound output on a real Mac or Windows
+  computer, and the others listed there but two: a change of source on a Dante device has no gap now (but see "a unicast
+  stream" below), and a pair plays whichever path has another format.
+
+### Changed: what plays goes on until what you chose is there
+
+- **A press no longer silences the output.** The old sound is heard until the new one has come, and the two cross
+  over in 5 ms. Before, the output was silent for 190 ms where the new stream was received already, and for 199 ms
+  where it was not. A stream that is received already, or another channel of it, is now heard at once.
+- **If the new one never comes, the old one plays on, however long.** After 2 s an alert (49) says so: what was
+  chosen, for which outputs, and what is still heard there.
+- **The output is still silent at once** when you switch it off, or when a stream is left because another device has
+  its address.
+- **A unicast stream to the same address and port as the new one stops first** (5004 is the usual port), as the computer
+  could hand the packets of either to the other. The output is silent for a moment, some 0.2 s, until the new one is
+  heard. The same holds where a unicast stream that plays is described anew, and for a Dante device's source.
+  If the new one is announced and nothing comes to that port, the output stays silent, and its square says that no
+  sound arrives: choose the old one again. A new one that is not announced yet silences nothing.
+- **It plays on only while it is itself.** Once the old one has brought nothing for 2 s, or another name is
+  announced at its address, it is let go of, so that no other device is heard in its place.
+- **An output is silent when the new stream is there without the channel you chose.** The alert about its channels
+  says which is missing.
+- Where there is no memory for both (`--profile small`, full), the old one stops first, as before.
+- The same holds for a stream chosen by a controller over AES70 or NMOS, and for Listen on the phone.
+- **When a sound device is full** (64 sources at a time):
+  - A new source that is there is heard within half a second. An old one makes room for it: the one on the output
+    where the new one is to play, which is silent for 50 ms, or else the one heard on the fewest outputs, which are
+    silent until what you chose for them comes.
+  - Outputs that you switch off are silent within 109 ms, and no other falls silent for it, as long as one of the 64
+    places is held for a source that has not come. If all 64 are heard, it takes up to 359 ms, and one old source
+    makes room.
+  - A stream that had left entirely and is chosen again can be silent for 50 ms where it was still heard.
+
+### Changed: the page
+
+- **Each Dante device is one row.** Press **Add**, and it opens in three steps: your computer sends it a stream
+  (done); you set it up once in Dante Controller (to do, with where, what and which value); from then on you choose
+  its sound in the matrix. **I have done this** closes it to one line, "Booth sends it FOH mix 1, 2 from FOH desk".
+  - You are not asked about one that is in use already. You are asked again when you accept a replacement.
+  - When its sound does not arrive, the row says what to start or to check, and names that device while the page still
+    knows it. Some minutes after a device has lost power it is forgotten, and the row says "the device that sends it".
+    **To do** and **Silent** stand over its columns too.
+  - Where two computers have it, it has one column, of the one that sends. The other one's copy is never said to be sent,
+    and takes no press.
+  - **Remove** takes it from the copy of the other computer too, if the page reaches that one. If not, the page says later
+    that a copy is left there.
+  - Its name is its own everywhere. "Anyway Out 1" stands only beside **In Dante Controller**.
+  - The delay, 5 or 10 ms, is on the page of the computer that sends.
+- **Dante devices are listed only under Dante,** also those that only another computer finds. Other devices that send
+  nothing are last on the Send side, under **Not sending**.
+- **"Press LOCKED to edit"** stands on the line under the tabs while there is nothing else to say.
+- **One line under the matrix names every square:** plays, not confirmed, fault, same device. **Level sent** stands
+  over the bars, and **Receive** and **Send** are together at the corner, larger. A computer's own sends are no
+  longer shaded on the Dante devices it sends to.
+- **Fewer tags over the columns.** APP is **Apps** (programs on that computer), JACK is gone, and an output that
+  nobody named is "1". Its title, a screen reader, the trace and the alerts still say "Out 1".
+- **A stream that nobody sees is "Not found"** everywhere, on the page and the phone. It was "Not seen". One that is
+  announced, and whose packets do not come, is said to be found and not playing: look at the cable and the switch.
+- **After a TAKE that failed in part,** the list says "Stays on" what the output was set to, not "Plays": that may
+  never have come.
+- The alert about too much PTP traffic says "1 management message", not "1 management messages".
+
+### Changed: on Anyway Stream 0.1.0-beta.17
+
+It was 0.1.0-beta.15. Beside what stands above:
+
+- **Two networks on one computer are kept apart** (Linux; see "Before the update"). With the same group in both, a device
+  of the wrong one could be played or listed.
+- **A network port that was made again, or whose address moved to another one,** is followed within about a second, by what
+  is received and by the PTP clock. Some of these were silent for good.
+- **The thread that takes a sound input asks for real-time priority** (Linux), so that a busy computer delays it less. Not
+  tried with a real sound card.
+- **One sender with very many announcements no longer keeps new devices off the list.**
+
+### Added
+
+- **PTP by address**, for a network that passes no multicast (IPv4 only, off by default). `--ptp-unicast-leader ADDRESS`
+  follows the clock at that address. `--ptp-unicast-serve` gives time to computers that ask for it, and
+  `--ptp-unicast-client ADDRESS` to one on another subnet. They are options of the program; the page does not show
+  them. They work for one PTP domain: an engine that follows by address has no clock in any other, and one that
+  serves does so by multicast alone, and says so, where another domain's clock ran first
+  ([docs/aes70.md](docs/aes70.md)).
+- **An alert (50) when another PTP program runs on the same computer** (Linux).
+- **The numbered alerts can be translated.** Their sentences are in `words/`, with Pirate as the first language.
+
+### Fixed
+
+- **After a short break of the cable the sound is back within about 3 s.** On a network switch that forgets which streams
+  were asked for, a cable that was out for up to some 1.5 s could cost 10 to 30 s of silence, as Route itself kept the
+  computer from asking again. 0.1.0-beta.7 and beta.8 have the fault. Measured with 300 breaks of 5 to 1,500 ms on
+  a simulated switch: back after 3.1 s at the latest, half of them within about 1 s.
+- **A Dante device's change of source has no gap,** but between two unicast streams to one port. It was 2 to 210 ms.
+- **A stream on two unicast paths is not taken over by another sender** in a silence, nor when it is joined again. The
+  alert says who sends there; route it again to play that one. The same device at a new address plays by itself once
+  only that address is announced.
+- **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was the first.
+- **What you answered about another sender stands when you route again.** If that device was off, the answer was
+  forgotten, and the same alert came once more when it was back.
+- **`--profile small` takes 30.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
+  `scripts/test-memory.sh`). The program's file is 11.4 MB, not 18.8.
+- **With more than 1,024 streams announced on the network** a new one could stay missing until it was announced anew.
+  There is room for all that discovery holds.
 
 ## 0.1.0-beta.8 (2026-12-27)
 

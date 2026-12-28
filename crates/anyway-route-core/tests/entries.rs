@@ -662,6 +662,7 @@ impl W {
         }
         let r = Report {
             beside: None,
+            not_its_sender: None,
             joined: true,
             packet_age_ms: age,
             playing: self.plays.is_some(),

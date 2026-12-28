@@ -38,7 +38,7 @@ AnywayEngine too). Every channel is routed on its own (mono), as on a matrix mix
 
 - `sends`: the rows, what can be sent, by device (`[{key, name, groups}]`): every engine, and
   every stream an engine sees announced or sends (a group of kind "stream"), under the engine
-  that sends it or the address it comes from; a stream a receive is connected to that no engine sees is under "Not seen" (`missing`). Each group's
+  that sends it or the address it comes from; a stream a receive is connected to that no engine sees is under "Not found" (`missing`). Each group's
   `channels` are its rows (`{key, n, label, row}`; `row` says what the row is to a plan).
 - `receives`: the columns, what can receive, by engine (`[{key, name, blocks, ...}]`): its
   outputs (a block of kind "outputs"). A send's pick of its engine's inputs is no column:

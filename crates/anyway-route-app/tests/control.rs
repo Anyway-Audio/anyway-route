@@ -3566,6 +3566,9 @@ impl anyway_route::sink::Sink for Watched {
     fn remove(&mut self, id: anyway_stream_audio::FeedId) {
         self.inner.remove(id)
     }
+    fn remove_unheard(&mut self, id: anyway_stream_audio::FeedId) -> bool {
+        self.inner.remove_unheard(id)
+    }
     fn collect(&mut self) {
         self.inner.collect()
     }

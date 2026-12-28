@@ -96,3 +96,9 @@ test("a location's name stands on end where it does not fit over its few columns
   assert.equal(end["writing-mode"], "vertical-rl");
   assert.equal(end["max-height"], "calc(15 * var(--u))");
 });
+
+test("both red marks are red over the black of a square that is on, and the key has the ring", () => {
+  const on = css.indexOf('\n.x[aria-pressed="true"]::after {');
+  for (const kind of ["dropouts", "nosound", "off", "unknown"]) assert.ok(css.indexOf(`\n.x[data-kind="${kind}"]::after`) > on && on > 0, `${kind}: of equal weight, the later rule holds`);
+  assert.equal(rule('.x[data-kind="dropouts"]::after,\n.mk[data-kind="dropouts"]').background, "var(--red)");
+});

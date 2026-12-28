@@ -276,7 +276,7 @@ pub fn short_name(name: String) -> String {
 /// fields) or 0 (the counts).
 #[uniffi::remote(Record)]
 pub struct ListenStats {
-    /// The subscription's state in the routing page's words ("playing", "the stream is not seen
+    /// The subscription's state in the routing page's words ("playing", "the stream is not found
     /// on the network" and the rest); "starting" before the engine has said.
     pub state: String,
     /// Nothing has arrived since the listening began, [`crate::listen::NOT_HEARD_AFTER`] or
