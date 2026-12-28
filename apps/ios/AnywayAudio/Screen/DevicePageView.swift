@@ -93,18 +93,7 @@ struct DevicePageView: View {
             state.leave()
             model.pageLeft()
         }
-        // Asked before it is done, naming the device as the core showed it; the button holds the
-        // question it was made for (the alert's closing may clear it first).
-        .alert(
-            Text(verbatim: model.trustAsk?.title ?? ""),
-            isPresented: Binding(get: { model.trustAsk != nil }, set: { if !$0 { model.cancelTrust() } }),
-            presenting: model.trustAsk
-        ) { ask in
-            Button(ask.button, role: .destructive) { model.confirmTrust(ask) }
-            Button("Cancel", role: .cancel) { model.cancelTrust() }
-        } message: { ask in
-            Text(verbatim: ask.message)
-        }
+        // "Remove" asks by the screen's alert (ScreenView), as the link's panel does.
         // With -fake-core only, `-open-typed <text>` in Location and `-open-submit YES`
         // (screenshots; `-open-device` and `-open-lock` bring the page up unlocked).
         .task {
@@ -116,7 +105,7 @@ struct DevicePageView: View {
     }
 
     /// What is to be known of the device itself: the core's lines for its row; while another device
-    /// answers in its place, the button that takes it; and "Forget" for one that is saved.
+    /// answers in its place, the button that takes it; and "Remove" for one that is saved.
     @ViewBuilder
     private var trust: some View {
         let id = state.id
@@ -133,7 +122,7 @@ struct DevicePageView: View {
                     trustButton(question.yes) { model.use(question) }
                 }
                 if model.canForget(id) {
-                    trustButton("Forget") { model.askForget(id) }
+                    trustButton("Remove") { model.askForget(id) }
                 }
             }
             .padding(.top, Style.unit * 2)

@@ -16,8 +16,10 @@ struct GridGeometry: Sendable {
         var height: CGFloat { location + device + block + channel }
 
         static let upright = Head(location: 36, device: 120, block: 72, channel: 64)
-        /// A phone turned: little height, so that the rows have some.
-        static let low = Head(location: 22, device: 96, block: 40, channel: 40)
+        /// A phone turned: little height, so that the rows have some (three whole ones on an iPhone 13
+        /// mini with a change planned), and still room for a name such as "Lobby speaker" on end over
+        /// one column, and "Wedge 1".
+        static let low = Head(location: 22, device: 104, block: 32, channel: 48)
     }
     let head: Head
     static let cell: CGFloat = 24

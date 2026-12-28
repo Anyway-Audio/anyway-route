@@ -108,6 +108,19 @@ struct ScreenView: View {
             Button(ask.question.yes) { model.use(ask) }
             Button(ask.question.no, role: .cancel) { model.notNow(ask) }
         }
+        // "Remove", from a device's page or the link's panel: asked before it is done, naming the
+        // device as the core showed it; the button holds the question it was made for (the alert's
+        // closing may clear it first).
+        .alert(
+            Text(verbatim: model.trustAsk?.title ?? ""),
+            isPresented: Binding(get: { model.trustAsk != nil }, set: { if !$0 { model.cancelTrust() } }),
+            presenting: model.trustAsk
+        ) { ask in
+            Button(ask.button, role: .destructive) { model.confirmTrust(ask) }
+            Button("Cancel", role: .cancel) { model.cancelTrust() }
+        } message: { ask in
+            Text(verbatim: ask.message)
+        }
         // No question is raised over a sheet or another question: it waits until they have gone.
         .onChange(of: covered, initial: true) { _, c in devices.covered = c }
         .task {
@@ -253,16 +266,23 @@ struct ScreenView: View {
             if lock.planned || lock.failed { statusButton("List") { model.lockListShown = true } }
         }
         .padding(.vertical, low ? Style.unit / 2 : Style.unit)
+        .fixedSize(horizontal: false, vertical: true)
+        // A button's touch reaches over the grid's top edge.
+        .zIndex(1)
     }
 
+    /// 44 pt to touch, but no higher in the line than nothing: turned, the line is one text line
+    /// high, and the button stands over its edges (the line lies over the grid for that). Build 3's
+    /// button took all the height it was offered, and the line with it a share of the grid's.
     private func statusButton(_ word: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(word).smallCaps().fixedSize()
-                .frame(minWidth: Style.target, maxHeight: .infinity)
+                .frame(minWidth: Style.target, minHeight: Style.target)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize()
+        .frame(height: 0)
     }
 
     /// The grid, or the tree.

@@ -307,6 +307,42 @@ struct ScreenModelTests {
         #expect(felt == [.press, .press, .press, .taken])
     }
 
+    /// The owner, build 3: This phone's Left played; in EDIT, Left off and Right on; TAKE 2 left
+    /// both on. TAKE gives the ears one patch. (The fake core's grid draws Vox, Stage 1-8 channel 8,
+    /// on Left and nothing on Right, whatever plays: the taps are planned against that, so Left plays
+    /// channel 8 here first. Swapping the ears and both off are in ListenModelTests.)
+    @Test func takeOnThisPhoneIsWhatWasPlanned() async throws {
+        // Taps (row, on the Left column) and what plays after TAKE (Left, Right).
+        let cases: [(name: String, taps: [(UInt16, Bool)], end: (UInt16?, UInt16?))] = [
+            ("left off, right on", [(8, true), (4, false)], (nil, 4)),
+            ("right on, left off", [(4, false), (8, true)], (nil, 4)),
+            ("left elsewhere, right on", [(5, true), (4, false)], (5, 4)),
+            ("left off alone", [(8, true)], (nil, nil)),
+            ("right on alone", [(4, false)], (8, 4)),
+        ]
+        for c in cases {
+            let f = Fixture()
+            func source(_ n: UInt16?) -> AnywayAudio.ListenSource? {
+                n.map { ListenSource(stream: "239.0.0.1:5004|Stage 1-8", channel: $0) }
+            }
+            f.listen.setEar(.left, source(8))
+            await f.idle()
+            f.model.pressLock()
+            #expect(f.model.mode == .edit, "\(c.name)")
+            for (row, left) in c.taps { f.model.tap(row: f.row(row), col: left ? f.left : f.right) }
+            await f.idle()
+            #expect(f.model.lockState.word == "Take \(c.taps.count)", "\(c.name)")
+            #expect(f.core.listenPatch() == ListenPatch(left: source(8), right: nil), "\(c.name): nothing before TAKE")
+            let before = f.core.calls.count
+            f.model.pressLock()
+            await f.idle()
+            #expect(f.core.listenPatch() == ListenPatch(left: source(c.end.0), right: source(c.end.1)), "\(c.name)")
+            // One patch, or one stop: nothing in between.
+            let steps = f.core.calls.dropFirst(before).filter { $0.hasPrefix("setListen") || $0 == "stop" }
+            #expect(steps.count == 1, "\(c.name): \(steps)")
+        }
+    }
+
     /// Held, the lock says so to the finger; a press it does not take is a warning.
     @Test func theLockIsFelt() async {
         let f = Fixture()
@@ -1196,9 +1232,9 @@ struct ScreenModelTests {
         f.model.openDevice("d-amp")
         f.model.askForget("d-amp")
         let ask = f.model.trustAsk!
-        #expect(ask.button == "Forget")
-        #expect(ask.title == "Forget \(CoreRules.shortName(f.core.savedDevice(device: "d-amp")!.name))?")
-        #expect(ask.message.hasPrefix("You can add it again."))
+        #expect(ask.button == "Remove")
+        #expect(ask.title == "Remove \(CoreRules.shortName(f.core.savedDevice(device: "d-amp")!.name))?")
+        #expect(ask.message == "It comes back if it answers again.")
         // The alert's closing may clear the question first: the button holds it.
         f.model.cancelTrust()
         f.model.confirmTrust(ask)
@@ -1206,6 +1242,48 @@ struct ScreenModelTests {
         #expect(!f.core.devices().contains { $0.id == "d-amp" })
         #expect(!f.model.devicePath.contains("d-amp"))
         #expect(f.model.problem == nil)
+    }
+
+    /// The link panel's "Remove all not reachable": one question for all of them, each removed, the
+    /// count is "N of N live", and after a restart they are still gone. A route is not touched.
+    @Test func removeAllNotReachable() async throws {
+        let f = Fixture()
+        f.core.addGone(2)
+        await until { f.model.linkRows.count == 7 }
+        #expect(f.model.linkSummary.title == "5 of 7 live")
+        #expect(f.model.removableGone == ["d-gone-1", "d-gone-2"])
+        let acts = f.acts.count
+        f.model.askRemove(f.model.removableGone)
+        let ask = try #require(f.model.trustAsk)
+        #expect(ask.title == "Remove 2 devices?")
+        #expect(ask.button == "Remove" && ask.message == "It comes back if it answers again.")
+        f.model.confirmTrust(ask)
+        await until { f.model.linkRows.count == 5 }
+        #expect(f.core.calls.filter { $0.hasPrefix("forget") } == ["forget d-gone-1", "forget d-gone-2"])
+        #expect(f.model.linkSummary.title == "5 of 5 live")
+        #expect(f.model.removableGone.isEmpty)
+        #expect(f.acts.count == acts)
+        let again = f.again()
+        #expect(!again.linkRows.contains { $0.id.hasPrefix("d-gone") })
+    }
+
+    /// One row swiped: only that one; Cancel keeps it.
+    @Test func removeOneRowAndCancelKeepsIt() async throws {
+        let f = Fixture()
+        f.core.addGone(2)
+        await until { f.model.linkRows.count == 7 }
+        f.model.askRemove(["d-gone-1"])
+        #expect(f.model.trustAsk?.title == "Remove \(CoreRules.shortName("Old engine 1"))?")
+        f.model.cancelTrust()
+        #expect(f.model.linkRows.contains { $0.id == "d-gone-1" })
+        f.model.askRemove(["d-gone-1"])
+        f.model.confirmTrust(try #require(f.model.trustAsk))
+        await until { f.model.linkRows.count == 6 }
+        #expect(!f.model.linkRows.contains { $0.id == "d-gone-1" })
+        #expect(f.model.linkRows.contains { $0.id == "d-gone-2" })
+        #expect(f.model.linkSummary.title == "5 of 6 live")
+        // A live one can be removed too, where the core lets it go.
+        #expect(f.model.canForget("d-amp"))
     }
 
     /// A question about a device that iOS did not show is taken back 2 s later, with a line: its

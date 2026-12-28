@@ -53,7 +53,9 @@ extension GridGeometry {
     ] + GridGeometry.sampleRows(3)
     let up = GridGeometry(rows: rows, columns: GridGeometry.sampleColumns(2))
     let low = GridGeometry(rows: rows, columns: GridGeometry.sampleColumns(2), head: .low)
-    #expect(low.head.height < 200 && low.head.height < up.head.height)
+    // At most 206 pt: three whole rows under it on a turned iPhone 13 mini with a change planned
+    // (LayoutUITests), and room for "Lobby speaker" and "Wedge 1" on end.
+    #expect(low.head.height <= 206 && low.head.height < up.head.height)
     for row in rows.indices { #expect(up.y(row) - up.head.height == low.y(row) - low.head.height) }
     #expect(up.height(row: 0) == GridGeometry.noteRow)
 }

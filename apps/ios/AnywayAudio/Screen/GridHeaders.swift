@@ -99,7 +99,10 @@ struct GridHeaders: View {
                         .multilineTextAlignment(.leading)
                 }
             }
+            // Clear of the rules on both sides ("LISTEN" over two columns touched them); turned, the
+            // one line needs the room ("STAGE").
             .padding(.leading, 3)
+            .padding(.trailing, head == .low ? 0 : 3)
             .padding(.bottom, Style.unit / 2)
             .frame(width: width(run), height: head.location, alignment: .bottomLeading)
             .clipped()

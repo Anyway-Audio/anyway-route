@@ -596,6 +596,17 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
+    /// Adds `count` saved devices that do not answer ("Old engine 1", …), for the panel's Remove
+    /// (-fake-gone, UI tests).
+    func addGone(_ count: Int) {
+        let gone = (1...max(count, 1)).map {
+            DeviceRow(id: "d-gone-\($0)", name: "Old engine \($0)", kind: .engine, health: .unknown, clockRole: "—",
+                      clockState: "—", reachable: false)
+        }
+        lock.withLock { rows = gone + rows }
+        notify()
+    }
+
     /// Adds a device with the given name, for tests of names from the network.
     func addDevice(name: String) -> String {
         let id = "d-\(UUID().uuidString)"

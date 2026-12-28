@@ -223,14 +223,16 @@ final class ScreenModel {
         }
     }
 
-    /// "Forget" asked about, waiting for the person: the device as the core showed it then, given
-    /// back to it.
+    /// "Remove" asked about, waiting for the person: the devices as the core showed them then,
+    /// given back to it.
     struct TrustAsk: Equatable {
-        let shown: Shown
+        let shown: [Shown]
         /// The question, a fixed shape: the name short and isolated.
-        var title: String { "Forget \(CoreRules.shortName(shown.name))?" }
-        var message: String { "You can add it again.\nAddress: \(shown.address)" }
-        var button: String { "Forget" }
+        var title: String {
+            shown.count == 1 ? "Remove \(CoreRules.shortName(shown[0].name))?" : "Remove \(shown.count) devices?"
+        }
+        var message: String { "It comes back if it answers again." }
+        var button: String { "Remove" }
     }
     private(set) var trustAsk: TrustAsk?
 
@@ -241,18 +243,32 @@ final class ScreenModel {
         core.canForget(device: id)
     }
 
-    /// A tap on "Forget": asks first, naming the device as it is saved.
-    func askForget(_ id: String) {
-        guard !asking, let shown = core.savedDevice(device: id) else { return }
+    /// "Remove" on a device's page, or a row of the link's panel swiped: asks first, naming the
+    /// device as it is saved.
+    func askForget(_ id: String) { askRemove([id]) }
+
+    /// "Remove" for these devices (those the core lets go of): asks first.
+    func askRemove(_ ids: [String]) {
+        let shown = ids.filter { core.canForget(device: $0) }.compactMap { core.savedDevice(device: $0) }
+        guard !asking, !shown.isEmpty else { return }
         trustAsk = TrustAsk(shown: shown)
         takeBackUnlessShown()
     }
 
-    /// Confirmed, the question `ask` (its button holds it): done on the device asked about.
+    /// The panel's rows that are not reachable and can be removed: "Remove all not reachable".
+    var removableGone: [String] {
+        linkRows.filter { !$0.reachable && core.canForget(device: $0.id) }.map(\.id)
+    }
+
+    /// Confirmed, the question `ask` (its button holds it): done on the devices asked about, each
+    /// on its own (one the core refuses says why, and the others go). A route that uses one is not
+    /// touched.
     func confirmTrust(_ ask: TrustAsk) {
         if trustAsk == ask { trustAsk = nil }
-        if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: ask.shown) }) {
-            devicePath.removeAll { $0 == ask.shown.id }
+        for shown in ask.shown {
+            if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: shown) }) {
+                devicePath.removeAll { $0 == shown.id }
+            }
         }
     }
 
@@ -810,16 +826,19 @@ final class ScreenModel {
     /// Carries the take out off the main actor (it waits for every engine), then shows what came
     /// of it: what was not taken opens the list.
     private func carryOut() {
-        // The phone's own ears, by the listening's one worker: it has the audio session.
+        // The phone's own ears, by the listening's one worker: it has the audio session. All of them
+        // in one patch, so that nothing stops between them and an ear not planned plays on.
+        var ears: [(ear: Ear, source: ListenSource, on: Bool)] = []
         for e in lock.earsTaken() {
             // Another device may have come in the sender's place since it was planned.
             if e.on, let from = owners.rows[e.row], let question = core.question(device: from) {
                 lastProblem = question.said
                 feel(.refused)
             } else {
-                listen.want(e.ear, e.source, on: e.on)
+                ears.append((e.ear, e.source, e.on))
             }
         }
+        listen.want(ears)
         let core = self.core
         acting += 1
         Task {

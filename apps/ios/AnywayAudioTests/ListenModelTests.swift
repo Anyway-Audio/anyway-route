@@ -212,6 +212,117 @@ struct ListenModelTests {
         #expect(core.listenReport() == nil)
     }
 
+    // MARK: Several ears at once (build 3: Left off and Right on came out as both on)
+
+    /// Plays `left` and `right`, one after the other, and waits.
+    private func play(_ model: ListenModel, _ left: ListenSource?, _ right: ListenSource?) async {
+        model.setEar(.left, left)
+        await model.untilIdle()
+        model.setEar(.right, right)
+        await model.untilIdle()
+    }
+
+    private func source(_ i: Int, _ channel: UInt16 = 1) -> ListenSource {
+        ListenSource(stream: core.streams()[i].id, channel: channel)
+    }
+
+    /// The owner, build 3: Left plays A; Left off and Right to B; both played. One patch of both
+    /// ears, in either order.
+    @Test func leftOffAndRightOnInOnePatch() async {
+        for flipped in [false, true] {
+            let core = FakeCore()
+            let model = ListenModel(core: core)
+            let a = ListenSource(stream: core.streams()[0].id, channel: 1)
+            let b = ListenSource(stream: core.streams()[1].id, channel: 2)
+            model.setEar(.left, a)
+            await model.untilIdle()
+            let ears: [(ear: Ear, source: ListenSource, on: Bool)] = [(.left, a, false), (.right, b, true)]
+            model.want(flipped ? ears.reversed() : ears)
+            await model.untilIdle()
+            #expect(core.listenPatch() == ListenPatch(left: nil, right: b), "flipped \(flipped)")
+            #expect(model.current?.patch == ListenPatch(left: nil, right: b))
+            #expect(!core.calls.contains("stop"), "nothing stops in between")
+        }
+    }
+
+    /// The same by two quick taps (DIRECT): the stop of the first is the base of the second, not
+    /// the core's patch that still has Left.
+    @Test func leftOffThenRightOnAtOnce() async {
+        let model = ListenModel(core: core)
+        let (a, b) = (source(0), source(1, 2))
+        model.setEar(.left, a)
+        await model.untilIdle()
+        model.want(.left, a, on: false)
+        model.want(.right, b, on: true)
+        await model.untilIdle()
+        #expect(core.listenPatch() == ListenPatch(left: nil, right: b))
+        #expect(model.current?.patch == ListenPatch(left: nil, right: b))
+    }
+
+    /// Left off and Right on while Left is still starting.
+    @Test(.timeLimit(.minutes(1))) func leftOffAndRightOnWhileLeftStarts() async throws {
+        let model = ListenModel(core: core)
+        let (a, b) = (source(0), source(1, 2))
+        core.holdListens = true
+        model.setEar(.left, a)
+        try await Task.sleep(for: .milliseconds(30))
+        model.want(.left, a, on: false)
+        model.want(.right, b, on: true)
+        core.holdListens = false
+        await model.untilIdle()
+        #expect(core.listenPatch() == ListenPatch(left: nil, right: b))
+        #expect(model.current?.patch == ListenPatch(left: nil, right: b))
+    }
+
+    /// The ears swapped, at once and by two quick taps.
+    @Test func theEarsSwap() async {
+        let model = ListenModel(core: core)
+        let (a, b) = (source(0), source(1, 2))
+        await play(model, a, b)
+        model.want([(.left, b, true), (.right, a, true)])
+        await model.untilIdle()
+        #expect(core.listenPatch() == ListenPatch(left: b, right: a))
+        model.want(.left, a, on: true)
+        model.want(.right, b, on: true)
+        await model.untilIdle()
+        #expect(core.listenPatch() == ListenPatch(left: a, right: b))
+    }
+
+    /// Both off is one stop.
+    @Test func bothOffStops() async {
+        let model = ListenModel(core: core)
+        let (a, b) = (source(0), source(1, 2))
+        await play(model, a, b)
+        model.want([(.left, a, false), (.right, b, false)])
+        await model.untilIdle()
+        #expect(core.listenPatch().isEmpty)
+        #expect(model.current == nil)
+        #expect(core.calls.last == "stop")
+    }
+
+    /// Left to another source and Right off.
+    @Test func leftElsewhereAndRightOff() async {
+        let model = ListenModel(core: core)
+        let (a, b, c) = (source(0), source(1, 2), source(2, 1))
+        await play(model, a, b)
+        model.want([(.left, c, true), (.right, b, false)])
+        await model.untilIdle()
+        #expect(core.listenPatch() == ListenPatch(left: c, right: nil))
+        #expect(model.current?.patch == ListenPatch(left: c, right: nil))
+    }
+
+    /// Only Left changes: Right plays on, with no stop and no second patch between.
+    @Test func oneEarChangedLeavesTheOther() async {
+        let model = ListenModel(core: core)
+        let (a, b, c) = (source(0), source(1, 2), source(2, 1))
+        await play(model, a, b)
+        let before = core.calls.count
+        model.want([(.left, c, true)])
+        await model.untilIdle()
+        #expect(Array(core.calls.dropFirst(before)).filter { $0.hasPrefix("setListen") || $0 == "stop" }
+            == ["setListen L=\(c.stream):1 R=\(b.stream):2"])
+    }
+
     @Test func statsFormat() async {
         #expect(StatsFormat.ms(92) == "92 ms")
         #expect(StatsFormat.ms(0.42) == "0.4 ms")
