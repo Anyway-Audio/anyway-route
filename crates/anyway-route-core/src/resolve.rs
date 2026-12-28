@@ -874,9 +874,9 @@ struct Sub {
     /// not theirs.
     rival: Option<Ipv4Addr>,
     not_rival: Option<Ipv4Addr>,
-    /// Rule 21: the second path's sender of the unit it is known by, and where that is sent to, also
-    /// while another plays in its place.
-    its_second: Option<(Address, Ipv4Addr)>,
+    /// Rule 21: the second path's sender of the unit it is known by, and where its two paths are
+    /// sent to, also while another plays in its place.
+    its_second: Option<([Option<Address>; 2], Ipv4Addr)>,
     /// Rule 22: whom a person accepted while it played on the second path alone.
     accepted: Option<Ipv4Addr>,
     /// Rule 8: its packets are not as described: joined, and shown as a format mismatch.
@@ -3097,7 +3097,8 @@ impl Sub {
             None => [first.zip(unit.from), None],
         };
         let its = unit.last.is_some_and(|l| Some(l.from.0) == unit.from);
-        self.its_second = self.known[1].filter(|_| its);
+        let at = self.known.map(|k| k.map(|(at, _)| at));
+        self.its_second = self.known[1].filter(|_| its).map(|(_, a)| (at, a));
         self.certain = [true; 2];
     }
 
@@ -3123,11 +3124,10 @@ impl Sub {
         unit.from.filter(|_| unit.by.is_some())
     }
 
-    /// Rule 21: who sent the second path of the unit it is known by to `at`.
-    fn its_second_at(&self, at: Option<Address>) -> Option<Ipv4Addr> {
-        self.its_second
-            .filter(|(to, _)| Some(*to) == at)
-            .map(|(_, a)| a)
+    /// Rule 21: who sent the second path of the unit it is known by, where its two are sent to now.
+    fn its_second_here(&self) -> Option<Ipv4Addr> {
+        let here = self.its_second.filter(|(at, _)| *at == self.paths_at());
+        here.map(|(_, a)| a)
     }
 
     /// Rule 21: whether what plays on the second path may be from the unit it is known by, as far as
@@ -3352,7 +3352,7 @@ fn group(
             // The unit known is known wherever its stream moves, and after others played.
             false => {
                 let unit = sub.known_unit().filter(|_| path == 0);
-                let second = sub.its_second_at(Some(at)).into_iter().chain(sub.accepted);
+                let second = sub.its_second_here().into_iter().chain(sub.accepted);
                 let second = second.filter(|_| path == 1);
                 let device = sub.device_at.iter().copied();
                 device.chain(unit).chain(second).collect()
@@ -4050,7 +4050,7 @@ fn weigh_unit(
     // The second path alone: an announcement of its name gives it there, or it is the address the
     // unit known sends from. Never the time it has played.
     let second = j.from[1].filter(|_| from.is_none());
-    let plays_known = |b| [sub.known_unit(), sub.its_second_at(at[1])].contains(&Some(b));
+    let plays_known = |b| [sub.known_unit(), sub.its_second_here()].contains(&Some(b));
     let given = second.zip(at[1]).is_some_and(|(b, at)| {
         let (own, _) = announced_at(sub, sources, at);
         own.iter().any(|s| claims(s).any(|c| c == b)) || plays_known(b)
@@ -4114,7 +4114,7 @@ fn weigh_unit(
         let its = given.is_some() && unit.session == given;
         let device = device_of(devices, b, unit.device.as_ref());
         let same = device.is_some() && device == unit.device;
-        let its_own = [sub.known_unit(), sub.its_second_at(at[1]), sub.accepted];
+        let its_own = [sub.known_unit(), sub.its_second_here(), sub.accepted];
         let same = same || its_own.contains(&Some(b));
         let at = at[1].filter(|_| sub.certain[1]);
         if unit.is_known() && !(twin || its || same) {
@@ -4124,7 +4124,7 @@ fn weigh_unit(
         if unit.is_known() {
             sub.recognised();
             if twin || its || device.is_some() && device == unit.device {
-                sub.its_second = at.map(|at| (at, b)).or(sub.its_second);
+                sub.its_second = at.map(|at| ([Some(first), Some(at)], b)).or(sub.its_second);
             }
             return;
         }
@@ -4139,7 +4139,7 @@ fn weigh_unit(
             });
             sub.confirm("it is told to be its own");
             if let Some(learned) = learned {
-                sub.its_second = at.map(|at| (at, b));
+                sub.its_second = at.map(|at| ([Some(first), Some(at)], b));
                 remember_unit(sub, learned, acts);
             }
             return;
@@ -4269,7 +4269,7 @@ fn weigh_unit(
     remember_unit(sub, kept, acts);
     let its = from.is_some() && from == sub.known_unit();
     if let Some(second) = sub.known[1].filter(|_| its && sub.certain[1]) {
-        sub.its_second = Some(second);
+        sub.its_second = Some(([Some(first), Some(second.0)], second.1));
     }
 }
 
