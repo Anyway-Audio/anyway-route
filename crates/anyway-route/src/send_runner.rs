@@ -1335,6 +1335,35 @@ mod tests {
         }
     }
 
+    /// What those that hear a send here read is what the send went out with, gap and all, at the
+    /// frame it was taken; and with nobody to hear it nothing is kept.
+    #[test]
+    fn what_a_send_fills_is_what_is_heard_of_it_here() {
+        let model = ClockModel::fixed(0, 0);
+        let media = MediaClock {
+            sample_rate: 48_000,
+            offset: 0,
+        };
+        let slot = HearSlot::new();
+        let picked = vec![3, 0, 5];
+        let inner = Gapped::new(Box::new(Stamps(vec![2, 4])), &picked);
+        let mut tee = Tee {
+            feed: Box::new(inner),
+            slot: slot.clone(),
+        };
+        let mut sent = vec![0.0; 48 * 3];
+        // Nobody hears: it goes out as it did.
+        tee.fill(0, &model, &media, &mut sent);
+        assert_eq!(slot.last_ns(), None);
+        let mut reader = slot.join(48_000, 3).unwrap();
+        let first = tee.fill(48, &model, &media, &mut sent);
+        let mut heard = vec![9.0; 48 * 3];
+        reader.read(first as u32, &mut heard);
+        assert_eq!(heard, sent);
+        assert!(heard.chunks(3).all(|f| f[1] == 0.0 && f[0] != 0.0));
+        assert!(slot.last_ns().is_some());
+    }
+
     /// A source whose feeds of input 1 panic at their tenth packet.
     struct Panicky;
 
