@@ -52,7 +52,7 @@ mod judge2;
 mod lines;
 mod play;
 pub use lines::channel_set;
-use play::{Driven, Output, Play};
+use play::{Driven, Hush, Output, Play};
 
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
 ///
@@ -226,7 +226,18 @@ struct Cards(
     BTreeMap<usize, i64>,
     /// By the patch's outputs, whole blocks: what is heard on each, and who is to play it.
     Vec<Output>,
+    /// By block: outputs that are switched off, and heard, as the mixer has no room.
+    BTreeMap<usize, Off>,
 );
+
+/// Outputs of a device that are switched off and heard yet: what is heard there is on others too, and the
+/// mixer has no place for each feed that would go on without them.
+#[derive(Default)]
+struct Off {
+    /// Since when; None: there are none, or they are about to be silent.
+    since_ns: Option<i64>,
+    hush: Option<Hush>,
+}
 
 /// How long a device of [`Runner::set_card`] has to find its time once it is there: what its player
 /// skips and lacks meanwhile is its start, not a stream with dropouts (which is shown for a
@@ -243,6 +254,14 @@ struct Start {
 }
 
 impl Cards {
+    /// Every feed on the device of `block` is to go: that of silence too.
+    fn end_hush(&mut self, block: usize) {
+        let hush = self.4.remove(&block).and_then(|off| off.hush);
+        if let (Some(hush), Some((sink, table))) = (hush, self.both(block)) {
+            hush.end(sink, table);
+        }
+    }
+
     fn get(&self, block: usize) -> Option<&dyn Sink> {
         self.0.get(&block).map(|s| &**s as &dyn Sink)
     }
@@ -2742,6 +2761,7 @@ impl Runner {
         }
         self.try_waiting(now_ns);
         self.look();
+        self.mind_off(now_ns);
         self.trim_all(now_ns);
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
@@ -2817,6 +2837,51 @@ impl Runner {
         reports
     }
 
+    /// An output that is switched off is to be silent soon, however full the mixer is, and none that is to be
+    /// played silent for it. Where the feeds that are heard there and on others are more than there is room to
+    /// split, one of silence takes the outputs ([`Hush`]), before anything else is added. Its place is that of
+    /// a feed that waits for a stream that does not come; without one, an old one gives way before long
+    /// ([`Runner::gives_way`]).
+    fn mind_off(&mut self, now_ns: i64) {
+        let blocks: Vec<usize> = self.cards.0.keys().copied().collect();
+        for block in blocks {
+            let mut off = self.cards.4.remove(&block).unwrap_or_default();
+            let Some((sink, table)) = self.cards.both(block) else {
+                continue;
+            };
+            off.hush = off.hush.take_if(|h| h.waits(sink, table, now_ns));
+            if off.hush.is_none() {
+                let left = self.leaving.iter().map(|(_, h)| h);
+                let all = self.held.values().chain(left);
+                let plays: Vec<&Play> = all.filter_map(|h| h.plays.get(&block)).collect();
+                let heard: Vec<Vec<usize>> = plays.iter().flat_map(|p| p.off(table)).collect();
+                let places: usize = plays.iter().map(|p| p.places()).sum();
+                let free = MAX_FEEDS.saturating_sub(sink.feeds());
+                off.since_ns = (heard.len() > free).then(|| off.since_ns.unwrap_or(now_ns));
+                if off.since_ns.is_some() {
+                    let outputs = heard.into_iter().flatten().collect();
+                    off.hush = Hush::add(sink, table, &outputs, now_ns);
+                    if off.hush.is_some() {
+                        off.since_ns = None;
+                    } else if places >= MAX_FEEDS {
+                        let absent = |h: &&mut Held| {
+                            let play = h.plays.get(&block);
+                            play.is_some_and(|p| p.waits_for(h.session_number))
+                                && h.quiet(now_ns).contains(&h.session_number)
+                        };
+                        // The one that has not come for longest: another may be about to.
+                        let waits = self.held.values_mut().filter(absent);
+                        let play = waits.min_by_key(|h| h.started_ns);
+                        if let Some(play) = play.and_then(|h| h.plays.get_mut(&block)) {
+                            play.gives_back_place(sink);
+                        }
+                    }
+                }
+            }
+            self.cards.4.insert(block, off);
+        }
+    }
+
     /// Where what is to play an output has found no room in this pass, what is heard there gives way: it
     /// would wait for that for ever. For want of memory all of it does; in a full mixer, where any place
     /// will do, as few as are needed ([`Runner::gives_way`]).
@@ -2868,11 +2933,11 @@ impl Runner {
         let begins = |h: &Held, p: &Play| p.waits_for_room(now_ns) && comes(h);
         let wait = all.iter().filter(|(_, h, p)| begins(h, p));
         let wait: BTreeSet<u32> = wait.filter_map(|(id, ..)| *id).collect();
-        let split = all
-            .iter()
-            .filter(|(_, _, p)| p.split_waits(now_ns).is_some())
-            .filter(|(id, ..)| id.is_none_or(|id| !wait.contains(&id)));
-        let needed = wait.len() + split.count();
+        // All that is switched off takes one place, for a moment, and before what waits. So do splits.
+        let off = self.cards.4.get(&block).and_then(|off| off.since_ns);
+        let off = off.is_some_and(|since| now_ns.saturating_sub(since) >= play::ROOM_NS)
+            || all.iter().any(|(_, _, p)| p.split_waits(now_ns));
+        let needed = wait.len().max(usize::from(off));
         let places: usize = all.iter().map(|(_, _, p)| p.places()).sum();
         if needed == 0 || places + needed <= MAX_FEEDS {
             return None;
@@ -2888,8 +2953,8 @@ impl Runner {
                 };
                 let silent = |o: &&usize| table[**o].wanted.is_some_and(|by| !wait.contains(&by));
                 let silent = heard.iter().filter(silent).count();
-                // One that waits itself needs no other place then.
-                let other = p.split_waits(now_ns) != Some(feed.number);
+                // What is switched off there is silent with it.
+                let other = heard.iter().all(|o| table[*o].wanted.is_some());
                 let cost = (silent, other, heard.len(), feed.number);
                 (!heard.iter().any(chosen)).then_some(cost)
             })
@@ -3064,6 +3129,7 @@ impl Runner {
     /// Removes every feed from the engine's card, waiting for their fades (at most FADE_WAIT).
     /// Those on other devices play on.
     fn stop_card(&mut self) {
+        self.cards.end_hush(0);
         let (now_ns, Some((sink, table))) = (local_now_ns(), self.cards.both(0)) else {
             return;
         };
@@ -3123,6 +3189,7 @@ impl Runner {
         }
         self.offer_others();
         let now_ns = local_now_ns();
+        self.cards.end_hush(block);
         if let Some((old, table)) = self.cards.both(block) {
             let left = self.leaving.iter_mut().map(|(_, h)| h);
             let all = self.held.values_mut().chain(left);
@@ -3161,6 +3228,7 @@ impl Runner {
         let lost = self.cards.0.remove(&block);
         let table = self.cards.3.iter_mut().skip(block * BLOCK_OUTPUTS);
         table.take(BLOCK_OUTPUTS).for_each(Output::lost);
+        self.cards.4.remove(&block);
         let left = self.leaving.iter_mut().map(|(_, h)| h);
         for held in self.held.values_mut().chain(left) {
             if held.plays.contains_key(&block) {
@@ -3193,6 +3261,9 @@ impl Runner {
         let left = self.leaving.iter_mut().map(|(_, h)| h);
         for held in self.held.values_mut().chain(left) {
             remove_feeds(&mut self.cards, held, now_ns);
+        }
+        for block in 0..self.cards.3.len().div_ceil(BLOCK_OUTPUTS) {
+            self.cards.end_hush(block);
         }
         let began = std::time::Instant::now();
         loop {

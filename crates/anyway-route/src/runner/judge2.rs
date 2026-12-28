@@ -183,8 +183,17 @@ struct J {
     lossy: u64,
     lasting: BTreeMap<(&'static str, usize), (u64, u64)>,
     full_at: [u64; 2],
+    /// By device: when something came that may need a place in a full mixer, each for one.
+    needs: [Vec<u64>; 2],
+    /// By device: streams that were chosen back a moment ago, and fell silent as they came anew in a full mixer,
+    /// and an output of each.
+    fell: [BTreeMap<usize, usize>; 2],
 }
-const OFF_BUT_FULL: &str = "heard though off, mixer full";
+/// An output that is switched off where what is heard is on others too may take a place more in a full mixer: the
+/// room comes within 250 ms, or something gives way; two passes of 50 ms and two blocks more, the fade and the guard.
+const OFF_IN_FULL: u64 = 400 * MS;
+/// For so long what came may still take the place of what is heard.
+const NEEDS: u64 = 3_000 * MS;
 const FELL: &str = "the choice played, and fell silent";
 /// A pass at most 50 ms, a block at most 21 ms on both sides, the fade and the guard.
 const SOON: u64 = 110 * MS;
@@ -288,6 +297,8 @@ impl J {
             lossy: 0,
             lasting: BTreeMap::new(),
             full_at: [0; 2],
+            needs: [vec![], vec![]],
+            fell: Default::default(),
         }
     }
     fn now(&self) -> i64 {
@@ -474,7 +485,12 @@ impl J {
                 if fell {
                     out.came = false;
                 }
-                fell.then_some(FELL)
+                // One that had left entirely comes as another feed: the old one may make room for it.
+                let anew = self.full[c] && f < out.since + 1_000 * MS;
+                if let (true, true, Some(id)) = (fell, anew, out.want) {
+                    self.fell[c].insert(id.0, o);
+                }
+                (fell && !anew).then_some(FELL)
             }
             Some(Some(id)) => {
                 let quiet = out.quiet_from.take().map_or(0, |q| f - q);
@@ -489,11 +505,9 @@ impl J {
                     out.prior.insert(id);
                     None
                 } else if out.want.is_none() {
-                    Some(if self.full[c] && f < out.shares {
-                        OFF_BUT_FULL
-                    } else {
-                        "heard though off"
-                    })
+                    let takes_room =
+                        self.full[c] && f < out.shares && f < out.since.max(up) + OFF_IN_FULL;
+                    (!takes_room).then_some("heard though off")
                 } else if out.came {
                     Some("another after the choice came")
                 } else if !out.prior.contains(&id) {
@@ -598,6 +612,22 @@ impl J {
             }
         }
     }
+    /// Something came to device `c` that may need a place.
+    fn needs(&mut self, c: usize) {
+        self.needs[c].push(self.f);
+    }
+    /// What was heard on these outputs of device `c`, by its streams, fell silent for want of room: each has to
+    /// have made it for something that came.
+    fn gave_way(&mut self, c: usize, fell: BTreeMap<usize, usize>) {
+        let from = self.f.saturating_sub(NEEDS);
+        self.needs[c].retain(|at| *at >= from);
+        for (stream, o) in fell {
+            if self.needs[c].pop().is_none() {
+                let d = format!("output {o} played {stream}");
+                self.find("silent in a full mixer, for nothing", 0, d);
+            }
+        }
+    }
     fn report(&mut self) {
         self.last = self.f;
         let now = self.now();
@@ -616,6 +646,11 @@ impl J {
         }
         let still = self.r.still_heard(now);
         let first = self.cards[0].n;
+        let mut fell = std::mem::take(&mut self.fell);
+        let calm = [0, 1].map(|c: usize| {
+            let card = &self.cards[c];
+            card.there && !card.stands && self.f >= card.up + LISTENS + self.every
+        });
         for (o, out) in self.outs.iter_mut().enumerate() {
             let full = self.full[usize::from(o >= first)];
             // It rests on the stream that is heard, or was last: for as long as that one sends whole.
@@ -627,8 +662,14 @@ impl J {
                 .filter(|n| w(|w| w.s[*n].whole + 9_600 <= w.s[*n].next));
             // What fell silent while the mixer was full gave way for want of room.
             if full && out.now == Some(None) {
-                out.hold = None;
+                let c = usize::from(o >= first);
+                if let Some(stream) = out.hold.take().filter(|_| calm[c]) {
+                    fell[c].insert(stream, o);
+                }
             }
+        }
+        for (c, fell) in fell.into_iter().enumerate() {
+            self.gave_way(c, fell);
         }
         for o in 0..self.outs.len() {
             let (c, _) = self.at(o);
@@ -795,6 +836,7 @@ impl J {
         plays(&m).then_some(m)
     }
     fn act(&mut self, id: u32, over: bool) {
+        self.sub_needs(id);
         let a = Action::Join {
             id,
             stream: self.stream(self.subs[&id].stream),
@@ -814,6 +856,16 @@ impl J {
         let f = self.f;
         let s = self.subs.get_mut(&id).unwrap();
         (s.joined, s.since) = (true, f);
+    }
+    /// A subscription is to play something else, or anew.
+    fn sub_needs(&mut self, id: u32) {
+        let stream = self.subs[&id].stream;
+        for c in 0..2 {
+            let mut outs = self.outs.iter().enumerate();
+            if outs.any(|(o, out)| self.at(o).0 == c && out.want.is_some_and(|w| w.0 == stream)) {
+                self.needs(c);
+            }
+        }
     }
     fn wanted(&mut self, chosen: BTreeSet<u32>) {
         let mut all = vec![None; BLOCK_OUTPUTS + self.cards[1].n];
@@ -873,6 +925,12 @@ impl J {
                 _ => None,
             };
             (o.want, o.since, o.came) = (*to, f, false);
+        }
+        // All that is switched off at once takes one place.
+        for c in 0..2 {
+            if new.iter().any(|(o, to)| to.is_none() && self.at(*o).0 == c) {
+                self.needs(c);
+            }
         }
         let used: BTreeSet<usize> = self.outs.iter().filter_map(|o| Some(o.want?.0)).collect();
         let gone: Vec<u32> = self
@@ -951,6 +1009,7 @@ impl J {
                 }
                 1 => self.act(id, false),
                 _ => {
+                    self.sub_needs(id);
                     let m = self.map(id);
                     if let Err(e) = self.r.apply(&Action::Refeed { id }, m) {
                         self.say(format!("said {e}"));
@@ -1127,7 +1186,7 @@ fn one(seed: u64, steps: u64) -> J {
     // 0 small, 1 cards pulled and standing, 2 full mixer, 3 two controllers, 4 all of it.
     let full = kind == 2 || kind == 4 && seed.is_multiple_of(3);
     let (outs, streams) = if full {
-        ([[40, 64, 64][(seed / 11 % 3) as usize], 3], 78)
+        ([[40, 64, 100][(seed / 11 % 3) as usize], 3], 78)
     } else {
         ([5, 3], 9)
     };
@@ -1153,13 +1212,36 @@ fn one(seed: u64, steps: u64) -> J {
     if full {
         // As many old ones heard as there can be: 32 streams, given to one that is not there, and others beside.
         w(|w| w.s[77].sends = false);
+        // On the largest device each is heard on two outputs.
         let near = 28 + rnd(5) as usize;
-        let all: Vec<_> = (0..near).map(|o| (o, Some((o, 0)))).collect();
+        let each = if outs[0] == 100 { 2 } else { 1 };
+        let old = near * each;
+        let all: Vec<_> = (0..old).map(|o| (o, Some((o / each, 0)))).collect();
         j.edit(&all, false, false);
         j.run(1_500);
-        let mut n: Vec<_> = (0..near).map(|o| (o, Some((77, 0)))).collect();
-        n.extend((near..outs[0].min(near + 31)).map(|o| (o, Some((o, 0)))));
-        j.edit(&n, false, false);
+        let mut n: Vec<_> = (0..old).map(|o| (o, Some((77, 0)))).collect();
+        n.extend((old..outs[0].min(old + 31)).map(|o| (o, Some((o - old + near, 0)))));
+        // There, the one chosen is not even found at times: it has no feed, and every place is that of one heard, as
+        // some of those beside are split too.
+        let late = each == 2 && rnd(2) == 0;
+        let more = if late { 33 - near } else { 0 };
+        n.extend((0..more).map(|k| (95 + k, Some((near + k, 0)))));
+        j.edit(&n, false, late);
+        if late {
+            j.wanted(BTreeSet::new());
+            let there = j.subs.iter().filter(|(_, s)| !s.joined && s.stream != 77);
+            let there: Vec<u32> = there.map(|(id, _)| *id).collect();
+            there.into_iter().for_each(|id| j.act(id, false));
+            j.run(1_500);
+            let split: Vec<_> = (0..more).map(|k| (old + k, Some((77, 0)))).collect();
+            j.edit(&split, false, true);
+        }
+        j.run(1_500);
+    }
+    if outs[0] == 100 {
+        let every = 1 + rnd(4) as usize;
+        let off: Vec<_> = (0..28).step_by(every).map(|k| (k * 2, None)).collect();
+        j.edit(&off, false, false);
         j.run(1_500);
     }
     for step in 0..steps {
@@ -1243,6 +1325,7 @@ fn one(seed: u64, steps: u64) -> J {
                     j.lossy = u64::MAX / 2;
                 }
                 w(|w| (w.s[n].sends, w.s[n].loses) = (on, loses));
+                (0..2).for_each(|c| j.needs(c));
                 j.say(format!("stream {n} sends {on} loses {loses}"));
             }
         }
@@ -1288,8 +1371,6 @@ fn judge2_random() {
             *ms as f64 / 48.0
         );
     }
-    // Known, and in the changelog: while the mixer is full a change of what plays waits for room.
-    all.retain(|k, _| k != OFF_BUT_FULL);
     assert!(all.is_empty(), "{all:?}");
 }
 
@@ -1465,5 +1546,155 @@ fn an_output_switched_off_waits_for_nobody() {
         assert!(on <= 110, "{on}");
         assert!(j.found.is_empty(), "{:?}", j.found);
         assert_eq!(j.outs[0].now, Some(Some((40, 0))));
+    }
+}
+
+/// Outputs `off` are switched off: for how long the last of them is heard, and which others fall silent.
+fn switched_off(j: &mut J, off: &[usize]) -> (u64, Vec<usize>) {
+    let played: Vec<bool> = j.outs.iter().map(|o| o.now != Some(None)).collect();
+    let all: Vec<_> = off.iter().map(|o| (*o, None)).collect();
+    j.edit(&all, false, false);
+    let quiet = silent(j, 3_000);
+    let on = off.iter().map(|o| 3_000 - quiet[*o]).max().unwrap_or(0);
+    let fell = (0..quiet.len()).filter(|o| played[*o] && quiet[*o] > 0 && !off.contains(o));
+    (on, fell.collect())
+}
+
+/// 32 streams on two outputs each play on, as the one chosen for them is not there, and the mixer is full. However
+/// many of the outputs are switched off at once, all are silent soon, and no other is.
+#[test]
+fn outputs_switched_off_at_once_in_a_full_mixer_silence_no_other() {
+    for (every, many) in [(480, 32), (2_400, 1), (2_400, 8), (2_400, 16), (2_400, 32)] {
+        W.set(None);
+        let mut j = J::new([100, 3], 78, [480, 480], many == 16, every, 5);
+        w(|w| w.s[77].sends = false);
+        let all: Vec<_> = (0..64).map(|o| (o, Some((o / 2, 0)))).collect();
+        j.edit(&all, false, false);
+        j.run(2_000);
+        let mut n: Vec<_> = (0..64).map(|o| (o, Some((77, 0)))).collect();
+        n.extend((64..95).map(|o| (o, Some((o - 30, 0)))));
+        j.edit(&n, false, false);
+        j.run(3_000);
+        assert_eq!(j.cards[0].sink.feeds(), MAX_FEEDS);
+        let off: Vec<usize> = (0..many).map(|k| k * 2).collect();
+        let (on, fell) = switched_off(&mut j, &off);
+        let pass = every / MS;
+        println!(
+            "measured: {many} off at once, a pass {pass} ms: heard for {on} ms, silent {fell:?}"
+        );
+        assert!(on <= 110 && fell.is_empty(), "{many}: {on} ms, {fell:?}");
+        // The one chosen comes, on all that are left.
+        w(|w| w.s[77].sends = true);
+        j.run(3_000);
+        let wrong = (0..95).find(|o| j.outs[*o].now != Some(j.outs[*o].want));
+        assert_eq!(wrong, None);
+        assert!(j.found.is_empty(), "{:?}", j.found);
+    }
+}
+
+/// Every place in the mixer is that of a feed that is heard: fifty of stream 0, each on two outputs where another is
+/// chosen that is not even found, one of it on output 128, and 13 others from output 102 on.
+fn all_heard() -> J {
+    W.set(None);
+    let mut j = J::new([130, 3], 78, [480, 480], false, 2_400, 5);
+    let all: Vec<_> = (0..100).chain([128]).map(|o| (o, Some((0, 0)))).collect();
+    j.edit(&all, false, false);
+    j.run(1_500);
+    for k in 0..50 {
+        let two = [k * 2, k * 2 + 1].map(|o| (o, Some((77, 0))));
+        j.edit(&two, false, true);
+        j.run(300);
+    }
+    let more: Vec<_> = (102..115).map(|o| (o, Some((o - 90, 0)))).collect();
+    j.edit(&more, false, false);
+    j.run(2_000);
+    assert_eq!(j.cards[0].sink.feeds(), MAX_FEEDS);
+    j
+}
+
+/// Where no feed waits for a stream that is not there, one that is heard makes room, and its place is enough for all
+/// that is switched off.
+#[test]
+fn outputs_switched_off_where_all_places_are_heard_take_one_of_them() {
+    for many in [1, 8, 25] {
+        let mut j = all_heard();
+        let off: Vec<usize> = (0..many).map(|k| k * 2).collect();
+        let (on, fell) = switched_off(&mut j, &off);
+        println!("measured: {many} off at once, all places heard: for {on} ms, silent {fell:?}");
+        assert!(on <= 400 && fell.len() == 1, "{many}: {on} ms, {fell:?}");
+        assert!(j.found.is_empty(), "{:?}", j.found);
+    }
+}
+
+/// The place is that of a feed which waits for a stream that is not there, whatever is switched off: here outputs for
+/// which one was chosen that is not even found.
+#[test]
+fn outputs_switched_off_take_the_place_of_a_feed_that_waits_in_vain() {
+    W.set(None);
+    let mut j = J::new([100, 3], 78, [480, 480], false, 2_400, 5);
+    w(|w| w.s[77].sends = false);
+    let all: Vec<_> = (0..62).map(|o| (o, Some((o / 2, 0)))).collect();
+    j.edit(&all, false, false);
+    j.run(2_000);
+    let new: Vec<_> = (0..62).map(|o| (o, Some((76 + o % 2, 0)))).collect();
+    j.edit(&new, false, true);
+    let absent = j.subs.iter().find(|(_, s)| s.stream == 77);
+    let absent = *absent.unwrap().0;
+    j.act(absent, false);
+    j.run(1_000);
+    let more = (64..94).map(|o| (o, Some((o - 30, 0))));
+    let more: Vec<_> = more
+        .chain([(95, Some((34, 0))), (96, Some((35, 0)))])
+        .collect();
+    j.edit(&more, false, false);
+    j.run(2_000);
+    j.edit(&[(95, Some((77, 0))), (96, Some((77, 0)))], false, false);
+    j.run(2_000);
+    assert_eq!(j.cards[0].sink.feeds(), MAX_FEEDS);
+    assert_eq!(j.r.held[&absent].plays[&0].places(), 1);
+    let off: Vec<usize> = (0..31).map(|k| k * 2).collect();
+    let (on, fell) = switched_off(&mut j, &off);
+    println!(
+        "measured: 31 off at once, beside one that waits in vain: for {on} ms, silent {fell:?}"
+    );
+    assert!(on <= 160 && fell.is_empty(), "{on} ms, {fell:?}");
+    assert!(j.found.is_empty(), "{:?}", j.found);
+}
+
+/// A stream that is not there finds no room in a full mixer: what others are to play instead does not wait for it.
+#[test]
+fn a_change_does_not_wait_for_one_that_does_not_come() {
+    let mut j = full(32, 5);
+    j.edit(&[(62, Some((76, 0)))], false, false);
+    j.run(2_500);
+    assert_eq!(j.outs[62].want, Some((76, 0)));
+    let waits = |h: &Held| h.plays.get(&0).is_some_and(|p| p.pending);
+    assert!(j.r.held.values().any(waits));
+    j.edit(&[(40, Some((40, 1)))], false, false);
+    j.run(500);
+    assert_eq!(j.outs[40].now, Some(Some((40, 1))));
+    assert!(j.found.is_empty(), "{:?}", j.found);
+}
+
+/// A stream that had left entirely is chosen back, with every place in the mixer heard: one feed makes room.
+#[test]
+fn a_stream_chosen_back_in_a_full_mixer_is_silent_where_one_was_heard() {
+    for back in [2, 50, 100] {
+        let mut j = all_heard();
+        j.edit(&[(128, Some((40, 0)))], false, false);
+        j.run(2_000);
+        assert_eq!(j.cards[0].sink.feeds(), MAX_FEEDS);
+        assert!((0..100).all(|o| j.outs[o].now == Some(Some((0, 0)))));
+        let all: Vec<_> = (0..back).map(|o| (o, Some((0, 0)))).collect();
+        j.edit(&all, false, false);
+        let quiet = silent(&mut j, 2_000);
+        let fell: Vec<_> = (0..115)
+            .filter(|o| quiet[*o] > 0 && !(100..102).contains(o))
+            .collect();
+        let most = fell.iter().map(|o| quiet[*o]).max();
+        println!("measured: {back} chosen back: silent {fell:?} for {most:?} ms");
+        assert!(fell.len() <= 2 && most <= Some(110), "{fell:?} {most:?}");
+        assert!((0..115).all(|o| j.outs[o].now == Some(j.outs[o].want) || (back..100).contains(&o)));
+        assert!(j.found.is_empty(), "{:?}", j.found);
     }
 }
