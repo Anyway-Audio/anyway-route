@@ -102,6 +102,8 @@ pub const APP_CODE_NOWHERE: &str = "This code gives no address this phone can re
 pub const APP_CODE_SILENT: &str = "{device} did not answer at any address in its code. Is this phone on its network?";
 pub const APP_CODE_SILENT_ONE: &str = "The engine did not answer at any address in its code. Is this phone on its network?";
 pub const APP_PAIR_ELSEWHERE: &str = "This phone cannot reach that address. Is it on the engine’s network?";
+pub const APP_MORE: &str = "{count} more";
+pub const APP_FEWER: &str = "Fewer";
 
 /// By tag, then by key.
 pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
@@ -205,5 +207,7 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("app_code_silent", "{device} did not answer at any berth in her code. Do ye sail her waters?"),
         ("app_code_silent_one", "The engine did not answer at any berth in her code. Do ye sail her waters?"),
         ("app_pair_elsewhere", "This phone cannot sail to that berth. Is she in the engine’s waters?"),
+        ("app_more", "{count} more, arr"),
+        ("app_fewer", "Fewer"),
     ]),
 ];

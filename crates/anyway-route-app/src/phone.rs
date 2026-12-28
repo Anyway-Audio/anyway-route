@@ -675,6 +675,11 @@ impl MobileCore {
                 }
             }
         }
+        // What is listened to is used from now on: nothing else ever plays in its place unasked.
+        let heard = [&kept.left, &kept.right].into_iter().flatten();
+        let from = |s: &ListenSource| phone_send::source_of(&devices, &s.stream).map(|f| f.0);
+        let from: Vec<String> = heard.filter_map(from).collect();
+        self.control.use_all(from.iter().map(String::as_str));
         *self
             .listen_patch
             .lock()

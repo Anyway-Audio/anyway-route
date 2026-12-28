@@ -328,6 +328,14 @@ fn the_other_outputs_are_behind_a_fold() {
         all.iter().filter_map(of).collect()
     };
     let stand = ["257", "258", "1", "2"];
+    if cfg!(feature = "phone") {
+        // On the phone the device that something is routed to stands beside the fold, not in it.
+        let shut = [&stand[..], &["513", "514", "1 false 2"]].concat();
+        assert_eq!(columns(&[]), shut);
+        let open = [&stand[..], &["513", "514", "1 true 0", "769", "770"]].concat();
+        assert_eq!(columns(&[more_key("b")]), open);
+        return;
+    }
     assert_eq!(columns(&[]), [&stand[..], &["2 false 4"]].concat());
     let open = [&stand[..], &["2 true 0", "513", "514", "769", "770"]].concat();
     assert_eq!(columns(&[more_key("b")]), open);

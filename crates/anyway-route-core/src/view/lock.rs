@@ -343,6 +343,7 @@ pub fn labels(
 }
 
 /// The engine a row is the own send of: the row's device when it is an engine, else none.
+#[cfg(feature = "phone")]
 fn owner_of(r: &super::trace::RowAt) -> Option<&str> {
     (r.kind == RowKind::Engine).then_some(r.device.as_str())
 }

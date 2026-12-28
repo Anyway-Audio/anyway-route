@@ -112,5 +112,7 @@
   "app_code_nowhere": "This code charts no course this phone can sail.",
   "app_code_silent": "{device} did not answer at any berth in her code. Do ye sail her waters?",
   "app_code_silent_one": "The engine did not answer at any berth in her code. Do ye sail her waters?",
-  "app_pair_elsewhere": "This phone cannot sail to that berth. Is she in the engine’s waters?"
+  "app_pair_elsewhere": "This phone cannot sail to that berth. Is she in the engine’s waters?",
+  "app_more": "{count} more, arr",
+  "app_fewer": "Fewer"
 }

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::matrix::{Matrix, ReceiveDevice, SendDevice, LISTEN_DEVICE, NOT_SEEN_DEVICE};
+use super::matrix::{ColBlock, Matrix, ReceiveDevice, SendDevice, LISTEN_DEVICE, NOT_SEEN_DEVICE};
 use super::sorted::{SortedMap, SortedSet};
 use super::Inserted;
 
@@ -79,6 +79,9 @@ pub enum DrawnColumn {
         count: usize,
         open: bool,
         fold: Vec<String>,
+        /// What stands over it (feature `phone`): "3 more", or "Fewer" while it is open.
+        #[cfg(feature = "phone")]
+        name: String,
     },
     /// One channel, in block `block`.
     Channel {
@@ -173,6 +176,22 @@ pub fn more_key(device: &str) -> String {
     format!("c:{device}\u{1}more")
 }
 
+/// Whether anything is routed to `b`.
+fn in_use(m: &Matrix, b: &ColBlock) -> bool {
+    let on = |key: &String| m.routes.values().any(|to| to.contains_key(key));
+    b.channels.iter().any(|c| on(&c.key))
+}
+
+/// What stands over the fold of `n` other sound outputs.
+#[cfg(feature = "phone")]
+fn more_name(n: usize, open: bool) -> String {
+    use crate::words::{fill, screen};
+    match open {
+        true => screen::APP_FEWER.to_string(),
+        false => fill(screen::APP_MORE, &[("count", &n.to_string())]),
+    }
+}
+
 /// The columns as drawn: a folded location or engine is one column standing for all of its
 /// own; an engine with no channels is one empty column. An open location has no column of its
 /// own (its header spans its engines'). The phone's Listen columns take no fold.
@@ -208,19 +227,27 @@ pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
             } else {
                 let key = more_key(&d.key);
                 let open = folds.contains(&key);
-                let more = || d.blocks.iter().filter(|b| b.more);
-                for (i, b) in d.blocks.iter().enumerate() {
-                    if b.more && (i == 0 || !d.blocks[i - 1].more) {
-                        let all = more().filter(|_| !open).flat_map(|b| &b.channels);
+                // On the phone one that something is routed to is a column of its own, before the
+                // fold: what a computer plays is never hidden behind a sign.
+                let folds = |b: &&ColBlock| b.more && !(cfg!(feature = "phone") && in_use(m, b));
+                let shown = d.blocks.iter().filter(|b| !folds(b));
+                let hidden = || d.blocks.iter().filter(folds);
+                let count = hidden().count();
+                let first = d.blocks.iter().position(|b| folds(&b));
+                for (i, b) in shown.chain(hidden()).enumerate() {
+                    if first.is_some() && i == d.blocks.len() - count {
+                        let all = hidden().filter(|_| !open).flat_map(|b| &b.channels);
                         out.push(DrawnColumn::More {
                             key: key.clone(),
                             device: d.key.clone(),
-                            count: more().count(),
+                            count,
                             open,
                             fold: all.map(|c| c.key.clone()).collect(),
+                            #[cfg(feature = "phone")]
+                            name: more_name(count, open),
                         });
                     }
-                    if b.more && !open {
+                    if folds(&b) && !open {
                         continue;
                     }
                     for c in &b.channels {

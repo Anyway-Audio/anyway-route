@@ -637,5 +637,15 @@
   "app_pair_elsewhere": {
     "note": "Pairing with an address on another network.",
     "places": []
+  },
+  "app_more": {
+    "note": "Over one column of the matrix: so many other sound outputs of a computer are folded away behind it. Very little room, on end.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "app_fewer": {
+    "note": "The same column while they are open: a tap folds them away.",
+    "places": []
   }
 }
