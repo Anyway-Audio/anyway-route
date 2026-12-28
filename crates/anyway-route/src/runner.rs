@@ -7691,15 +7691,18 @@ pub(crate) mod tests {
                 .to_string();
             let turn = std::env::temp_dir().join(format!("anyway-alone-{}", std::process::id()));
             std::fs::create_dir_all(&turn).unwrap();
-            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut program = std::process::Command::new(std::env::current_exe().unwrap());
+            program
                 .args(["--exact", &name, "--nocapture", "--test-threads=1"])
                 .env(ALONE, "1")
                 // This process holds the turn on this machine's loopback for its tests, this one
                 // among them: the other asks for one of its own.
                 .env("TMPDIR", &turn)
                 .env("TMP", &turn)
-                .output()
-                .unwrap();
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let ran = crate::log::tests::started(&mut program);
+            let ran = ran.wait_with_output().unwrap();
             let _ = std::fs::remove_dir_all(&turn);
             let said = String::from_utf8_lossy(&ran.stdout);
             assert!(
