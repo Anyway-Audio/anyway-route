@@ -61,10 +61,11 @@ path page/tests/local-hosts.test.mjs -- the local-host rule's own test: the addr
 match -main.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match -mdns.local crates/anyway-route-core/src/control/mod.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match -mdns.local docs/aes70.md 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match -mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match a.b-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match a.b.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match amp.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local tools/anyway-route-cli/src/dnssd/origins.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match a.b-mdns.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match a.b.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match amp.local tools/anyway-route-cli/src/dnssd/tests.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match anyway.local CHANGELOG.md 7 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local docs/getting-started/*.md 5 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local scripts/install.* 2 -- the name an elected engine answers to (the product's own name, no machine's)
@@ -84,13 +85,16 @@ match 169.254.1.2 crates/anyway-route-app/src/search.rs 1 -- a link-local addres
 match anyway.local docs/aes70.md 18 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local page/tests/network.test.mjs 4 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local tools/anyway-route-cli/src/claim.rs 13 -- the name an elected engine answers to (the product's own name, no machine's)
-match anyway.local tools/anyway-route-cli/src/main.rs 10 -- the name an elected engine answers to (the product's own name, no machine's)
-match kitchen-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match kitchen.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match name.local tools/anyway-route-cli/src/main.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match anyway.local tools/anyway-route-cli/src/allowed.rs 2 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local tools/anyway-route-cli/src/serve.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local tools/anyway-route-cli/src/session.rs 2 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local tools/anyway-route-cli/src/tests.rs 5 -- the name an elected engine answers to (the product's own name, no machine's)
+match kitchen-mdns.local tools/anyway-route-cli/src/dnssd/tests.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match kitchen.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match name.local tools/anyway-route-cli/src/tests.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match observer.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match rebound-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match rebound.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match rebound-mdns.local tools/anyway-route-cli/src/dnssd/tests.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match rebound.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match desk.local tools/anyway-route-cli/src/page.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match desk-2.local tools/anyway-route-cli/src/page.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match desk-mdns-2.local tools/anyway-route-cli/src/page.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
@@ -99,20 +103,22 @@ match desk-mdns.local tools/anyway-route-cli/src/page.rs 1 -- an invented host n
 match desk-mdns-x.local tools/anyway-route-cli/src/page.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match -mdns.local tools/anyway-route-cli/src/page.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match other-mdns.local tools/anyway-route-cli/src/page.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match self-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match studio-mdns-.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match studio-mdns-12.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match studio-mdns-2.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match studio-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match studio.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match studio.local tools/anyway-route-cli/src/main.rs 12 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match tcp-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match 169.254.2.20 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
-match 169.254.2.21 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
-match 169.254.2.23 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
-match 169.254.2.24 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
-match 169.254.2.20 tools/anyway-route-cli/src/main.rs 7 -- an invented link-local address (no machine's): an --allow-page or --page-at origin of the local network, said without a warning
-match 192.168.1.1 tools/anyway-route-cli/src/main.rs 1 -- a router's address, invented, for the test that a page no engine announced is refused
+match self-mdns.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-12.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-2.local tools/anyway-route-cli/src/dnssd/origins.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-2.local tools/anyway-route-cli/src/dnssd/tests.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns.local tools/anyway-route-cli/src/dnssd/origins.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio.local tools/anyway-route-cli/src/dnssd/tests.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio.local tools/anyway-route-cli/src/tests.rs 12 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match tcp-mdns.local tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match 169.254.2.20 tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.21 tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.23 tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.24 tools/anyway-route-cli/src/dnssd/tests.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.20 tools/anyway-route-cli/src/tests.rs 7 -- an invented link-local address (no machine's): an --allow-page or --page-at origin of the local network, said without a warning
+match 192.168.1.1 tools/anyway-route-cli/src/tests.rs 1 -- a router's address, invented, for the test that a page no engine announced is refused
 
 # The metrics listener's tests (tools/anyway-route-cli/src/metrics.rs).
 match 10.0.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
