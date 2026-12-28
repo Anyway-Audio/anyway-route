@@ -99,9 +99,9 @@ struct GridGeometry: Sendable {
         func near(_ at: CGFloat, _ most: CGFloat, _ edges: (Int) -> CGFloat, _ count: Int) -> CGFloat {
             guard at > 0, at < most else { return at }
             let after = Self.partition(count) { edges($0) < at }
-            let nearest = [after - 1, after].filter { (0..<count).contains($0) }.map(edges)
-                .min { abs($0 - at) < abs($1 - at) } ?? at
-            return min(nearest, most)
+            // The end counts as one: a scroll that nearly reaches it does.
+            let there = [after - 1, after].filter { (0..<count).contains($0) }.map(edges) + [most]
+            return min(there.min { abs($0 - at) < abs($1 - at) } ?? at, most)
         }
         return CGPoint(x: near(offset.x, most.x, { CGFloat($0) * Self.cell }, columnCount),
                        y: near(offset.y, most.y, { tops[$0] - head.height }, rowCount))

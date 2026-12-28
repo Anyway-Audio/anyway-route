@@ -365,6 +365,6 @@ struct DevicesModelTests {
         let model = made()
         model.offer(code: "https://example.com")
         #expect(model.offered == nil)
-        #expect(model.lastProblem == "not an Anyway engine code")
+        #expect(model.lastProblem == CoreRules.notOurCode)
     }
 }

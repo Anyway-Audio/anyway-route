@@ -257,7 +257,10 @@ struct GridRowLabel: View {
                 }
             }
         }
+        // A little smaller before it is cut, and then in its middle: names differ at their end.
         .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .truncationMode(.middle)
         .padding(.leading, indent)
         .padding(.trailing, Style.unit)
         // A location's name and a device's sit low, under their rules.
