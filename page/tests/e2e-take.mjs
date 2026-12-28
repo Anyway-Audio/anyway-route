@@ -75,6 +75,9 @@ export function pageOf(browser, t, url) {
   return p;
 }
 
+/** What the line says while the page is Locked and has nothing else to say. */
+export const BEGIN = "Press LOCKED to edit";
+
 /** The scene. `t`: e2e.mjs's own tools. */
 export async function takes(browser, t) {
   const { ok, until, startEngine, checker, freePort, PAGE, screenshot, SHOTS, touch } = t;
@@ -124,7 +127,7 @@ export async function takes(browser, t) {
   await other(ca, "Stage", 1, 1);
   await page.open(3);
   let l = await page.lock();
-  ok(l.word === "Locked" && !l.cancel && l.more === "" && l.line === "", `take: the page opens Locked (${JSON.stringify(l)})`);
+  ok(l.word === "Locked" && !l.cancel && l.more === "" && l.line === BEGIN && !l.bad, `take: the page opens Locked (${JSON.stringify(l)})`);
   await page.cell("Vox 1", col(A, 2));
   await sleep(400);
   ok(same(every(), ["Stage 1", ...NOTHING.slice(1)]) && (await page.list())?.text.startsWith("Trace"), "take: Locked, a press looks and changes nothing");
@@ -667,8 +670,10 @@ export async function takes(browser, t) {
   const holding = await browser.evaluate(`({ fill: document.querySelector('#lock .fill')?.textContent, line: document.getElementById('status').textContent })`);
   await browser.move({ x: b0.x - 200, y: b0.y + 200 });
   await browser.mouseUp({ x: b0.x - 200, y: b0.y + 200 });
+  // (After the stops above the links are looked at anew for a while, and how to begin is not said until then.)
+  await until("how to begin", async () => (await page.lock()).line !== "", 20000).catch(() => {});
   l = await page.lock();
-  ok(holding.fill === "Direct" && holding.line === "Keep holding: each press switches at once" && l.word === "Locked" && l.line === "", `take: slid off the button, nothing happens (${JSON.stringify([holding, l])})`);
+  ok(holding.fill === "Direct" && holding.line === "Keep holding: each press switches at once" && l.word === "Locked" && l.line === BEGIN, `take: slid off the button, nothing happens (${JSON.stringify([holding, l])})`);
   await page.press(800);
   l = await page.lock();
   const blink = await browser.evaluate(`getComputedStyle(document.getElementById('lock')).animationName`);
@@ -996,7 +1001,7 @@ async function phone(browser, t, { page, clear, col, all, every, said }) {
   const before = every();
   await browser.evaluate(`[...document.querySelectorAll('.strip [data-col]')].find((x) => x.dataset.col === ${JSON.stringify(col(B, 2))}).click()`);
   const touched = await browser.evaluate(`({ line: document.getElementById('status').textContent, at: [...document.querySelectorAll('.strip span.at')].map((x) => x.dataset.col) })`);
-  ok(touched.line.startsWith("Stagebox A · Out 2 · Jack") && JSON.stringify(touched.at) === JSON.stringify([col(B, 2)]) && JSON.stringify(before) === JSON.stringify(every()), `take: phone: a column touched there is said whole, and nothing changes (${JSON.stringify(touched)})`);
+  ok(touched.line.startsWith("Stagebox A · Out 2") && JSON.stringify(touched.at) === JSON.stringify([col(B, 2)]) && JSON.stringify(before) === JSON.stringify(every()), `take: phone: a column touched there is said whole, and nothing changes (${JSON.stringify(touched)})`);
 }
 
 /** Pictures of the lock's words, desktop and phone, light and dark (SCREENSHOTS): scene "takepictures". */

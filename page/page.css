@@ -718,6 +718,12 @@ a.ctx {
   background: var(--mute);
 }
 
+/* A shaded cell of the grid (td.own), in its key. */
+.mk[data-kind="own"] {
+  background: var(--hl);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
 .mk[data-kind="none"] {
   box-shadow: inset 0 0 0 1px var(--line);
 }
@@ -836,7 +842,7 @@ button.name:hover {
   display: none;
 }
 
-/* Shown, not editable. Locked, Focus is dimmed (opacity set, so every browser draws it alike);
+/* Shown, not editable. Locked, Show is dimmed (opacity set, so every browser draws it alike);
    From here's device, while From here is off, is drawn as the mockups draw it. */
 .side select:disabled {
   color: var(--fg);
@@ -907,12 +913,14 @@ table {
 }
 
 /* The matrix's own hairlines, darker than the page's: they are followed across a wide grid. */
-.matrix {
+.matrix,
+.grid-key {
   --line: rgba(0, 0, 0, 0.25);
 }
 
 @media (prefers-color-scheme: dark) {
-  .matrix {
+  .matrix,
+  .grid-key {
     --line: rgba(255, 255, 255, 0.3);
   }
 }
@@ -1094,7 +1102,27 @@ table {
   z-index: 3;
   min-width: calc(28 * var(--u));
   padding: 0 var(--u) 0 0;
+}
+
+/* Which way the grid reads, both at the corner: over the rows, and at the columns' feet. */
+.axis {
+  display: block;
+  font-size: 13px;
+  line-height: calc(2.5 * var(--u));
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg);
+}
+
+/* What the bars under it are. */
+.matrix th.corner .sent {
+  position: absolute;
+  right: var(--u);
+  bottom: 6px;
   font-size: 11px;
+  line-height: 12px;
+  text-align: right;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--mute);
@@ -1144,6 +1172,11 @@ table {
 .matrix .pre {
   font-weight: 400;
   color: var(--mute);
+}
+
+/* The sends that something is connected to and nobody sees. */
+.matrix th.missing .fold-name {
+  color: var(--red);
 }
 
 /* The clip would cut a focus ring drawn outside: it is drawn inside. */
@@ -1266,35 +1299,22 @@ table {
 }
 
 
-/* What the marks mean, under the matrix: below it, where it can move nothing. */
-.levels-key {
+/* What the squares mean, under the matrix: below it, where it can move nothing. */
+.grid-key {
   display: flex;
   flex-wrap: wrap;
   column-gap: calc(2 * var(--u));
 }
 
-.levels-key[hidden] {
+.grid-key[hidden] {
   display: none;
 }
 
-.levels-key .sample {
-  display: inline-block;
-  position: relative;
-  width: calc(3 * var(--u));
-  height: 8px;
+.grid-key .mk {
   margin-right: 4px;
 }
 
-.levels-key .lv {
-  left: 0;
-  right: 0;
-}
-
-.levels-key .lv[data-l="on"] {
-  background-size: 60% 100%;
-}
-
-/* A kind's name (JACK, APP) stands on end over its columns. */
+/* A block's name (APPS, SPEAKERS) stands on end over its columns. */
 .matrix th.blk .vb {
   display: block;
   width: calc(3 * var(--u));
@@ -1605,7 +1625,9 @@ table {
   background: var(--fg);
 }
 
-.x[data-kind="dropouts"]::after {
+/* Playing, and losing sound: a ring, thicker than the outline of what is silent. */
+.x[data-kind="dropouts"]::after,
+.mk[data-kind="dropouts"] {
   background: var(--red);
   clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, 3px 3px, 3px 9px, 9px 9px, 9px 3px, 3px 3px);
 }
@@ -1788,7 +1810,7 @@ button.small,
   background: var(--bg);
 }
 
-/* What a person has to look at, over the columns of its device: no taller than the row is with APP. */
+/* What a person has to look at, over the columns of its device: no taller than the row is with APPS. */
 .matrix th.blk.dante {
   padding: 0;
 }
@@ -2233,6 +2255,12 @@ body.phone .matrix tbody th.rh {
   max-width: calc(18 * var(--u));
 }
 
+/* Over the bars, in two lines: beside SEND there is no room. */
+body.phone .matrix th.corner .sent {
+  width: calc(6 * var(--u));
+  white-space: normal;
+}
+
 body.phone .matrix tr.device th.rh {
   padding-left: var(--u);
 }
@@ -2315,11 +2343,9 @@ body.phone .matrix thead th.corner {
   left: 0;
   z-index: 1;
   width: calc(18 * var(--u));
-  padding-top: calc(3 * var(--u));
+  padding-top: 4px;
   background: var(--bg);
   border-bottom: 2px solid var(--rule);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
 }
 
 .strip .d {
@@ -2529,7 +2555,7 @@ table.tree tr.leaf td:first-child {
 
 table.tree tr.leaf .kind {
   display: inline-block;
-  width: calc(5 * var(--u));
+  width: calc(6 * var(--u));
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
@@ -2742,7 +2768,7 @@ body.phone #tree-tools button.text {
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
-/* The device page: a location field and its suggestions; Inputs and Outputs JACK │ APP. */
+/* The device page: a location field and its suggestions; Inputs and Outputs JACK │ APPS. */
 .loc-field {
   position: relative;
 }

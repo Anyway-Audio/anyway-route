@@ -29,7 +29,7 @@
 //! nothing there cleans them, so it is set as text on a screen, never as HTML.
 
 pub mod reader;
-/// The sentences that a screen alone shows (`dante_`): they have no number, and no engine sends them.
+/// The sentences that a screen alone shows (`dante_`, `page_`): they have no number, and no engine sends them.
 #[rustfmt::skip]
 pub mod screen;
 // Made by scripts/words.sh.

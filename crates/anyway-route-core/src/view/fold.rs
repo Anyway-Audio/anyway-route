@@ -297,7 +297,7 @@ pub struct Listed {
 }
 
 /// The matrix's devices, each once, in the order the matrix draws them: the Send rows' devices
-/// from the top (locations in order, within each as drawn; not "Not seen"), then the devices
+/// from the top (locations in order, within each as drawn; not "Not found"), then the devices
 /// that only receive, in the Receive columns' order. The focus picker lists them.
 pub fn devices(m: &Matrix) -> Vec<Listed> {
     let mut seen = SortedSet::new();

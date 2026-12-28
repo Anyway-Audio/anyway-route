@@ -38,7 +38,7 @@ pub struct Fact {
     pub problem: bool,
 }
 
-/// The device's ports of one kind: "Jack" (a sound device's) or "App" (a virtual card's).
+/// The device's ports of one kind: "Jack" (a sound device's) or "Apps" (a virtual card's).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortGroup {
@@ -307,14 +307,6 @@ const NOT_PLAYED: u16 = 32;
 const FIRST_DOWN: u16 = 128;
 const SECOND_DOWN: u16 = 256;
 
-/// The kind's word in the app's lines and groups.
-fn kind_word(k: ChannelKind) -> &'static str {
-    match k {
-        ChannelKind::Jack => "Jack",
-        ChannelKind::App => "App",
-    }
-}
-
 fn fact(label: &str, value: impl Into<String>) -> Fact {
     Fact {
         label: label.into(),
@@ -329,7 +321,7 @@ fn groups(kind: Option<ChannelKind>, ports: &[Port]) -> Vec<PortGroup> {
         return Vec::new();
     }
     vec![PortGroup {
-        kind: kind.map(kind_word).unwrap_or("").to_string(),
+        kind: kind.map(ChannelKind::word).unwrap_or("").to_string(),
         ports: ports.to_vec(),
     }]
 }
@@ -340,7 +332,10 @@ fn output_groups(d: &Device, ports: &[Port]) -> Vec<PortGroup> {
         let mine = |p: &&Port| d.output_group(p.index).is_some_and(|x| x.first == g.first);
         let kind = match (g.kind, g.now.as_str()) {
             _ if super::matrix::first_of(g) != g.first => super::matrix::output_fault(g),
-            (0, _) => channel_kind(d).map(kind_word).unwrap_or("").to_string(),
+            (0, _) => channel_kind(d)
+                .map(ChannelKind::word)
+                .unwrap_or("")
+                .to_string(),
             (_, "") => g.name.clone(),
             (_, now) => format!("{}: now {now}", g.name),
         };
@@ -545,7 +540,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         let line_words = if indices.is_empty() {
             status.words.clone()
         } else {
-            let k = kind.map_or("Out", kind_word);
+            let k = kind.map_or("Out", ChannelKind::word);
             format!("{} → {k} {}", status.words, channel_ranges(&indices))
         };
         receive_lines.push(PageLine {
@@ -584,7 +579,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         .iter()
         .zip(&sends)
         .map(|(s, p)| {
-            let k = kind.map_or("In", kind_word);
+            let k = kind.map_or("In", ChannelKind::word);
             PageLine {
                 name: s.name.clone(),
                 words: format!(

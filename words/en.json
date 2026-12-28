@@ -71,5 +71,17 @@
   "dante_no_other": "No other Dante device found",
   "dante_full": "All {most} places are in use",
   "dante_looking": "Checking the network, up to 35 s",
-  "dante_elsewhere": "{computer} already sends to Dante devices ({name}): add it there. If that computer is gone for good, wait five minutes."
+  "dante_elsewhere": "{computer} already sends to Dante devices ({name}): add it there. If that computer is gone for good, wait five minutes.",
+  "page_press_locked": "Press LOCKED to edit",
+  "page_show": "Show",
+  "page_receive": "Receive",
+  "page_send": "Send",
+  "page_level_sent": "Level sent",
+  "page_plays": "plays",
+  "page_not_confirmed": "not confirmed",
+  "page_fault": "fault",
+  "page_same_device": "same device",
+  "page_apps": "Apps",
+  "page_not_found": "Not found",
+  "page_stream_not_found": "the stream is not found on the network"
 }

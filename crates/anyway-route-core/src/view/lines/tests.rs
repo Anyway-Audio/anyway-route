@@ -8,7 +8,7 @@ use anyway_control_face::wire::{
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::lock::{tap, Mode, Tap, Target};
+use crate::view::lock::{crossing, labels, tap, Mode, Tap, Target};
 use crate::view::matrix::{matrix, row_key, Matrix, MatrixOptions};
 use crate::view::take::Take;
 use crate::view::trace::{trace, Mark, TraceFrom};
@@ -154,6 +154,29 @@ fn the_lines_are_receive_devices_in_a_section_of_their_own_after_all_others() {
     let mut old = d;
     old.dante = None;
     assert_eq!(drawn(&old).receives.len(), 1);
+}
+
+/// A computer's own sends are shaded on its own outputs, not on the Dante devices it sends to: those
+/// are other devices.
+#[test]
+fn a_computers_own_send_is_not_its_own_on_a_dante_device() {
+    let mut d = with_ports(booth(), vec![out(1), inp(1)]);
+    d.endpoints = Some(vec![send(1, "Playback", &[1])]);
+    d.send_states = vec![send_state(1, 1, "Playback", "239.0.0.9:5004")];
+    let m = drawn(&d);
+    let ds = [d];
+    let row = row_key("Playback", "239.0.0.9:5004", 1);
+    let at = |col: &str| crossing(&m, &ds, Mode::Locked, &row, col).unwrap().own;
+    assert!(at(&col_key("booth:1", 1)));
+    assert!(!at(&col(1, 1)));
+    let drawn = labels(
+        &m,
+        &ds,
+        std::slice::from_ref(&row),
+        &[col_key("booth:1", 1), col(1, 1)],
+    );
+    let own: Vec<bool> = drawn[0].iter().flatten().map(|x| x.1).collect();
+    assert_eq!(own, [true, false]);
 }
 
 /// Whatever the engine says, a Dante receiver never "plays".
@@ -353,6 +376,14 @@ fn a_trace_ends_at_the_receiver_and_says_that_it_is_not_reported() {
     assert_eq!(
         (on.label.as_str(), on.words.as_str()),
         ("sent on Anyway Out 1", "Sent")
+    );
+    // In the tree by the Dante device's name: "1" would read as an output of the computer.
+    let t = crate::view::tree::tree(&drawn(&d), &[d], &Default::default());
+    let mut runs = t.locations.iter().flat_map(|l| &l.roots);
+    let run = &runs.find(|r| !r.branches.is_empty()).unwrap().branches[0].runs[0];
+    assert_eq!(
+        (run.kind.as_str(), &run.labels[0][..]),
+        ("Dante", "Stage left amp 1")
     );
 }
 

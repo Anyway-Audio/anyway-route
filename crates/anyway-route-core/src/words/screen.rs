@@ -61,6 +61,18 @@ pub const DANTE_NO_OTHER: &str = "No other Dante device found";
 pub const DANTE_FULL: &str = "All {most} places are in use";
 pub const DANTE_LOOKING: &str = "Checking the network, up to 35 s";
 pub const DANTE_ELSEWHERE: &str = "{computer} already sends to Dante devices ({name}): add it there. If that computer is gone for good, wait five minutes.";
+pub const PAGE_PRESS_LOCKED: &str = "Press LOCKED to edit";
+pub const PAGE_SHOW: &str = "Show";
+pub const PAGE_RECEIVE: &str = "Receive";
+pub const PAGE_SEND: &str = "Send";
+pub const PAGE_LEVEL_SENT: &str = "Level sent";
+pub const PAGE_PLAYS: &str = "plays";
+pub const PAGE_NOT_CONFIRMED: &str = "not confirmed";
+pub const PAGE_FAULT: &str = "fault";
+pub const PAGE_SAME_DEVICE: &str = "same device";
+pub const PAGE_APPS: &str = "Apps";
+pub const PAGE_NOT_FOUND: &str = "Not found";
+pub const PAGE_STREAM_NOT_FOUND: &str = "the stream is not found on the network";
 
 /// By tag, then by key.
 pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
@@ -123,5 +135,17 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("dante_full", "All {most} berths be taken"),
         ("dante_looking", "Scannin’ the horizon, up to 35 s"),
         ("dante_elsewhere", "{computer} already fires at Dante vessels ({name}): add it there. If that ship be sunk for good, wait five minutes."),
+        ("page_press_locked", "Press LOCKED to take the helm"),
+        ("page_show", "Spy"),
+        ("page_receive", "Catch"),
+        ("page_send", "Fire"),
+        ("page_level_sent", "Roar o’ the guns"),
+        ("page_plays", "sings"),
+        ("page_not_confirmed", "no word back"),
+        ("page_fault", "foul wind"),
+        ("page_same_device", "same ship"),
+        ("page_apps", "Shipmates"),
+        ("page_not_found", "Lost at sea"),
+        ("page_stream_not_found", "the stream be nowhere on the horizon"),
     ]),
 ];

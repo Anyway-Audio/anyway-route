@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::matrix::{Matrix, RowKind};
 use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
-use super::trace::{cols_of, input_step, rows_of, TraceFrom};
+use super::trace::{cols_of, input_step, rows_of, RowAt, TraceFrom};
 use super::{
     display_name, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
@@ -167,8 +167,8 @@ pub struct Crossing {
     /// "{channel} → {receiver} {output}": the channel's input by its name, "{send} {n}" when it has
     /// none.
     pub short: String,
-    /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
-    /// still routable: a loopback).
+    /// The row's engine is the column's: a device's own send on its own receive (drawn shaded,
+    /// still routable: a loopback). Not on a Dante line it carries: that is another device.
     pub own: bool,
 }
 
@@ -214,8 +214,13 @@ pub fn crossing(
         then,
         label,
         short,
-        own: r.kind == RowKind::Engine && r.device == device,
+        own: is_own(&r, &device, output),
     })
+}
+
+/// [`Crossing::own`] of a row on `output` of `device`.
+fn is_own(r: &RowAt, device: &str, output: u16) -> bool {
+    r.kind == RowKind::Engine && r.device == device && !super::lines::is_line(output)
 }
 
 /// A receive in words: "{receiver} {output}".
@@ -269,11 +274,12 @@ pub fn labels(
     for (i, (key, _, _)) in all_cols.iter().enumerate() {
         col_at.or_insert(key.as_str(), i);
     }
-    let to: Vec<Option<(&str, String)>> = cols
+    let to: Vec<Option<(&str, u16, String)>> = cols
         .iter()
         .map(|c| {
             let (_, device, output) = &all_cols[*col_at.get(c.as_str())?];
-            Some((device.as_str(), receive_words(devices, device, *output)))
+            let to = receive_words(devices, device, *output);
+            Some((device.as_str(), *output, to))
         })
         .collect();
     rows.iter()
@@ -284,10 +290,10 @@ pub fn labels(
             cols.iter()
                 .zip(&to)
                 .map(|(col, to)| {
-                    let (r, from, (device, to)) = (r?, from.as_ref()?, to.as_ref()?);
+                    let (r, from, (device, output, to)) = (r?, from.as_ref()?, to.as_ref()?);
                     let route = routes.and_then(|cs| cs.get(col));
-                    let own = r.kind == RowKind::Engine && r.device == *device;
-                    Some((label_words(&format!("{from} → {to}"), route), own))
+                    let label = label_words(&format!("{from} → {to}"), route);
+                    Some((label, is_own(r, device, *output)))
                 })
                 .collect()
         })

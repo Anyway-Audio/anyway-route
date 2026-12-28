@@ -739,6 +739,8 @@ export function deviceRoute(hash) {
 export function screenOf(width, height = width) {
   return width < 700 || (width < 1000 && height < 500) ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
+const NOT_FOUND = "\u0002missing";
+export const WORDS = Object.freeze({ page_receive: "Receive", page_send: "Send", page_level_sent: "Level sent" });
 export function readFocus(stored, devices) {
   return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
 }
@@ -1070,7 +1072,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "3b5dba87ad32c66f";
+export const PAGE_ID = "da8754026e622c37";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2615,7 +2617,6 @@ function start() {
     behindShow: $("behind-show"),
     lines: $("lines"),
     linesBody: $("lines-body"),
-    linesKey: $("lines-key"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -2695,7 +2696,7 @@ function start() {
   }
   let lock = null;
   let mode = null;
-  let lockIs = { word: "", bad: "", quiet: "", planned: false, off: false, failed: false };
+  let lockIs = { word: "", bad: "", quiet: "", hint: "", planned: false, off: false, failed: false };
   let marks = new Map();
   let listOpen = false;
   const live = () => network.peer(network.homeKey)?.link.state === "live" && !network.checking;
@@ -2713,8 +2714,8 @@ function start() {
   function drawLock() {
     const read = lock && view ? lock.on("state", view.core, "", "", now(), live()) : "";
     if (!read) return;
-    const [[m, word, bad, quiet, done], planned, off, failed, list] = JSON.parse(read);
-    lockIs = { word, bad, quiet, planned, off, failed };
+    const [[m, word, bad, quiet, done, hint], planned, off, failed, list] = JSON.parse(read);
+    lockIs = { word, bad, quiet, hint, planned, off, failed };
     if (done) told = ["", done];
     if (m !== mode) {
       mode = m;
@@ -2944,9 +2945,10 @@ function start() {
     told = [strong, t];
     drawLine();
   };
+  const onMatrix = () => !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
   function drawLine() {
     const soon = lockIs.quiet.startsWith("Locks in");
-    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet];
+    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet || (onMatrix() ? lockIs.hint : "")];
     if (ui.status.title !== strong + t || (ui.status.firstElementChild === null) !== (strong === "")) {
       ui.status.replaceChildren(...(strong ? [el("b", "", strong)] : []), t);
       ui.status.title = strong + t;
@@ -3225,6 +3227,7 @@ function start() {
       r.ch ? [r.ch.key, r.ch.n, r.ch.label, r.ch.input] : 0,
     ]);
   }
+  const axes = () => [el("span", "axis", `${WORDS.page_receive} →`), el("span", "axis", `${WORDS.page_send} ↓`)];
   function buildHead(v, columns) {
     const table = ui.matrix;
     const thead = el("thead");
@@ -3232,15 +3235,15 @@ function start() {
     const h1 = el("tr", "h-device");
     const h2 = el("tr", "h-block");
     const h3 = el("tr", "h-channel");
-    const corner = (cls, t) => {
+    const corner = (cls, ...words) => {
       const th = el("th", `corner ${cls}`);
-      if (t) th.append(el("span", "axis", t));
+      th.append(...words);
       return th;
     };
-    h0.append(corner("c0", ""));
-    h1.append(corner("c1", ""));
-    h2.append(corner("c2", "Receive →"));
-    h3.append(corner("c3", "Send ↓"));
+    h0.append(corner("c0"));
+    h1.append(corner("c1"));
+    h2.append(corner("c2"));
+    h3.append(corner("c3", ...axes(), el("span", "sent", WORDS.page_level_sent)));
     const runs = (list, same) => {
       const out = [];
       for (const c of list) {
@@ -3380,11 +3383,11 @@ function start() {
       if (r.note) {
         th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
       } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
+      th.classList.toggle("missing", r.device === NOT_FOUND);
     } else if (r.type === "group") {
       const g = r.group;
       const b = foldButton(r.key, g.name, g.title);
       if (g.detail) b.append(el("span", "detail", g.detail));
-      if (g.missing) b.append(el("span", "flag", "not seen"));
       if (g.shared) b.append(el("span", "flag", "≡"));
       th.append(b);
       tr.dataset.kind = g.kind;
@@ -3452,7 +3455,9 @@ function start() {
     const chars = Object.fromEntries([...new Set(runs.map((r) => `${r.name.toUpperCase()}${r.name}…`).join(""))].map((c) => [c, pen.measureText(c).width - 0.22]));
     const names = JSON.parse(core.shortNames(JSON.stringify(runs.map((r) => [r.name, r.w - 3])), JSON.stringify(chars)));
     const box = el("div", "in");
-    box.append(el("div", "sc", "Send ↓"));
+    const sc = el("div", "sc");
+    sc.append(...axes());
+    box.append(sc);
     runs.forEach((r, i) => {
       const d = el("div", "d");
       const n = el("div", "ns");
@@ -4110,7 +4115,7 @@ function start() {
   }
   function drawTrace() {
     let tv = null;
-    const beside = screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
+    const beside = screen === "desktop" && onMatrix();
     const list = traced === null && lock !== null && (lockIs.planned ? listOpen || beside : listOpen && lockIs.failed);
     if (list) tv = needRest(queueDraw) ? listView() : { ...waitingTrace(restWords("list")), title: "List" };
     if (traced !== null && view && view.core && !needRest(queueDraw)) {
@@ -4668,7 +4673,6 @@ function start() {
     const all = network.snapshots();
     const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || all.some((x) => x.devicesFound?.some(isDanteFound))));
     ui.lines.hidden = !able;
-    ui.linesKey.hidden = !v.receives.some((d) => d.line);
     if (all.flatMap((p) => p.danteLines?.lines ?? []).filter((l) => noteLine(l, linesAdded)).length) {
       keepLineWords();
       queueDraw();
@@ -5670,6 +5674,7 @@ function start() {
   }
   const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
   const pre = (t) => el("span", "pre", t);
+  const rootName = (r) => (r.device === NOT_FOUND ? [document.createTextNode(r.name)] : [document.createTextNode(r.deviceName), pre(` · ${r.name}`)]);
   function openButton(tree, from, ...kids) {
     const b = el("button", "open");
     b.type = "button";
@@ -5712,7 +5717,7 @@ function start() {
         const where = prefix(location, r.place);
         rows.push(
           treeRow("branch", [
-            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
+            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), ...rootName(r), pre(b ? ` · ch ${b.channels}` : ""))),
             td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square)),
             blank(),
             blank(),
@@ -5758,7 +5763,7 @@ function start() {
         const g = el("span", "g");
         if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, `${r.deviceName} · ${r.name}`, r.folded));
         else g.textContent = "▸";
-        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
+        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), ...rootName(r), pre(` · ${r.count} ch`));
         const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square));
         if (!r.branches.length && !r.folded) state.append(document.createTextNode(" "), pre("· no receives"));
         rows.push(treeRow("root", [td("", g, name), state, blank(), blank(), td("", r.step.clock)]));
@@ -5810,7 +5815,7 @@ function start() {
       for (const { location, root: r } of h.above) {
         const w = prefix(location, r.place);
         const b = r.branches[0];
-        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`, r.step, r.square))));
+        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), ...rootName(r)], b ? ` · ch ${b.channels}` : "", r.step, r.square))));
       }
       items.push(li("root", el("span", "", `${h.located ? `${h.located} / ` : ""}${h.deviceName}${h.clock ? ` · clock ${h.clock}` : ""}`)));
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]])
@@ -5826,7 +5831,7 @@ function start() {
       items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
       for (const r of l.roots) {
         const row = el("span", "row");
-        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false);
+        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), ...rootName(r)], ` · ${r.count} ch`, r.step, r.square, false);
         if (r.branches.length || r.folded) {
           const b = el("button", "fold root-line");
           b.type = "button";
@@ -5985,7 +5990,7 @@ function start() {
     const empty = view.receives.length === 0 || !homeSeen;
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
-    $("levels-key").hidden = empty;
+    $("grid-key").hidden = empty;
     const { followed, of } = network.levelEngines;
     text($("levels-of"), followed < of ? `Levels of ${followed} of ${of} devices` : "");
     ui.matrix.parentElement.classList.toggle("phone-grid", small);

@@ -1143,6 +1143,11 @@ export function screenOf(width, height = width) {
   return width < 700 || (width < 1000 && height < 500) ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
 
+/** The key of the Send rows' "Not found": no device, but the sends that no engine sees (view::matrix, NOT_SEEN_DEVICE). */
+const NOT_FOUND = "\u0002missing";
+/** What the page itself says around the matrix; page/index.html has the rest (words/en.json, by key). */
+export const WORDS = Object.freeze({ page_receive: "Receive", page_send: "Send", page_level_sent: "Level sent" });
+
 /** The device the matrix is focused on: the stored key when it is still in the matrix, else "" (All devices). */
 export function readFocus(stored, devices) {
   return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
@@ -3704,7 +3709,6 @@ function start() {
     behindShow: $("behind-show"),
     lines: $("lines"),
     linesBody: $("lines-body"),
-    linesKey: $("lines-key"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -3798,7 +3802,7 @@ function start() {
   let lock = null;
   let mode = null;
   /** As last drawn: the button's word, the fault and the quiet words of the line, and what is there. */
-  let lockIs = { word: "", bad: "", quiet: "", planned: false, off: false, failed: false };
+  let lockIs = { word: "", bad: "", quiet: "", hint: "", planned: false, off: false, failed: false };
   /** Each marked crossing, by crossKey: the mark's kind and words. */
   let marks = new Map();
   /** The list is asked for, or a take that failed in part opened it. */
@@ -3826,8 +3830,8 @@ function start() {
   function drawLock() {
     const read = lock && view ? lock.on("state", view.core, "", "", now(), live()) : "";
     if (!read) return;
-    const [[m, word, bad, quiet, done], planned, off, failed, list] = JSON.parse(read);
-    lockIs = { word, bad, quiet, planned, off, failed };
+    const [[m, word, bad, quiet, done, hint], planned, off, failed, list] = JSON.parse(read);
+    lockIs = { word, bad, quiet, hint, planned, off, failed };
     if (done) told = ["", done];
     if (m !== mode) {
       mode = m;
@@ -4093,10 +4097,12 @@ function start() {
     told = [strong, t];
     drawLine();
   };
+  /** Where a press on LOCKED shows what can be edited: a device's page says so on each field. */
+  const onMatrix = () => !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
   function drawLine() {
     // That it locks soon goes before what was done last.
     const soon = lockIs.quiet.startsWith("Locks in");
-    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet];
+    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet || (onMatrix() ? lockIs.hint : "")];
     if (ui.status.title !== strong + t || (ui.status.firstElementChild === null) !== (strong === "")) {
       ui.status.replaceChildren(...(strong ? [el("b", "", strong)] : []), t);
       ui.status.title = strong + t;
@@ -4171,7 +4177,7 @@ function start() {
    * The columns as drawn (view::fold::drawn_columns): a folded location is one column standing for
    * all of its own, as is a folded engine. Each carries the location it is in and the rule that
    * begins at its left edge (a fold of other sound outputs, `more`, among a device's): `bl-loc` where a location begins, `bl-dev` a device, `bl-grp` a second
-   * block (JACK, APP) of one device.
+   * block (a computer's Apps, its Speakers) of one device.
    */
   function columnsOf(v) {
     const ix = indexOf(v);
@@ -4277,7 +4283,7 @@ function start() {
     return name;
   }
 
-  /** Where a row's device opens: an engine, or an address streams come from; none for "Not seen". */
+  /** Where a row's device opens: an engine, or an address streams come from; none for "Not found". */
   function rowDeviceHref(v, key) {
     if (v.receives.some((d) => d.key === key)) return deviceHash("engine", key);
     const host = `\u0002host${SEP}`;
@@ -4457,6 +4463,9 @@ function start() {
     ]);
   }
 
+  /** Which way the grid reads: the columns receive, the rows send. */
+  const axes = () => [el("span", "axis", `${WORDS.page_receive} →`), el("span", "axis", `${WORDS.page_send} ↓`)];
+
   function buildHead(v, columns) {
     const table = ui.matrix;
     const thead = el("thead");
@@ -4465,15 +4474,15 @@ function start() {
     const h2 = el("tr", "h-block");
     const h3 = el("tr", "h-channel");
     // The corner, one cell a row (a cell spanning rows would not stay put when the headers stick).
-    const corner = (cls, t) => {
+    const corner = (cls, ...words) => {
       const th = el("th", `corner ${cls}`);
-      if (t) th.append(el("span", "axis", t));
+      th.append(...words);
       return th;
     };
-    h0.append(corner("c0", ""));
-    h1.append(corner("c1", ""));
-    h2.append(corner("c2", "Receive →"));
-    h3.append(corner("c3", "Send ↓"));
+    h0.append(corner("c0"));
+    h1.append(corner("c1"));
+    h2.append(corner("c2"));
+    h3.append(corner("c3", ...axes(), el("span", "sent", WORDS.page_level_sent)));
     // The columns in runs: of one location, then of one device, then of one block.
     const runs = (list, same) => {
       const out = [];
@@ -4622,11 +4631,11 @@ function start() {
         // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
         th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
       } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
+      th.classList.toggle("missing", r.device === NOT_FOUND);
     } else if (r.type === "group") {
       const g = r.group;
       const b = foldButton(r.key, g.name, g.title);
       if (g.detail) b.append(el("span", "detail", g.detail));
-      if (g.missing) b.append(el("span", "flag", "not seen"));
       if (g.shared) b.append(el("span", "flag", "≡"));
       th.append(b);
       tr.dataset.kind = g.kind;
@@ -4700,7 +4709,9 @@ function start() {
     const chars = Object.fromEntries([...new Set(runs.map((r) => `${r.name.toUpperCase()}${r.name}…`).join(""))].map((c) => [c, pen.measureText(c).width - 0.22]));
     const names = JSON.parse(core.shortNames(JSON.stringify(runs.map((r) => [r.name, r.w - 3])), JSON.stringify(chars)));
     const box = el("div", "in");
-    box.append(el("div", "sc", "Send ↓"));
+    const sc = el("div", "sc");
+    sc.append(...axes());
+    box.append(sc);
     runs.forEach((r, i) => {
       const d = el("div", "d");
       const n = el("div", "ns");
@@ -5476,7 +5487,7 @@ function start() {
     let tv = null;
     // The panel sits beside the matrix: on any other view the trace is the sheet, and the list is
     // there when it is asked for.
-    const beside = screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
+    const beside = screen === "desktop" && onMatrix();
     const list = traced === null && lock !== null && (lockIs.planned ? listOpen || beside : listOpen && lockIs.failed);
     if (list) tv = needRest(queueDraw) ? listView() : { ...waitingTrace(restWords("list")), title: "List" };
     // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
@@ -6127,7 +6138,6 @@ function start() {
     const all = network.snapshots();
     const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || all.some((x) => x.devicesFound?.some(isDanteFound))));
     ui.lines.hidden = !able;
-    ui.linesKey.hidden = !v.receives.some((d) => d.line);
     if (all.flatMap((p) => p.danteLines?.lines ?? []).filter((l) => noteLine(l, linesAdded)).length) {
       keepLineWords();
       // (What is drawn now was made without it.)
@@ -6685,7 +6695,7 @@ function start() {
         }
         count = { label: "Count", node: sel };
       } else count = { label: "Count", value: d.ready ? `${list.length} (hardware)` : NONE };
-      // One column a kind of channel (Jack, App), as the core groups them.
+      // One column a kind of channel (Jack, Apps), as the core groups them.
       const split = el("div", "split");
       for (const g of dir === "out" ? d.outputGroups : d.inputGroups) {
         const col = el("div");
@@ -7177,7 +7187,7 @@ function start() {
   let focus = kept("anyway-route-focus") ?? "";
   let focusSig = "";
 
-  /** The Focus select: All devices, then every device of the matrix in its order; the matrix drawn is the focused one. */
+  /** The select Show: All devices, then every device of the matrix in its order; the matrix drawn is the focused one. */
   function drawFocus(v) {
     // The devices and their order are the core's (view::fold::devices).
     const devices = JSON.parse(v.core.devices()).map((d) => [d.key, d.name]);
@@ -7233,6 +7243,8 @@ function start() {
   }
   const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
   const pre = (t) => el("span", "pre", t);
+  /** A root: its device, then its send. One that is not found has no device, and its state says so. */
+  const rootName = (r) => (r.device === NOT_FOUND ? [document.createTextNode(r.name)] : [document.createTextNode(r.deviceName), pre(` · ${r.name}`)]);
   function openButton(tree, from, ...kids) {
     const b = el("button", "open");
     b.type = "button";
@@ -7277,7 +7289,7 @@ function start() {
         const where = prefix(location, r.place);
         rows.push(
           treeRow("branch", [
-            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
+            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), ...rootName(r), pre(b ? ` · ch ${b.channels}` : ""))),
             td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square)),
             blank(),
             blank(),
@@ -7324,7 +7336,7 @@ function start() {
         const g = el("span", "g");
         if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, `${r.deviceName} · ${r.name}`, r.folded));
         else g.textContent = "▸";
-        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
+        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), ...rootName(r), pre(` · ${r.count} ch`));
         const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square));
         if (!r.branches.length && !r.folded) state.append(document.createTextNode(" "), pre("· no receives"));
         rows.push(treeRow("root", [td("", g, name), state, blank(), blank(), td("", r.step.clock)]));
@@ -7379,7 +7391,7 @@ function start() {
       for (const { location, root: r } of h.above) {
         const w = prefix(location, r.place);
         const b = r.branches[0];
-        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`, r.step, r.square))));
+        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), ...rootName(r)], b ? ` · ch ${b.channels}` : "", r.step, r.square))));
       }
       items.push(li("root", el("span", "", `${h.located ? `${h.located} / ` : ""}${h.deviceName}${h.clock ? ` · clock ${h.clock}` : ""}`)));
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]])
@@ -7398,7 +7410,7 @@ function start() {
         // A root says its state alone; its clock is on each receive's line. A root that folds is
         // its own fold button, the whole line: a tap folds it, and a tap on it folded opens it.
         const row = el("span", "row");
-        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false);
+        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), ...rootName(r)], ` · ${r.count} ch`, r.step, r.square, false);
         if (r.branches.length || r.folded) {
           const b = el("button", "fold root-line");
           b.type = "button";
@@ -7570,7 +7582,7 @@ function start() {
     const empty = view.receives.length === 0 || !homeSeen;
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
-    $("levels-key").hidden = empty;
+    $("grid-key").hidden = empty;
     const { followed, of } = network.levelEngines;
     text($("levels-of"), followed < of ? `Levels of ${followed} of ${of} devices` : "");
     ui.matrix.parentElement.classList.toggle("phone-grid", small);

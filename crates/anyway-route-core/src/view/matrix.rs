@@ -4,7 +4,7 @@
 //! The routing matrix, one copy for every controller (the routing page's `buildView` rows,
 //! columns and routes, and `foundDevices`): Send rows by device and stream, Receive columns by
 //! engine and output, and the state of every route. Grouped by location (`by_location`) and by
-//! channel kind (`split_kind`, JACK or APP) when asked; with [`MatrixOptions::default`] it is
+//! channel kind (`split_kind`: Apps, or no tag) when asked; with [`MatrixOptions::default`] it is
 //! the page's view as it is drawn today.
 //!
 //! Keys are the page's (`row_key`, `col_key`, [`group_key`]), so that the folds a page has
@@ -25,6 +25,7 @@ use super::{
     sends_of, subscriptions_of, Device, Port,
 };
 use crate::health::{AlertKind, SPARE_NAME};
+use crate::words::screen as words;
 
 /// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
 /// apps play into.
@@ -36,17 +37,17 @@ pub enum ChannelKind {
 }
 
 impl ChannelKind {
-    /// The group label: "JACK" or "APP".
+    /// What it is called: "Jack" or "Apps".
     pub fn word(self) -> &'static str {
         match self {
-            ChannelKind::Jack => "JACK",
-            ChannelKind::App => "APP",
+            ChannelKind::Jack => "Jack",
+            ChannelKind::App => words::PAGE_APPS,
         }
     }
 }
 
-/// An engine's channel kind: none until its info is read; APP when its ports are settable (a
-/// virtual card), else JACK.
+/// An engine's channel kind: none until its info is read; Apps when its ports are settable (a
+/// virtual card), else Jack.
 pub fn channel_kind(d: &Device) -> Option<ChannelKind> {
     let info = d.info.as_ref()?;
     Some(if (info.caps >> caps::SETTABLE_PORTS) & 1 == 1 {
@@ -109,7 +110,8 @@ pub(super) fn section_location(key: &str, name: &str, location: &Location) -> St
 pub struct MatrixOptions {
     /// Rows and columns under their device's location, "No location" last.
     pub by_location: bool,
-    /// An engine's outputs named by their kind, JACK or APP, in place of "Out".
+    /// An engine's outputs named by their kind in place of "Out": Apps, and an ordinary output by
+    /// nothing.
     pub split_kind: bool,
     /// The key of the device the controller is connected to: listed first, in a section of its
     /// own ([`THIS_DEVICE`]), and not under its location.
@@ -133,7 +135,7 @@ pub fn col_key(device: &str, index: u16) -> String {
     format!("o\u{1}{device}\u{1}{index}")
 }
 
-/// The key of the Send rows' "Not seen" device.
+/// The key of the Send rows' "Not found" device: no device, but the sends that no engine sees.
 pub const NOT_SEEN_DEVICE: &str = "\u{2}missing";
 
 /// The key of the Send rows' device at `host` that is no engine.
@@ -227,9 +229,9 @@ pub struct SendLocation {
 pub enum BlockKind {
     /// An engine's outputs ("Out").
     Outputs,
-    /// A sound device's ("JACK").
+    /// A sound device's.
     Jack,
-    /// A virtual card's ("APP").
+    /// A virtual card's ("Apps").
     App,
     /// A Dante line's channels ([`super::lines`]).
     Line,
@@ -249,7 +251,7 @@ pub struct ColChannel {
     pub key: String,
     pub n: u16,
     pub label: String,
-    /// The same under its block's name: "1" for "Speakers 1".
+    /// The same over its column: "1" for "Out 1", and for "Speakers 1" under its block's name.
     pub short: String,
     pub target: ColTarget,
 }
@@ -464,7 +466,7 @@ fn khz(rate: u32) -> String {
 }
 
 /// A Send device as it is built: its order (engines by their index, then the other devices,
-/// then "Not seen"), its location.
+/// then "Not found"), its location.
 struct Building {
     device: SendDevice,
     order: usize,
@@ -594,7 +596,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             device_at(&mut built, &mut at_key, || Building {
                 device: SendDevice {
                     key: NOT_SEEN_DEVICE.to_string(),
-                    name: "Not seen".to_string(),
+                    name: words::PAGE_NOT_FOUND.to_string(),
                     kind: RowKind::None,
                     dante: false,
                     ready: None,
@@ -639,7 +641,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             title.push(format!("{} kHz", khz(s.sample_rate)));
         }
         if s.missing {
-            title.push("not seen on the network".to_string());
+            title.push("not found on the network".to_string());
         }
         if !s.destination.is_empty() {
             title.push(s.destination.clone());
@@ -719,10 +721,14 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         let (outputs, inputs) = ports_of(p);
         let ready = p.reachable && p.endpoints.is_some() && !p.endpoints_stale;
         let (kind, name) = match (o.split_kind, channel_kind(p)) {
-            (true, Some(ChannelKind::Jack)) => (BlockKind::Jack, "JACK"),
-            (true, Some(ChannelKind::App)) => (BlockKind::App, "APP"),
+            (true, Some(ChannelKind::Jack)) => (BlockKind::Jack, ""),
+            (true, Some(ChannelKind::App)) => (BlockKind::App, ChannelKind::App.word()),
+            (true, None) => (BlockKind::Outputs, ""),
             _ => (BlockKind::Outputs, "Out"),
         };
+        // An output that a person called "2" stands beside the second one, which is then "Out 2".
+        let digits = |o: &Port| !o.name.is_empty() && o.name.bytes().all(|b| b.is_ascii_digit());
+        let numbered = outputs.iter().any(digits);
         let mut blocks: Vec<ColBlock> = Vec::new();
         for out in outputs {
             let group = p.output_group(out.index);
@@ -732,11 +738,15 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 _ => format!("{}\u{1}outputs", p.id),
             };
             if blocks.last().is_none_or(|b| b.key != key) {
+                let fault = group.map(output_fault).unwrap_or_default();
                 let (kind, name) = match group {
                     Some(g) if g.kind != 0 => (BlockKind::Jack, display_name(&g.name)),
+                    // (One without a tag is named once something is wrong with it.)
+                    Some(g) if name.is_empty() && !fault.is_empty() => {
+                        (kind, display_name(&g.name))
+                    }
                     _ => (kind, name.to_string()),
                 };
-                let fault = group.map(output_fault).unwrap_or_default();
                 let speakers = p.output_groups.iter().any(|g| g.kind == 1);
                 blocks.push(ColBlock {
                     key,
@@ -764,11 +774,12 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 continue;
             };
             let n = (out.index - first + 1).to_string();
-            let plain = group.is_some_and(|g| {
-                let of = out.name.strip_suffix(&n).map(str::trim_end);
-                let name = g.name.strip_suffix(SPARE_NAME).unwrap_or(&g.name);
-                of == Some(name) || g.kind == 0 && of == Some("Out")
-            });
+            let of = out.name.strip_suffix(&n).map(str::trim_end);
+            let its = |g: &OutputGroupEntry| {
+                of == Some(g.name.strip_suffix(SPARE_NAME).unwrap_or(&g.name))
+            };
+            let unnamed = of == Some("Out") && group.is_none_or(|g| g.kind == 0);
+            let plain = !numbered && (unnamed || group.is_some_and(its));
             block.channels.push(ColChannel {
                 key: col_key(&p.id, out.index),
                 n: out.index,
@@ -781,12 +792,6 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             });
         }
         // The speakers, the card, and then the others.
-        // A sound device's outputs alone say nothing by a kind of their own: "Out 1" is under its name.
-        if let [b] = &mut blocks[..] {
-            if o.by_location && b.name == ChannelKind::Jack.word() {
-                b.name.clear();
-            }
-        }
         super::sort_with(&mut blocks, |a, b| {
             let rank = |b: &ColBlock| (b.more, !b.key.ends_with(" 257"));
             rank(a).cmp(&rank(b))
