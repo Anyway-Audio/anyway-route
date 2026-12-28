@@ -1952,7 +1952,6 @@ fn act_on_a_listen_cell_toggles_the_ear() {
         serde_json::json!({
             "said": "\u{2068}Act test\u{2069} 1 → \u{2068}Listen\u{2069} \u{2068}Left\u{2069} · done",
             "open": null,
-            "ask": null
         })
     );
     assert_eq!(core.listen_patch(), patch(source(&id, 1), source(&id, 1)));

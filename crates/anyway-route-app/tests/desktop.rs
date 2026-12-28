@@ -219,6 +219,27 @@ fn start(dir: &Folder, engine: Option<String>, own_port: Option<u16>) -> App {
     .unwrap()
 }
 
+/// The row of `name`, once it answers; the window shows no page meanwhile, and offers none.
+fn beside(app: &App, name: &str) -> String {
+    let find = |s: &Shown| {
+        let mut rows = s.engines.iter();
+        let id = rows.find(|e| e.name == name && e.state == "ok");
+        id.map(|e| e.id.clone())
+    };
+    let mut was = true;
+    let s = until(app, name, |s| {
+        // Until it is seen that the one before has gone.
+        was &= page(s).is_some();
+        assert!(was || page(s).is_none(), "opened by itself: {s:?}");
+        !was && find(s).is_some()
+    });
+    let (heading, _, offer) = say(&s);
+    let silent = ["does not answer", "has not answered yet"];
+    assert!(silent.iter().any(|s| heading.ends_with(s)), "{heading}");
+    assert_eq!(offer, None);
+    find(&s).unwrap()
+}
+
 fn until(app: &App, what: &str, mut f: impl FnMut(&Shown) -> bool) -> Shown {
     let start = Instant::now();
     loop {
@@ -359,23 +380,15 @@ fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
 
 /// Another engine has the chosen one's address now: its page is not shown, it is offered.
 #[test]
-fn another_engine_at_the_address_is_offered_and_never_shown_by_itself() {
+fn another_engine_at_the_address_is_listed_and_never_shown_by_itself() {
     let dir = Folder::new("another");
     let face = Face::serve("Desk", 1, 0);
     let app = start(&dir, Some(face.at()), None);
     until(&app, "its page", |s| page(s).is_some());
     let port = face.gone();
-    let face = Face::serve("Lobby", 2, port);
-    let s = until(&app, "said", |s| {
-        assert!(page(s).is_none_or(|_| s.title == "Desk"), "{s:?}");
-        matches!(&s.view, View::Say { offer: Some(_), .. })
-    });
-    let (heading, lines, offer) = say(&s);
-    assert_eq!(heading, format!("Another device answers at {}", face.at()));
-    assert_eq!(lines, ["It is Lobby; it was Desk."]);
-    let (id, button) = offer.unwrap();
-    assert_eq!(button, "Use Lobby");
-    assert_eq!(s.title, "Desk");
+    let _face = Face::serve("Lobby", 2, port);
+    let id = beside(&app, "Lobby");
+    assert_eq!(app.shown().title, "Desk");
     app.choose(&id);
     let s = until(&app, "the other's page", |s| page(s).is_some());
     assert_eq!(s.title, "Lobby");
@@ -402,23 +415,14 @@ fn an_engine_the_window_went_to_by_itself_is_the_one_chosen() {
         ("Desk", "Desk does not answer")
     );
     assert!(lines[0].starts_with("Since "), "{lines:?}");
-    let face = Face::serve("Stranger", 2, port);
-    let s = until(&app, "the other is there", |s| {
-        assert!(page(s).is_none(), "opened by itself: {s:?}");
-        matches!(&s.view, View::Say { offer: Some(_), .. })
-    });
-    let (heading, lines, offer) = say(&s);
-    assert_eq!(heading, format!("Another device answers at {}", face.at()));
-    assert_eq!(lines, ["It is Stranger; it was Desk."]);
+    let _face = Face::serve("Stranger", 2, port);
+    beside(&app, "Stranger");
     // Nor after a start.
     app.stop();
     let app = start(&dir, None, Some(port));
-    let s = until(&app, "said again", |s| {
-        assert!(page(s).is_none(), "opened by itself: {s:?}");
-        matches!(&s.view, View::Say { offer: Some(_), .. })
-    });
-    assert_eq!(s.title, "Desk");
-    app.choose(&offer.unwrap().0);
+    let id = beside(&app, "Stranger");
+    assert_eq!(app.shown().title, "Desk");
+    app.choose(&id);
     let s = until(&app, "its page", |s| page(s).is_some());
     assert_eq!(s.title, "Stranger");
 }
@@ -438,16 +442,8 @@ fn one_with_no_device_id_is_not_taken_for_another() {
     let port = face.gone();
     until(&app, "lost", |s| page(s).is_none());
     let _face = Face::serve("Stranger", 0, port);
-    let s = until(&app, "said", |s| {
-        assert!(page(s).is_none(), "{s:?}");
-        matches!(&s.view, View::Say { offer: Some(_), .. })
-    });
-    let (heading, _, offer) = say(&s);
-    assert!(
-        heading.starts_with("Another device answers at"),
-        "{heading}"
-    );
-    app.choose(&offer.unwrap().0);
+    let id = beside(&app, "Stranger");
+    app.choose(&id);
     let s = until(&app, "its page", |s| page(s).is_some());
     assert_eq!(s.title, "Stranger");
 }
@@ -695,11 +691,8 @@ fn who_answered_at_the_address_typed_is_said() {
     let port = face.gone();
     let _face = Face::serve("Lobby", 2, port);
     let app = start(&dir, None, None);
-    let s = until(&app, "another", |s| {
-        assert!(page(s).is_none(), "{s:?}");
-        matches!(&s.view, View::Say { offer: Some(_), .. })
-    });
-    assert_eq!(s.title, "Desk");
+    beside(&app, "Lobby");
+    assert_eq!(app.shown().title, "Desk");
 }
 
 /// The engine answers and its page does not (the engine has just started, say): said, and shown

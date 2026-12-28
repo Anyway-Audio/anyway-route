@@ -1179,18 +1179,27 @@ impl Inner {
         is.is_some_and(|(is, used)| used.has(place_in(id), is))
     }
 
+    /// By key, the place of each in the list that is saved: the one added or reached last at the
+    /// end, as the next start has them.
+    fn saved_order(&self) -> BTreeMap<&str, usize> {
+        let known = self.known.iter().flat_map(|k| k.entries());
+        known.map(|e| e.id.as_str()).zip(1..).collect()
+    }
+
     /// Those that do not answer now and are listed by another key: one device, one entry, by
     /// its ID. The one that answers is listed, or the person's own (added or reached last), or
     /// the first.
     fn doubled(&self) -> BTreeSet<String> {
         let mut lead: BTreeMap<[u8; 16], (bool, bool, usize, &str)> = BTreeMap::new();
         let mut silent = Vec::new();
+        let saved = self.saved_order();
         for (n, d) in self.devices.iter().enumerate() {
             let Some(aid) = self.is.get(&d.id).and_then(|is| is.aid) else {
                 continue;
             };
             let own = self.found.is_own(&d.id);
-            let turn = if own { n } else { usize::MAX - n };
+            let last = || saved.get(d.id.as_str()).copied().unwrap_or(0);
+            let turn = if own { last() } else { usize::MAX - n };
             let this = (d.reachable, own, turn, d.id.as_str());
             let first = lead.entry(aid).or_insert(this);
             *first = this.max(*first);
@@ -1207,6 +1216,7 @@ impl Inner {
     /// another of theirs. One that is connected at another address is not taken: two answer.
     /// None: it is a new one.
     fn its_row(&self, place: &str, is: &Is) -> Option<String> {
+        let saved = self.saved_order();
         let rank = |(n, d): (usize, &Device)| {
             let id = d.id.as_str();
             if self.way.get(id).is_some_and(|way| way != place) {
@@ -1226,7 +1236,8 @@ impl Inner {
                 _ => return None,
             };
             // Of the person's own the one added or reached last.
-            let turn = if rank == 2 { usize::MAX - n } else { n };
+            let last = || saved.get(id).copied().unwrap_or(0);
+            let turn = if rank == 2 { usize::MAX - last() } else { n };
             Some((rank, turn, n))
         };
         let best = self.devices.iter().enumerate().filter_map(rank).min();
@@ -1330,16 +1341,24 @@ impl Inner {
         (id, conn, notes)
     }
 
-    /// Those only found that say the ID of device `id` and do not answer are that device.
+    /// Those only found that are device `id`, by its ID or by its name at its address, and do not
+    /// answer: they are that device.
     fn fold(&mut self, id: &str) {
-        let Some(aid) = self.is.get(id).and_then(|is| is.aid) else {
+        let Some(is) = self.is.get(id).cloned() else {
             return;
         };
         let known = |id: &str| {
             let mut entries = self.known.iter().flat_map(|k| k.entries());
             entries.any(|e| e.id == id)
         };
-        let same = |o: &&String| self.is.get(*o).is_some_and(|is| is.aid == Some(aid));
+        let same = |o: &&String| {
+            let here = place_in(o) == place_in(id);
+            let was = self
+                .is
+                .get(*o)
+                .filter(|was| was.aid.is_some() || !was.name.is_empty());
+            was.is_some_and(|was| was.is_now(&is, here))
+        };
         let its = self.devices.iter().map(|d| &d.id).filter(same);
         let its = its.filter(|o| *o != id && !self.way.contains_key(*o));
         let its = its.filter(|o| !self.found.is_own(o) && !known(o));

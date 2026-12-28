@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 0a352fa45bb5688a scripts/page.sh
+fnv64 ff3b8d597099ae97 scripts/page.sh
 fnv64 c270c657828180a9 scripts/page-rustc.sh
 fnv64 4f256b3594d9d76e tools/anyway-route-page/Cargo.toml
 fnv64 9c7ad436b0be0768 crates/anyway-route-core/Cargo.toml
@@ -109,7 +109,7 @@ fnv64 98cb57cd3187a937 crates/anyway-route-core/src/words.rs
 fnv64 e6fbb28f92effa79 crates/anyway-route-core/src/words/messages.txt
 fnv64 7b46715100d827da crates/anyway-route-core/src/words/reader.rs
 fnv64 182d7af44bd6e7a0 crates/anyway-route-core/src/words/reader_tests.rs
-fnv64 dee65432fbe066ef crates/anyway-route-core/src/words/screen.rs
+fnv64 ac39008cbb201c3e crates/anyway-route-core/src/words/screen.rs
 fnv64 c049c11cad6fe3b3 crates/anyway-route-core/src/words/table.rs
 fnv64 ae15460b2599f695 crates/anyway-route-core/src/words/tests.rs
 fnv64 5b2bfecb85533b85 tools/anyway-route-page/src/answers.rs

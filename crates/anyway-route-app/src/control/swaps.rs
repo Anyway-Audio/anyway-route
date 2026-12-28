@@ -498,12 +498,18 @@ fn no_act_ever_reaches_a_device_other_than_the_one_the_person_saw() {
                     // Only what was used, or is the person's, is planned on over a restart.
                     let stays = |id: &String| lock(&control.inner).stays(id);
                     w.seen.retain(|id, _| stays(id));
-                    let stay: BTreeSet<String> = rows.into_iter().filter(stays).collect();
+                    // Each device by its ID: of two entries of one, either may be the one listed.
+                    let whose = |control: &Control, id: String| {
+                        let aid = lock(&control.inner).is.get(&id).and_then(|is| is.aid);
+                        aid.map_or(id, |aid| Who::hex(&aid))
+                    };
+                    let stay = rows.into_iter().filter(stays);
+                    let stay: BTreeSet<String> = stay.map(|id| whose(&control, id)).collect();
                     control.shutdown();
                     control = phone(&bench.rt, &bench.dir);
                     w.on.clear();
-                    let now: BTreeSet<String> =
-                        control.snapshot().into_iter().map(|d| d.id).collect();
+                    let now = control.snapshot().into_iter();
+                    let now: BTreeSet<String> = now.map(|d| whose(&control, d.id)).collect();
                     assert_eq!(now, stay, "{}", w.log.join("\n"));
                 }
                 _ => {}
