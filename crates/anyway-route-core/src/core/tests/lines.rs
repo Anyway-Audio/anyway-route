@@ -1084,7 +1084,7 @@ fn a_persons_word_of_the_setup_is_kept_with_the_line() {
     r.c.say_line_set_up(now, now, uid, true).unwrap();
     r.run(3_000);
     assert_eq!(r.opened, opened);
-    assert!(r.kept().unwrap().lines[0].set_up);
+    assert!(r.kept().unwrap().lines[0].is_set_up());
     let said = |c: &Core| c.lines().unwrap().lines[0].line.is_set_up();
     assert!(said(&r.c));
     let rack = start(&r.d, 0, false, Id([0x77; 16]));

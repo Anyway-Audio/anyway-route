@@ -1822,8 +1822,8 @@ button.small,
     grid-row: 2;
   }
 
-  /* "Not added": the button says it. */
-  .ln > span:nth-child(2) {
+  /* "Not added": the button after it says it. */
+  .ln > span:nth-child(2):nth-last-child(2) {
     display: none;
   }
 

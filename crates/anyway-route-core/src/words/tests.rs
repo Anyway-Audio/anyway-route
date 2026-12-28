@@ -534,5 +534,8 @@ fn a_screens_sentence_in_pirate_takes_the_same_values() {
     let of = |key: &str| all.iter().find(|x| x.0 == key).unwrap().1;
     let its = &[("device", "Lobby"), ("name", "Anyway Out 1")];
     assert_eq!(fill(of("dante_link_two"), its), "Lobby, channels 1 and 2");
-    assert_eq!(fill(of("dante_link_to"), its), "shackle to Anyway Out 1");
+    assert_eq!(
+        fill(of("dante_link_to"), its),
+        "shackle to the same channels of Anyway Out 1"
+    );
 }

@@ -26,7 +26,9 @@ import {
   hostDetail,
   isDanteFound,
   peerSnapshot,
-  setUpHere,
+  LINE_WORD,
+  lineWords,
+  noteLine,
   decodeAnswer,
 } from "../page.mjs";
 
@@ -228,15 +230,44 @@ test("a Dante device whose clock an engine follows is the leader, in its view an
 
 // "I have done this" is this browser's word until an engine keeps it: it is told to the core as the
 // engine's flag would be, for that line alone, and what the peer has read stays as it was.
+const lineOf = (uid, deviceId, channel = 0) => ({ uid, flags: 2, receiver: { deviceId }, channels: [{ source: { channel } }] });
+
 test("a line that this browser was told is set up says so to the core", () => {
-  const line = (uid) => ({ uid, flags: 2, channels: [] });
-  const p = engine({ danteLines: { lines: [line("a1"), line("b2")] } });
-  assert.deepEqual(peerSnapshot(p).danteLines.lines.map((l) => l.flags), [2, 2]);
-  setUpHere.add("a1");
+  const p = engine({ danteLines: { lines: [lineOf("a1", "d1"), lineOf("b2", "d2")] } });
+  const flags = () => peerSnapshot(p).danteLines.lines.map((l) => l.flags);
+  assert.deepEqual(flags(), [2, 2]);
+  lineWords.set("a1 d1", LINE_WORD.setUp);
   try {
-    assert.deepEqual(peerSnapshot(p).danteLines.lines.map((l) => l.flags), [10, 2]);
+    assert.deepEqual(flags(), [10, 2]);
     assert.equal(p.danteLines.lines[0].flags, 2);
   } finally {
-    setUpHere.delete("a1");
+    lineWords.clear();
+  }
+});
+
+test("a route is no word that a line is set up, and a replacement is to be set up again", () => {
+  try {
+    // In use when first seen: not asked for, and nobody said that it is done.
+    assert.equal(noteLine(lineOf("a1", "d1", 1)), true);
+    assert.equal(lineWords.get("a1 d1"), LINE_WORD.inUse);
+    // Added here: to do, routed or not, until somebody says so.
+    noteLine(lineOf("b2", "d2", 1), new Set(["d2"]));
+    assert.equal(lineWords.get("b2 d2"), LINE_WORD.toDo);
+    assert.equal(noteLine(lineOf("b2", "d2", 1)), false);
+    // Nothing is known of one that another browser added.
+    assert.equal(noteLine(lineOf("c3", "d3")), false);
+    lineWords.set("b2 d2", LINE_WORD.setUp);
+    // Another unit in its place, whoever accepted it.
+    for (const uid of ["a1", "b2"]) {
+      noteLine(lineOf(uid, "d9", 1));
+      assert.equal(lineWords.get(`${uid} d9`), LINE_WORD.toDo);
+    }
+    // A second computer's old copy of the line changes nothing of it.
+    lineWords.set("b2 d9", LINE_WORD.setUp);
+    assert.equal(noteLine(lineOf("b2", "d2", 1)), false);
+    assert.equal(noteLine(lineOf("b2", "d9", 1)), false);
+    assert.equal(lineWords.get("b2 d9"), LINE_WORD.setUp);
+  } finally {
+    lineWords.clear();
   }
 });

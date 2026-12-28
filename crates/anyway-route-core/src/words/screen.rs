@@ -4,6 +4,7 @@
 //! Made from words/*.json by scripts/words.sh: change those, not this.
 
 pub const DANTE_NOT_ADDED: &str = "not added";
+pub const DANTE_FOUND_BY: &str = "{other} finds it on the network, {computer} does not";
 pub const DANTE_CHANNEL_ONE: &str = "1 channel";
 pub const DANTE_CHANNELS: &str = "{channels} channels";
 pub const DANTE_ADD_PRESS: &str = "Add";
@@ -20,15 +21,17 @@ pub const DANTE_RESTART: &str = "(restart if asked)";
 pub const DANTE_LINK_ONE: &str = "{device}, channel 1";
 pub const DANTE_LINK_TWO: &str = "{device}, channels 1 and 2";
 pub const DANTE_LINK: &str = "{device}, channels 1 to {last}";
-pub const DANTE_LINK_TO: &str = "subscribe to {name}";
+pub const DANTE_LINK_TO: &str = "subscribe to the same channels of {name}";
+pub const DANTE_LINK_TO_ONE: &str = "subscribe to channel 1 of {name}";
 pub const DANTE_HAVE_DONE: &str = "I have done this";
 pub const DANTE_NO_CHECK: &str = "Route cannot check it.";
 pub const DANTE_HELP: &str = "Help";
 pub const DANTE_FROM_THEN: &str = "From then on";
 pub const DANTE_MATRIX: &str = "Choose its sound in the matrix, not in Dante Controller";
 pub const DANTE_SENDS: &str = "{computer} sends it {sources}";
+pub const DANTE_SENDS_FROM: &str = "{computer} sends it {sources} from {device}";
 pub const DANTE_SENDS_NOTHING: &str = "{computer} sends it silence: nothing is chosen yet";
-pub const DANTE_CHANGE: &str = "Change it in the matrix. No sound?";
+pub const DANTE_CHANGE: &str = "Change it in the matrix, not in Dante Controller. No sound?";
 pub const DANTE_CHOOSE: &str = "Choose its sound in the matrix.";
 pub const DANTE_SEE: &str = "See the steps";
 pub const DANTE_HIDE: &str = "Hide the steps";
@@ -37,15 +40,16 @@ pub const DANTE_SILENCE_MISSING_ON: &str = "{computer} sends it silence on chann
 pub const DANTE_SILENCE: &str = "{computer} sends it silence";
 pub const DANTE_SILENCE_ON: &str = "{computer} sends it silence on channel {channel}";
 pub const DANTE_NO_CLOCK: &str = "{computer} sends it silence: it has no PTP clock";
-pub const DANTE_START_ON: &str = "Start {source} on {device}, or choose another sound in the matrix.";
-pub const DANTE_START: &str = "Start {source}, or choose another sound in the matrix.";
+pub const DANTE_START_ON: &str = "{source} is off. Start it on {device}, or choose another sound in the matrix.";
+pub const DANTE_CHECK_ON: &str = "Check {device} and its network, or choose another sound in the matrix.";
+pub const DANTE_CHECK: &str = "Check the device that sends it, and its network, or choose another sound in the matrix.";
 pub const DANTE_STAYS: &str = "Nothing to do in Dante Controller.";
 pub const DANTE_ANOTHER: &str = "Another device is called {device} now. If it is the replacement, it needs the steps too.";
 pub const DANTE_GONE: &str = "{device} is not found on the network.";
 pub const DANTE_BY_ANOTHER: &str = "Another computer sends to it";
 pub const DANTE_STARTING: &str = "Starting";
 pub const DANTE_UNREACHABLE: &str = "{computer} is not reachable: what it sends is not known";
-pub const DANTE_KEEP_ON: &str = "{computer} sends the sound: keep it on.";
+pub const DANTE_KEEP_ON: &str = "The matrix sends to Dante through {computer}: keep it on.";
 pub const DANTE_DELAY: &str = "Delay to Dante";
 pub const DANTE_DELAY_ASK: &str = "Change the delay to {ms} ms for every Dante device here? They are silent for a moment.";
 pub const DANTE_REMOVE_ASK: &str = "Remove {device}? It goes silent. To add it again you need Dante Controller again.";
@@ -62,6 +66,7 @@ pub const DANTE_ELSEWHERE: &str = "{computer} already sends to Dante devices ({n
 pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
     ("en-x-pirate", &[
         ("dante_not_added", "not aboard"),
+        ("dante_found_by", "{other} spies it, {computer} does not"),
         ("dante_channel_one", "1 channel"),
         ("dante_channels", "{channels} channels"),
         ("dante_add_press", "Bring aboard"),
@@ -78,15 +83,17 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("dante_link_one", "{device}, channel 1"),
         ("dante_link_two", "{device}, channels 1 and 2"),
         ("dante_link", "{device}, channels 1 to {last}"),
-        ("dante_link_to", "shackle to {name}"),
+        ("dante_link_to", "shackle to the same channels of {name}"),
+        ("dante_link_to_one", "shackle to channel 1 of {name}"),
         ("dante_have_done", "I be done with this"),
         ("dante_no_check", "Route cannot spy it."),
         ("dante_help", "Help"),
         ("dante_from_then", "From then on"),
         ("dante_matrix", "Choose its cannon fire in the matrix, not in Dante Controller"),
         ("dante_sends", "{computer} fires it {sources}"),
+        ("dante_sends_from", "{computer} fires it {sources} from {device}"),
         ("dante_sends_nothing", "{computer} sends it silence: nothin’ be loaded yet"),
-        ("dante_change", "Change it in the matrix. Silent as the deep?"),
+        ("dante_change", "Change it in the matrix, not in Dante Controller. Silent as the deep?"),
         ("dante_choose", "Choose its cannon fire in the matrix."),
         ("dante_see", "Spy the steps"),
         ("dante_hide", "Stow the steps"),
@@ -95,15 +102,16 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("dante_silence", "{computer} sends it silence"),
         ("dante_silence_on", "{computer} sends it silence on channel {channel}"),
         ("dante_no_clock", "{computer} sends it silence: she has no PTP clock"),
-        ("dante_start_on", "Fire up {source} on {device}, or choose another in the matrix."),
-        ("dante_start", "Fire up {source}, or choose another in the matrix."),
+        ("dante_start_on", "{source} be off. Fire it up on {device}, or choose another in the matrix."),
+        ("dante_check_on", "Hail {device} and its network, or choose another in the matrix."),
+        ("dante_check", "Hail the ship that fires it, and its network, or choose another in the matrix."),
         ("dante_stays", "Nothin’ to do in Dante Controller."),
         ("dante_another", "Another vessel be called {device} now. If it be the replacement, it needs the steps too."),
         ("dante_gone", "{device} be not on the horizon."),
         ("dante_by_another", "Another ship fires at it"),
         ("dante_starting", "Weighin’ anchor"),
         ("dante_unreachable", "{computer} be beyond hail: what it fires is not known"),
-        ("dante_keep_on", "{computer} fires the cannons: keep her afloat."),
+        ("dante_keep_on", "The matrix fires at Dante through {computer}: keep her afloat."),
         ("dante_delay", "Delay to Dante"),
         ("dante_delay_ask", "Change the delay to {ms} ms for every Dante vessel here? They fall silent for a moment."),
         ("dante_remove_ask", "Throw {device} overboard? It goes silent. To bring it back ye need Dante Controller again."),

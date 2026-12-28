@@ -1120,7 +1120,7 @@ impl Core {
     /// A person's word that the line's receiver is set up in Dante Controller, or is not. It is kept with
     /// the line, so that every browser knows it, and a computer that takes the lines over. Nobody checks
     /// it, and nothing says for it that the receiver plays. (Over AES70 it needs Anyway Control's
-    /// SetDanteReady; until then only a route sets it, [`crate::dante::document::Line::is_set_up`].)
+    /// SetDanteSetUp; until then nothing calls it, and the page's browser keeps the word.)
     pub fn say_line_set_up(
         &mut self,
         now_ms: u64,

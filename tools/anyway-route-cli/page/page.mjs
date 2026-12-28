@@ -1070,7 +1070,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "2b7b1031a63c2088";
+export const PAGE_ID = "3b5dba87ad32c66f";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -1162,8 +1162,17 @@ export function staleNote(was, now) {
   if (was.engine !== "" && was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
   return "The engine serves a newer copy of this page. Reload the page.";
 }
-export const setUpHere = new Set();
-const SET_UP = 8;
+export const lineWords = new Map();
+export const LINE_WORD = Object.freeze({ setUp: 8, toDo: 0x8000, inUse: 0x4000 });
+const lineWordKey = (l) => `${l.uid} ${l.receiver?.deviceId}`;
+export function noteLine(l, added = new Set()) {
+  const key = lineWordKey(l);
+  if (lineWords.has(key)) return false;
+  const toDo = added.has(l.receiver?.deviceId) || [...lineWords.keys()].some((k) => k.startsWith(`${l.uid} `));
+  if (!toDo && !l.channels.some((c) => c.source.channel)) return false;
+  lineWords.set(key, toDo ? LINE_WORD.toDo : LINE_WORD.inUse);
+  return true;
+}
 export function peerSnapshot(p) {
   const id = p.identity ?? null;
   const name = (id && (id.name || (p.isAnyway === false ? id.model : ""))) || "";
@@ -1184,7 +1193,7 @@ export function peerSnapshot(p) {
     sendStates: p.sendStates,
     streamsSeen: p.streamsSeen,
     devicesFound: p.devicesFound,
-    danteLines: p.danteLines ? { ...p.danteLines, lines: p.danteLines.lines.map((l) => (setUpHere.has(l.uid) ? { ...l, flags: l.flags | SET_UP } : l)) } : undefined,
+    danteLines: p.danteLines ? { ...p.danteLines, lines: p.danteLines.lines.map((l) => ({ ...l, flags: l.flags | lineWords.get(lineWordKey(l)) })) } : undefined,
     alerts: p.alerts,
     health: p.health,
     clock: p.clock,
@@ -4641,15 +4650,13 @@ function start() {
   let lineOpen = "";
   const lineChannels = new Map();
   let linesShown = "";
+  const linesAdded = new Set();
   const SET_UP_KEY = "anyway-route-set-up";
   try {
-    for (const uid of JSON.parse(kept(SET_UP_KEY) || "[]")) setUpHere.add(uid);
+    for (const [k, word] of JSON.parse(kept(SET_UP_KEY) || "[]")) lineWords.set(k, word);
   } catch {
   }
-  function lineSetUp(uid) {
-    setUpHere.add(uid);
-    keep(SET_UP_KEY, JSON.stringify([...setUpHere].slice(-256)));
-  }
+  const keepLineWords = () => keep(SET_UP_KEY, JSON.stringify([...lineWords].slice(-256)));
   function showLine(key) {
     const number = Number(key.slice(key.lastIndexOf(" ") + 1));
     ui.lines.open = true;
@@ -4659,10 +4666,13 @@ function start() {
   }
   function drawLines(v) {
     const all = network.snapshots();
-    const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
+    const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || all.some((x) => x.devicesFound?.some(isDanteFound))));
     ui.lines.hidden = !able;
     ui.linesKey.hidden = !v.receives.some((d) => d.line);
-    for (const l of all.flatMap((p) => p.danteLines?.lines ?? [])) if (!setUpHere.has(l.uid) && l.channels.some((c) => c.source.channel)) lineSetUp(l.uid);
+    if (all.flatMap((p) => p.danteLines?.lines ?? []).filter((l) => noteLine(l, linesAdded)).length) {
+      keepLineWords();
+      queueDraw();
+    }
     if (!able || !ui.lines.open) return;
     if (!needRest(queueDraw)) {
       text(ui.linesBody, restWords("view"));
@@ -4676,7 +4686,7 @@ function start() {
     if (sig === linesShown) return;
     linesShown = sig;
     const change = (what, said, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs).then(() => said));
-    const [notAdded, add, remove, done, toDo, you, controller, haveDone, noCheck, help, fromThen, matrix, see, hide, first] = p.words;
+    const [add, remove, done, you, controller, haveDone, noCheck, help, fromThen, matrix, see, hide, first] = p.words;
     const button = (words, focus, able, press, cls = "small") => {
       const b = el("button", cls, words);
       b.type = "button";
@@ -4709,7 +4719,7 @@ function start() {
       name.classList.add("who");
       name.title = r.address;
       const says = box("");
-      if (r.done || r.accept) for (const x of r.says) says.append(el("p", x.bad ? "bad" : "", x.text));
+      if (r.done || r.accept || (r.routed && r.sent)) for (const x of r.says) says.append(el("p", x.bad ? "bad" : "", x.text));
       if (r.done) {
         name.setAttribute("aria-expanded", String(open));
         if (r.hint || open) {
@@ -4719,7 +4729,7 @@ function start() {
         }
       }
       if (r.accept) says.append(button("It is the replacement", `accept ${r.uid}`, can, () => {
-        lineOpen = r.uid;
+        linesAdded.add(r.accept);
         change(r.receiver, "accepted", r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept]);
       }));
       for (const s of r.right) {
@@ -4745,33 +4755,39 @@ function start() {
         const end = box("end");
         if (!r.done) {
           const said = () => {
-            lineSetUp(r.uid);
+            lineWords.set(`${r.uid} ${r.deviceId}`, LINE_WORD.setUp);
+            keepLineWords();
             queueDraw();
           };
           end.append(button(haveDone, `done ${r.uid}`, can, said), el("span", "mute", noCheck));
         }
         end.append(guide);
-        part("now", you, box("", el("h4", "", controller), steps, end), r.done ? done : toDo);
+        part("now", you, box("", el("h4", "", controller), steps, end), r.tag);
         part("", fromThen, el("span", "", matrix), "");
       }
       item(...cells);
     }
     const c = p.carry;
     const gone = c.engine && !c.stop.length;
-    if (!gone) {
-      for (const r of p.receivers) {
+    for (const r of p.receivers) {
+      const name = el("a", "who dev", r.name);
+      name.href = deviceHash("host", r.host);
+      const cells = [name, el("span", "mute", r.remark)];
+      if (r.can) {
         const s = el("select");
         s.setAttribute("aria-label", r.name);
         p.channels.forEach((words, i) => s.append(new Option(words, i + 1)));
         s.value = lineChannels.get(r.deviceId) ?? 2;
         s.dataset.focus = `pick ${r.deviceId}`;
         s.addEventListener("change", () => lineChannels.set(r.deviceId, Number(s.value)));
-        const b = button(add, `add ${r.deviceId}`, free && !p.whyNot, () => change(r.name, "added", p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", Number(s.value)]));
+        const b = button(add, `add ${r.deviceId}`, free && !p.whyNot, () => {
+          linesAdded.add(r.deviceId);
+          change(r.name, "added", p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", Number(s.value)]);
+        });
         b.setAttribute("aria-label", `${add} ${r.name}`);
-        const name = el("a", "who dev", r.name);
-        name.href = deviceHash("host", r.host);
-        item(name, el("span", "mute", notAdded), box("end", s, b));
+        cells.push(box("end", s, b));
       }
+      item(...cells);
     }
     const parts = [list];
     const line = (words, cls = "quiet") => words && parts.push(el("p", cls, words));

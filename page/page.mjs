@@ -1794,12 +1794,27 @@ export function staleNote(was, now) {
 }
 
 /**
- * The Dante lines whose receivers are set up in Dante Controller, as a person said in this browser, or as
- * it saw them in use; and the flag that says it of a line (the core's view::lines). An engine that keeps
- * the word with the line sends the flag itself.
+ * What this browser knows of the Dante lines' receivers in Dante Controller, by line and receiver, as a
+ * flag for the core (its view::lines): a person said that it is set up; it is to be; or it was in use when
+ * it was first seen. An engine that keeps the word with the line sends the first itself.
  */
-export const setUpHere = new Set();
-const SET_UP = 8;
+export const lineWords = new Map();
+export const LINE_WORD = Object.freeze({ setUp: 8, toDo: 0x8000, inUse: 0x4000 });
+const lineWordKey = (l) => `${l.uid} ${l.receiver?.deviceId}`;
+
+/**
+ * Notes what is known of line `l`, first seen with this receiver: to do where it was added here (its
+ * receiver is in `added`), or where the line had another receiver before, which was set up and this one
+ * is not. True when something was noted.
+ */
+export function noteLine(l, added = new Set()) {
+  const key = lineWordKey(l);
+  if (lineWords.has(key)) return false;
+  const toDo = added.has(l.receiver?.deviceId) || [...lineWords.keys()].some((k) => k.startsWith(`${l.uid} `));
+  if (!toDo && !l.channels.some((c) => c.source.channel)) return false;
+  lineWords.set(key, toDo ? LINE_WORD.toDo : LINE_WORD.inUse);
+  return true;
+}
 
 /**
  * What the core is given of one peer (a `Peer`, or a test's object of the same members): its
@@ -1827,7 +1842,7 @@ export function peerSnapshot(p) {
     sendStates: p.sendStates,
     streamsSeen: p.streamsSeen,
     devicesFound: p.devicesFound,
-    danteLines: p.danteLines ? { ...p.danteLines, lines: p.danteLines.lines.map((l) => (setUpHere.has(l.uid) ? { ...l, flags: l.flags | SET_UP } : l)) } : undefined,
+    danteLines: p.danteLines ? { ...p.danteLines, lines: p.danteLines.lines.map((l) => ({ ...l, flags: l.flags | lineWords.get(lineWordKey(l)) })) } : undefined,
     alerts: p.alerts,
     health: p.health,
     clock: p.clock,
@@ -6088,16 +6103,15 @@ function start() {
   /** The channels picked for a Dante device that nothing is sent to yet, by its device ID. */
   const lineChannels = new Map();
   let linesShown = "";
+  /** The Dante devices added or accepted on this page, by their device IDs. */
+  const linesAdded = new Set();
   const SET_UP_KEY = "anyway-route-set-up";
   try {
-    for (const uid of JSON.parse(kept(SET_UP_KEY) || "[]")) setUpHere.add(uid);
+    for (const [k, word] of JSON.parse(kept(SET_UP_KEY) || "[]")) lineWords.set(k, word);
   } catch {
     // none kept
   }
-  function lineSetUp(uid) {
-    setUpHere.add(uid);
-    keep(SET_UP_KEY, JSON.stringify([...setUpHere].slice(-256)));
-  }
+  const keepLineWords = () => keep(SET_UP_KEY, JSON.stringify([...lineWords].slice(-256)));
 
   /** Opens the panel on the line that column device `key` is. */
   function showLine(key) {
@@ -6111,11 +6125,14 @@ function start() {
   function drawLines(v) {
     // Nothing of it for a person without Dante.
     const all = network.snapshots();
-    const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
+    const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || all.some((x) => x.devicesFound?.some(isDanteFound))));
     ui.lines.hidden = !able;
     ui.linesKey.hidden = !v.receives.some((d) => d.line);
-    // One in use is set up: not asked for again once nothing is routed to it.
-    for (const l of all.flatMap((p) => p.danteLines?.lines ?? [])) if (!setUpHere.has(l.uid) && l.channels.some((c) => c.source.channel)) lineSetUp(l.uid);
+    if (all.flatMap((p) => p.danteLines?.lines ?? []).filter((l) => noteLine(l, linesAdded)).length) {
+      keepLineWords();
+      // (What is drawn now was made without it.)
+      queueDraw();
+    }
     if (!able || !ui.lines.open) return;
     if (!needRest(queueDraw)) {
       text(ui.linesBody, restWords("view"));
@@ -6130,7 +6147,7 @@ function start() {
     if (sig === linesShown) return;
     linesShown = sig;
     const change = (what, said, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs).then(() => said));
-    const [notAdded, add, remove, done, toDo, you, controller, haveDone, noCheck, help, fromThen, matrix, see, hide, first] = p.words;
+    const [add, remove, done, you, controller, haveDone, noCheck, help, fromThen, matrix, see, hide, first] = p.words;
     // `focus` tells it from the others when all is drawn again.
     const button = (words, focus, able, press, cls = "small") => {
       const b = el("button", cls, words);
@@ -6165,8 +6182,8 @@ function start() {
       // For a fault alone: the address its sound goes to.
       name.title = r.address;
       const says = box("");
-      // (To be set up yet, what it is sent is said in the first part, until something is wrong.)
-      if (r.done || r.accept) for (const x of r.says) says.append(el("p", x.bad ? "bad" : "", x.text));
+      // (To be set up yet, and nothing chosen or sent: the first part says it.)
+      if (r.done || r.accept || (r.routed && r.sent)) for (const x of r.says) says.append(el("p", x.bad ? "bad" : "", x.text));
       if (r.done) {
         name.setAttribute("aria-expanded", String(open));
         if (r.hint || open) {
@@ -6176,8 +6193,7 @@ function start() {
         }
       }
       if (r.accept) says.append(button("It is the replacement", `accept ${r.uid}`, can, () => {
-        // (Another unit has settings of its own.)
-        lineOpen = r.uid;
+        linesAdded.add(r.accept);
         change(r.receiver, "accepted", r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept]);
       }));
       // Another device in a source's place: the source given again as it is.
@@ -6204,13 +6220,14 @@ function start() {
         const end = box("end");
         if (!r.done) {
           const said = () => {
-            lineSetUp(r.uid);
+            lineWords.set(`${r.uid} ${r.deviceId}`, LINE_WORD.setUp);
+            keepLineWords();
             queueDraw();
           };
           end.append(button(haveDone, `done ${r.uid}`, can, said), el("span", "mute", noCheck));
         }
         end.append(guide);
-        part("now", you, box("", el("h4", "", controller), steps, end), r.done ? done : toDo);
+        part("now", you, box("", el("h4", "", controller), steps, end), r.tag);
         part("", fromThen, el("span", "", matrix), "");
       }
       item(...cells);
@@ -6218,21 +6235,26 @@ function start() {
     // The computer that sends is gone: its rows say so, and the button what can be done.
     const c = p.carry;
     const gone = c.engine && !c.stop.length;
-    if (!gone) {
-      for (const r of p.receivers) {
+    for (const r of p.receivers) {
+      // Its own page says what to do to hear it here.
+      const name = el("a", "who dev", r.name);
+      name.href = deviceHash("host", r.host);
+      const cells = [name, el("span", "mute", r.remark)];
+      if (r.can) {
         const s = el("select");
         s.setAttribute("aria-label", r.name);
         p.channels.forEach((words, i) => s.append(new Option(words, i + 1)));
         s.value = lineChannels.get(r.deviceId) ?? 2;
         s.dataset.focus = `pick ${r.deviceId}`;
         s.addEventListener("change", () => lineChannels.set(r.deviceId, Number(s.value)));
-        const b = button(add, `add ${r.deviceId}`, free && !p.whyNot, () => change(r.name, "added", p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", Number(s.value)]));
+        const b = button(add, `add ${r.deviceId}`, free && !p.whyNot, () => {
+          linesAdded.add(r.deviceId);
+          change(r.name, "added", p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", Number(s.value)]);
+        });
         b.setAttribute("aria-label", `${add} ${r.name}`);
-        // Its own page says what to do to hear it here.
-        const name = el("a", "who dev", r.name);
-        name.href = deviceHash("host", r.host);
-        item(name, el("span", "mute", notAdded), box("end", s, b));
+        cells.push(box("end", s, b));
       }
+      item(...cells);
     }
     const parts = [list];
     const line = (words, cls = "quiet") => words && parts.push(el("p", cls, words));
