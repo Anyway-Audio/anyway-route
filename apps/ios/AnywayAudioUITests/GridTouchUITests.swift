@@ -92,6 +92,8 @@ final class GridTouchUITests: XCTestCase {
     /// A tree button acts on a finger's tap: its trace opens.
     func testATreeButtonActsOnATap() {
         let app = launch()
+        // A slow first launch (an iPad's) has no head yet.
+        XCTAssertTrue(app.buttons["Tree"].waitForExistence(timeout: 10))
         app.buttons["Tree"].tap()
         settle()
         let line = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stagebox A · Stage 1-8")).firstMatch

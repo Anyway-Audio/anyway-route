@@ -278,9 +278,11 @@ final class ScreenModel {
         self.lock = lock
         let screen = core.screen()
         if !lock.state(screen).planned { _ = lock.cancel() }
-        // Set when the app is first in front (`cameToFront`), not here: a launch can keep the
-        // lock's beat away longer than the core takes for a sleep, which locks again.
+        // Set here, for what the launch arguments do next, and again when the app is first in front
+        // (`cameToFront`): a launch can keep the lock's beat away longer than the core takes for a
+        // sleep, which locks again.
         openLock = fake ? defaults.string(forKey: "open-lock").flatMap(Mode.init(rawValue:)) : nil
+        if let asked = openLock { Self.reach(asked, lock) }
         lockState = LockState(mode: .locked)
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
@@ -763,19 +765,26 @@ final class ScreenModel {
     /// the one the core has (the first start after an installation can be in Direct already, and
     /// a hold there locks again).
     func cameToFront() {
+        lockBeat()
         if let asked = openLock {
             openLock = nil
-            let now = mode
-            switch asked {
-            case .edit:
-                if now == .direct { _ = lock.hold(downAgo: .zero) }
-                if now != .edit { _ = lock.press("Locked", downAgo: .zero) }
-            case .direct: if now != .direct { _ = lock.hold(downAgo: .zero) }
-            case .locked: if now == .direct { _ = lock.hold(downAgo: .zero) }
+            if mode != asked {
+                Self.reach(asked, lock)
+                readLock()
             }
-            readLock()
         }
-        lockBeat()
+    }
+
+    /// The lock brought to `asked` from the mode it has.
+    private static func reach(_ asked: Mode, _ lock: ScreenLock) {
+        let now = lock.mode
+        switch asked {
+        case .edit:
+            if now == .direct { _ = lock.hold(downAgo: .zero) }
+            if now != .edit { _ = lock.press("Locked", downAgo: .zero) }
+        case .direct: if now != .direct { _ = lock.hold(downAgo: .zero) }
+        case .locked: if now == .direct { _ = lock.hold(downAgo: .zero) }
+        }
     }
 
     /// The app went to the background (home, another app; not a mere .inactive: the notification

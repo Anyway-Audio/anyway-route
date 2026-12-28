@@ -46,6 +46,9 @@ struct ScreenLock: @unchecked Sendable {
 
     func cancel() -> String { lock.cancel() }
 
+    /// What a press means now.
+    var mode: Mode { Mode(rawValue: lock.mode()) ?? .fallback }
+
     /// The app went to the background: a Direct that was held ends.
     func away() { lock.away() }
 

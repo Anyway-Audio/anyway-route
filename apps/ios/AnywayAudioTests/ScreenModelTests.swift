@@ -184,8 +184,8 @@ struct ScreenModelTests {
             $0.set("direct", forKey: "open-lock")
         }
         #expect(f.model.pane == .tree)
-        // The lock asked for is set when the app is first in front.
-        #expect(f.model.mode == .locked)
+        #expect(f.model.mode == .direct)
+        // And again when the app is first in front.
         f.model.cameToFront()
         #expect(f.model.mode == .direct)
         #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
