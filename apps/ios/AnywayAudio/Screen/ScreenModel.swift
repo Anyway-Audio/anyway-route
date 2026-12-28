@@ -278,10 +278,16 @@ final class ScreenModel {
         self.lock = lock
         let screen = core.screen()
         if !lock.state(screen).planned { _ = lock.cancel() }
+        // The first start after an installation is in Direct already, and a hold there locks
+        // again: the mode asked for is reached from the one the core has.
+        let now = lock.state(screen).mode
         switch fake ? defaults.string(forKey: "open-lock").flatMap(Mode.init(rawValue:)) : nil {
-        case .edit: _ = lock.press("Locked", downAgo: .zero)
-        case .direct: _ = lock.hold(downAgo: .zero)
-        case .locked, nil: break
+        case .edit:
+            if now == .direct { _ = lock.hold(downAgo: .zero) }
+            _ = lock.press("Locked", downAgo: .zero)
+        case .direct: if now != .direct { _ = lock.hold(downAgo: .zero) }
+        case .locked: if now == .direct { _ = lock.hold(downAgo: .zero) }
+        case nil: break
         }
         lockState = LockState(mode: .locked)
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
