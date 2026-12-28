@@ -765,7 +765,7 @@ impl Core {
             });
             Some(TakeLineEntry {
                 output,
-                to: to.map_or(Some(SourceKey::default()), |t| t)?,
+                to: to.unwrap_or(Some(SourceKey::default()))?,
                 ..TakeLineEntry::default()
             })
         };

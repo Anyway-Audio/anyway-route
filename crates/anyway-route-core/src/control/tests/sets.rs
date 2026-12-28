@@ -257,7 +257,13 @@ fn a_power_cut_at_any_write_leaves_a_set_whole() {
     let previous = fs::read(crate::store::with_suffix(&file, ".previous")).unwrap();
     // Each moment of a save: a temporary half written beside it; the previous one being made;
     // the file cut short after the rename, with and without its previous.
-    let cuts: [(&str, Option<&[u8]>, Option<&[u8]>, Option<SetEntry>); 4] = [
+    type Cut<'a> = (
+        &'a str,
+        Option<&'a [u8]>,
+        Option<&'a [u8]>,
+        Option<SetEntry>,
+    );
+    let cuts: [Cut; 4] = [
         ("tmp", Some(&bytes), Some(&previous), Some(second.clone())),
         ("previous.tmp", Some(&bytes), None, Some(second.clone())),
         (
