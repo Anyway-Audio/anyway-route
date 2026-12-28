@@ -162,6 +162,10 @@ impl Newer {
     /// Starts looking at this program's own file, in a thread of its own: reading a new one may
     /// take a while on a slow card. Without one (no such path) nothing is ever found.
     pub fn watch() -> Newer {
+        // A mark that nothing uses can be dropped by a linker that removes unused data (as
+        // some packagers' build flags make it do), and the next version would then be told
+        // without its number. Reading it here keeps it in the file.
+        std::hint::black_box(&MARK);
         let newer = Newer::default();
         let look = std::env::current_exe().ok().and_then(Look::new);
         if let Some(mut look) = look {
