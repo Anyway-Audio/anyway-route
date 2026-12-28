@@ -253,14 +253,20 @@ impl LineEar {
     }
 }
 
+struct Going {
+    session: ReceiveSession,
+    until_ns: i64,
+    ports: Vec<(Ipv4Addr, u16)>,
+}
+
 /// What the lines have of the runner.
 #[derive(Default)]
 pub(super) struct LineSide {
     sources: BTreeMap<u32, Source>,
     ears: BTreeMap<u32, LineEar>,
     /// Sessions of sources that no line is to carry any more, and until when: what is sent of them goes
-    /// on until the relays have the source chosen in their place.
-    going: Vec<(ReceiveSession, i64)>,
+    /// on until the relays have the source chosen in their place. With the unicast ports they are at.
+    going: Vec<Going>,
     /// The most bytes the patch's received audio takes, and the lines'.
     shares: Option<(u64, u64)>,
     /// For the engine to say ([`Runner::take_line_notes`]).
@@ -276,8 +282,14 @@ impl LineSide {
     fn holds(&self) -> u64 {
         let all = self.sources.values().map(|s| &s.held);
         let sessions = all.flat_map(|h| h.session.iter().chain(h.replaced.iter().map(|(_, s)| s)));
-        let going = self.going.iter().map(|(s, _)| s);
+        let going = self.going.iter().map(|g| &g.session);
         sessions.chain(going).map(|s| s.buffer_bytes() as u64).sum()
+    }
+
+    /// See [`Runner::free_ports`].
+    pub(super) fn free_ports(&mut self, ports: &[(Ipv4Addr, u16)]) {
+        self.going
+            .retain(|g| g.ports.iter().all(|p| !ports.contains(p)));
     }
 
     /// Lets the whole program take the patch's share and what is held here, and `more`.
@@ -365,11 +377,17 @@ impl Runner {
         self.beside.remove(&id);
         let source = self.lines.sources.remove(&id);
         let until = local_now_ns().saturating_add(OUTGOING_NS);
-        if let Some(held) = source.map(|s| s.held) {
+        // (Not where another is received at its unicast port already: see `unicast_ports`.)
+        let source = source.map(|s| (s.held.unicast_ports(), s.held));
+        if let Some((ports, held)) = source.filter(|(ports, _)| !self.is_received_at(ports)) {
             // The relays may play from the one before the newest yet.
             let replaced = held.replaced.into_iter().map(|(_, s)| s);
             let sessions = held.session.into_iter().chain(replaced);
-            self.lines.going.extend(sessions.map(|s| (s, until)));
+            self.lines.going.extend(sessions.map(|session| Going {
+                session,
+                until_ns: until,
+                ports: ports.clone(),
+            }));
         }
         self.lines.bound(0);
     }
@@ -400,7 +418,9 @@ impl Runner {
         let mut held = Held::new(stream, Vec::new(), domain, *stream_clock || never);
         held.second = second.clone();
         (held.listening, held.watch, held.from) = (*listen, *watch, *from);
-        let mut old = old.filter(|o| o.held.session.is_some());
+        let ports = held.unicast_ports();
+        self.free_ports(&ports, now_ns);
+        let mut old = old.filter(|o| o.held.session.is_some() && !o.held.is_at_one_of(&ports));
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
             Some(Err(e)) => (None, Some(e)),
@@ -450,6 +470,7 @@ impl Runner {
             }
             new.before = Some((was.held.session_number, now_ns));
             let number = was.held.session_number;
+            new.held.old_ports = was.held.unicast_ports();
             let session = was.held.session.take();
             new.held.replaced = session.map(|s| (number, s)).into_iter().collect();
         }
@@ -564,7 +585,7 @@ impl Runner {
     pub fn line_reports(&mut self, now_ns: i64) -> Vec<(u32, Report, Sample)> {
         let mut out = Vec::with_capacity(self.lines.sources.len());
         let had = self.lines.going.len();
-        self.lines.going.retain(|(_, until)| now_ns < *until);
+        self.lines.going.retain(|g| now_ns < g.until_ns);
         if had > self.lines.going.len() {
             self.lines.bound(0);
         }

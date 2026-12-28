@@ -323,6 +323,8 @@ struct Held {
     /// Sessions replaced by another, with their numbers: they stay while a feed of theirs is left on any
     /// device, heard or not yet answered for.
     replaced: Vec<(u64, ReceiveSession)>,
+    /// The unicast ports that those are at ([`unicast_ports`]), or were: while any is left.
+    old_ports: Vec<(Ipv4Addr, u16)>,
     /// Who sends to the paths.
     ear: Ear,
     /// Why the session runs on one path, when a second was asked for and both could not be
@@ -1210,6 +1212,7 @@ fn replace_session(
 ) -> Result<(), String> {
     held.map = stays(&held.map, &held.want);
     let number = held.session_number;
+    held.old_ports = held.unicast_ports();
     let old = held.session.replace(session);
     held.replaced.extend(old.map(|old| (number, old)));
     held.session_number = next_number();
@@ -1356,6 +1359,15 @@ const GIVEN_QUIET_NS: i64 = resolve::MISSING_AFTER_MS as i64 * 1_000_000;
 
 /// How long a subscription has not waited for room before its waits are over and counted.
 const WAITS_OVER_NS: i64 = 10_000_000_000;
+
+/// The unicast addresses and ports of this computer that a stream's paths come in at. The system hands what
+/// is sent to one of them to any of the sockets that are open there, whoever they are to hear: one that is
+/// left has to be closed before another is opened, or it may get that one's packets, for ever.
+fn unicast_ports(stream: &StreamInfo, second: Option<&StreamInfo>) -> Vec<(Ipv4Addr, u16)> {
+    let paths = std::iter::once(stream).chain(second);
+    let own = paths.filter(|s| !s.destination.is_multicast());
+    own.map(|s| (s.destination, s.port)).collect()
+}
 
 /// Removes a held join's feeds, on every device.
 fn remove_feeds(cards: &mut Cards, held: &mut Held, now_ns: i64) {
@@ -1686,6 +1698,7 @@ impl Held {
             listening: false,
             watch: false,
             replaced: Vec::new(),
+            old_ports: Vec::new(),
             ear: Ear::default(),
             second_refused: None,
             waiting: None,
@@ -1760,6 +1773,24 @@ impl Held {
             let own = on.map(|l| l.playing.or(known));
             self.not_its = other.filter(|_| known.is_some()).map(|r| (r.address, own));
         }
+    }
+
+    /// Of its session, and of those that were replaced.
+    fn unicast_ports(&self) -> Vec<(Ipv4Addr, u16)> {
+        let mut ports = unicast_ports(&self.stream, self.second.as_ref());
+        ports.extend(&self.old_ports);
+        ports
+    }
+
+    /// Whether it is received at one of `ports` ([`unicast_ports`]).
+    fn is_at_one_of(&self, ports: &[(Ipv4Addr, u16)]) -> bool {
+        self.unicast_ports().iter().any(|p| ports.contains(p))
+    }
+
+    /// Whether a session that was replaced is at a port of the one in its place.
+    fn shares_a_port(&self) -> bool {
+        let own = unicast_ports(&self.stream, self.second.as_ref());
+        !self.replaced.is_empty() && own.iter().any(|p| self.old_ports.contains(p))
     }
 
     /// Whether it receives from the addresses of these.
@@ -1843,6 +1874,9 @@ impl Held {
             let mut feeds = plays.values().flat_map(Play::feeds);
             feeds.any(|f| f.source.session == *number)
         });
+        if self.replaced.is_empty() {
+            self.old_ports.clear();
+        }
     }
 
     /// After feeds were added, with what was `said`: where no device took one, nor is to, the
@@ -2420,7 +2454,8 @@ impl Runner {
         };
         let now_ns = local_now_ns();
         let has_outputs = self.cards.3.iter().any(|o| o.wanted == Some(id));
-        if has_outputs && !self.chosen.remove(&id) {
+        let goes_on = !has_outputs || self.chosen.remove(&id);
+        if !goes_on || self.is_received_at(&held.unicast_ports()) {
             return remove_feeds(&mut self.cards, &mut held, now_ns);
         }
         for (block, play) in &mut held.plays {
@@ -2433,6 +2468,7 @@ impl Runner {
                 session: held.session,
                 session_number: held.session_number,
                 replaced: held.replaced,
+                old_ports: held.old_ports,
                 plays: held.plays,
                 idle: held.idle,
                 domain: held.domain,
@@ -2442,6 +2478,30 @@ impl Runner {
             };
             self.leaving.push((id, left));
         }
+    }
+
+    /// Whether a stream that is wanted is received at one of `ports` ([`unicast_ports`]).
+    fn is_received_at(&self, ports: &[(Ipv4Addr, u16)]) -> bool {
+        let mut wanted = self.held.values().chain(self.lines.joins());
+        !ports.is_empty() && wanted.any(|h| h.is_at_one_of(ports))
+    }
+
+    /// Ends what was left and goes on for now at one of `ports` ([`unicast_ports`]), before another stream is
+    /// received there: silence for a moment, where that one's packets might go to the old session for good.
+    fn free_ports(&mut self, ports: &[(Ipv4Addr, u16)], now_ns: i64) {
+        if ports.is_empty() {
+            return;
+        }
+        for (_, held) in self
+            .leaving
+            .iter_mut()
+            .filter(|(_, h)| h.is_at_one_of(ports))
+        {
+            remove_feeds(&mut self.cards, held, now_ns);
+        }
+        self.leaving
+            .retain(|(_, h)| h.is_played() && !h.is_at_one_of(ports));
+        self.lines.free_ports(ports);
     }
 
     /// Which subscription is to play each of the patch's outputs, whether it can now or not, and which
@@ -2553,10 +2613,12 @@ impl Runner {
         // What plays on until the new session sounds: the session that ran, with its feed (or,
         // while that waits for room in the mixer, those before it). Anything else leaves below,
         // which removes its feeds: a feed whose Held is only dropped plays on for good.
+        let ports = unicast_ports(stream, second.as_ref());
+        let shares = |h: &Held| h.is_at_one_of(&ports);
         let goes_on = over && feed_map.as_ref().is_some_and(|m| self.fits(m).is_ok());
         let playing = |h: &Held| h.session.is_some() && h.is_played();
         let mut old = match self.held.get(&id) {
-            Some(h) if goes_on && playing(h) => self.held.remove(&id),
+            Some(h) if goes_on && playing(h) && !shares(h) => self.held.remove(&id),
             _ => None,
         };
         let known = old.as_ref().or(self.held.get(&id));
@@ -2568,6 +2630,7 @@ impl Runner {
         };
         let not_its = known.and_then(|h| h.not_its).filter(|(a, _)| !is_its(*a));
         self.leave_minding(id);
+        self.free_ports(&ports, local_now_ns());
         // What it played goes on first where there is no room for all it is to play now: only
         // of the same stream, and only as far as it is still asked for (see `decide`).
         let left = match &old {
@@ -2603,6 +2666,7 @@ impl Runner {
             held.plays = std::mem::take(&mut old.plays);
             held.played_ms = old.played_ms;
             held.counted_ns = old.counted_ns;
+            held.old_ports = old.unicast_ports();
             held.replaced = std::mem::take(&mut old.replaced);
             let number = old.session_number;
             held.replaced
@@ -2819,6 +2883,12 @@ impl Runner {
                 note(&mut self.notes, *id, held, retried);
             }
             held.look_at_senders(now_ns);
+            // One on both paths in the place of one on a single unicast path (`retry_both`), which may still
+            // get what is sent there.
+            let long = now_ns.saturating_sub(held.started_ns) >= OUTGOING_NS;
+            if held.session.is_some() && long && held.shares_a_port() {
+                remove_feeds(cards, held, now_ns);
+            }
             if held.session.is_some() {
                 let driven = drive_all(cards, held, &others_first, false, now_ns);
                 note(&mut self.notes, *id, held, driven);
@@ -5797,6 +5867,192 @@ pub(crate) mod tests {
         runner.stop_all();
         stop.store(true, Ordering::Relaxed);
         let _ = sending.join();
+    }
+
+    const NOBODY: usize = 9;
+
+    /// Two senders on loopback, each with a socket and a stream of its own, of which the one that the number
+    /// says sends stereo packets of 1 ms to `port`, until it is [`NOBODY`]. The channels of the first have
+    /// 0.125 and 0.375, those of the second 0.25 and 0.5.
+    fn unicast_senders(port: u16, sends: Arc<AtomicUsize>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let from = [0, 1].map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+            let (began, mut n) = (Instant::now(), 0u32);
+            loop {
+                while u128::from(n) <= began.elapsed().as_millis() {
+                    let who = sends.load(Ordering::Relaxed);
+                    if who == NOBODY {
+                        return;
+                    }
+                    let mut out = vec![0u8; 12 + 48 * 6];
+                    anyway_stream::proto::rtp::RtpHeader {
+                        marker: false,
+                        payload_type: 97,
+                        sequence: n as u16,
+                        timestamp: n.wrapping_mul(48),
+                        ssrc: 70 + who as u32,
+                    }
+                    .write(&mut out);
+                    let samples = out[12..].as_chunks_mut::<3>().0;
+                    for (c, sample) in samples.iter_mut().enumerate() {
+                        *sample = [0x10 * (who as u8 + 1) + 0x20 * (c % 2) as u8, 0, 0];
+                    }
+                    let _ = from[who].send_to(&out, (Ipv4Addr::LOCALHOST, port));
+                    n += 1;
+                }
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        })
+    }
+
+    /// Two unicast streams to one address and port of this computer share a socket's place, and the system
+    /// hands the packets of both to either: what is heard there ends before another is received there,
+    /// whichever of the two is told first, and also where it is the same stream, described anew.
+    #[test]
+    fn a_unicast_stream_ends_before_another_is_received_at_its_port() {
+        let of = |name: &str| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            channels: 2,
+            ..unsent(Ipv4Addr::LOCALHOST, name, 90, 5195)
+        };
+        let (a, b) = (
+            of("anyway-route port first"),
+            of("anyway-route port second"),
+        );
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Way {
+            LeaveFirst,
+            JoinFirst,
+            Anew,
+        }
+        for way in [Way::LeaveFirst, Way::JoinFirst, Way::Anew] {
+            // Who sends: the first stream, or the second.
+            let sends = Arc::new(AtomicUsize::new(0));
+            let sending = unicast_senders(5195, sends.clone());
+            let sink = TestSink::new(2, RATE);
+            let mut runner = Runner::new(Ipv4Addr::LOCALHOST, opener(&sink));
+            let mut card = Card::new(&sink, 2);
+            let action = |s: &StreamInfo, id: u32, over: bool| {
+                let mut j = join(s);
+                if let Action::Join {
+                    id: its,
+                    from,
+                    over_running,
+                    ..
+                } = &mut j
+                {
+                    (*its, *from, *over_running) = (id, [None; 2], over);
+                }
+                j
+            };
+            let (first, second) = (Some(vec![Some(0), None]), Some(vec![Some(1), None]));
+            runner.set_wanted(vec![Some(1), None], BTreeSet::new());
+            runner.apply(&action(&a, 1, false), first.clone()).unwrap();
+            until_playing(&mut runner, &mut card);
+            card.run_blocks(40);
+            report(&mut runner);
+            let mut level = 0.5;
+            match way {
+                Way::Anew => {
+                    let mut again = a.clone();
+                    again.session_version = 2;
+                    runner.apply(&action(&again, 1, true), first).unwrap();
+                    level = 0.125;
+                }
+                Way::LeaveFirst => {
+                    sends.store(1, Ordering::Relaxed);
+                    runner.set_wanted(vec![Some(1), None], BTreeSet::from([1]));
+                    runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+                    runner.apply(&action(&b, 1, false), second).unwrap();
+                }
+                Way::JoinFirst => {
+                    sends.store(1, Ordering::Relaxed);
+                    runner.set_wanted(vec![Some(2), None], BTreeSet::from([1, 2]));
+                    runner.apply(&action(&b, 2, false), second).unwrap();
+                    runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+                }
+            }
+            let left = |r: &Runner| {
+                r.leaving.len() + r.held.values().map(|h| h.replaced.len()).sum::<usize>()
+            };
+            assert_eq!(left(&runner), 0, "{way:?}: a session is left at the port");
+            let from = card.out.len();
+            for _ in 0..100 {
+                card.run_blocks(1);
+                runner.reports(net::local_now_ns());
+            }
+            let last = Card::channel(&card.out[card.out.len() - 20 * BLOCK * 2..], 0, 2);
+            let heard = last[last.len() / 2];
+            assert!(
+                (heard - level).abs() < 0.01,
+                "{way:?}: {heard}, not {level}"
+            );
+            let after = Card::channel(&card.out[from..], 0, 2);
+            let blocks = after.as_chunks::<BLOCK>().0.iter();
+            let silent = blocks.filter(|b| peak(*b) < 0.01).count() * BLOCK * 1_000 / RATE as usize;
+            println!("measured, {way:?}: {silent} ms silent");
+            assert!(silent < 400, "{way:?}: {silent} ms silent");
+            runner.stop_all();
+            sends.store(NOBODY, Ordering::Relaxed);
+            let _ = sending.join();
+        }
+    }
+
+    /// A pair of unicast paths, whose second could not be joined at first: the session on both finds the old
+    /// one's socket on the first path. The old one plays on until the new one is there, but for 2 s at most.
+    #[test]
+    fn a_session_on_both_unicast_paths_gets_the_first_ones_port_after_a_while() {
+        let of = |port| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            ..unsent(Ipv4Addr::LOCALHOST, "anyway-route port of a pair", 90, port)
+        };
+        let (first, second) = (of(5197), of(5199));
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::LOCALHOST, opener(&sink));
+        runner.second_retry_ns = (100_000_000, 400_000_000);
+        let mut card = Card::new(&sink, 2);
+        let mut action = join_both(&first, &second);
+        if let Action::Join { from, .. } = &mut action {
+            *from = [None; 2];
+        }
+        runner.set_wanted(vec![Some(1), None], BTreeSet::new());
+        runner.apply(&action, Some(vec![Some(0), None])).unwrap();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let sending = unicast_senders(5197, sends.clone());
+        until_playing(&mut runner, &mut card);
+        card.run_blocks(40);
+        report(&mut runner);
+        // It falls silent, as for a session whose packets another socket gets.
+        sends.store(NOBODY, Ordering::Relaxed);
+        let _ = sending.join();
+        std::thread::sleep(Duration::from_millis(50));
+        // As if the second had been refused until now.
+        let held = runner.held.get_mut(&1).unwrap();
+        let one = open_one(
+            Ipv4Addr::LOCALHOST,
+            &first,
+            None,
+            None,
+            ReceiveOptions::default(),
+        )
+        .unwrap();
+        held.replaced
+            .push((held.session_number, held.session.replace(one).unwrap()));
+        held.old_ports = vec![(first.destination, first.port)];
+        held.session_number = next_number();
+        held.started_ns = net::local_now_ns();
+        let began = Instant::now();
+        let mut lasted = Duration::ZERO;
+        while began.elapsed() < Duration::from_millis(3_000) {
+            card.run_blocks(1);
+            report(&mut runner);
+            if !runner.held[&1].replaced.is_empty() {
+                lasted = began.elapsed();
+            }
+        }
+        let right = Duration::from_millis(1_500)..Duration::from_millis(2_500);
+        assert!(right.contains(&lasted), "{lasted:?}");
+        runner.stop_all();
     }
 
     /// The resolver's rule 28 on real sockets: a sender on the two unicast paths of a stream falls silent,
