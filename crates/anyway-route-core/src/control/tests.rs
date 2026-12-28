@@ -227,6 +227,7 @@ fn sub(id: u32, name: &str, map: &[(u16, u16)], sdp: Option<String>) -> Subscrip
         enabled: true,
         last_ptp: false,
         redundant_set: 0,
+        delay_us: None,
         map: map
             .iter()
             .map(|&(output, channel)| MapEntry { output, channel })

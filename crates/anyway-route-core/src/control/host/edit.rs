@@ -86,6 +86,7 @@ pub(crate) fn edit(
                     enabled: r.enabled,
                     last_ptp: false,
                     redundant_set: r.redundant_set,
+                    delay_us: None,
                     map: r
                         .map
                         .iter()

@@ -191,6 +191,7 @@ fn subscribe(c: &mut Core, name: &str, outputs: &[u16]) -> u32 {
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
+            delay_us: None,
             map: outputs
                 .iter()
                 .enumerate()
@@ -4642,6 +4643,7 @@ mod monitors {
                 enabled: true,
                 last_ptp: true,
                 redundant_set: 0,
+                delay_us: None,
                 map: vec![map(1), map(2)],
                 paths: vec![PathEntry {
                     endpoint: id,

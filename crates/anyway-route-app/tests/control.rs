@@ -390,6 +390,7 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
                 enabled: true,
                 last_ptp: false,
                 redundant_set: 0,
+                delay_us: None,
                 map: vec![MapEntry {
                     output: 1,
                     channel: 2,
@@ -1833,6 +1834,7 @@ fn other_stream(id: u32, output: u16) -> Subscription {
         enabled: true,
         last_ptp: false,
         redundant_set: 0,
+        delay_us: None,
         map: vec![MapEntry { output, channel: 1 }],
         paths: vec![PathEntry {
             endpoint: id,
@@ -2398,6 +2400,7 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
                 enabled: true,
                 last_ptp: false,
                 redundant_set: 0,
+                delay_us: None,
                 map: vec![MapEntry {
                     output: 1,
                     channel: 2,

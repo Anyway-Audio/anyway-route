@@ -113,6 +113,14 @@ pub enum AlertKind {
     /// Another PTP program runs on this computer beside the engine's clock: they may not hear each other,
     /// so only one of them is to serve.
     AnotherPtp,
+    /// Two devices announce one stream name, at one address or on the two paths: who is who cannot be
+    /// told. (51 to 53 are raised by nothing yet.)
+    TwoOfOneName,
+    /// The device that another stands in for, by a person's word, is back; nothing changes over by
+    /// itself.
+    OriginalBack,
+    /// Another computer has this one's place: this one is silent until a person says otherwise.
+    PlaceTaken,
 }
 
 /// How the name of a sound output ends that was found by its name alone, and is not the device it
@@ -139,7 +147,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 50] = [
+    pub const ALL: [AlertKind; 53] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -190,6 +198,9 @@ impl AlertKind {
         AlertKind::LineLoses,
         AlertKind::StillHeard,
         AlertKind::AnotherPtp,
+        AlertKind::TwoOfOneName,
+        AlertKind::OriginalBack,
+        AlertKind::PlaceTaken,
     ];
 
     pub fn number(self) -> u8 {
@@ -244,6 +255,9 @@ impl AlertKind {
             AlertKind::LineLoses => 48,
             AlertKind::StillHeard => 49,
             AlertKind::AnotherPtp => 50,
+            AlertKind::TwoOfOneName => 51,
+            AlertKind::OriginalBack => 52,
+            AlertKind::PlaceTaken => 53,
         }
     }
 
@@ -310,6 +324,9 @@ impl AlertKind {
             AlertKind::LineLoses => "line_loses",
             AlertKind::StillHeard => "still_heard",
             AlertKind::AnotherPtp => "another_ptp_program",
+            AlertKind::TwoOfOneName => "two_of_one_name",
+            AlertKind::OriginalBack => "original_back",
+            AlertKind::PlaceTaken => "place_taken",
         }
     }
 
@@ -332,7 +349,8 @@ impl AlertKind {
             | AlertKind::LineOtherClock
             | AlertKind::LineLoses
             | AlertKind::LinesFile
-            | AlertKind::LinesTakenAway => Level::Fail,
+            | AlertKind::LinesTakenAway
+            | AlertKind::PlaceTaken => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned | AlertKind::SparePlays => Level::Info,
             _ => Level::Warn,
@@ -383,6 +401,7 @@ impl AlertKind {
             | AlertKind::DevicesFoundFull
             | AlertKind::KeysNotAnnounced
             | AlertKind::SameDeviceId
+            | AlertKind::PlaceTaken
             | AlertKind::LineNameTaken => Area::Discovery,
             AlertKind::OtherSystem
             | AlertKind::SystemDomain
@@ -398,6 +417,8 @@ impl AlertKind {
             | AlertKind::MarginLow
             | AlertKind::AddressTaken
             | AlertKind::UnitReplaced
+            | AlertKind::TwoOfOneName
+            | AlertKind::OriginalBack
             | AlertKind::AddressShared
             | AlertKind::PatchOverProfile
             | AlertKind::MayBeAnother
@@ -479,6 +500,9 @@ impl AlertKind {
             AlertKind::LineLoses => "a Dante line loses audio",
             AlertKind::StillHeard => "the stream before is still heard",
             AlertKind::AnotherPtp => "another PTP program runs on this computer",
+            AlertKind::TwoOfOneName => "two devices have one name",
+            AlertKind::OriginalBack => "the device that another stands in for is back",
+            AlertKind::PlaceTaken => "silent: another computer has this one's place",
             AlertKind::ChannelsMissing => "channels not sent",
             AlertKind::OutputAway => "silent",
             AlertKind::OutputFailed => "silent, could not be opened",

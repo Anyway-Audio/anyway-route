@@ -125,6 +125,16 @@ impl Patch {
         }
     }
 
+    /// As [`Patch::check_sources`], as a file may hold it: 0 is a channel with no input, silent, and
+    /// the others keep their numbers; not all of them. (Only from version 7 on: [`Patch::validate`].)
+    pub fn check_sources_saved(&self, sources: &[u16]) -> Result<(), PatchError> {
+        let picked: Vec<u16> = sources.iter().copied().filter(|&s| s != 0).collect();
+        if sources.len() > MAX_SEND_CHANNELS {
+            return Err(PatchError::BadSources);
+        }
+        self.check_sources(&picked)
+    }
+
     /// A group in 239.69.0.1 to 239.69.255.254 that no send uses and no stream in `announced`
     /// (the groups seen announced on the network) uses, counting on from a place `random`
     /// chose, so it ends even when many are taken. Should every group be taken (more than the

@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "made": 1798000000000,
+  "by": "Laptop",
+  "devices": [
+    {
+      "id": "03030303030303030303030303030303",
+      "name": "FOH",
+      "location": "Booth",
+      "version": "0.1.0",
+      "number": 2,
+      "patch": "version = 3\nname = \"FOH\"\noutputs = []\n",
+      "labels": ""
+    }
+  ],
+  "lines": "format = 1\n",
+  "sets": [
+    "AQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAAAACE1vbmRheSDDqQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEDAwMDAwMDAwMDAwMDAwMDAApTdGFnZWJveCBBAAZhLXNlbmQABEtleXMACTE5Mi4wLjIuNwAAAAAAAABNAAIABExlZnQABVJpZ2h0AAEAAAAAAAAAAAAAAAAAAAAAAAhNb25pdG9ycwAAAAAAAgEABgABAAAAAsgAAwECAywwj1o="
+  ],
+  "missing": [
+    "Stagebox B"
+  ]
+}

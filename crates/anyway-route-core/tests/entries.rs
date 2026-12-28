@@ -274,6 +274,7 @@ impl W {
                 enabled: true,
                 last_ptp: false,
                 redundant_set: if two { 7 } else { 0 },
+                delay_us: None,
                 map: vec![MapEntry {
                     output: 1,
                     channel: 1,

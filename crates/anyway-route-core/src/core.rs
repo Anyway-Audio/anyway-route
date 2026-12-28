@@ -26,6 +26,7 @@ use crate::patch::{
     Subscription, BLOCK_OUTPUTS, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, OUTPUTS_VERSION, SEND_PORT,
     SPEAKERS_BLOCK,
 };
+use crate::place::Place;
 use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
 use crate::running::{audio_of, channels_used, NewlyHeld, Running};
@@ -326,6 +327,8 @@ pub struct Core {
     face_states: Vec<FaceDeviceState>,
     /// The device's ID and capability bits, as the program set them (`Core::set_identity`).
     identity: Identity,
+    /// The place of this computer (`Core::set_place`).
+    place: Place,
     /// Which run of the program this is, as the program set it (`Core::set_instance`).
     instance: Option<[u8; 16]>,
     /// When the core was opened (now_ms), for the device's uptime.
@@ -943,6 +946,7 @@ impl Core {
             unicast_for: BTreeMap::new(),
             face_states: Vec::new(),
             own_address: None,
+            place: Place::default(),
             identity: Identity {
                 aid: [0; 16],
                 caps: ENGINE_CAPS,
@@ -1805,9 +1809,10 @@ impl Core {
     ) -> Result<RoutesEdit, Refused> {
         let mut resourced = Vec::new();
         for (id, sources) in sends {
-            edit.patch.check_sources(sources)?;
-            let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
+            let send = edit.patch.send(*id).ok_or(PatchError::UnknownId(*id))?;
             if send.sources != *sources {
+                edit.patch.check_sources(sources)?;
+                let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
                 let was = std::mem::replace(&mut send.sources, sources.clone());
                 resourced.push((*id, was));
             }
@@ -2140,7 +2145,10 @@ impl Core {
         change(send);
         let send = send.clone();
         send.check_change(&was)?;
-        copy.check_sources(&send.sources)?;
+        // One left as it was may have a channel with no input, from the file.
+        if send.sources != was.sources {
+            copy.check_sources(&send.sources)?;
+        }
         if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
             return Err(PatchError::DuplicateSendName.into());
         }
@@ -4582,7 +4590,9 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
     })
 }
 
+mod delay;
 pub mod outputs;
+mod place;
 pub mod takes;
 #[cfg(test)]
 mod tests;

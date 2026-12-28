@@ -1397,7 +1397,13 @@ fn the_engines_txt_keys_are_its_identity_state_and_firmware() {
         caps: control::ENGINE_CAPS,
     });
     let keys = anyway_keys(&core);
-    assert_eq!(keys.aid, [9; 16]);
+    assert_eq!((keys.aid, keys.place), ([9; 16], 0));
+    core.set_place(anyway_route::core::place::Place {
+        device_id: [9; 16],
+        number: 4,
+        ..Default::default()
+    });
+    assert_eq!(anyway_keys(&core).place, 4);
     assert_eq!(keys.caps, control::ENGINE_CAPS);
     assert_eq!(keys.st, 0);
     // major.minor.build, build from ANYWAY_BUILD at build time (0 without it).

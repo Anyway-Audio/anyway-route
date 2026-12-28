@@ -2266,6 +2266,7 @@ impl Core {
                 follow: Some(follow),
                 last_ptp: true,
                 redundant_set: 0,
+                delay_us: None,
                 map: Vec::new(),
                 paths: vec![PathEntry { endpoint: id, sdp }],
             };

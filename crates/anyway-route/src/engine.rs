@@ -2168,6 +2168,7 @@ mod tests {
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
+            delay_us: None,
             map: vec![MapEntry {
                 output: 1,
                 channel: 1,

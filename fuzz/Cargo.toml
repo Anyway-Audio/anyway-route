@@ -83,6 +83,27 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "set_file"
+path = "fuzz_targets/set_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "place_file"
+path = "fuzz_targets/place_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "system_file"
+path = "fuzz_targets/system_file.rs"
+test = false
+doc = false
+bench = false
+
 # NOT TO BE MERGED: Anyway Control's branch feat/shapes-1.0, until it is released.
 [patch.crates-io]
 anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }

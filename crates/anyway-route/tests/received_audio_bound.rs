@@ -2068,6 +2068,7 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
                 enabled: true,
                 last_ptp: false,
                 redundant_set: 0,
+                delay_us: None,
                 follow: Default::default(),
                 map: entries(&outputs),
                 paths: vec![PathEntry {
@@ -2198,6 +2199,7 @@ fn a_stream_with_longer_packets_than_described_is_played() {
                     enabled: true,
                     last_ptp: false,
                     redundant_set: 0,
+                    delay_us: None,
                     follow: Default::default(),
                     map: entries(&[5, 6]),
                     paths: vec![PathEntry {

@@ -1126,3 +1126,23 @@ async fn a_dante_device_announced_on_loopback_is_found() {
     avio.shutdown();
     drop(d);
 }
+
+#[test]
+fn the_number_of_a_place_is_read_and_0_without_one() {
+    let mut table = DeviceTable::new(TableLimits::default());
+    let addresses = [IpAddr::V4(Ipv4Addr::new(192, 0, 2, 30))];
+    let mut keys = AnywayKeys::new([0x5a; 16], 1, 0, "0.1.7");
+    for (name, number) in [("FOH", 7), ("Stage", 0)] {
+        keys.place = number;
+        let txt = Txt::for_service(Transport::WebSocket, None)
+            .unwrap()
+            .with_anyway(&keys)
+            .unwrap()
+            .to_strings();
+        let seen = Seen::new("_ocaws._tcp.local.", name, 1, "c.example.", 65001)
+            .with_addresses(&addresses)
+            .with_txt(&txt);
+        table.seen(&seen).unwrap();
+        assert_eq!(found_place(table.get(name).unwrap()), number);
+    }
+}

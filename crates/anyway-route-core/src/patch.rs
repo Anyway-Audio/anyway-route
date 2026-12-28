@@ -8,12 +8,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
+mod delay;
+mod message;
 mod send;
 mod sound;
 mod subscription;
 mod take;
 mod text;
 
+pub use delay::*;
+pub use message::*;
 pub use send::*;
 pub use sound::*;
 pub use subscription::*;
@@ -39,8 +43,11 @@ pub const LOCATION_VERSION: u32 = 5;
 /// a route on one for damage, or drop the table that says what a number is. Written only by a
 /// patch that has one.
 pub const OUTPUTS_VERSION: u32 = 6;
+/// Version 7 is version 6 with a chosen delay (`delay_us`), a send's channel with no input (0 in its
+/// `sources`) and `[message]` added. Written only by a patch that has one of them.
+pub const CHOICES_VERSION: u32 = 7;
 /// The newest version this Anyway Route reads; a larger one is refused.
-pub const NEWEST_VERSION: u32 = OUTPUTS_VERSION;
+pub const NEWEST_VERSION: u32 = CHOICES_VERSION;
 /// How many output numbers each sound output has: 1 to 256 are the engine's card, the next 256
 /// the Speakers, and so on by [`KnownOutput::block`].
 pub const BLOCK_OUTPUTS: u16 = 256;
@@ -146,6 +153,14 @@ pub struct Patch {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub known_outputs: Vec<KnownOutput>,
+    /// Whom the engine tells of its alerts; None: nobody. New in version 7, where a `[message]` that
+    /// does not read refuses the file; in an older file it is read past.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_message"
+    )]
+    pub message: Option<Message>,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
@@ -292,6 +307,16 @@ impl Patch {
         if p.version > NEWEST_VERSION {
             return Err(ReadError::Newer(p.version));
         }
+        if p.version < CHOICES_VERSION {
+            // Not fields of that version: read past.
+            p.message = None;
+            for s in &mut p.subscriptions {
+                s.delay_us = None;
+            }
+        } else {
+            check_message(text).map_err(ReadError::Contradicts)?;
+            check_delays(text).map_err(ReadError::Contradicts)?;
+        }
         if p.version < OUTPUTS_VERSION {
             // Not a field of that version: read past.
             p.known_outputs.clear();
@@ -359,16 +384,22 @@ impl Patch {
             // New, with no send: nothing to check.
             sends_on_card: Some(false),
             known_outputs: Vec::new(),
+            message: None,
             subscriptions: Vec::new(),
             sends: Vec::new(),
             profile: Profile::default(),
         }
     }
 
-    /// The version a save writes this patch as: [`OUTPUTS_VERSION`] with outputs beside the
+    /// The version a save writes this patch as: [`CHOICES_VERSION`] with a chosen delay, a send's
+    /// channel with no input or `[message]`, [`OUTPUTS_VERSION`] with outputs beside the
     /// card, [`LOCATION_VERSION`] with a location, [`CARD_VERSION`] with a virtual card, else [`PATCH_VERSION`].
     pub fn file_version(&self) -> u32 {
-        if !self.known_outputs.is_empty() {
+        let delay = self.subscriptions.iter().any(|s| s.delay_us.is_some());
+        let gap = self.sends.iter().any(|s| s.sources.contains(&0));
+        if delay || gap || self.message.is_some() {
+            CHOICES_VERSION
+        } else if !self.known_outputs.is_empty() {
             OUTPUTS_VERSION
         } else if !self.location.is_empty() {
             LOCATION_VERSION
@@ -452,6 +483,9 @@ impl Patch {
         }
         check_location(&self.location).map_err(|e| e.to_string())?;
         self.check_outputs()?;
+        if let Some(m) = &self.message {
+            m.check()?;
+        }
         let mut highest = self.last_id;
         let mut endpoints: Vec<u32> = Vec::new();
         let mut outputs: Vec<u16> = Vec::new();
@@ -523,7 +557,12 @@ impl Patch {
             if s.session_id == 0 || s.session_id > u64::from(u32::MAX) {
                 return Err(format!("send {}: the session id is out of range", s.id));
             }
-            if let Err(e) = self.check_sources(&s.sources) {
+            // No version before 7 has a channel with no input.
+            let sources = match self.version < CHOICES_VERSION {
+                true => self.check_sources(&s.sources),
+                false => self.check_sources_saved(&s.sources),
+            };
+            if let Err(e) = sources {
                 return Err(format!("send {}: {e}", s.id));
             }
             for o in &self.sends[..i] {

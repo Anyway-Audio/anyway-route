@@ -180,6 +180,7 @@ impl Patch {
                 enabled: true,
                 last_ptp: false,
                 redundant_set,
+                delay_us: None,
                 map: vec![entry],
                 paths: paths.collect(),
             };
@@ -360,6 +361,7 @@ impl Patch {
                 enabled: true,
                 last_ptp: false,
                 redundant_set,
+                delay_us: None,
                 map: vec![entry],
                 paths: vec![PathEntry {
                     endpoint: id,

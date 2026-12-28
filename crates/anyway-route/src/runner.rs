@@ -5375,6 +5375,7 @@ pub(crate) mod tests {
                 enabled: true,
                 last_ptp: false,
                 redundant_set: 7,
+                delay_us: None,
                 map: vec![MapEntry {
                     output: 1,
                     channel: 1,
@@ -7128,6 +7129,7 @@ pub(crate) mod tests {
             enabled: true,
             last_ptp: true,
             redundant_set: 0,
+            delay_us: None,
             map: vec![MapEntry {
                 output: 1,
                 channel: 1,

@@ -59,6 +59,23 @@ Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; L
 `%APPDATA%\Anyway Route\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
+**Three kinds of file that nothing writes yet.** Their formats are set, and each is read back from the
+bytes in `crates/anyway-route-core/tests/golden/kept/` by the tests; what uses them comes later.
+
+- `sets/<set ID>.set`, a set of routes: the bytes of `AnywaySet` as AES70 carries it, whose first byte
+  is its format (1), then their CRC-32 in four bytes, the highest first, in every format. The one
+  before it is `<set ID>.set.previous`.
+- `place`: which computer this is. TOML: `format` (1), `device_id` (32 hexadecimal digits), `number`
+  (how often the place was taken, 0 to 9007199254740991), `seen` (the highest number another computer
+  was seen with in this place; left out: none) and `silent` (true: it plays and sends nothing until a
+  person says otherwise). Its last line is the patch file's checksum line, and must be there and match.
+  A damaged one is not the same as none. `device-id` stays as it is.
+- `<name>.anyway`, a whole system, made and read by the page or an app, never kept by an engine. JSON:
+  `format` (1), `made` (UTC milliseconds since 1970), `by`, `devices` (each `id`, `name`, `location`,
+  `version`, `number`, `patch` and `labels`, the two files as text), `lines` (the Dante lines' document),
+  `sets` (each set's file in base64) and `missing` (names of devices not reached). It holds every name,
+  address and route, and no password.
+
 **The log.** `anyway-route run` keeps one log for as long as it runs, named after the patch file:
 `patch.engine.log` beside `patch.toml`, or in `--log-dir`; with `--read-only` or `--pinned`, only in
 `--log-dir`. A line an entry:
@@ -96,7 +113,7 @@ are not known is left out. Made with `sudo`, both files belong to the person who
 What the codes stand for is written to a second file, `...-names-KEEP-PRIVATE.txt`, for you alone. Read the
 report before you give it to anybody. `--names` leaves the names in.
 
-**Versions.** This is version 3, version 4 for an engine with a virtual sound card, version 5 for an engine with a location, or version 6 for an engine that plays on other sound outputs beside its card. Version 3
+**Versions.** This is version 3, version 4 for an engine with a virtual sound card, version 5 for an engine with a location, version 6 for an engine that plays on other sound outputs beside its card, or version 7 for one with a chosen delay, a send's channel with no input, or an address that is told of alerts. Version 3
 adds one field, `clock_role`, which a person chooses and must not lose: an Anyway Route that
 knows only version 2 would read past it and drop it at its next save, so it raised the version
 (see Frozen), and such a program refuses the file instead.
@@ -135,6 +152,20 @@ not after a start with `--no-speakers`. An output found again by its name
 alone has the ID it had before in `was`. If a `patch.toml.v3` is there already from an earlier time,
 the copy is `patch.toml.v3.2`, and so on to `.9`.
 
+Version 7 is version 6 with three choices of a person added: `delay_us` on a subscription, 0 in a
+send's `sources` (that channel has no input, is silent, and the others keep their numbers), and the
+table `[message]`. It is written only by a patch that has one of them, and every other rule stands as
+it was. (This Anyway Route reads and writes all three; it does not act on `delay_us` or `[message]`
+yet, and does not send a stream that has a channel with no input: the send says so.) In an older file
+the two keys are read past, and a 0 in `sources` refuses the file, as it always did. The first save as
+version 7 keeps the older file's exact bytes as `patch.toml.v3` to `.v6`; once none of the three is
+left, the next save writes version 3 to 6 again.
+
+**No key ever changes its type.** An older Anyway Route takes a higher `version` for a newer
+program's file only if the rest of it still reads: a key it knows, with a type it does not, is damage
+to it, and it would set the file aside. So a new version adds keys, and never gives an old key
+another type.
+
 **Never written so that it is refused.** What a save would write is read again first, by the rules
 of a start. If it would be refused, nothing is written, the last good file stays, the engine runs
 on, and alert 37 says it.
@@ -147,7 +178,7 @@ and, once, writes its exact bytes to `patch.toml.v1` or `patch.toml.v2` (by the 
 beside it, through a temporary file, so the copy is whole or absent. Anything already at that
 path is never touched, and the history says the bytes were not copied; if the copy cannot be
 written the save fails and `patch.toml` is left as it was. A migrated file is not given a send:
-only a patch file made for the first time gets the default send. A file with a version above 6
+only a patch file made for the first time gets the default send. A file with a version above 7
 is refused.
 
 **Going back to an older Anyway Route.** An Anyway Route that knows only version 2 (0.1.0-beta and
@@ -157,6 +188,12 @@ history, and does not overwrite the file. To return to it, stop Anyway Route and
 changed since (the clock role, and any change to subscriptions or sends) is lost. An Anyway
 Route that knows only version 1 cannot read version 2 or 3 either: copy `patch.toml.v1` back
 the same way, losing every send as well.
+
+**Going back from version 7.** An Anyway Route that knows only version 6 (0.1.0-beta.7 to beta.9)
+cannot read a version 7 file: it starts with an empty patch, says why in its history, and leaves the
+file alone. Stop Anyway Route and copy `patch.toml.v6` (or the `.v3` to `.v5` that is there) over
+`patch.toml`; changes made since are lost. Or take the choices back first: the next save is one it
+reads, with every route.
 
 **Going back from version 5.** An Anyway Route that knows only version 4 (0.1.0-beta.1) cannot
 read a version 5 file: it starts with an empty patch, says why in its history, and leaves the
@@ -252,6 +289,12 @@ or of only spaces (empty is no location). Every version 3 and 4 rule stands as i
 version 5 file is written only for a patch with a location; one without is written as version 3
 or 4.
 
+*Version 7* is version 6 with `delay_us`, 0 in `sources` and `[message]` added, and the rules that
+refuse a version 7 file for them: a `delay_us` that is no whole number from 1000 to 250000; `sources`
+that are all 0; a `[message]` whose `to` is no http or https address of at most 255 printable ASCII
+bytes, whose `level` is not `warn` or `fail`, or that holds another key. The rule that every entry of
+`sources` is an input is loosened in version 7 only.
+
 *What never changes in version 2:*
 
 - The name, type, meaning and unit of every field in the tables below, and which of them may
@@ -303,10 +346,10 @@ load); the files `patch.engine.log`, `patch.mark`, `patch.crash`, `patch.toml.lo
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 
 *Tests.* `crates/anyway-route-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in
-`tests/golden/v3/`, `tests/golden/v4/` and `tests/golden/v5/`, the only files a person regenerates), what a save
+`tests/golden/v3/` to `tests/golden/v7/`, the only files a person regenerates), what a save
 writes for a new patch, a patch using every field, a pinned clock role, a migrated version 1
 and version 2 file, and a virtual card (version 4; a patch without one is still written as
-version 3), and a location (version 5); loads every fixture of every version (a version 1 or 2 fixture is loaded and
+version 3), a location (version 5), other sound outputs (version 6) and a person's choices (version 7); loads every fixture of every version (a version 1 or 2 fixture is loaded and
 migrated); and checks each golden round-trips byte for byte. The migrations from version 1 and
 2, the `.v1` and `.v2` copies and the way back are tested in `store.rs`. The parser
 `Patch::parse_file` is fed hostile input (oversize, deep, duplicate keys, huge arrays,
@@ -317,7 +360,7 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 
 | Field | Meaning |
 |---|---|
-| `version` | File format version: 3, 4 when the patch has a `[card]`, or 5 when it has a `location`. A larger number is refused; 1 and 2 are migrated (see Versions). |
+| `version` | File format version: 3; 4 when the patch has a `[card]`, 5 when it has a `location`, 6 when it has a `[[known_output]]`, 7 when it has a `delay_us`, a 0 in `sources` or a `[message]` (the highest that applies). A larger number is refused; 1 and 2 are migrated (see Versions). |
 | `name` | The engine's name, shown by the AES70 device manager. |
 | `location` | New in version 5. Where the engine is, as levels split by "/" (`FOH Booth / Rack B`); the engine's name is not part of it. Set over AES70 as the device manager's DeviceRole. Empty or left out: no location. At most 255 bytes, no control character, not only spaces. |
 | `device` | Part of the sound device's name. Left out means the default output. `anyway-route run` without `--device` opens this one; with a `--device` that differs, it opens that one and saves it here, with a history line. |
@@ -349,6 +392,16 @@ is kept, missing (not played, said in the history, shown so on the routing page)
 again when the output is back; so is a send's pick of an input past `inputs` (the send reads
 as taking an input the device does not have). Only the last channel is taken away.
 
+## `[message]` (version 7)
+
+Whom the engine tells of its alerts. Left out: nobody. Set only on the engine's own computer, never
+over the network.
+
+| Field | Meaning |
+|---|---|
+| `to` | An http or https address, at most 255 bytes. |
+| `level` | The least of the alerts that are told: `warn` or `fail`. |
+
 ## `[[subscription]]` (at most 32)
 
 | Field | Meaning |
@@ -361,6 +414,7 @@ as taking an input the device does not have). Only the last channel is taken awa
 | `enabled` | Whether the engine should receive it. |
 | `last_ptp` | Whether it was last timed by PTP. |
 | `redundant_set` | 0 = none; subscriptions sharing a number are one redundant stream. |
+| `delay_us` | New in version 7, optional. The delay a person chose for the stream, in microseconds, 1000 to 250000. Left out: automatic. |
 | `[[subscription.map]]` | One `output` and `channel` per entry: stream channel `channel` is played on output `output`. An output appears in only one subscription, and once per map. |
 | `[[subscription.path]]` | One or two paths; the engine runs the first. `endpoint` is its AES70 endpoint ID (path 1's equals `id`); `sdp` is the last known description of the stream. |
 
@@ -377,7 +431,7 @@ One stream the engine sends from the input device.
 | `enabled` | Whether the engine should send it. |
 | `group` | The IPv4 multicast group (a file with any other address cannot be read), picked from 239.69.0.1 to 239.69.255.254 so that no other send has it and no stream the engine has seen announced uses it. It never changes by itself: only a person re-picking it (over AES70, see [aes70.md](aes70.md)) gives it a new one, picked the same way. Two sends never have one. |
 | `port` | The UDP port, 1 to 65535. Anyway Route makes it 5004. |
-| `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. |
+| `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. From version 7 on, 0 is a channel with no input; not all may be 0. |
 | `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Anyway Route cannot send is kept as it is, not refused. |
 
 **The default send's address** is picked when the store is made (or when its card is first

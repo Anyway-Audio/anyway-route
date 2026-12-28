@@ -799,7 +799,7 @@ impl Store {
 
 /// Writes `bytes` to `path` through `<path>.tmp` (synced, then renamed), so the file is whole or
 /// absent; a temporary left by a failure is removed.
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let tmp = with_suffix(path, ".tmp");
     let written = (|| {
@@ -1043,6 +1043,7 @@ mod tests {
             enabled: true,
             last_ptp: true,
             redundant_set: 0,
+            delay_us: None,
             map: vec![MapEntry {
                 output: 2,
                 channel: 1,
@@ -1199,7 +1200,7 @@ mod tests {
         let d = Dir::new("ver");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 7");
+            .replace("version = 3", "version = 8");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -2083,13 +2084,13 @@ endpoint = 3
         s.save(&sample()).unwrap();
         s.save(&sample()).unwrap();
         let text = fs::read_to_string(d.file()).unwrap();
-        fs::write(d.file(), text.replacen("version = 3", "version = 7", 1)).unwrap();
+        fs::write(d.file(), text.replacen("version = 3", "version = 8", 1)).unwrap();
         let mut s = Store::at(d.file());
         match s.load() {
             Loaded::Recovered(p, why) => {
                 assert_eq!(p, sample());
                 assert!(
-                    why.contains("version 7") && why.contains("checksum"),
+                    why.contains("version 8") && why.contains("checksum"),
                     "{why}"
                 );
             }
@@ -2116,7 +2117,7 @@ endpoint = 3
         // A newer program's previous copy is not read, and nothing is saved over it.
         let newer = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 7");
+            .replace("version = 3", "version = 8");
         fs::write(d.0.join("patch.toml.previous"), &newer).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -2323,7 +2324,7 @@ endpoint = 3
         s.save(&sample()).unwrap();
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 7");
+            .replace("version = 3", "version = 8");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -2504,7 +2505,7 @@ endpoint = 3
         let d = Dir::new("resetnewer");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 7");
+            .replace("version = 3", "version = 8");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
