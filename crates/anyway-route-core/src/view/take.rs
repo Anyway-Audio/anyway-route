@@ -473,6 +473,20 @@ fn device_of(who: &str) -> &str {
     who.split_once(LINE).map_or(who, |x| x.0)
 }
 
+/// A device that was told by its ID before and now: when both are known, it is another for certain.
+/// Where either is told by name and address only, it is not certain.
+fn changed<T>(name: &str, was: &str, now: &str) -> Result<T, Not> {
+    if was.starts_with('\u{1}') || now.starts_with('\u{1}') {
+        let words = [
+            "It is not certain that this is still ",
+            name,
+            ". Press again to change it",
+        ];
+        return Err((Fit::Changed, words.concat()));
+    }
+    not(Fit::Changed, name, " is another device now")
+}
+
 /// What stands between a device and its line in [`who_at`].
 const LINE: &str = "\u{2}";
 
@@ -547,13 +561,12 @@ impl Edit {
         rows: Option<&[RowAt]>,
         first: bool,
     ) -> Result<Edit, Not> {
-        const ANOTHER: &str = " is another device now";
         const NOT_FOUND: &str = " not found";
         let mut e = self.clone();
         let d = read(devices, &self.device, &self.device_name)?;
         e.who = who_at(d, self.output);
         if !first && device_of(&e.who) != device_of(&self.who) {
-            return not(Fit::Changed, &self.device_name, ANOTHER);
+            return changed(&self.device_name, device_of(&self.who), device_of(&e.who));
         }
         if super::lines::port(d, self.output).is_none() {
             return not(Fit::Gone, &self.receive(), NOT_FOUND);
@@ -571,7 +584,7 @@ impl Edit {
             let from = read(devices, &self.row.device, &self.row.device_name)?;
             e.from_who = who(from);
             if !first && e.from_who != self.from_who {
-                return not(Fit::Changed, &self.row.device_name, ANOTHER);
+                return changed(&self.row.device_name, &self.from_who, &e.from_who);
             }
             let at = usize::from(self.row.channel).wrapping_sub(1);
             let send = send_of(devices, &self.row);

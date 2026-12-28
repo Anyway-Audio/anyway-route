@@ -117,6 +117,8 @@
   "app_clock_idle": "Run no clock now",
   "app_clock_silent": "Do not say",
   "app_clock_in_step": "Everyone is in step",
+  "app_clock_report_in_step": "All {count} that report are in step",
+  "app_clock_report_one_in_step": "The one that reports is in step",
   "app_clock_some_in_step": "{count} of {all} in step",
   "app_clock_all_follow": "All follow {leader}",
   "app_clock_only": "Only {device} runs a clock",

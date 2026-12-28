@@ -648,6 +648,16 @@
     "note": "The one sentence on top of the clock page: all is well. In step: they keep the same time.",
     "places": []
   },
+  "app_clock_report_in_step": {
+    "note": "The title of the clock page where all devices that report their clock are in step and the rest only do not report one. Under it a line names those that do not.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 4 }
+    ]
+  },
+  "app_clock_report_one_in_step": {
+    "note": "The same title where only one device reports its clock.",
+    "places": []
+  },
   "app_clock_some_in_step": {
     "note": "The title of the clock page where nothing is wrong and somebody does not say how their clock is.",
     "places": [

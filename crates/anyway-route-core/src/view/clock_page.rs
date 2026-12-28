@@ -382,7 +382,10 @@ pub fn clock_page(devices: &[Device], quiet: impl Fn(&str) -> bool, phone: bool)
         .map(|g| g.followers.len())
         .sum();
     let in_step = followers + leaders - unsaid.len();
-    let of = followers + leaders + unnamed_ones.len() + mute.len() + unanswered.len();
+    // Those that never report are not counted: they are not out of step, they do not say.
+    let of = followers + leaders + unnamed_ones.len() + unanswered.len();
+    // Every one that reports is locked and answers; the rest only do not report.
+    let reporting = unnamed_ones.is_empty() && unsaid.is_empty() && unanswered.is_empty();
     let everyone = known && unnamed_ones.is_empty() && unsaid.is_empty();
     let mut clocks: Vec<Leading> = Vec::new();
     for g in groups {
@@ -409,6 +412,10 @@ pub fn clock_page(devices: &[Device], quiet: impl Fn(&str) -> bool, phone: bool)
     let (title, mut lines) = if wrong.is_empty() {
         let title = match clocks[..named_ones].first() {
             Some(_) if followers > 0 && everyone => say::APP_CLOCK_IN_STEP.to_string(),
+            Some(_) if followers > 0 && reporting && in_step == 1 => {
+                say::APP_CLOCK_REPORT_ONE_IN_STEP.to_string()
+            }
+            Some(_) if followers > 0 && reporting => count(say::APP_CLOCK_REPORT_IN_STEP, in_step),
             Some(_) if followers > 0 => fill(
                 say::APP_CLOCK_SOME_IN_STEP,
                 &[("count", &in_step.to_string()), ("all", &of.to_string())],

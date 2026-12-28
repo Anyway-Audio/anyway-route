@@ -117,6 +117,8 @@
   "app_clock_idle": "5e75b14e2b3285eb b0237d4c627a8e49",
   "app_clock_silent": "0bbe2deee8819f5a adaa39d27c046eb9",
   "app_clock_in_step": "30a2f0c3b427edb7 fb910f8e549ea24c",
+  "app_clock_report_in_step": "4c0fb98283265dc7 7345951a4fa029e4",
+  "app_clock_report_one_in_step": "b4828f41e56d6f99 023b69af9edb54bc",
   "app_clock_some_in_step": "28f91264361d0fd5 d8380accf4bcb7a0",
   "app_clock_all_follow": "a8962bf2b05cfc64 36069ffd9fa34eea",
   "app_clock_only": "5158ababf207360a 25b9708860a86752",

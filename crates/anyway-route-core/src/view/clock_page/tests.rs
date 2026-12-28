@@ -77,7 +77,7 @@ fn all_in_step_as_in_the_picture() {
     let p = page(&[desk, follows("Amp", SKY, -8_400), follows("Bar", SKY, -640)]);
     assert!(p.ok);
     // The Dante device does not say: not everyone, for all that is known.
-    assert_eq!(p.title, "3 of 4 in step");
+    assert_eq!(p.title, "All 3 that report are in step");
     assert_eq!(p.lines, ["AVIOAO2 does not report its clock."]);
     let three = [follows("Desk", SKY, 5), follows("Amp", SKY, 5)];
     let q = page(&three);
@@ -204,7 +204,7 @@ fn what_is_not_said_is_not_wrong_and_what_is_old_is_not_said() {
     ];
     let p = clock_page(&all, |id| id == "Hung", false);
     assert!(p.ok);
-    assert_eq!(p.title, "1 of 6 in step");
+    assert_eq!(p.title, "1 of 3 in step");
     let lines = [
         "Gone and 1 more do not answer. Their clocks are not known.",
         "Odd and 2 more do not report their clocks.",
@@ -352,7 +352,7 @@ fn everyone_is_said_only_where_everyone_says_so() {
     assert_eq!(p.lines, ["Gone does not answer. Its clock is not known."]);
     let old = || engine("Old", "Old");
     let p = page(&[follows("Desk", SKY, 5), old()]);
-    assert_eq!(p.title, "1 of 2 in step");
+    assert_eq!(p.title, "The one that reports is in step");
     assert_eq!(p.lines, ["Old does not report its clock."]);
     let p = page(&[leads("Desk", SKY, 248), old()]);
     assert_eq!(p.title, "Desk leads");
@@ -365,7 +365,27 @@ fn everyone_is_said_only_where_everyone_says_so() {
         follows("Van", SKY, 1),
         old(),
     ]);
-    assert_eq!(p.title, "4 of 5 in step");
+    assert_eq!(p.title, "All 4 that report are in step");
+    assert_eq!(p.lines, ["Old does not report its clock."]);
+    // One that reports is not locked: the count leaves out the one that never reports.
+    let mut far = follows("Far", SKY, 1);
+    entry(&mut far).locked = false;
+    let p = page(&[
+        leads("Desk", SKY, 6),
+        follows("Amp", SKY, 1),
+        follows("Bar", SKY, 1),
+        far,
+        old(),
+    ]);
+    assert_eq!(p.title, "3 of 4 in step");
+    // The same where one that reports does not answer.
+    let mut away = follows("Far", SKY, 1);
+    away.reachable = false;
+    let p = page(&[leads("Desk", SKY, 6), follows("Amp", SKY, 1), away, old()]);
+    assert_eq!(p.title, "2 of 3 in step");
+    // Everyone is in step only where all report.
+    let p = page(&[leads("Desk", SKY, 6), follows("Amp", SKY, 1)]);
+    assert_eq!(p.title, "Everyone is in step");
     // Nobody is said to lead nowhere while one does not answer.
     let mut away = leads("Machine room", SKY, 6);
     away.reachable = false;

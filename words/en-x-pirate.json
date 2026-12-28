@@ -117,6 +117,8 @@
   "app_clock_idle": "No glass runnin’",
   "app_clock_silent": "Keep mum",
   "app_clock_in_step": "All hands be in step",
+  "app_clock_report_in_step": "All {count} that report be in step",
+  "app_clock_report_one_in_step": "The one that reports be in step",
   "app_clock_some_in_step": "{count} of {all} be in step",
   "app_clock_all_follow": "All hands follow {leader}",
   "app_clock_only": "Only {device} keeps a glass",

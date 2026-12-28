@@ -526,7 +526,11 @@ fn without_an_id_a_device_is_its_address_and_name() {
     at(&mut ds, "c").name = "Monitor desk".into();
     let m = redraw(&ds);
     t.check(&m, &ds, 1000, true);
-    assert_eq!(t.state(&m, 1000, true).bad, "Console is another device now");
+    // No ID on either side: it is not for certain another device.
+    assert_eq!(
+        t.state(&m, 1000, true).bad,
+        "It is not certain that this is still Console. Press again to change it"
+    );
 }
 
 #[test]

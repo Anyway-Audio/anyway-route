@@ -106,6 +106,8 @@ pub const APP_CLOCK_ON_THEIR_OWN: &str = "On their own";
 pub const APP_CLOCK_IDLE: &str = "Run no clock now";
 pub const APP_CLOCK_SILENT: &str = "Do not say";
 pub const APP_CLOCK_IN_STEP: &str = "Everyone is in step";
+pub const APP_CLOCK_REPORT_IN_STEP: &str = "All {count} that report are in step";
+pub const APP_CLOCK_REPORT_ONE_IN_STEP: &str = "The one that reports is in step";
 pub const APP_CLOCK_SOME_IN_STEP: &str = "{count} of {all} in step";
 pub const APP_CLOCK_ALL_FOLLOW: &str = "All follow {leader}";
 pub const APP_CLOCK_ONLY: &str = "Only {device} runs a clock";
@@ -259,6 +261,8 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("app_clock_idle", "No glass runnin’"),
         ("app_clock_silent", "Keep mum"),
         ("app_clock_in_step", "All hands be in step"),
+        ("app_clock_report_in_step", "All {count} that report be in step"),
+        ("app_clock_report_one_in_step", "The one that reports be in step"),
         ("app_clock_some_in_step", "{count} of {all} be in step"),
         ("app_clock_all_follow", "All hands follow {leader}"),
         ("app_clock_only", "Only {device} keeps a glass"),
