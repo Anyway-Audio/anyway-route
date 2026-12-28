@@ -305,6 +305,7 @@ fn this_computers_own_engine_is_found_and_shown_with_nothing_chosen() {
         [Engine {
             id,
             name: "Desk".into(),
+            listed: "Desk (this computer)".into(),
             state: "ok".into(),
             ok: true,
             answers: true,
@@ -503,7 +504,10 @@ fn the_time_the_app_was_closed_is_said() {
     std::fs::write(&file, format!("{then:020}\n")).unwrap();
     let app = start(&dir, None, None);
     let gap = app.shown().gap.expect("said");
-    assert!(gap.starts_with("Anyway did not watch the engines "), "{gap}");
+    assert!(
+        gap.starts_with("Anyway did not watch the engines "),
+        "{gap}"
+    );
     assert!(gap.ends_with(". The app was closed."), "{gap}");
     assert_eq!(app.history(1)[0].from, then);
     // Still said after another start.

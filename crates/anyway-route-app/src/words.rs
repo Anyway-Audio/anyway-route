@@ -7,6 +7,7 @@
 
 use anyway_route_core::view::isolated;
 
+use crate::alerts::{Line, Stand};
 use crate::history::{Event, EventKind};
 
 /// The app's name.
@@ -77,7 +78,7 @@ pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minu
 /// Notifications do not reach the person.
 pub const fn notices_fail(on: System) -> &'static str {
     match on {
-        System::Mac => "Alerts are not allowed: System Settings, Notifications, Anyway",
+        System::Mac => "macOS did not take the last alert.",
         System::Phone => "Alerts are not allowed: allow them for Anyway Audio in Settings",
         System::Windows | System::Linux => "Notifications do not show on this computer",
     }
@@ -85,20 +86,68 @@ pub const fn notices_fail(on: System) -> &'static str {
 pub const NOTICES_FAIL: &str = notices_fail(System::HERE);
 /// The same in a window's title.
 pub const NOTICES_FAIL_BRIEF: &str = "alerts do not show";
-/// Before the system's own question whether the app may notify, where it asks one.
-pub const fn alerts_why(on: System) -> Option<&'static str> {
-    match on {
-        System::Mac => Some(
-            "macOS asks next whether Anyway may notify you: allow it, to be told when an engine is lost while Anyway runs.",
+/// Likewise: nobody has decided yet.
+pub const ALERTS_OPEN_BRIEF: &str = "alerts are not set up";
+/// In a menu: to where the window says how it stands with the alerts, and changes it.
+pub const MENU_ALERTS: &str = "Alerts…";
+/// How it stands with the alerts, in the window ([`crate::alerts`]); None: nothing to say.
+pub fn alerts(on: System, stand: Stand) -> Option<Line> {
+    const TOLD: &str = "You are told when an engine is lost, while Anyway runs.";
+    const TURN_ON: Option<&str> = Some("Turn on alerts");
+    const SETTINGS: Option<&str> = Some("Open System Settings");
+    let line = |said, press| Line {
+        said,
+        press,
+        not: None,
+        bad: false,
+    };
+    Some(match stand {
+        Stand::Quiet => return None,
+        Stand::NotAsked => Line {
+            not: Some("Not now"),
+            ..line(
+                [
+                    "Alerts are not set up.",
+                    "Turn them on to be told when an engine is lost, while Anyway runs. macOS then asks whether you allow them.",
+                ],
+                TURN_ON,
+            )
+        },
+        Stand::Later => line(["Alerts are not turned on.", ""], TURN_ON),
+        Stand::Waiting => line(
+            [
+                "macOS was asked for alerts, and has no answer from you yet.",
+                "Its question is at the top right of the screen, or in Notification Center.",
+            ],
+            Some("Ask again"),
         ),
-        System::Phone => Some(
-            "You are asked next whether Anyway Audio may notify you: allow it, to be told when an engine is lost while Anyway runs.",
+        Stand::On => line(["Alerts are on.", TOLD], SETTINGS),
+        Stand::Off => line(
+            [
+                "Alerts are off.",
+                "To change that: System Settings, Notifications, Anyway.",
+            ],
+            SETTINGS,
         ),
-        System::Windows | System::Linux => None,
-    }
+        Stand::Refused => Line {
+            bad: true,
+            ..line(
+                [
+                    "macOS refused alerts for this copy of Anyway, without asking you.",
+                    "As far as is known, it refuses a copy that is not signed by its maker, such as a test build, or that is not in the folder Applications.",
+                ],
+                Some("Try again"),
+            )
+        },
+        Stand::Fail => Line {
+            bad: true,
+            ..line(
+                [notices_fail(on), ""],
+                SETTINGS.filter(|_| crate::alerts::asks(on)),
+            )
+        },
+    })
 }
-/// Under it.
-pub const GO_ON: &str = "Continue";
 
 /// Before an address goes from an engine's page to the browser ([`crate::links`]): the question,
 /// what the address under it is, and the two answers.
@@ -137,17 +186,26 @@ pub fn more(n: usize) -> String {
     format!("{n} more…")
 }
 
-/// An engine's name in a list: "Desk (this computer)".
-pub fn listed(who: &str, here: bool) -> String {
-    match here {
-        true => format!("{} ({HERE})", name(who)),
-        false => name(who),
+/// An engine's name in a list: "Desk (this computer)". `apart`: what tells it from another of its
+/// name ([`port`], or its address): "Desk (this computer, port 65010)", "Desk (192.0.2.10)".
+pub fn listed(who: &str, here: bool, apart: Option<&str>) -> String {
+    let who = name(who);
+    match (here, apart.map(|a| middle(a, 60))) {
+        (true, Some(apart)) => format!("{who} ({HERE}, {apart})"),
+        (true, None) => format!("{who} ({HERE})"),
+        (false, Some(apart)) => format!("{who} ({apart})"),
+        (false, None) => who,
     }
 }
 
-/// An engine in a menu, in a line: "Desk (this computer): ok".
-pub fn menu_line(who: &str, here: bool, state: &str) -> String {
-    format!("{}: {}", listed(who, here), clean(state, 60))
+/// What tells two engines on one computer apart.
+pub fn port(port: u16) -> String {
+    format!("port {port}")
+}
+
+/// An engine in a menu, in a line: "Desk (this computer): ok". `listed`: [`listed`]'s.
+pub fn menu_line(listed: &str, state: &str) -> String {
+    format!("{listed}: {}", clean(state, 60))
 }
 
 /// Over the tray's icon: "Anyway: 3 engines, all well".
@@ -228,7 +286,7 @@ pub const TEXT_MOST: usize = 200;
 /// Every engine went within a few seconds.
 pub const ALL_GONE: &str = "No engine answers any more";
 /// Why nothing was watched.
-pub const GAP_ASLEEP: &str = "This computer slept, or held the app up.";
+pub const GAP_ASLEEP: &str = "This computer was asleep, or too busy to let the app run.";
 pub const GAP_CLOSED: &str = "The app was closed.";
 pub const GAP_NETWORK: &str = "This computer was off the network.";
 /// This computer has no network now.
@@ -357,7 +415,11 @@ pub fn gap(clock: &LocalClock, from: u64, to: u64, now: u64, why: &str) -> Strin
     };
     let from = time(clock, from, now) + &zone(a);
     let to = time(clock, to, now) + &zone(b);
-    format!("Nothing was watched from {from} to {to}. {why}")
+    // Within one minute.
+    if from == to {
+        return format!("Anyway did not watch the engines for a moment at {to}. {why}");
+    }
+    format!("Anyway did not watch the engines from {from} to {to}. {why}")
 }
 
 /// " (UTC-4)", " (UTC+5:30)".
@@ -415,6 +477,11 @@ pub fn name(text: &str) -> String {
         shown if shown.is_empty() => "(no name)".to_string(),
         shown => shown,
     }
+}
+
+/// An address without the port every engine has.
+pub fn short(at: &str) -> String {
+    at.strip_suffix(":65000").unwrap_or(at).to_string()
 }
 
 /// A name and where: "Desk at 192.0.2.10".
@@ -779,7 +846,7 @@ pub(crate) mod tests {
     /// Each system by its own way, and none by another's.
     #[test]
     fn where_notifications_are_allowed_is_said_for_each_system() {
-        assert!(notices_fail(System::Mac).contains("System Settings"));
+        assert!(notices_fail(System::Mac).starts_with("macOS"));
         assert!(!notices_fail(System::Phone).contains("System Settings"));
         assert_eq!(notices_fail(System::Windows), notices_fail(System::Linux));
         assert_eq!(NOTICES_FAIL, notices_fail(System::HERE));

@@ -141,6 +141,9 @@ pub struct Engine {
     /// address and name together.
     pub id: String,
     pub name: String,
+    /// Its name as a list and a menu show it: with "this computer", and where two have one name,
+    /// with what tells them apart ([`words::listed`]).
+    pub listed: String,
     /// How it does, in words.
     pub state: String,
     /// Nothing to see to: it answers, and nothing on it needs attention.
@@ -199,8 +202,10 @@ const LOST_AT_ONE: usize = 3;
 const UNTOLD_AT_ONE: usize = 16;
 /// How long it is said who answered at the address typed.
 const ANSWERED_SAID_S: u64 = 120;
-/// A gap is said for this long.
+/// A gap is said for this long; one shorter than [`GAP_SHORT_MS`], for the other.
 const GAP_SAID_MS: u64 = 86_400_000;
+const GAP_SHORT_SAID_MS: u64 = 3_600_000;
+const GAP_SHORT_MS: u64 = 120_000;
 /// The notifications held for a shell that does not fetch them.
 const NOTICES_MOST: usize = 32;
 /// The file that says which engine the window goes to.
@@ -846,11 +851,8 @@ impl Inside {
         let (steady, wall) = (awake::steady_ms(), awake::wall_ms());
         let gap = gap.map(|g| gap_event(g, words::GAP_CLOSED));
         // One of before the app was closed is said on, for its day.
-        let before = || {
-            let held = disk.held().newest(usize::MAX).into_iter();
-            held.into_iter().find(|e| e.kind == EventKind::Gap)
-        };
-        let last = gap.clone().or_else(before);
+        let held = disk.held().newest(usize::MAX);
+        let last = gap_said(gap.iter().chain(&held), wall).cloned();
         disk.events(gap.into_iter().collect());
         disk.mark(wall);
         let chosen = chosen.and_then(|b| serde_json::from_slice(&b).ok());
@@ -1146,9 +1148,7 @@ impl Inside {
                 own: chosen.as_ref() == Some(&e.engine) || row.is_some_and(|r| r.kept),
             }
         });
-        if let Some(gap) = events.iter().rev().find(|e| e.kind == EventKind::Gap) {
-            self.gap = Some(gap.clone());
-        }
+        self.gap = gap_said(events.iter().rev().chain(&self.gap), wall).cloned();
         if steady.saturating_sub(self.marked) >= awake::MARK_MS {
             self.marked = steady;
             self.disk.mark(wall);
@@ -1601,8 +1601,12 @@ impl Inside {
         let page = page.map(|((_, u), says)| (u, says == Page::There));
         let view = self.view(row, on, page, network, now);
         self.page = on.map(|w| (w.id.clone(), w.conn));
+        let apart = self.apart();
         let title = match (row, &self.chosen) {
-            (Some(r), _) => name(r),
+            (Some(r), _) => match apart.get(&r.id) {
+                Some(apart) => words::listed(&name(r), is_here(r), Some(apart)),
+                None => name(r),
+            },
             (None, Some(c)) if !c.name.is_empty() => words::name(&c.name),
             (None, Some(c)) => c.row.clone(),
             (None, None) => words::APP.to_string(),
@@ -1618,6 +1622,7 @@ impl Inside {
             engines.push(Engine {
                 id: r.id.clone(),
                 name: name(r),
+                listed: words::listed(&name(r), is_here(r), apart.get(&r.id).map(String::as_str)),
                 state,
                 ok,
                 answers: r.up(),
@@ -1627,10 +1632,7 @@ impl Inside {
             });
         }
         engines.sort_by(|a, b| name_order(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
-        let gap = self.gap.as_ref().filter(|g| {
-            let said = now.saturating_mul(1000).saturating_sub(g.at);
-            g.from > 0 && said < GAP_SAID_MS
-        });
+        let gap = gap_said(self.gap.iter(), now.saturating_mul(1000));
         let up = |id: &String| self.rows.get(id).is_some_and(Row::up);
         if self
             .answered
@@ -1651,6 +1653,33 @@ impl Inside {
             trouble: self.disk.trouble(),
             brief: self.disk.brief(),
         }
+    }
+
+    /// What tells each engine whose name another has from that one, by [`Row::id`]: its address;
+    /// of several on this computer the port, and where that is one too, the address.
+    fn apart(&self) -> BTreeMap<String, String> {
+        let mut named: BTreeMap<String, Vec<&Row>> = BTreeMap::new();
+        for r in self.rows.values().filter(|r| !r.name.is_empty()) {
+            named.entry(words::name(&r.name)).or_default().push(r);
+        }
+        let here = |r: &Row| r.places[0].strip_prefix("here:")?.parse::<u16>().ok();
+        let mut all = BTreeMap::new();
+        for rows in named.into_values().filter(|rows| rows.len() > 1) {
+            for r in &rows {
+                let port = here(r);
+                let same = rows.iter().filter(|o| here(o) == port).count();
+                let ours = rows.iter().filter(|o| here(o).is_some()).count();
+                let apart = match (port, r.rows.first()) {
+                    // The only one here: "this computer" says it.
+                    (Some(_), _) if ours == 1 => continue,
+                    (Some(_), Some(w)) if same > 1 => words::short(&w.id),
+                    (Some(port), _) => words::port(port),
+                    (None, _) => words::short(&r.places[0]),
+                };
+                all.insert(r.id.clone(), apart);
+            }
+        }
+        all
     }
 
     /// What answers in place of the engine chosen, called `name`, in words and offered: another at
@@ -1784,6 +1813,29 @@ fn is(chosen: &Chosen, row: &Row) -> bool {
         }
         None => row.rows.iter().any(|r| r.id == chosen.row),
     }
+}
+
+/// The gap to say at `now` (ms since 1970), of `all`, the newest first: the newest that is not
+/// short, else the newest; none that is long over. (A laptop asleep wakes for a moment now and
+/// then: the night is what its person has to know of.)
+fn gap_said<'a>(all: impl Iterator<Item = &'a Event>, now: u64) -> Option<&'a Event> {
+    let short = |g: &Event| g.at.saturating_sub(g.from) < GAP_SHORT_MS;
+    let mut newest = None;
+    for g in all.filter(|e| e.kind == EventKind::Gap && e.from > 0) {
+        let most = if short(g) {
+            GAP_SHORT_SAID_MS
+        } else {
+            GAP_SAID_MS
+        };
+        if now.saturating_sub(g.at) >= most {
+            continue;
+        }
+        if !short(g) {
+            return Some(g);
+        }
+        newest = newest.or(Some(g));
+    }
+    newest
 }
 
 fn gap_event(gap: awake::Gap, why: &str) -> Event {
