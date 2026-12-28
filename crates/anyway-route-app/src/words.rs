@@ -871,7 +871,14 @@ pub(crate) mod tests {
         let mut n = 0;
         for (key, text) in of_apps {
             let name = "Amplifier stage left";
-            let places = ["device", "was", "count"].map(|p| (p, name));
+            let mut places = ["device", "was", "count", "leader"]
+                .map(|p| (p, name))
+                .to_vec();
+            places.extend([
+                ("identity", "00-00-5E-FF-FE-00-53-01"),
+                ("within", "100 ns"),
+            ]);
+            places.extend([("class", "135"), ("domain", "127")]);
             let said = fill(text, &places);
             assert!(!said.contains('{'), "{key}: {said}");
             assert!(said.chars().count() <= 120, "{key}: {said}");
