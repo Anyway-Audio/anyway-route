@@ -210,8 +210,9 @@ impl Log {
     pub fn engine_starts(&self) {
         let (mono_ms, wall_ms) = self.0.time.now();
         let mut q = lock(&self.0.queue);
+        let most = self.0.most_bytes;
         for over in q.floods.starts(mono_ms) {
-            q.push(mono_ms, wall_ms, 0, over);
+            q.push_over(most, mono_ms, wall_ms, over);
         }
     }
 
@@ -251,7 +252,7 @@ impl Log {
             return;
         }
         for over in q.floods.over(mono_ms, false) {
-            q.push(mono_ms, wall_ms, 0, over);
+            q.push_over(inner.most_bytes, mono_ms, wall_ms, over);
         }
         if !q.floods.keeps(&line) {
             return;
@@ -386,6 +387,21 @@ fn last_run(names: &Names) -> u32 {
 }
 
 impl Queue {
+    /// A line that says how many of a kind were not kept. While the writer cannot get on, these
+    /// would pile up a minute at a time without end: with no room they are counted into the one
+    /// line that says how many entries were left out.
+    fn push_over(&mut self, most: usize, mono_ms: u64, wall_ms: u64, line: Line) {
+        let most = match line.level {
+            Level::Error => most / 4 * 5,
+            _ => most,
+        };
+        if self.bytes + line.len() + APART > most {
+            self.left_out[line.level as usize] += 1;
+        } else {
+            self.push(mono_ms, wall_ms, 0, line);
+        }
+    }
+
     fn push(&mut self, mono_ms: u64, wall_ms: u64, id: u32, line: Line) {
         self.bytes += line.len() + APART;
         self.lines.push_back(Waiting {
@@ -587,7 +603,7 @@ impl Writer {
         let (mono_ms, wall_ms) = inner.time.now();
         let ends = q.ends.take();
         for over in q.floods.over(mono_ms, ends.is_some()) {
-            q.push(mono_ms, wall_ms, 0, over);
+            q.push_over(inner.most_bytes, mono_ms, wall_ms, over);
         }
         q.writing = true;
         q.bytes = 0;
