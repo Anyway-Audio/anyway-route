@@ -1522,6 +1522,87 @@ fn the_unit_known_is_played_on_the_second_path_and_again_once_another_is_gone() 
     assert!(bad.is_empty(), "{} bad, the first:\n{}", bad.len(), bad[0]);
 }
 
+/// Looked for on the second path by its address, the unit known is never another device: not one
+/// that was played there in its place, nor the host that announces it for it, nor one of which
+/// nothing is known. After the engine starts again, too.
+#[test]
+fn nobody_else_is_taken_for_the_unit_known_on_the_second_path() {
+    let mut bad = Vec::new();
+    for who in ["played in its place", "its announcer", "a stranger"] {
+        for ports in [false, true] {
+            for shared in [false, true] {
+                for again in [false, true] {
+                    let what =
+                        format!("{who}, two addresses {ports}, shared {shared}, again {again}");
+                    let mut w = W::new(&format!("else{who}{ports}{shared}{again}"));
+                    let origin = if who == "its announcer" { 200 } else { 11 };
+                    let d = w.unit(0, 0, origin, 11, true);
+                    let x = w.unit(0, 0, 12, 12, false);
+                    // Another stream at the first path's address: there nobody new is learned.
+                    let v = w.unit(1, 0, 13, 13, false);
+                    for i in [d, x] {
+                        (w.units[i].twice, w.units[i].own2) = (true, ports);
+                    }
+                    w.run(1_000);
+                    let u = w.units[d].clone();
+                    w.enter(Click, &u, true);
+                    w.run(60_000);
+                    let id = EndpointId(w.id);
+                    let stream = StreamRef {
+                        name: "Pulpit".into(),
+                        identity: None,
+                        sdp: None,
+                    };
+                    w.change(Change::SetSource { id, stream });
+                    w.run(10_000);
+                    assert_eq!(w.plays, Some(d), "{what}");
+                    if shared {
+                        (w.units[v].on, w.units[v].next) = (true, w.now + 100);
+                        w.run(5_000);
+                    }
+                    w.units[d].on = false;
+                    if who == "played in its place" {
+                        // On both, then alone on the second, given by its announcement; then not.
+                        (w.units[x].on, w.units[x].next) = (true, w.now + 100);
+                        w.run(60_000);
+                        w.units[x].down = [true, false];
+                        w.run(60_000);
+                        w.units[x].on = false;
+                        let k = w.units[x].key();
+                        w.forget(&k);
+                        // The one known is back, by the first path alone.
+                        (w.units[d].on, w.units[d].twice) = (true, false);
+                        w.run(60_000);
+                        w.units[d].on = false;
+                    }
+                    let k = w.units[d].key();
+                    w.forget(&k);
+                    if shared {
+                        w.units[v].on = false;
+                        let k = w.units[v].key();
+                        w.forget(&k);
+                    }
+                    w.run(5_000);
+                    if again {
+                        w.restart();
+                    }
+                    let from = if who == "its announcer" { 200 } else { 12 };
+                    let s = &mut w.units[x];
+                    (s.on, s.told, s.from, s.origin) = (true, false, from, from);
+                    s.down = [true, false];
+                    let played = w.run(30_000)[x].0;
+                    if played > 0 {
+                        bad.push(format!("{what}: played {played} ms\n{}", w.log.join("\n")));
+                    }
+                }
+            }
+        }
+    }
+    let first = bad.first().map_or("", |b| b);
+    let all: Vec<&str> = bad.iter().filter_map(|b| b.lines().next()).collect();
+    assert!(bad.is_empty(), "{all:#?}, the first:\n{first}");
+}
+
 /// What a person accepted once is not asked again: with nothing announced, whoever was known
 /// before, over gaps and engine starts, with no wait.
 #[test]

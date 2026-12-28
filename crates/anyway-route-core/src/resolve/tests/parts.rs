@@ -930,8 +930,9 @@ fn what_is_told_of_a_group() {
     let there = || announced(of("Pulpit", 4, "239.10.0.2"), 4);
     assert!(ask(&nothing, &[there()]).elsewhere);
     assert!(!ask(&nothing, &[there(), own()]).elsewhere && !ask(&nothing, &[vox(3, 3)]).elsewhere);
-    // Where its unit may be found, on the second path also by its description's origin; in a dispute
-    // nowhere.
+    // Where its unit may be found, on the second path also by its own address, and by its
+    // description's origin only while no other sender is known: that may announce for others. In a
+    // dispute nowhere.
     let known = |s: &mut Sub| {
         unit(8)(s);
         s.device_at = vec![host(5)]
@@ -941,8 +942,14 @@ fn what_is_told_of_a_group() {
     known(&mut sub);
     assert_eq!(
         group(&sub, &[], 1, at(SECOND), None, 100_000).device,
-        [host(5), host(8), host(3)]
+        [host(5), host(8)]
     );
+    sub.unit.as_mut().unwrap().from = None;
+    assert_eq!(
+        group(&sub, &[], 1, at(SECOND), None, 100_000).device,
+        [host(5), host(3)]
+    );
+    sub.unit.as_mut().unwrap().from = Some(host(8));
     sub.unit.as_mut().unwrap().disputed = true;
     let g = group(&sub, &[], 0, at(GROUP), None, 100_000);
     assert!(g.disputed && g.device.is_empty());
