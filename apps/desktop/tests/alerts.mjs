@@ -11,9 +11,9 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { APP, engines, env, failed, finish, heard, ok, question, run, script, shoot, started, tell, title, until, windows } from "./desk.mjs";
+import { APP, engines, env, failed, finish, heard, key, ok, question, run, script, shoot, started, tell, title, until, windows } from "./desk.mjs";
 
-const PORT = 4444 + Math.floor(Math.random() * 2000);
+let PORT = 4444 + Math.floor(Math.random() * 2000);
 const call = async (method, path, body) => {
   const r = await fetch(`http://127.0.0.1:${PORT}${path}`, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000) });
   const { value } = await r.json();
@@ -33,14 +33,22 @@ const log = [];
 const count = (what) => log.filter((l) => l === `fake system: ${what}`).length;
 const file = join(dirname(script), "alerts.txt");
 const system = (settings, answer) => writeFileSync(file, `${settings} ${answer}`);
+let driver = null;
 const start = async () => {
+  PORT += 1;
+  driver = spawn("WebKitWebDriver", [`--port=${PORT}`], { env, stdio: ["ignore", "pipe", "pipe"] });
+  started.push(driver);
+  for (const s of [driver.stdout, driver.stderr]) createInterface({ input: s }).on("line", (l) => log.push(l));
+  await until("WebKitWebDriver", () => call("GET", "/status"));
   id = (await call("POST", "/session", { capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary: APP, args: [] } } } })).sessionId;
   await until("the window", () => windows().length === 1);
   await until("the list", async () => (await js(`return document.getElementById("heading").innerText`)) === "Choose an engine");
 };
+/** Ended by the person, and started again. */
 const again = async () => {
-  await call("DELETE", `/session/${id}`);
+  await key("ctrl+q");
   await until("it ended", () => windows().length === 0);
+  driver.kill("SIGTERM");
   await start();
 };
 /** To another window and back, as often as the person does. */
@@ -61,11 +69,6 @@ async function main() {
   tell({ title: "Anyway", summary: "2 engines, all well", engines, say: ["Choose an engine"] });
   await until("the bus", () => heard.some((h) => h.ready));
   started.push(spawn("openbox", [], { stdio: "ignore" }));
-  const driver = spawn("WebKitWebDriver", [`--port=${PORT}`], { env, stdio: ["ignore", "pipe", "pipe"] });
-  started.push(driver);
-  for (const s of [driver.stdout, driver.stderr]) createInterface({ input: s }).on("line", (l) => log.push(l));
-  await until("WebKitWebDriver", () => call("GET", "/status"));
-
   await start();
   await until("the line", line);
   ok(JSON.stringify((await line()).slice(1)) === '["Turn on alerts","Not now"]' && /not set up/.test((await line())[0]), `the first start: ${JSON.stringify(await line())}`);
@@ -113,7 +116,7 @@ async function main() {
   await press("#alerts-press");
   await until("they are on", async () => /Alerts are on/.test((await line())?.[0]));
   ok(count("asked") === 3, "and is changed in the same place");
-  await call("DELETE", `/session/${id}`);
+  await key("ctrl+q");
 }
 
 try {

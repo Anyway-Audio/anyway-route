@@ -217,11 +217,12 @@ pub fn tooltip(summary: &str) -> String {
 /// ([`NOT_KEPT_BRIEF`] and its like), and the app.
 pub fn title(who: &str, wrong: &[&str]) -> String {
     let who = middle(who, 80);
+    // No engine: the app is named once.
+    let who = if who == APP { String::new() } else { who };
     let mut parts: Vec<&str> = vec![&who];
     parts.extend(wrong);
     parts.push(APP);
     parts.retain(|p| !p.is_empty());
-    parts.dedup();
     parts.join(" \u{2013} ")
 }
 
@@ -814,6 +815,10 @@ pub(crate) mod tests {
     #[test]
     fn the_window_says_what_is_wrong_in_the_app_itself() {
         assert_eq!(title("Desk", &[]), "Desk \u{2013} Anyway");
+        assert_eq!(
+            title(APP, &[ALERTS_OPEN_BRIEF]),
+            "alerts are not set up \u{2013} Anyway"
+        );
         assert_eq!(title(APP, &[]), "Anyway");
         assert_eq!(
             title("Desk", &[NOT_KEPT_BRIEF, NOTICES_FAIL_BRIEF]),
