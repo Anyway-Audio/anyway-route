@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyway_route_core::view::listen::{Ear, ListenSource};
 use anyway_route_core::view::lock::{self, Mode, Target};
 use anyway_route_core::view::matrix::{col_key, LISTEN_DEVICE};
-use anyway_route_core::view::take::{Fields, Take, LOST_MS};
+use anyway_route_core::view::take::{Fields, Take};
 use anyway_route_core::view::{self, display_name, Device, Plan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -94,12 +94,13 @@ impl Ears {
         each.collect()
     }
 
+    #[cfg(feature = "listen")]
     fn restored(saved: &str) -> Ears {
         let each = saved.split(END).filter_map(|one| one.strip_prefix(EAR));
         let each = each.filter_map(|e| serde_json::from_str::<EarEdit>(e).ok());
         Ears {
             planned: each.map(|e| (e.ear, e)).collect(),
-            wait_until: awake::steady_ms() + LOST_MS,
+            wait_until: awake::steady_ms() + anyway_route_core::view::take::LOST_MS,
             ..Ears::default()
         }
     }
