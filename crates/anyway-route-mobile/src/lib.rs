@@ -101,6 +101,8 @@ pub struct AppWords {
     pub gone: String,
     /// A question did not come on the screen: nothing was done.
     pub not_asked: String,
+    /// What was scanned or opened is no engine's code.
+    pub not_our_code: String,
 }
 
 /// The app's sentences.

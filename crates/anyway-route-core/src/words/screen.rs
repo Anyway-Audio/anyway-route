@@ -90,6 +90,18 @@ pub const APP_OTHER_NETWORK: &str = "It is on another network. Join that network
 pub const APP_NO_ANSWER: &str = "The device does not answer. Is it on, and on this network?";
 pub const APP_GONE: &str = "This device is not in the list any more.";
 pub const APP_NOT_ASKED: &str = "The question could not be shown. Tap again.";
+pub const APP_PINNED: &str = "{device} is pinned: its patch file decides, not this app.";
+pub const APP_LOCKED: &str = "Another controller has locked {device}. Unlock it there first.";
+pub const APP_VIEWER: &str = "You may only look at {device}. A change needs an operator.";
+pub const APP_DANTE: &str = "A Dante device is set up in Dante Controller.";
+pub const APP_TOO_LONG: &str = "That is too long: 255 bytes at most.";
+pub const APP_NO_SQUARE: &str = "This square is not there any more.";
+pub const APP_NOT_OUR_CODE: &str = "This is not the code of an Anyway engine.";
+pub const APP_NEWER_CODE: &str = "This code is from a newer engine. Update this app.";
+pub const APP_CODE_NOWHERE: &str = "This code gives no address this phone can reach.";
+pub const APP_CODE_SILENT: &str = "{device} did not answer at any address in its code. Is this phone on its network?";
+pub const APP_CODE_SILENT_ONE: &str = "The engine did not answer at any address in its code. Is this phone on its network?";
+pub const APP_PAIR_ELSEWHERE: &str = "This phone cannot reach that address. Is it on the engine’s network?";
 
 /// By tag, then by key.
 pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
@@ -181,5 +193,17 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("app_no_answer", "No hail from the ship. Is she afloat, and in these waters?"),
         ("app_gone", "This ship is off the charts."),
         ("app_not_asked", "The question went overboard. Tap again."),
+        ("app_pinned", "{device} be nailed down: her patch file decides, not this app."),
+        ("app_locked", "Another captain has locked {device}. Unlock her there first."),
+        ("app_viewer", "Ye may only gaze at {device}. A change needs an operator."),
+        ("app_dante", "A Dante vessel is rigged in Dante Controller."),
+        ("app_too_long", "Too long a yarn: 255 bytes at most."),
+        ("app_no_square", "That square has gone under."),
+        ("app_not_our_code", "This be no code of an Anyway engine."),
+        ("app_newer_code", "This code hails from a newer engine. Update this app."),
+        ("app_code_nowhere", "This code charts no course this phone can sail."),
+        ("app_code_silent", "{device} did not answer at any berth in her code. Do ye sail her waters?"),
+        ("app_code_silent_one", "The engine did not answer at any berth in her code. Do ye sail her waters?"),
+        ("app_pair_elsewhere", "This phone cannot sail to that berth. Is she in the engine’s waters?"),
     ]),
 ];

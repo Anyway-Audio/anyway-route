@@ -2620,7 +2620,7 @@ impl Control {
         id: &str,
         plan: impl FnOnce(&[Device], &[Device]) -> Result<model::Plan, CoreError>,
     ) -> Result<(), CoreError> {
-        self.not_dante(id, "a Dante device is patched in Dante Controller")?;
+        self.not_dante(id)?;
         let (client, writing) = self.engine(id)?;
         let this = self.clone();
         let id = id.to_string();
@@ -2770,14 +2770,14 @@ impl Control {
         })
     }
 
-    /// Refused with `why` when `id` is a Dante device an engine found: it is set up in Dante
+    /// Refused when `id` is a Dante device an engine found: it is set up in Dante
     /// Controller, never here.
-    fn not_dante(&self, id: &str, why: &str) -> Result<(), CoreError> {
+    fn not_dante(&self, id: &str) -> Result<(), CoreError> {
         if model::dante_found(&self.mirrors())
             .iter()
             .any(|x| x.id == id)
         {
-            return Err(CoreError::refused(why));
+            return Err(CoreError::refused(words::DANTE));
         }
         Ok(())
     }
@@ -2790,9 +2790,9 @@ impl Control {
         part: Part,
         call: impl FnOnce(Link) -> F,
     ) -> Result<(), CoreError> {
-        self.not_dante(id, "a Dante device is set up in Dante Controller")?;
+        self.not_dante(id)?;
         if text.len() > TEXT_MOST {
-            return Err(CoreError::refused("at most 255 bytes"));
+            return Err(CoreError::refused(words::TOO_LONG));
         }
         let (client, writing) = self.engine(id)?;
         self.block(async {
@@ -4247,12 +4247,12 @@ mod tests {
         );
         assert_eq!(
             not_shown_line(1, false).unwrap(),
-            "1 device found is not shown: it has not answered, or waits for its turn (at most 64 are tried at once, 4 at one address)"
+            "1 device found does not answer yet. Is it on?"
         );
         assert_eq!(not_shown_line(0, false), None);
         for n in [0, 1] {
             let line = not_shown_line(n, true).unwrap();
-            assert!(line.starts_with("some devices found are not shown: they"));
+            assert!(line.starts_with("Some devices found do not answer"));
         }
     }
 
@@ -5469,8 +5469,8 @@ mod tests {
         let dante = model::dante_found(&control.mirrors());
         let id = dante[0].id.clone();
         assert_eq!(
-            control.not_dante(&id, "set up in Dante Controller"),
-            Err(CoreError::refused("set up in Dante Controller"))
+            control.not_dante(&id),
+            Err(CoreError::refused(words::DANTE))
         );
         control.shutdown();
     }
@@ -5915,8 +5915,10 @@ mod tests {
         assert!(control.is_the_one(id, number, None, "Bravo"), "seen");
         assert_eq!(control.saved_as(id).unwrap().name, "Alpha");
         assert!(!std::fs::read_to_string(&file).unwrap().contains("Bravo"));
+        assert!(lock(&control.inner).asks(id).is_some(), "asked about");
         let delta = crate::known::Who::new([4; 16], "Delta");
-        assert!(!control.is_the_one(id, number, delta, "Delta"));
+        control.is_the_one(id, number, delta, "Delta");
+        assert!(lock(&control.inner).asks(id).is_some());
         assert!(!lock(&control.inner).who.contains_key(id));
         control.shutdown();
     }

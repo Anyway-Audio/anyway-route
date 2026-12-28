@@ -440,6 +440,21 @@ pub(super) fn why_not(d: &Device) -> &'static str {
     }
 }
 
+/// Why nothing can be routed to `d` whoever presses, though it answers and is read (feature
+/// `phone`): known before a press, and said there, not after TAKE.
+#[cfg(feature = "phone")]
+pub fn held_back(d: &Device) -> Option<String> {
+    use crate::words::screen;
+    let sentence = match why_not(d) {
+        "pinned" => screen::APP_PINNED,
+        "locked" => screen::APP_LOCKED,
+        "viewer" => screen::APP_VIEWER,
+        _ => return None,
+    };
+    let device = super::short_name(&d.shown_name());
+    Some(crate::words::fill(sentence, &[("device", &device)]))
+}
+
 /// Engine `id` opened (page.mjs `engineDetail`), or `None` for a device that is no engine.
 /// What it can be asked to change follows its access (a viewer changes nothing, an operator
 /// routes, an admin also renames and sets the clock) and its patch (pinned: nothing).

@@ -135,6 +135,8 @@ pub struct AppWords {
     pub gone: String,
     /// A question did not come on the screen: nothing was done.
     pub not_asked: String,
+    /// What was scanned or opened is no engine's code.
+    pub not_our_code: String,
 }
 
 /// The app's sentences.
@@ -143,6 +145,7 @@ pub fn app_words() -> AppWords {
         no_answer: words::DID_NOT_ANSWER.to_string(),
         gone: words::GONE.to_string(),
         not_asked: words::NOT_ASKED.to_string(),
+        not_our_code: words::NOT_OUR_CODE.to_string(),
     }
 }
 
@@ -1122,14 +1125,9 @@ impl MobileCore {
             conn: self.control.conn_of(&shown.id).unwrap_or(0),
             ..shown
         });
-        first.map(ShownDevice::from).ok_or_else(|| {
-            let who = if c.name.trim().is_empty() {
-                "The engine"
-            } else {
-                c.name.as_str()
-            };
-            CoreError::refused(format!("{who} did not answer at any address in its code"))
-        })
+        first
+            .map(ShownDevice::from)
+            .ok_or_else(|| CoreError::refused(words::code_silent(&c.name)))
     }
 
     /// Pairs with the engine the person read about (`ask_engine`): it is asked once more who it
@@ -1153,7 +1151,7 @@ impl MobileCore {
         let at = shown.at.parse::<std::net::SocketAddr>().ok();
         let may = at.is_some_and(|at| reach_now(self.pair_loopback).takes(at.ip()));
         if !may || shown.id != shown.at {
-            return Err(CoreError::refused("not an engine this phone may pair with"));
+            return Err(CoreError::refused(words::PAIR_ELSEWHERE));
         }
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
         let now = rt.block_on(control::who_is_at(&shown.at, PAIR_WAIT));
@@ -1254,6 +1252,15 @@ impl MobileCore {
         let asks = ends.iter().find(|id| self.control.question(id).is_some());
         let ask = |id: &String| Ok(json!({ "said": "", "open": null, "ask": id }).to_string());
         let tap = lock::tap(&v.matrix, &v.devices, mode, &target);
+        // It takes no route from here, whoever presses: said now, not after TAKE.
+        let to = ends
+            .first()
+            .filter(|_| !matches!(tap, lock::Tap::Listen { .. }));
+        let to = to.and_then(|id| v.devices.iter().find(|d| d.id == *id));
+        let held = to.and_then(view::device_page::held_back);
+        if let (Some(why), lock::Tap::Plan { .. }) = (&held, &tap) {
+            return Err(CoreError::refused(why));
+        }
         if let (Some(id), lock::Tap::Plan { .. } | lock::Tap::Listen { .. }) = (asks, &tap) {
             // To stop listening nothing is asked.
             let stops = matches!(tap, lock::Tap::Listen { .. }) && on == Some(false);
@@ -1280,7 +1287,7 @@ impl MobileCore {
                         }
                         // The stream is gone, and its routes with it.
                         _ if !on => Ok(Ok(Vec::new())),
-                        _ => Err(CoreError::refused("no such crossing")),
+                        _ => Err(CoreError::refused(words::NO_SQUARE)),
                     }
                 })?;
                 let starts = starts.into_inner();
@@ -1292,8 +1299,12 @@ impl MobileCore {
             }
             lock::Tap::Edit => match &target {
                 lock::Target::Cell { row, col } => {
-                    match (self.lock.edit_unless(&v, row, col, asks.is_some()), asks) {
+                    let stop = asks.is_some() || held.is_some();
+                    match (self.lock.edit_unless(&v, row, col, stop), asks) {
                         (Ok(said), _) => (said, None),
+                        (Err(None), _) if held.is_some() => {
+                            return Err(CoreError::refused(held.unwrap_or_default()));
+                        }
                         (Err(None), Some(id)) => return ask(id),
                         (Err(why), _) => return Err(CoreError::refused(why.unwrap_or_default())),
                     }
@@ -1313,7 +1324,7 @@ impl MobileCore {
                 (done(), None)
             }
             lock::Tap::Open { open } => (String::new(), Some(open)),
-            lock::Tap::Nothing { why } => return Err(CoreError::refused(why)),
+            lock::Tap::Nothing { .. } => return Err(CoreError::refused(words::NO_SQUARE)),
         };
         // What was planned, changed or listened to is used from now on.
         if asks.is_none() {

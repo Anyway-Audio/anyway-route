@@ -385,9 +385,15 @@ fn a_pinned_engine_refuses_and_the_refusal_is_said_as_the_page_says_it() {
     assert_eq!(
         core.act("direct".into(), cell),
         Err(CoreError::Refused {
-            reason: "the engine's patch is pinned, or another controller has locked it".into()
+            reason: "\u{2068}Booth\u{2069} is pinned: its patch file decides, not this app.".into()
         })
     );
+    // And in Edit at the press, so that nothing of it waits for TAKE.
+    into_edit(&core);
+    assert!(core
+        .act("edit".into(), first_crossing(&core, &id, 1))
+        .is_err());
+    assert_eq!(lock_state(&core)["word"], "Edit");
 }
 
 #[test]
@@ -431,7 +437,7 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
     assert_eq!(
         core.set_name(dante.id.clone(), "Stage".into()),
         Err(CoreError::Refused {
-            reason: "a Dante device is set up in Dante Controller".into()
+            reason: anyway_route_app::words::DANTE.into()
         })
     );
     // In name order.
@@ -1072,7 +1078,7 @@ fn swollen(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>, more: usi
 /// What is said of a change that went to the engine and had no answer.
 fn unanswered<T>() -> Result<T, CoreError> {
     Err(CoreError::Refused {
-        reason: "No answer: maybe made. Look before you press again.".into(),
+        reason: anyway_route_app::control::UNANSWERED.into(),
     })
 }
 
@@ -1261,7 +1267,7 @@ fn a_pick_that_waits_too_long_for_the_ones_before_is_not_made() {
     let said = presses(&core, &id, 3, 0);
     let waited = said.iter().filter(|(r, _)| {
         matches!(r, Err(CoreError::Refused { reason })
-            if reason.starts_with("Not made: the changes before it"))
+            if reason.starts_with("Not made: the engine is busy"))
     });
     assert_eq!(waited.count(), 1, "{said:?}");
     assert_eq!(
@@ -3044,7 +3050,7 @@ fn pairing_with_a_code_nothing_answers_on_says_so() {
     assert_eq!(
         core.ask_engine("anyway://engine?v=1&name=Gone&a=192.0.2.1:65000".into()),
         Err(CoreError::Refused {
-            reason: "Gone did not answer at any address in its code".into()
+            reason: anyway_route_app::words::code_silent("Gone")
         })
     );
     assert!(core.devices().is_empty());
@@ -3063,7 +3069,7 @@ fn pairing_with_something_that_is_not_an_engine_is_refused() {
             "anyway://engine?v=1&name=Printer&a=127.0.0.1:{port}"
         )),
         Err(CoreError::Refused {
-            reason: "Printer did not answer at any address in its code".into()
+            reason: anyway_route_app::words::code_silent("Printer")
         })
     );
     assert!(core.devices().is_empty());
@@ -4394,7 +4400,7 @@ fn the_255_bytes_are_the_parsed_location_s() {
     assert_eq!(
         e.control.set_location(&e.id, &format!("{fits}/a")),
         Err(CoreError::Refused {
-            reason: "at most 255 bytes".into(),
+            reason: anyway_route_app::words::TOO_LONG.into(),
         })
     );
 }
@@ -4407,7 +4413,7 @@ fn a_location_over_255_bytes_is_refused_before_asking() {
     // 128 characters, which the engine would take, but 256 bytes.
     let long = "é".repeat(128);
     let refused = Err(CoreError::Refused {
-        reason: "at most 255 bytes".into(),
+        reason: anyway_route_app::words::TOO_LONG.into(),
     });
     assert_eq!(e.control.set_location(&e.id, &long), refused);
     // A name by the core's rule, in the page's words.
@@ -4823,6 +4829,9 @@ fn a_devices_page_has_its_model_and_version() {
         facts.contains_key("Model") && facts.contains_key("Access"),
         "{facts:?}"
     );
-    assert_eq!(facts["State"], "Normal");
+    assert_eq!(
+        facts["State"], "Fault: no input device",
+        "as the engine says it"
+    );
     assert!(facts.values().all(|v| *v != "—"), "{facts:?}");
 }

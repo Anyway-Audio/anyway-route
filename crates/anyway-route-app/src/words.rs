@@ -517,7 +517,28 @@ pub const GONE: &str = screen::APP_GONE;
 /// A question did not come on the screen.
 pub const NOT_ASKED: &str = screen::APP_NOT_ASKED;
 
-/// `device`, or `at` for one that gives no name, in one of the sentences that name it and `was`.
+/// Of a device of another maker's network.
+pub const DANTE: &str = screen::APP_DANTE;
+/// Of a name or a location.
+pub const TOO_LONG: &str = screen::APP_TOO_LONG;
+/// The square pressed is not in the matrix any more.
+pub const NO_SQUARE: &str = screen::APP_NO_SQUARE;
+/// Of a code scanned, or a link opened.
+pub const NOT_OUR_CODE: &str = screen::APP_NOT_OUR_CODE;
+pub const NEWER_CODE: &str = screen::APP_NEWER_CODE;
+pub const CODE_NOWHERE: &str = screen::APP_CODE_NOWHERE;
+/// Pairing with an address on another network.
+pub const PAIR_ELSEWHERE: &str = screen::APP_PAIR_ELSEWHERE;
+
+/// The engine whose code was scanned, `name` ("" for none), did not answer.
+pub fn code_silent(name: &str) -> String {
+    match name.trim().is_empty() {
+        true => screen::APP_CODE_SILENT_ONE.to_string(),
+        false => fill(screen::APP_CODE_SILENT, &[("device", &short_name(name))]),
+    }
+}
+
+/// `device` in one of the sentences that name it and `was`.
 fn of_another([same, place, unnamed]: [&str; 3], device: &str, was: &str) -> String {
     let sentence = match was {
         _ if was.trim().is_empty() => unnamed,

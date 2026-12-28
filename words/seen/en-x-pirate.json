@@ -100,5 +100,17 @@
   "app_other_network": "974ca1feac62db74 5f31147873ab5a18",
   "app_no_answer": "a3614b9e40229299 e7c0cc35f722c598",
   "app_gone": "c8559506fad0de71 eeffa50498b87128",
-  "app_not_asked": "dbc6f814b66f88f3 cb3e8b508bb849df"
+  "app_not_asked": "dbc6f814b66f88f3 cb3e8b508bb849df",
+  "app_pinned": "1933c90f56adbb9e cbe0dc39715997cd",
+  "app_locked": "a24e9f8f1ffb2ffb 5cca9d5e04280629",
+  "app_viewer": "49df24db090258ac 0c27e8ce0b003b93",
+  "app_dante": "975ad74f552bb644 26dc11a0cb40f111",
+  "app_too_long": "6969787c0460f1d1 1440eac80ec47259",
+  "app_no_square": "6bc8aca9e0685904 9201f8bca277929e",
+  "app_not_our_code": "5dc3b9e26efbc7a7 4318f711b96c1067",
+  "app_newer_code": "10a7c2a8a73701d2 248b80521200eb8d",
+  "app_code_nowhere": "1fabe55da0395b9a f087ce8defddc57e",
+  "app_code_silent": "f1c3f0db60663740 88834ac42a3a7964",
+  "app_code_silent_one": "fd969edff802387f 8e146f63560a83d9",
+  "app_pair_elsewhere": "2ce3849f872c4ebc c4da8df3c4b89e13"
 }

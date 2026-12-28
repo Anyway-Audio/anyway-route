@@ -100,5 +100,17 @@
   "app_other_network": "It is on another network. Join that network to use it.",
   "app_no_answer": "The device does not answer. Is it on, and on this network?",
   "app_gone": "This device is not in the list any more.",
-  "app_not_asked": "The question could not be shown. Tap again."
+  "app_not_asked": "The question could not be shown. Tap again.",
+  "app_pinned": "{device} is pinned: its patch file decides, not this app.",
+  "app_locked": "Another controller has locked {device}. Unlock it there first.",
+  "app_viewer": "You may only look at {device}. A change needs an operator.",
+  "app_dante": "A Dante device is set up in Dante Controller.",
+  "app_too_long": "That is too long: 255 bytes at most.",
+  "app_no_square": "This square is not there any more.",
+  "app_not_our_code": "This is not the code of an Anyway engine.",
+  "app_newer_code": "This code is from a newer engine. Update this app.",
+  "app_code_nowhere": "This code gives no address this phone can reach.",
+  "app_code_silent": "{device} did not answer at any address in its code. Is this phone on its network?",
+  "app_code_silent_one": "The engine did not answer at any address in its code. Is this phone on its network?",
+  "app_pair_elsewhere": "This phone cannot reach that address. Is it on the engine’s network?"
 }

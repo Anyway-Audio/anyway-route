@@ -11,6 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use crate::api::CoreError;
 use crate::control::DEFAULT_PORT;
+use crate::words;
 
 /// The most addresses taken from one code.
 pub const MOST_ADDRESSES: usize = 16;
@@ -98,7 +99,7 @@ pub fn parse(text: &str) -> Result<EngineCode, CoreError> {
 /// phone itself is on. A link any web page can open must not point the phone at the internet.
 pub fn parse_with(text: &str, allow: &Allow) -> Result<EngineCode, CoreError> {
     let text = text.trim();
-    let not_ours = || CoreError::refused("not an Anyway engine code");
+    let not_ours = || CoreError::refused(words::NOT_OUR_CODE);
     let (scheme, rest) = text.split_once("://").ok_or_else(not_ours)?;
     if !scheme.eq_ignore_ascii_case("anyway") {
         return Err(not_ours());
@@ -114,7 +115,7 @@ pub fn parse_with(text: &str, allow: &Allow) -> Result<EngineCode, CoreError> {
         let Some(v) = decode(v) else { continue };
         match k {
             "v" if v != "1" => {
-                return Err(CoreError::refused("made by a newer engine: update the app"));
+                return Err(CoreError::refused(words::NEWER_CODE));
             }
             "name" => name = v.chars().take(MOST_NAME).collect(),
             "a" => {
@@ -128,9 +129,7 @@ pub fn parse_with(text: &str, allow: &Allow) -> Result<EngineCode, CoreError> {
         }
     }
     if addresses.is_empty() {
-        return Err(CoreError::refused(
-            "the code gives no address to connect to",
-        ));
+        return Err(CoreError::refused(words::CODE_NOWHERE));
     }
     Ok(EngineCode { name, addresses })
 }
@@ -172,7 +171,7 @@ mod tests {
     fn a_code_of_another_version_is_refused() {
         assert_eq!(
             refused(parse("anyway://engine?v=2&a=192.0.2.10:65000")),
-            "made by a newer engine: update the app"
+            words::NEWER_CODE
         );
     }
 
@@ -184,7 +183,7 @@ mod tests {
             "hello",
             "",
         ] {
-            assert_eq!(refused(parse(t)), "not an Anyway engine code", "{t}");
+            assert_eq!(refused(parse(t)), words::NOT_OUR_CODE, "{t}");
         }
     }
 
@@ -194,11 +193,7 @@ mod tests {
             "anyway://engine?v=1&name=X",
             "anyway://engine?v=1&a=nonsense&a=0.0.0.0:65000&a=239.69.1.1:5004&a=192.0.2.1:0&a=%ZZ",
         ] {
-            assert_eq!(
-                refused(parse(t)),
-                "the code gives no address to connect to",
-                "{t}"
-            );
+            assert_eq!(refused(parse(t)), words::CODE_NOWHERE, "{t}");
         }
     }
 
@@ -220,12 +215,12 @@ mod tests {
         );
         assert_eq!(
             refused(parse("anyway://engine?v=1&a=8.8.8.8:65000")),
-            "the code gives no address to connect to"
+            words::CODE_NOWHERE
         );
     }
 
     // System review 2026-12-22, finding 4: on a network numbered with public addresses the
-    // engine showed a code and the phone answered "the code gives no address to connect to".
+    // engine showed a code and the phone answered words::CODE_NOWHERE.
     #[test]
     fn a_public_address_is_taken_on_a_subnet_the_phone_is_on() {
         let code = "anyway://engine?v=1&a=198.18.4.9:65000&a=[2001:500:2::9]:65000&a=8.8.8.8:65000";

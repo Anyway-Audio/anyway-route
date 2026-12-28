@@ -581,5 +581,61 @@
   "app_not_asked": {
     "note": "The phone did not show a question it was given; nothing was done.",
     "places": []
+  },
+  "app_pinned": {
+    "note": "Why nothing can be routed to a device: the person who runs it has fixed its routes in a file.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_locked": {
+    "note": "Why nothing can be changed on a device.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_viewer": {
+    "note": "Why nothing can be changed on a device: “operator” is a role that its administrator gives.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_dante": {
+    "note": "Somebody tried to change a Dante device here. “Dante Controller” is a program.",
+    "places": []
+  },
+  "app_too_long": {
+    "note": "A name or a location typed is longer than a device takes.",
+    "places": []
+  },
+  "app_no_square": {
+    "note": "A square of the matrix was pressed as its device or stream went.",
+    "places": []
+  },
+  "app_not_our_code": {
+    "note": "A QR code was scanned, or a link opened.",
+    "places": []
+  },
+  "app_newer_code": {
+    "note": "The same.",
+    "places": []
+  },
+  "app_code_nowhere": {
+    "note": "The same.",
+    "places": []
+  },
+  "app_code_silent": {
+    "note": "The same, after its addresses were tried.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_code_silent_one": {
+    "note": "As app_code_silent, for a code that gives no name.",
+    "places": []
+  },
+  "app_pair_elsewhere": {
+    "note": "Pairing with an address on another network.",
+    "places": []
   }
 }
