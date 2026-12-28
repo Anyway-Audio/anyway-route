@@ -17,18 +17,20 @@ final class LinkRemoveUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-fake-core", "YES", "-open-lock", "locked", "-fake-gone", "\(gone)"]
         app.launch()
-        let word = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "of \(5 + gone) live")).firstMatch
+        // Narrow (an iPhone 13 mini with 23 devices) the word is "5 of 23", without "live".
+        let word = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "5 of \(5 + gone)")).firstMatch
         XCTAssertTrue(word.waitForExistence(timeout: 15))
         word.tap()
         XCTAssertTrue(title(app, "5 of \(5 + gone) live").waitForExistence(timeout: 5))
         return app
     }
 
-    /// The panel's title: the panel's rows are out (the header's word says the same words).
+    /// The panel's title: the panel's rows are out (the header's word may say the same words, and
+    /// comes first).
     private func title(_ app: XCUIApplication, _ words: String) -> XCUIElement {
-        app.collectionViews.firstMatch.exists
-            ? app.staticTexts.matching(NSPredicate(format: "label == %@", words)).element(boundBy: 1)
-            : app.collectionViews.firstMatch
+        guard app.collectionViews.firstMatch.exists else { return app.collectionViews.firstMatch }
+        let all = app.staticTexts.matching(NSPredicate(format: "label == %@", words))
+        return all.element(boundBy: max(all.count - 1, 0))
     }
 
     private func row(_ app: XCUIApplication, _ name: String) -> XCUIElement {

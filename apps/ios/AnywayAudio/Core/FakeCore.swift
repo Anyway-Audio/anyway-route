@@ -607,6 +607,17 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
+    /// Device `id` answers again (tests).
+    func answersAgain(_ id: String) {
+        lock.withLock {
+            rows = rows.map { r in
+                r.id != id ? r : DeviceRow(id: r.id, name: r.name, kind: r.kind, health: .fine, clockRole: r.clockRole,
+                                           clockState: r.clockState, reachable: true)
+            }
+        }
+        notify()
+    }
+
     /// Adds a device with the given name, for tests of names from the network.
     func addDevice(name: String) -> String {
         let id = "d-\(UUID().uuidString)"

@@ -227,6 +227,8 @@ final class ScreenModel {
     /// given back to it.
     struct TrustAsk: Equatable {
         let shown: [Shown]
+        /// Asked as "Remove all not reachable": one that answers again by the press is kept.
+        var goneOnly = false
         /// The question, a fixed shape: the name short and isolated.
         var title: String {
             shown.count == 1 ? "Remove \(CoreRules.shortName(shown[0].name))?" : "Remove \(shown.count) devices?"
@@ -248,10 +250,10 @@ final class ScreenModel {
     func askForget(_ id: String) { askRemove([id]) }
 
     /// "Remove" for these devices (those the core lets go of): asks first.
-    func askRemove(_ ids: [String]) {
+    func askRemove(_ ids: [String], goneOnly: Bool = false) {
         let shown = ids.filter { core.canForget(device: $0) }.compactMap { core.savedDevice(device: $0) }
         guard !asking, !shown.isEmpty else { return }
-        trustAsk = TrustAsk(shown: shown)
+        trustAsk = TrustAsk(shown: shown, goneOnly: goneOnly)
         takeBackUnlessShown()
     }
 
@@ -265,7 +267,9 @@ final class ScreenModel {
     /// touched.
     func confirmTrust(_ ask: TrustAsk) {
         if trustAsk == ask { trustAsk = nil }
-        for shown in ask.shown {
+        // The core's forget is pinned to the device as it was shown (another there by now is refused).
+        let reachable = Set(core.linkSummary().rows.filter(\.reachable).map(\.id))
+        for shown in ask.shown where !(ask.goneOnly && reachable.contains(shown.id)) {
             if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: shown) }) {
                 devicePath.removeAll { $0 == shown.id }
             }

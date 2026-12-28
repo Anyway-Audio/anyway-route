@@ -53,7 +53,8 @@ final class LayoutUITests: XCTestCase {
             s.children.forEach(walk)
         }
         root.children.forEach(walk)
-        return frames.filter { $0.height > 0 && abs($0.minX - grid.minX) < 1 && $0.width > 20 && $0.minY < grid.maxY }
+        // A row is 48 pt at most: what is higher is the grid's whole content.
+        return frames.filter { $0.height > 0 && $0.height <= 60 && abs($0.minX - grid.minX) < 1 && $0.width > 20 && $0.minY < grid.maxY }
     }
 
     /// The top of the first row (the foot of the grid's head), in the window.

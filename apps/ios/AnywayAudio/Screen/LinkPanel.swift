@@ -65,7 +65,7 @@ struct LinkPanel: View {
                             }
                     }
                     if gone.count >= 2 {
-                        Button { model.askRemove(gone) } label: {
+                        Button { model.askRemove(gone, goneOnly: true) } label: {
                             Text("Remove all not reachable").smallCaps(weight: .bold)
                                 .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
                                 .contentShape(Rectangle())

@@ -93,9 +93,10 @@ struct GridHeaders: View {
                 if !folded, run.cols.count > 1 {
                     Text(run.name).smallCaps(weight: .bold)
                         // Two lines, and a little smaller before a word is cut ("Listen" just fills
-                        // its two columns).
-                        .lineLimit(head == .low ? 1 : 2)
-                        .minimumScaleFactor(0.7)
+                        // its two columns); one word is never broken in two ("STAGE"), it is made
+                        // smaller.
+                        .lineLimit(head == .low || !run.name.contains(" ") ? 1 : 2)
+                        .minimumScaleFactor(run.name.contains(" ") ? 0.7 : 0.6)
                         .multilineTextAlignment(.leading)
                 }
             }

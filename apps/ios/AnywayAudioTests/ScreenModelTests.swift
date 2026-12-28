@@ -1267,6 +1267,20 @@ struct ScreenModelTests {
         #expect(!again.linkRows.contains { $0.id.hasPrefix("d-gone") })
     }
 
+    /// "Remove all not reachable": one that answers again before the press is kept.
+    @Test func removeAllKeepsOneThatAnswersAgain() async throws {
+        let f = Fixture()
+        f.core.addGone(2)
+        await until { f.model.linkRows.count == 7 }
+        f.model.askRemove(f.model.removableGone, goneOnly: true)
+        let ask = try #require(f.model.trustAsk)
+        f.core.answersAgain("d-gone-2")
+        f.model.confirmTrust(ask)
+        await until { f.model.linkRows.count == 6 }
+        #expect(f.core.calls.filter { $0.hasPrefix("forget") } == ["forget d-gone-1"])
+        #expect(f.model.linkRows.contains { $0.id == "d-gone-2" })
+    }
+
     /// One row swiped: only that one; Cancel keeps it.
     @Test func removeOneRowAndCancelKeepsIt() async throws {
         let f = Fixture()
