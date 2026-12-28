@@ -16,6 +16,14 @@
 //! - [`alerts`]: whether the app may notify, and what the window says of it.
 //! - [`links`], [`page_life`]: which links lead out of an engine's page, and what is said while
 //!   there is none in the window.
+//! - **Where a new screen's data goes.** What it shows is worked out from the mirrors in
+//!   anyway-route-core's `view`, as rows and words that say nothing of a toolkit (the clocks are
+//!   there: `view::clocks`), with the feature `phone` around what the routing page does not
+//!   show: the page's size has a limit. Reading more from a device is a part of
+//!   [`control`]'s read, kept in its `Device`. [`route_view`] gives the screen out as one JSON
+//!   from one snapshot, and anyway-route-mobile only passes that on. What changes many times a
+//!   second (levels) is no part of the snapshot, or every change would draw the matrix anew: it
+//!   has a reading of its own. Its sentences are `app_*` in `words/`.
 //! - Feature `desktop`: `desktop::App`, the desktop app's one object.
 //! - Feature `listen` (the phone): `phone::MobileCore`, the phone's one object; `listen`,
 //!   Route's engine playing Listen L and R, packet-timed, never on PTP; `streams`, SAP heard
