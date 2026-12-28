@@ -1649,11 +1649,16 @@ impl Rng {
 }
 
 #[derive(Default)]
-struct Tally(BTreeMap<String, (u64, u64, u64, u64, String)>);
+struct Tally(BTreeMap<String, (u64, u64, u64, u64, String, u64)>);
 impl Tally {
     fn add(&mut self, class: String, ms: u64, seed: u64, at: u64, log: &[String], end: &str) {
+        // RV_EACH: every network of a class, not the longest alone.
+        if std::env::var_os("RV_EACH").is_some() && self.0.get(&class).is_none_or(|e| e.5 != seed) {
+            println!("EACH {seed} at {at}: {class}");
+        }
         let e = self.0.entry(class).or_default();
         e.0 += 1;
+        e.5 = seed;
         if ms > e.1 {
             let lines = std::env::var("RV_LOG").ok().and_then(|v| v.parse().ok());
             let lines = lines.unwrap_or(40);
