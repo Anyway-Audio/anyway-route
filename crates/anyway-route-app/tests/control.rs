@@ -837,6 +837,8 @@ struct Way {
     disk: Arc<std::sync::atomic::AtomicU64>,
     /// Cut at the phone's next change: what it asks before it passes, and it does not.
     at_change: Arc<AtomicBool>,
+    /// How many of the phone's changes have come ([`changes`]).
+    changed: Arc<std::sync::atomic::AtomicUsize>,
     /// This many more endpoints in every answer that lists an engine's: a large one.
     more: Arc<std::sync::atomic::AtomicUsize>,
     /// The most bytes the engine's answers come through with in 100 ms; 0: no limit.
@@ -859,6 +861,7 @@ impl Way {
             came: Arc::default(),
             disk: Arc::default(),
             at_change: Arc::default(),
+            changed: Arc::default(),
             more: Arc::default(),
             narrow: Arc::default(),
             takes: Arc::default(),
@@ -867,7 +870,7 @@ impl Way {
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
         let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
-        let disk = way.disk.clone();
+        let (disk, changed) = (way.disk.clone(), way.changed.clone());
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -929,6 +932,7 @@ impl Way {
                 });
                 let (of, at_change) = (passes.clone(), at_change.clone());
                 let (hangs, came, disk) = (hangs.clone(), came.clone(), disk.clone());
+                let changed = changed.clone();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut waiting: Vec<Vec<u8>> = Vec::new();
@@ -960,6 +964,7 @@ impl Way {
                                 continue;
                             }
                             if changes(&pdu, &lists) {
+                                changed.fetch_add(1, Ordering::Relaxed);
                                 if at_change.swap(false, Ordering::Relaxed) {
                                     *of.0.lock().unwrap() = Some(0);
                                 }
@@ -995,6 +1000,11 @@ impl Way {
     /// How many of the phone's commands have come.
     fn commands(&self) -> usize {
         self.came.lock().unwrap().0.len()
+    }
+
+    /// How many of the phone's changes have come.
+    fn changed(&self) -> usize {
+        self.changed.load(Ordering::Relaxed)
     }
 
     /// Cut when the phone's next change comes: the engine does not get it.
@@ -4716,6 +4726,55 @@ fn two_listen_taps_overlapping_leave_both_ears_set() {
     assert_eq!(core.listen_patch(), left_right(&stream));
     core.stop();
     stop.store(true, Ordering::Relaxed);
+}
+
+/// The owner, 2026-12-28: "Tapping lock does switch it to say edit, but work like direct." In Edit
+/// no press of the matrix reaches a device before TAKE: not one on an engine's output, and not one
+/// on "This phone", which asks an engine for a send to it. Watched on the wire.
+#[test]
+fn in_edit_nothing_reaches_a_device_before_take() {
+    let dir = Folder::new("editwire");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", way.port);
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(id.clone())
+                .is_some_and(|d| !d.outputs.is_empty() && !d.sends.is_empty())
+    });
+    let (destination, name) = stream.split_once('|').unwrap();
+    let cell = |col: String, channel: u16| {
+        let row = row_key(name, destination, channel);
+        serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string()
+    };
+    let ear = |ear: Ear, channel: u16| cell(col_key(LISTEN_DEVICE, ear.output()), channel);
+    into_edit(&core);
+    let before = way.changed();
+    let presses = [
+        // An engine's output: planned, dropped, planned.
+        (cell(col_key(&id, 1), 1), None, "Take 1"),
+        (cell(col_key(&id, 1), 1), None, "Edit"),
+        (cell(col_key(&id, 1), 1), Some(true), "Take 1"),
+        // The phone's ears: the same.
+        (ear(Ear::Left, 1), None, "Take 2"),
+        (ear(Ear::Right, 2), Some(true), "Take 3"),
+        (ear(Ear::Right, 2), None, "Take 2"),
+        // Another source for the same ear is planned in the place of the first.
+        (ear(Ear::Left, 2), None, "Take 2"),
+    ];
+    for (n, (cell, on, word)) in presses.into_iter().enumerate() {
+        let said = match on {
+            Some(on) => core.act_to("edit".into(), cell, on),
+            None => core.act("edit".into(), cell),
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(way.changed(), before, "press {n} reached the engine: {said:?}");
+        assert_eq!(core.listen_patch(), ListenPatch::default(), "press {n}");
+        assert_eq!(lock_state(&core)["word"], word, "press {n}: {said:?}");
+    }
 }
 
 /// The routing page's edits over a bare control client (what the phone's device pages call).
