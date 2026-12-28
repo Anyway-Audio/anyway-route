@@ -93,17 +93,20 @@ struct U {
     next: u64,
     since: u64,
     twice: bool,
-    /// Its ports that are down, and the address of the second, where that has one of its own.
+    /// Its ports that are down, and whether the second has an address of its own.
     down: [bool; 2],
-    from2: Option<u8>,
+    own2: bool,
 }
 impl U {
     /// Whether it sends on path `p`, and from where.
     fn sends(&self, p: usize) -> bool {
         self.on && !self.down[p] && (p == 0 || self.twice)
     }
-    fn at(&self, p: usize) -> u8 {
-        self.from2.filter(|_| p == 1).unwrap_or(self.from)
+    fn at(&self, p: usize) -> Ipv4Addr {
+        match p == 1 && self.own2 {
+            true => Ipv4Addr::new(198, 51, 100, self.from),
+            false => host(self.from),
+        }
     }
     fn sdp(&self) -> String {
         sdp(
@@ -161,7 +164,9 @@ struct W {
     given: bool,
     /// Whom a person accepted while it played on the second path alone, and who has not left the
     /// place since; and since when only the second path of what plays is sent on.
-    yes: Option<(usize, u8)>,
+    yes: Option<(usize, Ipv4Addr)>,
+    /// The same, also after the entry was set or turned on again.
+    said_yes: Option<(usize, Ipv4Addr)>,
     alone: Option<u64>,
     told_beside: bool,
     /// Ports go down in this network.
@@ -220,6 +225,7 @@ impl W {
             off: None,
             given: false,
             yes: None,
+            said_yes: None,
             alone: None,
             told_beside: false,
             ports: false,
@@ -253,7 +259,7 @@ impl W {
             .patch()
             .get(self.id)
             .map(|s| s.identity.is_some());
-        self.yes = None;
+        (self.yes, self.said_yes) = (None, None);
         if self.ports && known == Some(false) {
             (self.confirmed, self.vouched) = Default::default();
         }
@@ -557,7 +563,7 @@ impl W {
             known && (self.from[0].is_none() || !u.sends(0))
         };
         let accepted = |i: usize| {
-            self.yes.is_some_and(|(y, _)| y == i)
+            self.said_yes == Some((i, self.units[i].at(1)))
                 && (self.told_beside || self.alerts().contains("24"))
         };
         let wrong = |i: usize, r: &U| {
@@ -567,13 +573,12 @@ impl W {
         right.is_some_and(|r| self.plays.is_some_and(|i| wrong(i, r)))
     }
     /// Who has played on the second path alone for long enough to be known to do so, and from where.
-    fn alone_now(&self) -> Option<(usize, u8)> {
+    fn alone_now(&self) -> Option<(usize, Ipv4Addr)> {
         let long = self.alone.is_some_and(|t| self.now - t >= 2_000);
         let i = self.plays.filter(|_| long)?;
         let u = &self.units[i];
         // (Not one that the engine has just left.)
-        let still =
-            self.from[1] == Some(host(u.at(1))) && self.from[0].is_none_or(|a| a == host(u.from));
+        let still = self.from[1] == Some(u.at(1)) && self.from[0].is_none_or(|a| a == host(u.from));
         still.then_some((i, u.at(1)))
     }
     /// A person routes it again: whom that accepts there, and whether alert 24 was up, which it
@@ -581,7 +586,7 @@ impl W {
     fn says_yes(&mut self) {
         let yes = self.alone_now();
         self.told_beside = yes.is_some() && self.alerts().contains("24");
-        self.yes = yes;
+        (self.yes, self.said_yes) = (yes, yes);
     }
     /// What alert 24 asks now.
     fn asked(&self) -> Option<String> {
@@ -607,7 +612,7 @@ impl W {
             .plays
             .map(|i| format!("from={};", host(self.units[i].from)));
         // From an address of its second port, which nothing has given yet, it cannot be told.
-        let second = self.plays.and_then(|i| self.units[i].from2);
+        let second = self.plays.and_then(|i| self.units[i].own2.then_some(()));
         let untold = self.from[0].is_none() && second.is_some();
         from.is_some_and(|f| known.contains(&f))
             && !untold
@@ -693,7 +698,7 @@ impl W {
                 .iter()
                 .enumerate()
                 .filter(|(_, u)| u.sends(p) && Some(group(u.group, p == 1)) == at[p])
-                .map(|(i, u)| (i, host(u.at(p))))
+                .map(|(i, u)| (i, u.at(p)))
                 .collect::<Vec<_>>()
         });
         let got = [0, 1].map(|p| {
@@ -794,7 +799,7 @@ impl W {
             since: i as u64,
             twice: false,
             down: [false; 2],
-            from2: None,
+            own2: false,
         });
         i
     }
@@ -1442,7 +1447,7 @@ fn the_unit_known_is_played_on_the_second_path_and_again_once_another_is_gone() 
                     let mut w = W::new(&format!("known{n}{yes}{ports}{told}"));
                     let d = w.unit(0, 0, 11, 11, true);
                     w.units[d].twice = true;
-                    w.units[d].from2 = ports.then_some(111);
+                    w.units[d].own2 = ports;
                     let x = w.unit(0, 0, 12, 12, false);
                     w.run(1_000);
                     let u = w.units[d].clone();
@@ -1673,14 +1678,6 @@ fn ports_down(g: &mut Rng, now: u64) -> Vec<(u64, u8)> {
     plan
 }
 
-/// The address of the second port of the device at `n`, which no first port has.
-fn second_of(n: u8) -> u8 {
-    match 191 + n % 60 {
-        200 => 251,
-        n => n,
-    }
-}
-
 /// One step of that. `new`: an address nobody has had.
 fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
     let it = w.plays.unwrap_or(0);
@@ -1745,7 +1742,6 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
             (v.down, v.session, v.next) = ([false; 2], *session, next);
             if v.origin != v.from || g.one_in(2) {
                 (v.origin, v.from) = (new, new);
-                v.from2 = v.from2.map(|_| second_of(new));
             }
         }
         5 => match g.below(3) {
@@ -1793,7 +1789,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
         w.units[u].next = 100 + g.below(4_000);
         if ports {
             w.units[u].twice = i == 0 || more.one_in(2);
-            w.units[u].from2 = more.one_in(2).then_some(second_of(from));
+            w.units[u].own2 = more.one_in(2);
         }
     }
     // Two streams of one device: one address sends both, to two groups.
@@ -1883,14 +1879,12 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 8 => {
                     if u.origin != u.from {
                         w.units[i].from = new;
-                        w.units[i].from2 = u.from2.map(|_| second_of(new));
                     }
                 }
                 9 => {
                     if u.origin == u.from {
                         w.units[i].on = false;
                         (w.units[i].from, w.units[i].origin) = (new, new);
-                        w.units[i].from2 = u.from2.map(|_| second_of(new));
                         w.run(4_000);
                         w.units[i].on = true;
                         w.units[i].next = w.now + 300;
@@ -1940,7 +1934,6 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 let (from, origin) = (w.units[i.min(1)].from, w.units[i.min(1)].origin);
                 for v in &mut w.units[..2] {
                     (v.from, v.origin) = (from, origin);
-                    v.from2 = v.from2.map(|_| second_of(from));
                 }
                 if w.units[0].group == w.units[1].group {
                     w.units[1].group = (w.units[0].group + 1 + g.below(2) as usize) % 3;
@@ -2063,9 +2056,13 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 .values()
                 .any(|(s, _)| !named(s) && place(s).is_some_and(here));
             // Whom a person accepted there plays for as long as it sends there, and nowhere else.
-            let gone = |(i, from): (usize, u8)| {
+            let gone = |(i, from): (usize, Ipv4Addr)| {
                 let u = &w.units[i];
-                u.at(1) != from || u.sends(0) || !second_here(u) || state.fine == Fine::Disabled
+                u.at(1) != from
+                    || u.sends(0)
+                    || !second_here(u)
+                    || !here(u.group)
+                    || state.fine == Fine::Disabled
             };
             let disputed = identity.as_deref().is_some_and(|k| k.contains("disputed"));
             if w.yes.is_some_and(gone) || shared || disputed || !by_name {
@@ -2083,7 +2080,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 let from = format!("from={};", host(u.from));
                 let known = identity.as_deref().is_some_and(|k| k.contains(&from));
                 // Its second port's own address is known once it has been played from there.
-                let second = u.from2.map(|a| format!(",{}@", host(a)));
+                let second = u.own2.then(|| format!(",{}@", u.at(1)));
                 let second = second.is_none_or(|a| identity.as_deref().unwrap_or("").contains(&a));
                 known && second && second_here(u) && here(u.group)
             };
