@@ -670,6 +670,8 @@ export async function takes(browser, t) {
   const holding = await browser.evaluate(`({ fill: document.querySelector('#lock .fill')?.textContent, line: document.getElementById('status').textContent })`);
   await browser.move({ x: b0.x - 200, y: b0.y + 200 });
   await browser.mouseUp({ x: b0.x - 200, y: b0.y + 200 });
+  // (After the stops above the links are looked at anew for a while, and how to begin is not said until then.)
+  await until("how to begin", async () => (await page.lock()).line !== "", 20000).catch(() => {});
   l = await page.lock();
   ok(holding.fill === "Direct" && holding.line === "Keep holding: each press switches at once" && l.word === "Locked" && l.line === BEGIN, `take: slid off the button, nothing happens (${JSON.stringify([holding, l])})`);
   await page.press(800);

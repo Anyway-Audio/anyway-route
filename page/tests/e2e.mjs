@@ -2698,7 +2698,7 @@ async function soundOutputs(browser) {
     return h.more && h.blocks.includes("Speakers") && h.blocks.includes("Apps") ? h : null;
   }, 60000);
   const blocks = stands.blocks.filter(Boolean);
-  ok(blocks[1] === "Speakers" && blocks[2] === "Apps" && stands.more === "▸3" && stands.open === "false" && !blocks.includes("Example USB"), `outputs: the Speakers and Apps stand, three others behind the fold (${JSON.stringify(stands)})`);
+  ok(blocks[0] === "Speakers" && blocks[1] === "Apps" && stands.more === "▸3" && stands.open === "false" && !blocks.includes("Example USB"), `outputs: the Speakers and Apps stand, three others behind the fold (${JSON.stringify(stands)})`);
   await pageRead(browser, 2);
 
   const left = `[...document.querySelectorAll('#matrix .h-channel th')].slice(0, 5).map((t) => Math.round(t.getBoundingClientRect().left))`;
