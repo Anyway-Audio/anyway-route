@@ -1670,6 +1670,7 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
                 w.change(Change::SetEnabled { id, on: true });
             }
             _ => {
+                w.yes = None;
                 let (a, b) = w.t();
                 let id = w.id;
                 lock(&w.core).set_again(a, b, id);
@@ -1898,6 +1899,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                     let (a, b) = w.t();
                     let id = w.id;
                     lock(&w.core).set_again(a, b, id);
+                    w.yes = None;
                     w.note("set again".into());
                     w.act();
                 }
@@ -2049,7 +2051,10 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
             let its = |u: &&U| {
                 let from = format!("from={};", host(u.from));
                 let known = identity.as_deref().is_some_and(|k| k.contains(&from));
-                known && second_here(u) && here(u.group)
+                // Its second port's own address is known once it has been played from there.
+                let second = u.from2.map(|a| format!(",{}@", host(a)));
+                let second = second.is_none_or(|a| identity.as_deref().unwrap_or("").contains(&a));
+                known && second && second_here(u) && here(u.group)
             };
             let alone = |i: &U| {
                 let same = |u: &&U| u.group == i.group && (u.sends(0) || u.sends(1));
@@ -2093,15 +2098,20 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
         }
         // Its own there, announced, alone in every way.
         let own: Vec<&U> = w.units.iter().filter(|u| u.on && u.name == 0).collect();
-        let clear = by_name && own.len() == 1 && told(own[0]) && state.fine != Fine::Disabled && {
-            let g0 = group(own[0].group, false);
-            !w.units
-                .iter()
-                .any(|u| u.on && u.name != 0 && u.group == own[0].group)
-                && w.held
-                    .values()
-                    .all(|(s, _)| (s.name == "Pulpit") == (s.destination == g0))
-        };
+        let clear = by_name
+            && own.len() == 1
+            && own[0].sends(0)
+            && told(own[0])
+            && state.fine != Fine::Disabled
+            && {
+                let g0 = group(own[0].group, false);
+                !w.units
+                    .iter()
+                    .any(|u| u.on && u.name != 0 && u.group == own[0].group)
+                    && w.held
+                        .values()
+                        .all(|(s, _)| (s.name == "Pulpit") == (s.destination == g0))
+            };
         if clear && w.plays.is_none() && !said {
             lone.get_or_insert(w.now);
         } else if let Some(s) = lone.take() {
