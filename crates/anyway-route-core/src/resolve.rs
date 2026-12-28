@@ -3100,11 +3100,16 @@ impl Sub {
             }
             None => [first.zip(unit.from), None],
         };
+        // A second port that nothing says was heard with the first (an older engine wrote one
+        // with no such check) counts once it is heard paired again, and no sooner.
+        let unchecked = self.known[1].is_some() && !unit.last.is_some_and(|l| l.paired);
         let its = unit.last.is_some_and(|l| Some(l.from.0) == unit.from);
         let at = self.known.map(|k| k.map(|(at, _)| at));
-        self.its_second = self.known[1].filter(|_| its).map(|(_, a)| (at, a));
-        self.paired = true;
-        self.certain = [true; 2];
+        self.its_second = self.known[1]
+            .filter(|_| its && !unchecked)
+            .map(|(_, a)| (at, a));
+        self.paired = !unchecked;
+        self.certain = [true, !unchecked];
     }
 
     /// Rules 20 and 21: it falls silent because it cannot be told who sends, or because another
@@ -3615,13 +3620,21 @@ fn settle(
         let theirs = |a| !own(a) && two.others.iter().any(|o| o.claims.contains(&a));
         let its_second = sub.its_second_here() == Some(from);
         let unit = sub.known_unit().filter(|_| its_second);
+        let accepted = sub.accepted_here() == Some(from);
         let known = [with, from].into_iter().any(|a| {
-            own(a) || its_second || sub.known_unit() == Some(a) || sub.device_at.contains(&a)
+            own(a)
+                || its_second
+                || sub.known_unit() == Some(a)
+                || sub.accepted_here() == Some(a)
+                || sub.device_at.contains(&a)
         });
         let anothers = theirs(with) || theirs(from) || unit.is_some_and(theirs);
         if two.others.iter().any(|o| !o.before) && (anothers || !known) {
             kept.confirmed = None;
-        } else if two.own.is_some() && !anothers && (its_second || sub.known_unit() == Some(from)) {
+        } else if two.own.is_some()
+            && !anothers
+            && (its_second || sub.known_unit() == Some(from) || accepted)
+        {
             kept.confirmed = Some(from);
         }
         if who::first(&kept, &[playing_from(from)]) != Who::Play(from) {
@@ -4157,12 +4170,16 @@ fn weigh_unit(
             let device = device_of(devices, a, known);
             let same = device.is_some() && device.as_ref() == known;
             sub.doubted(a, own, given, same);
+            if from.is_none() {
+                end_dispute(sub, sources, first, acts);
+            }
         }
         return;
     }
     let last = sub.known[0].filter(|_| from.is_some()).map(|(at, a)| Last {
         at,
         from: (a, sub.known[1].filter(|_| sub.paired).map(|(_, b)| b)),
+        paired: sub.known[1].is_some() && sub.paired,
     });
     if let (true, None, Some(b)) = (multicast, from, j.from[1]) {
         // Only the second path plays: its unit is the one known when the two were heard together,
@@ -4190,6 +4207,7 @@ fn weigh_unit(
         let at = at[1].filter(|_| sub.certain[1]);
         if unit.is_known() && !(twin || its || same) {
             sub.doubted(b, false, false, false);
+            end_dispute(sub, sources, first, acts);
             return;
         }
         if unit.is_known() {
@@ -4345,6 +4363,22 @@ fn weigh_unit(
     let its = from.is_some() && from == sub.known_unit() && from == sub.known[0].map(|(_, a)| a);
     if let Some(second) = sub.known[1].filter(|_| its && sub.certain[1] && sub.paired) {
         sub.its_second = Some(([Some(first), Some(second.0)], second.1));
+    }
+}
+
+/// A dispute that is over, because no other name has the address any more, is so in the patch too,
+/// whoever sends, from whichever address: a start would wait for it else.
+fn end_dispute(sub: &mut Sub, sources: &[Source], first: Address, acts: &mut Vec<Action>) {
+    let (_, others) = announced_at(sub, sources, first);
+    if let Some(unit) = sub.unit.clone().filter(|u| u.disputed && others.is_empty()) {
+        remember_unit(
+            sub,
+            Unit {
+                disputed: false,
+                ..unit
+            },
+            acts,
+        );
     }
 }
 

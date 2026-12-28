@@ -692,6 +692,7 @@ fn what_is_kept_of_a_unit_on_its_second_path_alone() {
         let last = Last {
             at: at(GROUP),
             from: (host(from), second.map(host)),
+            paired: second.is_some(),
         };
         Unit {
             device: device.map(str::to_string),
@@ -2679,6 +2680,7 @@ fn what_a_dispute_and_a_change_over_leave_of_the_unit() {
     let last = Last {
         at: at(GROUP),
         from: (host(9), None),
+        paired: false,
     };
     let known = || {
         let mut sub = playing_from([Some(9), None]);
