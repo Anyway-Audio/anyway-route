@@ -3521,6 +3521,7 @@ fn settle(
     let mut next: Option<[Option<Ipv4Addr>; 2]> = None;
     let (mut over, mut doubt) = (false, sub.doubt);
     let mut said: Option<Who> = None;
+    let mut said_second: Option<Who> = None;
     // The first path's sender, where its description's filter named another.
     let mut moved: Option<Ipv4Addr> = None;
     // One that its announcement gives, on the first path beside the second's that plays on.
@@ -3613,6 +3614,13 @@ fn settle(
                     });
                 }
             } else if from == [None; 2] {
+                // Nobody on the first path: why whoever sends on the second is not played.
+                let two = two.filter(|_| first == Who::Nobody && heard[0].is_empty());
+                match two.map(|g| who::first(g, &heard[1])) {
+                    // A guess, and its name is not announced there.
+                    Some(Who::Play(a)) => said_second = Some(Who::Elsewhere(a)),
+                    who => said_second = who.filter(|w| *w != Who::Nobody),
+                }
                 said = Some(first);
             }
         } else if let Some(a) =
@@ -3678,7 +3686,10 @@ fn settle(
     }
     // Who has been heard there alone, for how long.
     if let (true, Some(look)) = (j.listening || silent, look) {
-        let heard = steady(&look.paths[0]);
+        let mut heard = steady(&look.paths[0]);
+        if heard.is_empty() && twice {
+            heard = steady(&look.paths[1]);
+        }
         sub.newcomer = match (heard.as_slice(), sub.newcomer) {
             ([one], Some((a, since, _))) if a == one.from => Some((a, since, now)),
             ([one], _) => Some((one.from, now, now)),
@@ -3699,9 +3710,14 @@ fn settle(
     let number = look.map(|l| l.number);
     let (at_ms, first) = (j.at_ms, said);
     let before = one.others.iter().all(|o| o.before);
+    let second_at = groups[1].as_ref().zip(j.second.as_ref());
+    let second_at = second_at.map(|(g, s)| (address(s), g.others.iter().all(|o| o.before)));
     if let Some(who) = first {
         let untold = matches!(who, Who::Anothers(_) | Who::Several(_));
-        sub.say_who(who, before, at);
+        match said_second.zip(second_at) {
+            Some((who, (at, before))) => sub.say_who(who, before, at),
+            None => sub.say_who(who, before, at),
+        }
         if untold {
             sub.dispute(acts);
         }
