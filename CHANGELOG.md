@@ -260,6 +260,13 @@ Known limits:
   was renamed: the newest name counts.
 - **A device renamed without announcing it** plays on under the old name: nothing on the network tells.
 
+### Fixed: small faults
+
+- **A patch file written by a newer version is left alone, as such.** It was taken for a damaged one when a newer version had changed the type of a field; its routes are neither lost nor overwritten.
+- **`anyway-route status` after a step back to an older release** no longer calls the older program in place "ready"; it says the engine that runs is the later version.
+- **The engine names the version that is ready on Fedora too.** The version mark in the program is now used, so a packager's linker cannot drop it.
+- **While the disk hangs, the log's own notes about what was left out no longer pile up in memory;** they are counted into the one "left out" line.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:
