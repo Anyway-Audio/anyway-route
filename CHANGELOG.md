@@ -7,6 +7,18 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Fixed
+
+- **Two people who change one stream's outputs at the same instant both get what they pressed.** Before, one of the
+  two changes was lost, and both were told that it was made. The same goes for a TAKE beside somebody's single press,
+  and for two channels of one send. If both change the same output, the later press holds, and both see it.
+- This takes the new page and the new version on the engine. An older page or phone app works as before: it still sends
+  all outputs of a stream at once, and can undo what somebody else changed a moment earlier.
+- **For AES70 controllers:** a new object, `Anyway Routes`, changes single entries of a channel map
+  ([docs/aes70.md](docs/aes70.md#anywayroutes-role-anyway-routes)). SetEndpointChannelMap is as it was.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:

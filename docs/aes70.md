@@ -175,18 +175,20 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | (empty) | OcaBlock | The five objects below |
+| 100 | (empty) | OcaBlock | The objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports; a counter set per endpoint |
 | 4097 | Anyway Device | AnywayDevice (class index 2, below) | The device's identity and limits, fine states of subscriptions and sends, device states, the re-pick of a send's address, the PTP clock, the history, the session's access |
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
 | 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 
+| 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | One method: a channel map changed by what is to differ |
+
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
 `numbers.json` generated from them. [aes70-numbers.md](aes70-numbers.md) says where the members
 of Anyway Route's own class, AnywayRouteSubscriptions (role `Anyway Route`, object 4097), went:
-that class is withdrawn. The object numbers of the last four are those a new engine gives
+that class is withdrawn. The object numbers of the last five are those a new engine gives
 them; a controller should find them by role in the root block (object 100).
 
 **The control network (object 4099, role `Control Network`) says how the engine is controlled.**
@@ -277,7 +279,7 @@ had it.
 | DeleteEndpoint | Removes the subscription or the send, or, given a second path's ID, only that path. |
 | ApplyEndpointCommand | ConnectAndStart, Connect, Start, SetReady: enable. StopAndDisconnect, Disconnect, Stop: disable (the subscription or send is kept). None: nothing. |
 | SetEndpointUserLabel | Changes the label; a send's label is its name, so this renames it. |
-| SetEndpointChannelMap | Replaces the map (a send's pick of inputs), with the same checks as AddEndpoint. |
+| SetEndpointChannelMap | Replaces the map (a send's pick of inputs), with the same checks as AddEndpoint. A change that another controller made since the map was read is undone by it: [AnywayRoutes](#anywayroutes-role-anyway-routes) changes entries alone. |
 | SetEndpointAdaptationData | Points the subscription at another stream (first path's ID only), with the same 64-channel check on a description as AddEndpoint. An `identity:` line in it is ignored: the identity stored is the one the engine learns from the stream. The same name with no description keeps the description stored, and accepts the unit it plays now: flag 1 (unit replaced) and alert 24 go. On a send: ParameterError. |
 | GetEndpointStatuses, GetEndpointStatus | The state (below). |
 | GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". They are the current session's and feed's, and count from zero again when the engine joins the stream again. These counter sets are the only counts a controller reads over AES70: the engine's own counts across sessions (received, reordered, dropouts) go to the history and the metrics (below). A send's: 1 "Sent packets", 2 "Failed packets", 3 "Resyncs", 4 "Source gaps". |
@@ -1047,6 +1049,29 @@ was started with `--no-web` or its default port 8080 was taken, and when the lis
 A server that stopped (its listener failed) is started again by the engine, and may then be
 bound to another port (with `--web 0`); every session ended with the server that stopped, so
 the WebURL is never raised: a controller reads it again when it connects again.
+
+### AnywayRoutes (role `Anyway Routes`)
+
+Anyway Route's own class (class index 7, class ID `1.2.65535.0.0.7`, class version 1, under
+OcaAgent): a channel map changed by what is to be different. SetEndpointChannelMap gives a map
+whole, so of two controllers that change one stream's outputs at the same instant, the later takes
+the earlier one's change back, and both are told OK. That method stays as the standard has it. An
+engine without this object has only that one.
+
+| ID | Member | Carries |
+|---|---|---|
+| Method 3.1 | ChangeEndpointChannelMap(Endpoint: u32, Set, Clear) | Operate. Set and Clear are channel maps (OcaMultiMap of a stream channel, u16, and an OcaPortID), as SetEndpointChannelMap's |
+
+- **The engine joins them to the map as it stands,** in one step that no other change comes
+  between, and saves it before it answers. What the call does not name stays, whoever put it there.
+- **Set:** each entry's output plays that channel from then on, whatever played there; of two
+  calls for one output the later holds. On a send, each entry's channel takes that input.
+- **Clear:** an entry goes only if it is there as given, channel and port; one that is not is no
+  error. A subscription left with no entry is removed.
+- **No such endpoint:** ParameterOutOfRange, but for a call with nothing in Set, which is OK: what
+  it was to take away is gone. A controller that is refused so reads the endpoints and plans again.
+- The other refusals are SetEndpointChannelMap's. The endpoints are raised as after any change.
+- Nothing is numbered or compared, so a call holds after a restart of the engine too.
 
 ### Health and alerts
 
