@@ -19,7 +19,8 @@ What a user notices first:
 Before the update:
 
 - **Update all computers together,** as with every beta.
-- **The patch file stays as it is.** To go back to 0.1.0-beta.8, install it; it reads the same files.
+- **The patch file stays as it is.** To go back to 0.1.0-beta.8, install it (on Windows,
+  remove this version first); it reads the same files.
 - **On Linux, a computer in two networks hears streams only by the network it was started on** (`--interface`, and
   `--second-interface` for a second path). A stream that reached 0.1.0-beta.8 by the other network, as the same
   multicast group was in use in both, is silent now. Start the engine on the network that the stream comes by.
@@ -36,8 +37,8 @@ Known limits:
 - **The times below were measured on a PC with a simulated sound card,** not on a Raspberry Pi or another small
   board, and not at the output of a real device. The memory of `--profile small` was measured on a PC too; the
   figures for a Raspberry Pi in [docs/running.md](docs/running.md) are those of an earlier version.
-- **Two unicast streams that are both sent to one address and port of this computer** cannot be told apart by it: either
-  may be heard. Give each a port of its own.
+- **Two unicast streams that are both sent to one address and port of this computer** cannot be told apart by it: while
+  both are sent, either may be heard under the name of the one you chose. Give each a port of its own.
 - **A stream over two paths can play the wrong device, very rarely.** It takes all of this: the stream's device is off;
   another device, heard on the second path only, was renamed and is still announced under the old name; and somebody
   routes the stream again just then. When the right device comes back, the wrong one plays on. An alert says so after
@@ -61,8 +62,8 @@ Known limits:
 - **A unicast stream to the same address and port as the new one stops first** (5004 is the usual port), as the computer
   could hand the packets of either to the other. The output is silent for a moment, some 0.2 s, until the new one is
   heard. The same holds where a unicast stream that plays is described anew, and for a Dante device's source.
-  If the new one is announced and its sound never comes, the output stays silent, and its square says that no sound
-  arrives: choose the old one again.
+  If the new one is announced and nothing comes to that port, the output stays silent, and its square says that no
+  sound arrives: choose the old one again. A new one that is not announced yet silences nothing.
 - **It plays on only while it is itself.** Once the old one has brought nothing for 2 s, or another name is
   announced at its address, it is let go of, so that no other device is heard in its place.
 - **An output is silent when the new stream is there without the channel you chose.** The alert about its channels

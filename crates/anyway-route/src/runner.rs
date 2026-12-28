@@ -4062,6 +4062,16 @@ pub(crate) mod tests {
         assert_eq!(m.seen(0, true, true, ms(2_000)), Some(0));
     }
 
+    /// So it is of the listener beside a stream that plays, within a second or so of its start.
+    #[test]
+    fn a_stream_that_plays_knows_the_cable_before_it_is_first_out() {
+        let Some(mut g) = Given::new(186) else { return };
+        g.run(150);
+        let ear = &g.runner.held[&1].ear;
+        assert!(ear.known[0].is_some() && !ear.is_open());
+        g.runner.stop_all();
+    }
+
     /// The looks at 64 streams that play are spread over the second, one a second each.
     #[test]
     fn the_looks_at_many_streams_do_not_come_at_once() {
