@@ -299,6 +299,14 @@ pub struct Device {
     pub unsupported: Vec<String>,
 }
 
+impl Device {
+    /// Whether it hears a stream of this name announced.
+    #[inline(never)]
+    pub(crate) fn hears(&self, name: &str) -> bool {
+        self.streams_seen.iter().any(|s| s.name == name)
+    }
+}
+
 /// What this controller may do on a device (AnywayDevice GetMyAccess): its role (1 viewer, 2
 /// operator, 3 admin) and whether another controller has locked the device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

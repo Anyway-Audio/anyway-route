@@ -621,6 +621,11 @@ async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
   await until("Booth stands by", () => a.danteLines?.lines[0]?.state === 5, 60000);
   ok(b.danteLines.lines[0].state === 1, "lines: the one before, back again, does not send beside it");
   await said("Booth has these devices too, and stands by");
+  // One column for each, the one of the computer that sends.
+  const columns = () => browser.evaluate(`new Set([...document.querySelectorAll('#matrix button.x[data-col]')].map((x) => x.dataset.col).filter((x) => Number(x.split('\\u0001').pop()) >= 40000)).size`);
+  const channels = b.danteLines.lines.reduce((n, l) => n + l.channels.length, 0);
+  const cols = await until("one column for each channel", async () => ((n) => (n === channels ? n : null))(await columns()), 30000).catch(columns);
+  ok(cols === channels, `lines: what both computers have is there once (${cols} columns of ${channels} channels)`);
   // (The page of Booth itself: view/lines/tests.rs. In one namespace its engine finds itself twice.)
   ok(!(await say("Send from Booth")), "lines: the computer that is back is not offered to send its old copy");
   await until("the button for the one that sends", () => say(HERE_TOO), 30000);
@@ -630,4 +635,16 @@ async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
   await sleep(5000);
   const kept = b.danteLines.lines;
   ok(kept.length === 2 && kept.every((l) => l.state === 1) && kept[0].channels[0].source.stream === "Rack mix", "lines: Booth is told to give them up; Rack sends both lines on, with its routes");
+  // Removed, a device goes from Booth's copy too: it was said to be one that is not sent.
+  const removes = `[...document.querySelectorAll('#lines-body button')].filter((x) => x.textContent === 'Remove' && !x.disabled)`;
+  for (const left of [1, 0]) {
+    await until("Remove", () => browser.evaluate(`${removes}.length > 0`), 30000);
+    await browser.evaluate(`${removes}[0].click()`);
+    await browser.evaluate(`document.getElementById('confirm-yes')?.click()`);
+    const none = (l) => !b.danteLines.lines.some((x) => x.uid === l.uid);
+    await until("both have it no more", () => b.danteLines?.lines.length === left && !a.danteLines?.lines.some(none), 30000);
+  }
+  await sleep(3000);
+  const after = await panel();
+  ok(!after.includes("switch it on") && !(await browser.evaluate(`${removes}.length`)), `lines: removed on the page, a device is gone from the copy of the computer that stands by too ("${after}")`);
 }

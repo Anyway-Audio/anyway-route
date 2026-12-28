@@ -75,7 +75,7 @@ pub(super) fn first_of(g: &OutputGroupEntry) -> u16 {
 pub fn output_fault(g: &OutputGroupEntry) -> String {
     let name = match g.now.as_str() {
         "" => g.name.clone(),
-        now => format!("{}: {now}", g.name),
+        now => [&g.name, ": ", now].concat(),
     };
     let has = g.first - first_of(g).min(g.first);
     match g.state {
@@ -83,9 +83,9 @@ pub fn output_fault(g: &OutputGroupEntry) -> String {
             let s = if has == 1 { "" } else { "s" };
             format!("{name} has only {has} output{s} now")
         }
-        2 if g.kind == 1 && g.now.is_empty() => format!("{name}: no output chosen"),
-        2 => format!("{name} is not here"),
-        3 => format!("{name} could not be opened"),
+        2 if g.kind == 1 && g.now.is_empty() => [&name, ": no output chosen"].concat(),
+        2 => [&name, " is not here"].concat(),
+        3 => [&name, " could not be opened"].concat(),
         _ => String::new(),
     }
 }
@@ -122,7 +122,7 @@ pub struct MatrixOptions {
 
 /// A stream's key: its name and destination (the page's `sourceKey`).
 pub fn group_key(name: &str, destination: &str) -> String {
-    format!("{name}\u{0}{destination}")
+    [name, "\u{0}", destination].concat()
 }
 
 /// A row's key: a stream's channel (the page's `streamRowKey`).
@@ -140,7 +140,7 @@ pub const NOT_SEEN_DEVICE: &str = "\u{2}missing";
 
 /// The key of the Send rows' device at `host` that is no engine.
 pub fn host_key(host: &str) -> String {
-    format!("\u{2}host\u{1}{host}")
+    ["\u{2}host\u{1}", host].concat()
 }
 
 /// What a Send device is.
@@ -374,11 +374,11 @@ pub fn normal_url(url: &str) -> String {
         authority.truncate(authority.len() - default.len());
     }
     let path = if path.is_empty() || path.starts_with(['?', '#']) {
-        format!("/{path}")
+        ["/", path].concat()
     } else {
         path.to_string()
     };
-    format!("{scheme}://{authority}{path}")
+    [scheme.as_str(), "://", &authority, &path].concat()
 }
 
 /// The devices found that are no engine the controller has: each engine's DevicesFound entry
@@ -647,7 +647,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             title.push(s.destination.clone());
         }
         if !s.hosts.is_empty() {
-            title.push(format!("from {}", s.hosts.join(", ")));
+            title.push(["from ", &s.hosts.join(", ")].concat());
         }
         if !send_words.is_empty() {
             title.push(send_words.clone());
@@ -735,7 +735,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let first = group.map_or(1, first_of);
             let key = match group {
                 Some(g) if g.kind != 0 => format!("{}\u{1}outputs {first}", p.id),
-                _ => format!("{}\u{1}outputs", p.id),
+                _ => [&p.id, "\u{1}outputs"].concat(),
             };
             if blocks.last().is_none_or(|b| b.key != key) {
                 let fault = group.map(output_fault).unwrap_or_default();
@@ -755,7 +755,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     gone: !fault.is_empty(),
                     words: match group {
                         Some(g) if fault.is_empty() && !g.now.is_empty() => {
-                            format!("now {}", g.now)
+                            ["now ", &g.now].concat()
                         }
                         _ => fault,
                     },
@@ -848,6 +848,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let Some((s, (line, channel))) = stream_of.get(key.as_str()).zip(line) else {
                 continue;
             };
+            if super::lines::is_elsewhere(&list, p, line) {
+                continue;
+            }
             routes
                 .entry(row_key(&s.name, &s.destination, *ch))
                 .or_default()
@@ -888,7 +891,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
 
     let lines: Vec<ReceiveDevice> = list
         .iter()
-        .flat_map(|p| super::lines::devices(p, o.by_location))
+        .flat_map(|p| super::lines::devices(&list, p, o.by_location))
         .collect();
     let mut sends: Vec<SendLocation> = by_location(
         built.into_iter().map(|b| (b.location, b.device)).collect(),
