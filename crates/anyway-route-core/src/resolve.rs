@@ -3130,15 +3130,23 @@ impl Sub {
         here.map(|(_, a)| a)
     }
 
-    /// Rule 21: whether what plays on the second path may be from the unit it is known by, as far as
-    /// all that is known of that tells.
-    fn is_its_second(&self, a: Ipv4Addr) -> bool {
+    /// Rule 21: from where the unit it is known by may send the second path, by all that is known of
+    /// it. (That it does, only [`Sub::its_second_here`] and its own address say.)
+    fn its_seconds(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
         let unit = self.unit.as_ref();
         let unit = unit.filter(|u| !u.disputed && u.by.is_some());
         let origin = unit.and_then(|u| u.session).map(|(origin, _)| origin);
-        let from = unit.and_then(|u| u.from);
-        self.device_at.contains(&a)
-            || [self.its_second.map(|(_, a)| a), from, origin].contains(&Some(a))
+        let of = [
+            self.its_second.map(|(_, a)| a),
+            unit.and_then(|u| u.from),
+            origin,
+        ];
+        of.into_iter().flatten()
+    }
+
+    /// Whether what plays on the second path may be from the unit it is known by.
+    fn is_its_second(&self, a: Ipv4Addr) -> bool {
+        self.device_at.contains(&a) || self.its_seconds().any(|b| b == a)
     }
 
     /// The address its unit was last known to send from.
@@ -3352,7 +3360,7 @@ fn group(
             // The unit known is known wherever its stream moves, and after others played.
             false => {
                 let unit = sub.known_unit().filter(|_| path == 0);
-                let second = sub.its_second_here().into_iter().chain(sub.accepted);
+                let second = sub.its_seconds().chain(sub.accepted);
                 let second = second.filter(|_| path == 1);
                 let device = sub.device_at.iter().copied();
                 device.chain(unit).chain(second).collect()
