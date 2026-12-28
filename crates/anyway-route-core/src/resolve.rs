@@ -3618,6 +3618,8 @@ fn settle(
         let anothers = theirs(with) || theirs(from) || unit.is_some_and(theirs);
         if two.others.iter().any(|o| !o.before) && (anothers || !known) {
             kept.confirmed = None;
+        } else if !anothers && (its_second || sub.known_unit() == Some(from)) {
+            kept.confirmed = Some(from);
         }
         if who::first(&kept, &[playing_from(from)]) != Who::Play(from) {
             next = Some([None; 2]);
