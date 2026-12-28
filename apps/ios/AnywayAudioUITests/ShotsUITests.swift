@@ -19,6 +19,7 @@ final class ShotsUITests: XCTestCase {
     func testTheScreensBothWays() {
         let screens: [(String, [String])] = [
             ("matrix", ["-open-lock", "locked", "-open-view", "matrix"]),
+            ("direct", ["-open-lock", "direct", "-open-view", "matrix"]),
             ("planned", ["-open-lock", "edit", "-open-view", "matrix", "-open-press", "vox-lobby"]),
             ("asks", ["-open-lock", "edit", "-open-view", "matrix", "-fake-other", "lobby", "-open-press", "vox-lobby"]),
             ("tree", ["-open-lock", "locked", "-open-view", "tree"]),
