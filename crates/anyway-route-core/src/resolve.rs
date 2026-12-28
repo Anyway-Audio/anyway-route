@@ -3578,6 +3578,12 @@ fn settle(
     if let (None, Some(look)) = (&next, look) {
         let heard = [steady(&look.paths[0]), steady(&look.paths[1])];
         let two = groups[1].as_ref().filter(|_| twice);
+        // Whom a person accepted while it played on the second path alone, as it does now.
+        let first_down = sub.path_down.is_some_and(|(p, _)| p == 0);
+        let accepted_alone = two.is_some()
+            && (first_down || j.from[0].is_none())
+            && j.from[1].is_some()
+            && j.from[1] == sub.accepted;
         if j.listening || silent {
             let (from, first) = match two {
                 Some(two) => who::both([one, two], [&heard[0], &heard[1]], frames),
@@ -3609,14 +3615,14 @@ fn settle(
             } else if from == [None; 2] {
                 said = Some(first);
             }
-        } else if let Some(a) = yields_to(one, j.from[0], &heard[0]).filter(|_| sub.yields(sources))
+        } else if let Some(a) =
+            yields_to(one, j.from[0], &heard[0]).filter(|_| sub.yields(sources) && !accepted_alone)
         {
             let twin = two.and_then(|g| who::second(g, [&heard[0], &heard[1]], Some(a), frames));
             next = Some([Some(a), twin]);
             doubt = None;
         } else if let Some(two) = two {
             // One path of two is closed or down.
-            let first_down = sub.path_down.is_some_and(|(p, _)| p == 0);
             match j.from {
                 // Down: silent, or it brings another stream than the second, which is played.
                 [Some(a), had] if !first_down => {
@@ -3647,7 +3653,7 @@ fn settle(
                         let gives = |n| two.own.as_ref().is_some_and(|own| own.contains(&n));
                         let ungiven = who == Who::Play(a)
                             && !one.bare
-                            && j.from[0].is_none()
+                            && (j.from[0].is_none() || accepted_alone)
                             && one.senders == [a]
                             && heard[1].iter().any(|h| h.from == b)
                             && (same.is_some() || !gives(a))
@@ -3656,11 +3662,10 @@ fn settle(
                             && two.filter != Some(b);
                         // The unit known plays on. Whom a person accepted does too, and that is said.
                         let known = sub.is_its_second(b);
-                        let accepted = sub.accepted == Some(b);
-                        beside = Some(a).filter(|_| ungiven && accepted && !known);
+                        beside = Some(a).filter(|_| ungiven && accepted_alone && !known);
                         let told = unsure && who::is_told(one, a);
                         let yields =
-                            who == Who::Play(a) && !accepted && (told || ungiven && !known);
+                            who == Who::Play(a) && !accepted_alone && (told || ungiven && !known);
                         if (over || yields) && j.from != [Some(a), same] {
                             next = Some([Some(a), same]);
                             moved = (who == Who::Moved(a)).then_some(a);

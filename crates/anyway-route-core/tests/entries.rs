@@ -537,7 +537,7 @@ impl W {
             let known = known.is_some_and(|k| {
                 k.contains(&format!("from={};", host(u.from))) && !k.contains("disputed")
             });
-            known && self.from[0].is_none()
+            known && !u.sends(0)
         };
         let accepted = |i: usize| self.yes == Some(i) && self.alerts().contains("24");
         let wrong = |i: usize, r: &U| {
@@ -1647,6 +1647,7 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
         1 => match g.below(3) {
             0 => w.restart(),
             1 => {
+                w.yes = None;
                 w.change(Change::SetEnabled { id, on: false });
                 w.run(3_000);
                 w.change(Change::SetEnabled { id, on: true });
@@ -1867,6 +1868,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 13 => {
                     let id = EndpointId(w.id);
                     w.off = w.plays.map(|i| w.units[i].group);
+                    w.yes = None;
                     w.change(Change::SetEnabled { id, on: false });
                     w.run(1_000 + g.below(20_000));
                     w.change(Change::SetEnabled { id, on: true });
@@ -2003,8 +2005,14 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 .held
                 .values()
                 .any(|(s, _)| !named(s) && place(s).is_some_and(here));
-            // Whom a person accepted there plays for as long as it sends there.
-            let gone = |i: usize| !w.units[i].sends(1) || !here(w.units[i].group);
+            let second = w.at.as_ref().and_then(|(_, b)| b.as_ref());
+            let second = second.map(|s| s.destination);
+            let second_here = |u: &U| u.sends(1) && Some(group(u.group, true)) == second;
+            // Whom a person accepted there plays for as long as it sends there, and nowhere else.
+            let gone = |i: usize| {
+                let u = &w.units[i];
+                u.sends(0) || !second_here(u) || state.fine == Fine::Disabled
+            };
             let disputed = identity.as_deref().is_some_and(|k| k.contains("disputed"));
             if w.yes.is_some_and(gone) || shared || disputed || !by_name {
                 w.yes = None;
@@ -2020,7 +2028,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
             let its = |u: &&U| {
                 let from = format!("from={};", host(u.from));
                 let known = identity.as_deref().is_some_and(|k| k.contains(&from));
-                known && u.sends(1) && here(u.group)
+                known && second_here(u) && here(u.group)
             };
             let alone = |i: &U| {
                 let same = |u: &&U| u.group == i.group && (u.sends(0) || u.sends(1));
