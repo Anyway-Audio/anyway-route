@@ -1001,6 +1001,12 @@ fn hostile_text_is_refused_or_read_and_never_panics() {
 }
 
 #[test]
+fn a_newer_file_whose_fields_changed_type_is_newer_not_damaged() {
+    let text = "version = 99\nname = [\"now a list\"]\noutputs = 5\n";
+    assert_eq!(Patch::parse_file(text), Err(ReadError::Newer(99)));
+}
+
+#[test]
 fn parse_file_reports_which_way_a_file_is_refused() {
     assert!(matches!(
         Patch::parse_file("not [toml"),

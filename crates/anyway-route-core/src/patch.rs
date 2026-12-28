@@ -303,10 +303,18 @@ impl Patch {
     /// This is the one door a patch file's bytes come through; the loader and the fuzz target
     /// both use it, and it never panics on any text.
     pub fn parse_file(text: &str) -> Result<(Patch, Option<u32>), ReadError> {
-        let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
-        if p.version > NEWEST_VERSION {
-            return Err(ReadError::Newer(p.version));
+        #[derive(Deserialize)]
+        struct VersionOnly {
+            version: u32,
         }
+        // The version first: a newer file may have changed the type of any other field, and
+        // would then be taken for a damaged one instead of a newer one the person still owns.
+        let v: VersionOnly =
+            toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
+        if v.version > NEWEST_VERSION {
+            return Err(ReadError::Newer(v.version));
+        }
+        let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
         if p.version < CHOICES_VERSION {
             // Not fields of that version: read past.
             p.message = None;
