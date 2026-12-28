@@ -34,8 +34,15 @@ private func stateDir() -> String {
 struct RustCoreLoopbackTests {
     let core = RustCore(stateDir: stateDir(), loopbackOnly: true)
 
+    /// The engine at the address the test gives, added as a person adds one. It says a device
+    /// ID the core has never saved, so the core first asks whether it is the one ("… answers
+    /// here. Use it?"); the test says yes, as the person would ("Use this one").
     func engineRow() async -> DeviceRow? {
         core.addAddress(host: engine!.host, port: engine!.port)
+        let id = "\(engine!.host):\(engine!.port)"
+        if await until(5, { core.otherDevice(device: id) != nil }), let shown = core.shownDevice(device: id) {
+            try? core.useThisOne(shown: shown)
+        }
         _ = await until(5) { core.devices().contains { $0.kind == .engine && $0.reachable } }
         return core.devices().first { $0.kind == .engine && $0.reachable }
     }
