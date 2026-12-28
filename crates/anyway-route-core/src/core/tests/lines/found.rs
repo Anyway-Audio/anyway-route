@@ -862,6 +862,7 @@ fn lines_that_were_lost_are_said_at_each_start_until_there_are_lines_again() {
 }
 
 /// The alerts of lines were told to controllers as a subscription's that nobody has.
+#[cfg(feature = "engine")]
 #[test]
 fn an_alert_of_a_line_is_about_the_engine_on_the_wire_and_in_the_log() {
     let mut r = Rig::new("found-wire", &[]);

@@ -148,6 +148,7 @@ fn an_add_is_in_the_file_before_it_returns() {
 
 /// A send that loses a channel in use: the alert, the AES70 state and the NMOS monitor say so
 /// while the rest plays, and until the channel is back; the route stays in the patch.
+#[cfg(feature = "engine")]
 #[test]
 fn channels_that_are_not_sent_any_more_are_said_everywhere() {
     use crate::control::host::receiver_status;
@@ -1298,6 +1299,7 @@ fn open_small(d: &Dir) -> Core {
 
 /// A small device takes 8 streams and 4 sends, says so when it refuses one more, and tells
 /// controllers these are its limits.
+#[cfg(feature = "engine")]
 #[test]
 fn a_small_profile_refuses_with_its_own_numbers() {
     let d = Dir::new("small");

@@ -23,6 +23,32 @@ engine = ["dep:tokio", "dep:anyway-control-net"]
 # tries them (scripts/test-dante-lines.py). Without it a file that names two sends nothing.
 two-computers = []
 
+# The tests that serve the face need it (feature engine): without it, as the page builds the
+# core, they are left out.
+[[test]]
+name = "entries"
+required-features = ["engine"]
+
+[[test]]
+name = "levels"
+required-features = ["engine"]
+
+[[test]]
+name = "numbers"
+required-features = ["engine"]
+
+[[test]]
+name = "real_controller"
+required-features = ["engine"]
+
+[[test]]
+name = "unicast_send"
+required-features = ["engine"]
+
+[[test]]
+name = "web_listener"
+required-features = ["engine"]
+
 [dependencies]
 # From Anyway Base (https://github.com/Anyway-Audio/anyway-base), whose crates are taken by an
 # ordinary requirement, never `=`: their API only grows within 0.1 (its CI checks it), so this
