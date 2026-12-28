@@ -533,7 +533,7 @@ impl W {
         {
             return;
         }
-        let second = self.from[0].is_none() && u.own2;
+        let second = (self.from[0].is_none() || !u.sends(0)) && u.own2;
         if !second && own.iter().any(|(o, _)| *o == host(u.from)) {
             self.confirmed.insert(u.from);
         }
@@ -595,7 +595,9 @@ impl W {
         let again = yes.is_some() && yes == self.said_yes;
         (self.yes, self.said_yes) = (yes, yes);
         let alone = |i: &usize| self.from[0].is_none() || !self.units[*i].sends(0);
-        let alone = self.plays.filter(alone);
+        // (Or that has just stopped: the engine sees it later.)
+        let last = self.began.filter(|(.., t)| self.now - t <= 2_000);
+        let alone = self.plays.or(last.map(|(i, ..)| i)).filter(alone);
         let pressed = alone.map(|i| (i, self.units[i].at(1), self.units[i].group));
         let again = again || pressed.is_some() && pressed == self.pressed;
         self.told_beside = again && self.told_beside || self.alerts().contains("24");

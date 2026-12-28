@@ -879,9 +879,9 @@ struct Sub {
     its_second: Option<([Option<Address>; 2], Ipv4Addr)>,
     /// Rule 21: the second path's sender known was heard with the first's, or is at its address.
     paired: bool,
-    /// Rule 22: whom a person accepted while it played on the second path alone, and where: a yes
-    /// ends where the stream moves.
-    accepted: Option<([Option<Address>; 2], Ipv4Addr)>,
+    /// Rule 22: whom a person accepted while it played on the second path alone, and where that is
+    /// sent: a yes ends where it moves.
+    accepted: Option<(Option<Address>, Ipv4Addr)>,
     /// Rule 8: its packets are not as described: joined, and shown as a format mismatch.
     misread: bool,
     /// Rule 21: its name has been announced at some time.
@@ -3135,9 +3135,9 @@ impl Sub {
         here.map(|(_, a)| a)
     }
 
-    /// Rule 22: whom a person accepted on the second path alone, where the two are sent to now.
+    /// Rule 22: whom a person accepted on the second path alone, where that is sent to now.
     fn accepted_here(&self) -> Option<Ipv4Addr> {
-        let here = self.accepted.filter(|(at, _)| *at == self.paths_at());
+        let here = self.accepted.filter(|(at, _)| *at == self.paths_at()[1]);
         here.map(|(_, a)| a)
     }
 
@@ -3604,6 +3604,20 @@ fn settle(
         // The second path alone.
         let mut kept = two.clone();
         (kept.filter, kept.known) = (None, Some(from));
+        // With another name announced there too, only the one known, or given, plays on: the
+        // address of a second port is in no announcement that would tell whose it is.
+        let with = j.from[0].unwrap_or(from);
+        let own = |a| two.own.as_ref().is_some_and(|own| own.contains(&a));
+        let theirs = |a| !own(a) && two.others.iter().any(|o| o.claims.contains(&a));
+        let its_second = sub.its_second_here() == Some(from);
+        let unit = sub.known_unit().filter(|_| its_second);
+        let known = [with, from].into_iter().any(|a| {
+            own(a) || its_second || sub.known_unit() == Some(a) || sub.device_at.contains(&a)
+        });
+        let anothers = theirs(with) || theirs(from) || unit.is_some_and(theirs);
+        if two.others.iter().any(|o| !o.before) && (anothers || !known) {
+            kept.confirmed = None;
+        }
         if who::first(&kept, &[playing_from(from)]) != Who::Play(from) {
             next = Some([None; 2]);
         }
@@ -4156,7 +4170,13 @@ fn weigh_unit(
         // By the announcement that gives it.
         let gives = |s: &&&Source| claims(s).any(|c| c == b);
         let given = own.iter().find(gives).map(|s| session(&s.stream));
-        let its = given.is_some() && unit.session == given;
+        // (Not where the unit known sends from an address that this one does not give.)
+        let from_there = |a| {
+            own.iter()
+                .find(gives)
+                .is_some_and(|s| claims(s).any(|c| c == a))
+        };
+        let its = given.is_some() && unit.session == given && unit.from.is_none_or(from_there);
         let device = device_of(devices, b, unit.device.as_ref());
         let same = device.is_some() && device == unit.device;
         let its_own = [sub.known_unit(), sub.its_second_here(), sub.accepted_here()];
@@ -4857,7 +4877,9 @@ impl Resolver {
             let first_down = sub.path_down.is_some_and(|(p, _)| p == 0);
             let alone = sub.joined.as_ref();
             let alone = alone.filter(|j| receiving && (first_down || j.from[0].is_none()));
-            sub.accepted = alone.and_then(|j| j.from[1]).map(|a| (sub.paths_at(), a));
+            sub.accepted = alone
+                .and_then(|j| j.from[1])
+                .map(|a| (sub.paths_at()[1], a));
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
