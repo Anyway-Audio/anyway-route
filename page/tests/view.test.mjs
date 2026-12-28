@@ -526,9 +526,9 @@ test("the Receive columns: each engine's outputs only (a send's channels are pic
     v.receives.map((d) => [d.name, d.blocks.map((blk) => `${blk.name}:${blk.channels.map((x) => x.label).join(",")}`)]),
     // D3
     [
-      ["Desk PC", ["Out:Speakers L,Speakers R"]],
-      ["Kitchen", ["Out:HDMI"]],
-      ["Studio Mac", ["Out:Speakers L,Speakers R"]],
+      ["Desk PC", [":Speakers L,Speakers R"]],
+      ["Kitchen", [":HDMI"]],
+      ["Studio Mac", [":Speakers L,Speakers R"]],
     ],
   );
   // No "+" column anywhere: nothing on the matrix adds a channel.
