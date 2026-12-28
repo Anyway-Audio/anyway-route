@@ -20,8 +20,10 @@ impl RoutesFacts for EngineHost<'_> {
         true
     }
 
+    /// A small device keeps none: its memory is the streams'.
     fn sets(&self) -> Option<(u32, Vec<SetHeadEntry>)> {
-        Some(self.core.set_heads())
+        let small = self.core.patch().profile == crate::profile::Profile::Small;
+        (!small).then(|| self.core.set_heads())
     }
 
     fn set(&self, id: &[u8; 16]) -> Option<SetEntry> {

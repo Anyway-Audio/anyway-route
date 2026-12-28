@@ -392,3 +392,36 @@ fn objects_routes(dev: &Device) -> u32 {
         .find(|&&o| tree.role(o) == Some(roles::ROUTES))
         .unwrap()
 }
+
+/// What a Take and a set come to at their limits, as bytes on the wire: printed for the memory
+/// budget of a small device, which keeps no sets and takes a Take whole.
+#[test]
+fn the_largest_take_and_set_fit_what_a_session_may_hold() {
+    use anyway_control_device::ocp1::to_bytes;
+    let long = |n: usize| "x".repeat(n);
+    let key = SourceKey {
+        device_id: [1; 16],
+        uid: long(32),
+        name: long(64),
+        origin: long(39),
+        session_id: u64::MAX,
+        channel: 64,
+    };
+    let take = TakeEntry {
+        format: FORMAT,
+        number: [1; 8],
+        name: long(64),
+        lines: (1..=limits::TAKE_LINES as u16)
+            .map(|output| TakeLineEntry {
+                output,
+                to: key.clone(),
+                asked: true,
+                expects: key.clone(),
+            })
+            .collect(),
+        ..TakeEntry::default()
+    };
+    let take = to_bytes(&take).unwrap().len();
+    println!("a Take of {} lines: {take} bytes", limits::TAKE_LINES);
+    assert!(take < limits::SET_BYTES);
+}
