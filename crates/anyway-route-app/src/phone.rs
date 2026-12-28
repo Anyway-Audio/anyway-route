@@ -436,6 +436,10 @@ impl MobileCore {
         let interface = here();
         let state_dir = PathBuf::from(&config.state_dir);
         // What the core keeps there is written as it goes: the directory must be there.
+        // Not there yet: this is the first start since the app was installed. An app that was
+        // here before has it, whatever is in it: who makes it before the core takes that away.
+        let first = std::fs::symlink_metadata(&state_dir)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let _ = std::fs::create_dir_all(&state_dir);
         let stream_cache = stream_cache::StreamCache::load(state_dir.join(stream_cache::FILE));
         let pair_loopback = options.pair_loopback;
@@ -469,7 +473,7 @@ impl MobileCore {
             options.audio
         };
         let disk = runtime.handle().clone();
-        let lock = Lock::kept_in(state_dir.join(crate::take::FILE), move |file, n, text| {
+        let lock = Lock::kept_in(&state_dir, first, move |file, n, text| {
             disk.spawn_blocking(move || file.write(n, &text));
         });
         let listener = Arc::new(listen::Listener::new(

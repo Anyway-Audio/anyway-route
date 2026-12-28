@@ -335,6 +335,7 @@ final class ScreenModel {
         wantedFocus = defaults.string(forKey: Saved.focus)
         whole = screen
         data = screen
+        listen.failed = { [weak self] in self?.feel(.refused) }
         changes?.add { [weak self] in self?.refresh() }
         refresh()
     }
@@ -497,6 +498,7 @@ final class ScreenModel {
         let at = now()
         let on = row.flatMap { r in col.map { matrix?.route(row: r, col: $0) != nil } } ?? false
         touches += 1
+        Haptics.prepare()
         down = Down(number: touches, row: row, col: col, on: on, at: at, still: still)
         let old = at - CoreRules.pressSettle
         movedAt = movedAt.filter { $0.value > old }
@@ -522,8 +524,12 @@ final class ScreenModel {
         movedAt["*"] = now()
     }
 
+    /// What the finger is told (a test's own).
+    @ObservationIgnored var feel: @MainActor (Feel) -> Void = { Haptics.play($0) }
+
     /// Says a press was held back, on the status line and to VoiceOver.
     private func refuse() -> Bool {
+        feel(.refused)
         lastSaid = CoreRules.pressMoved
         lastProblem = nil
         listen.lastProblem = nil
@@ -723,34 +729,43 @@ final class ScreenModel {
     @ObservationIgnored private var lockDown: (word: String, at: ContinuousClock.Instant)?
 
     /// A finger came down on the button.
-    func lockTouched() { lockDown = (lockState.word, now()) }
+    func lockTouched() {
+        Haptics.prepare()
+        lockDown = (lockState.word, now())
+    }
 
     /// The button let go, or activated by VoiceOver: on to the next word, or TAKE.
     func pressLock() {
         let down = lockDown ?? (lockState.word, now())
         lockDown = nil
         lockBeat()
+        let was = mode
         let take = lock.press(down.word, downAgo: now() - down.at)
         callout = nil
         lastProblem = nil
         lastSaid = take ? "\(down.word) …" : ""
         readLock()
+        feel(take || mode != was ? .press : .refused)
         if take { carryOut() }
     }
 
-    /// The button held for 0.6 s: Direct, or locked again out of it.
+    /// The button held (`HeaderView.holdDirect`): Direct, or locked again out of it.
     func holdLock() {
         let down = lockDown ?? (lockState.word, now())
         lockDown = nil
         lockBeat()
         lastProblem = nil
+        let was = mode
         lastSaid = lock.hold(downAgo: now() - down.at)
         readLock()
+        feel(mode == was ? .refused : mode == .direct ? .direct : .press)
     }
 
     /// Carries the take out off the main actor (it waits for every engine), then shows what came
     /// of it: what was not taken opens the list.
     private func carryOut() {
+        // The phone's own ears, by the listening's one worker: it has the audio session.
+        for e in lock.earsTaken() { listen.want(e.ear, e.source, on: e.on) }
         let core = self.core
         acting += 1
         Task {
@@ -758,6 +773,7 @@ final class ScreenModel {
             acting -= 1
             lastSaid = ""
             refresh()
+            feel(lockState.failed ? .refused : .taken)
             if lockState.failed { lockListShown = true }
         }
     }
@@ -818,6 +834,7 @@ final class ScreenModel {
     }
 
     private func tap(row: String, col: String, on: Bool) {
+        feel(.press)
         let target = Target.cell(row: row, col: col)
         let tap = data.tap(mode, target)
         switch tap {
@@ -916,6 +933,7 @@ final class ScreenModel {
             case .failure(let error):
                 lastProblem = Self.words(error)
                 problemOf = field
+                feel(.refused)
             }
             refresh()
             if case .success = result { done(true) } else { done(false) }
@@ -993,6 +1011,7 @@ final class ScreenModel {
             case .failure(let error):
                 lastSaid = ""
                 lastProblem = Self.words(error)
+                feel(.refused)
             }
             refresh()
             // The act ended: refused, failed or with nothing changed, its crossing is not left

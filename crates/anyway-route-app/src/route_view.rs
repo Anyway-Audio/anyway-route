@@ -484,13 +484,15 @@ mod tests {
         let locked = value(&v.tap("locked".into(), cell.to_string()));
         assert_eq!(locked["type"], "open");
         assert_eq!(locked["open"]["type"], "trace");
-        // The phone's own ears, in Edit too: nothing changes at any device.
-        for mode in ["edit", "direct"] {
-            let ear = value(&v.tap(mode.into(), cell.to_string()));
-            assert_eq!(ear["type"], "listen");
-            assert_eq!(ear["ear"], "left");
-            assert_eq!(ear["source"]["channel"], 8);
-        }
+        // The phone's own ears wait for TAKE too.
+        assert_eq!(
+            value(&v.tap("edit".into(), cell.to_string()))["type"],
+            "edit"
+        );
+        let ear = value(&v.tap("direct".into(), cell.to_string()));
+        assert_eq!(ear["type"], "listen");
+        assert_eq!(ear["ear"], "left");
+        assert_eq!(ear["source"]["channel"], 8);
         // A crossing of an engine: the engine, without the calls.
         let m = value(&v.matrix());
         let col = m["receives"]

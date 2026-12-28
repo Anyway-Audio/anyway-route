@@ -771,6 +771,9 @@ pub struct Take {
     last: Vec<Taken>,
     ended: Option<String>,
     done: String,
+    /// See [`Take::set_ears`].
+    #[cfg(feature = "phone")]
+    ears: usize,
 }
 
 impl Default for Take {
@@ -786,6 +789,8 @@ impl Default for Take {
             last: Vec::new(),
             ended: None,
             done: String::new(),
+            #[cfg(feature = "phone")]
+            ears: 0,
         }
     }
 }
@@ -873,7 +878,31 @@ impl Take {
 
     /// The edits TAKE would carry out, those it waits for among them.
     pub fn count(&self) -> usize {
-        self.counted().len()
+        self.counted().len() + self.ears()
+    }
+
+    /// How many of the phone's own ears wait for this TAKE too (feature `phone`): the app keeps
+    /// what is planned for them, and carries it out.
+    #[cfg(feature = "phone")]
+    pub fn set_ears(&mut self, n: usize) {
+        self.ears = n;
+    }
+
+    fn ears(&self) -> usize {
+        #[cfg(feature = "phone")]
+        return self.ears;
+        #[cfg(not(feature = "phone"))]
+        0
+    }
+
+    /// How many are planned, those TAKE would leave out and the ears among them.
+    pub fn waiting(&self) -> usize {
+        self.edits.len() + self.ears()
+    }
+
+    /// Whether nothing at all is planned.
+    fn nothing(&self) -> bool {
+        self.waiting() == 0
     }
 
     /// Which outputs those are of.
@@ -893,14 +922,15 @@ impl Take {
         match self.mode {
             Mode::Locked => "Locked".into(),
             Mode::Direct => "Direct".into(),
-            Mode::Edit if self.edits.is_empty() => "Edit".into(),
+            Mode::Edit if self.nothing() => "Edit".into(),
             Mode::Edit => format!("Take {}", self.count()),
         }
     }
 
     /// Why TAKE takes no press now; "" when it does.
     fn why_not(&self, now: u64, live: bool) -> String {
-        if !live {
+        // An ear may hear a stream that no device of ours sends.
+        if !live && !self.edits.is_empty() {
             return "Not connected: TAKE waits".into();
         }
         if let Some(e) = self.edits.iter().find(|e| e.fit == Fit::Waits) {
@@ -926,7 +956,7 @@ impl Take {
 
     /// Unlocked with nothing planned: it does not stay so by itself.
     fn idle(&self) -> bool {
-        self.mode != Mode::Locked && self.edits.is_empty()
+        self.mode != Mode::Locked && self.nothing()
     }
 
     /// Every second or so, and before any press is heard: `now` by the page's clock, which may
@@ -1017,9 +1047,19 @@ impl Take {
                 self.pressed_at = now;
                 self.forget();
             }
-            Mode::Edit if !self.edits.is_empty() => {
+            Mode::Edit if !self.nothing() => {
                 if !self.why_not(down, live).is_empty() {
                     return false;
+                }
+                self.mode = Mode::Locked;
+                self.rest_until = now + REST_MS;
+                #[cfg(feature = "phone")]
+                {
+                    self.ears = 0;
+                    // The ears alone: no device is asked anything, and the last take stays told.
+                    if self.edits.is_empty() {
+                        return true;
+                    }
                 }
                 // What failed before and nobody has seen stays in the list, but for the outputs
                 // of this take.
@@ -1042,8 +1082,6 @@ impl Take {
                     });
                 }
                 self.ended = None;
-                self.mode = Mode::Locked;
-                self.rest_until = now + REST_MS;
                 return true;
             }
             _ => self.mode = Mode::Locked,
@@ -1065,8 +1103,9 @@ impl Take {
         if down < self.rest_until {
             return String::new();
         }
-        if !self.edits.is_empty() {
-            return format!("{} wait: TAKE or CANCEL first", self.edits.len());
+        if !self.nothing() {
+            let n = self.waiting();
+            return format!("{n} wait: TAKE or CANCEL first");
         }
         self.mode = match self.mode {
             Mode::Direct => Mode::Locked,
@@ -1086,8 +1125,10 @@ impl Take {
 
     /// CANCEL: every edit dropped, and locked.
     pub fn cancel(&mut self) -> String {
-        let n = self.edits.len();
+        let n = self.waiting();
         self.edits.clear();
+        #[cfg(feature = "phone")]
+        self.set_ears(0);
         self.mode = Mode::Locked;
         format!("{n} cancelled")
     }
@@ -1307,7 +1348,7 @@ impl Take {
 
     /// What a draw needs: the button, the line under the tabs, and each crossing's mark.
     pub fn state(&self, m: &Matrix, now: u64, live: bool) -> State {
-        let planned = self.mode == Mode::Edit && !self.edits.is_empty();
+        let planned = self.mode == Mode::Edit && !self.nothing();
         let why_not = if planned {
             self.why_not(now, live)
         } else {
@@ -1406,7 +1447,7 @@ impl Take {
                 cancel: format!("Drop: {}", e.said()),
             });
         }
-        if self.edits.is_empty() {
+        if self.nothing() {
             l.title = self.result();
         } else {
             l.title = format!("{} planned", self.count());

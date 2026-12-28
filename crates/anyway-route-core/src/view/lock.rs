@@ -408,10 +408,13 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             if mode == Mode::Locked {
                 return crossing_trace(c);
             }
-            // The phone's own ears (feature `phone`): no engine is called, and nobody else hears
-            // it, so in Edit too it is changed at once.
+            // The phone's own ears (feature `phone`): the app's listening, which may ask an engine
+            // for a send to the phone. In Edit it waits for TAKE as every other crossing does.
             #[cfg(feature = "phone")]
             if c.device == LISTEN_DEVICE {
+                if mode == Mode::Edit {
+                    return Tap::Edit;
+                }
                 return Tap::Listen {
                     ear: Ear::of_output(c.output),
                     source: ListenSource {

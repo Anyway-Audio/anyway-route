@@ -20,7 +20,9 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
   its page, and the grid scrolls both ways.
 - **Tree.** Each send, what takes it and where it goes, with its state;
   **Problems only** and **From here** narrow it.
-- **The lock,** the routing page's own rules. The app opens **Locked**: a tap on
+- **The lock,** the routing page's own rules. The very first start after an
+  installation is in **Direct**, and says so, until the lock is touched. From
+  then on the app opens **Locked**: a tap on
   a crossing opens its trace and nothing changes. A press on the lock goes to
   **Edit**: taps are planned and change nothing until **Take**, which carries
   all out at once and locks again; **List** says all it does, **Cancel** drops
@@ -28,9 +30,13 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
   over a reload: the app opens in Edit with it, and nothing of it is done until
   **Take**. So is what a take left undone, until its list was opened. A device
   that is not yours yet is refused at the tap: allow changes to it, or add it,
-  first. Held for 0.6 s the lock is **Direct**: each tap switches at once, and it
-  ends by itself. On a Listen column a tap plays in that ear or stops it at
-  once, in Edit too: that is the phone's own.
+  first. Held for a second (the word fills in meanwhile) the lock is **Direct**:
+  each tap switches at once, and it ends by itself. A tap on a Listen column
+  waits for **Take** in Edit as any other does; one planned for an ear is not
+  kept when iOS closes the app.
+- **What the finger feels.** Light for a press, the system's success when a take
+  is done, its warning when a press is refused, heavy when the lock goes to
+  Direct. (An iPad has no haptics, and Settings can turn them off.)
 - **Long press.** A finger held on a crossing names both ends, its state and
   what letting go will do; drag away to do nothing.
 - **The trace.** A sheet over the matrix following one signal from end to

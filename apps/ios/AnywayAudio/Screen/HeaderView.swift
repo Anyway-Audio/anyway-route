@@ -6,6 +6,9 @@ import SwiftUI
 /// The logo, the link in a word and the lock, over the page's 2 pt rule.
 struct HeaderView: View {
     let model: ScreenModel
+    /// How long the lock is held for Direct: longer than a slow tap, and shown while it is held.
+    static let holdDirect = 1.0
+    @State private var held = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -71,28 +74,21 @@ struct HeaderView: View {
         .accessibilityAddTraits(model.linkPanelOpen ? .isSelected : [])
     }
 
-    /// The lock: a press goes on to the next word (Locked, Edit, TAKE n), held for 0.6 s it is
-    /// Direct. It says its mode in a word, not by colour; TAKE is one steady block.
+    /// The lock: a press goes on to the next word (Locked, Edit, TAKE n), held for `holdDirect` it
+    /// is Direct, and the word uncovers itself meanwhile, as on the page.
     private var lock: some View {
         let state = model.lockState
         let locked = state.mode == .locked
-        return Text(verbatim: state.word)
-            .smallCaps(weight: state.planned ? .bold : .regular)
-            .fixedSize()
-            .foregroundStyle(state.planned ? Style.background : Color.primary)
-            .padding(.horizontal, Style.unit)
-            // The box grows with the text.
-            .frame(minHeight: Style.cell)
-            .background(state.planned ? Color.primary : Color.clear)
-            .border(Color.primary, width: state.mode == .direct ? 3 : Style.line)
-            .opacity(state.off ? 0.4 : 1)
+        return LockWord(state: state)
+            .overlay { if held, state.mode != .direct, !state.planned { LockFill(over: Self.holdDirect) } }
             // Drawn 24 pt high, hit 44 pt high.
             .frame(minHeight: Style.target)
             .contentShape(Rectangle())
             .onTapGesture { model.pressLock() }
-            .onLongPressGesture(minimumDuration: 0.6) {
+            .onLongPressGesture(minimumDuration: Self.holdDirect) {
                 model.holdLock()
             } onPressingChanged: { down in
+                held = down
                 if down { model.lockTouched() }
             }
             .accessibilityElement(children: .ignore)
@@ -109,5 +105,61 @@ struct HeaderView: View {
         case .locked: "Locked: a tap looks"
         case .edit, .direct: state.quiet
         }
+    }
+}
+
+/// The lock's word in its box. It says its mode in a word, not by colour. TAKE is one steady block;
+/// Direct a thick frame with a gap, its middle on and off once a second, as on the page.
+private struct LockWord: View {
+    let state: LockState
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        if state.mode == .direct, !still {
+            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 0.5)) { t in
+                word(filled: Int((t.date.timeIntervalSinceReferenceDate * 2).rounded()).isMultiple(of: 2))
+            }
+        } else {
+            word(filled: state.planned || state.mode == .direct)
+        }
+    }
+
+    private func word(filled: Bool) -> some View {
+        let direct = state.mode == .direct
+        return Text(verbatim: state.word)
+            .smallCaps(weight: state.planned || direct ? .bold : .regular)
+            .fixedSize()
+            .foregroundStyle(filled ? Style.background : Color.primary)
+            .padding(.horizontal, Style.unit)
+            // The box grows with the text.
+            .frame(minHeight: Style.cell)
+            .background { (filled ? Color.primary : Color.clear).padding(direct ? 4 : 0) }
+            .border(Color.primary, width: direct ? 2 : Style.line)
+            .opacity(state.off ? 0.4 : 1)
+    }
+}
+
+/// Held: the word that is coming, uncovered from the left. Not in the first moment, which a tap has
+/// too.
+private struct LockFill: View {
+    let over: Double
+    @State private var shown = false
+    private let wait = 0.12
+
+    var body: some View {
+        Text(verbatim: "Direct")
+            .smallCaps(weight: .bold)
+            .lineLimit(1)
+            .foregroundStyle(Style.background)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.primary)
+            .mask(alignment: .leading) {
+                Rectangle().scaleEffect(x: shown ? 1 : 0, anchor: .leading)
+            }
+            .onAppear {
+                withAnimation(.linear(duration: over - wait).delay(wait)) { shown = true }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

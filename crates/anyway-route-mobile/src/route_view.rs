@@ -143,7 +143,7 @@ impl Lock {
         self.0.press(&word, down_ago_ms)
     }
 
-    /// The button held for 0.6 s, pressed `down_ago_ms` ago: Direct, or locked again out of it.
+    /// The button held (how long is the screen's to say), pressed `down_ago_ms` ago: Direct, or locked again out of it.
     /// Why not, in words; "" when it did.
     pub fn hold(&self, down_ago_ms: u64) -> String {
         self.0.hold(down_ago_ms)
@@ -153,6 +153,12 @@ impl Lock {
     /// app's own lock): planned, dropped or planned anew. What it did, in words.
     pub fn edit(&self, view: Arc<RouteView>, row: String, col: String) -> String {
         self.0.edit(&view.0, &row, &col)
+    }
+
+    /// What the TAKE pressed last has for the phone's ears, given once: a list of `ear`, `source`
+    /// and `on`. The app's to carry out, for it has the audio session.
+    pub fn ears_taken(&self) -> String {
+        self.0.ears_taken()
     }
 
     /// What was not taken, planned again: TAKE n. What to know of it, in words, or "".

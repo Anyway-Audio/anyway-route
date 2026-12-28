@@ -204,8 +204,10 @@ struct ScreenView: View {
     private var status: some View {
         let lock = model.lockState
         let problems = [lock.bad.isEmpty ? nil : lock.bad, model.problem, devices.lastProblem].compactMap { $0 }
-        // What the lock says by itself only when nothing else is said.
-        let said = model.lastSaid.isEmpty ? lock.quiet : model.lastSaid
+        // What the lock says by itself only when nothing else is said; but in Direct always, over
+        // what the last press did: that each press switches at once is never out of sight.
+        let direct = lock.mode == .direct && !model.lastSaid.isEmpty
+        let said = model.lastSaid.isEmpty ? lock.quiet : direct ? "\(lock.quiet)\n\(model.lastSaid)" : model.lastSaid
         return HStack(spacing: Style.unit) {
             VStack(alignment: .leading, spacing: 0) {
                 // Two lines kept for what was said (a refusal wraps), one for a problem: the room is

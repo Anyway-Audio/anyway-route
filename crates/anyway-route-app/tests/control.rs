@@ -237,7 +237,9 @@ fn phone_with(dir: &Folder, audio: anyway_route_app::listen::OpenAudio) -> Arc<M
         },
     );
     // Each press switches at once, as most tests here press.
-    assert_eq!(core.lock().hold(0), "");
+    if core.lock().mode() != "direct" {
+        assert_eq!(core.lock().hold(0), "");
+    }
     core
 }
 
@@ -4141,6 +4143,47 @@ fn press_take(core: &MobileCore, word: &str) {
     assert!(press_lock(core));
 }
 
+/// The very first start after an installation stands on Direct, and says what that is, until the
+/// lock is touched: over a time in the background, and at a later start. Then it opens Locked, as
+/// an app that was there before this rule does.
+#[test]
+fn the_first_start_of_all_is_in_direct_until_the_lock_is_touched() {
+    let dir = Folder::new("firststart");
+    let start = || {
+        let core = phone_elsewhere(&dir);
+        // What the screen does with a lock that has nothing planned, as it opens.
+        core.lock().cancel();
+        core
+    };
+    for n in 0..2 {
+        let core = start();
+        core.set_background(true);
+        core.set_background(false);
+        assert!(!core.lock().beat());
+        let s = lock_state(&core);
+        assert_eq!(s["mode"], "direct", "start {n}");
+        assert_eq!(s["quiet"], "Each press switches at once", "start {n}");
+    }
+    let core = start();
+    assert!(!press_lock(&core));
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    // Direct by holding is what it was: it ends in the background, and at the next start.
+    core.lock().hold(0);
+    core.set_background(true);
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    core.lock().hold(0);
+    drop(core);
+    assert_eq!(lock_state(&start())["mode"], "locked");
+
+    // An update: the folder of the app before is there, with nothing in it.
+    let old = Folder::new("firstupdate");
+    std::fs::create_dir_all(old.0.join("phone")).unwrap();
+    assert_eq!(phone_elsewhere(&old).lock().mode(), "locked");
+    // Deleted and installed anew.
+    std::fs::remove_dir_all(old.0.join("phone")).unwrap();
+    assert_eq!(phone_elsewhere(&old).lock().mode(), "direct");
+}
+
 /// The crossing of the first send channel of engine `from` and output `output` of engine `to`.
 fn crossing_from(core: &MobileCore, from: &str, to: &str, output: u16) -> String {
     let m: serde_json::Value = serde_json::from_str(&core.route_view().matrix()).unwrap();
@@ -4686,7 +4729,7 @@ fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
     let destination = format!("{}:{}", sender.stream.destination, sender.stream.port);
     let row = row_key("Ear only", &destination, 1);
     let cell = serde_json::json!({ "type": "cell", "row": row, "col": col_key(&id, 1) });
-    core.lock().hold(0);
+    // Its first start: in Direct.
     core.act("direct".into(), cell.to_string()).unwrap();
     let patch = lock(&face.core).patch().clone();
     assert_eq!(patch.subscriptions.len(), 1);
@@ -4771,10 +4814,33 @@ fn in_edit_nothing_reaches_a_device_before_take() {
             None => core.act("edit".into(), cell),
         };
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(way.changed(), before, "press {n} reached the engine: {said:?}");
+        assert_eq!(
+            way.changed(),
+            before,
+            "press {n} reached the engine: {said:?}"
+        );
         assert_eq!(core.listen_patch(), ListenPatch::default(), "press {n}");
         assert_eq!(lock_state(&core)["word"], word, "press {n}: {said:?}");
     }
+    // Direct is not to be had while they wait, and the time does not lock them away.
+    assert_eq!(core.lock().hold(0), "2 wait: TAKE or CANCEL first");
+    assert!(!core.lock().beat());
+    let list = lock_list(&core);
+    assert_eq!(list["title"], "2 planned");
+    assert_eq!(list["steps"][1]["heading"], "This phone");
+    let marks = lock_state(&core)["marks"].as_array().unwrap().len();
+    assert_eq!((marks, way.changed()), (2, before));
+
+    // TAKE: both at once. The app sets the ears, for it has the audio session.
+    press_take(&core, "Take 2");
+    core.take();
+    assert!(way.changed() > before);
+    assert_eq!(played_on(&face, 1), ["Stage"]);
+    let ears: serde_json::Value = serde_json::from_str(&core.lock().ears_taken()).unwrap();
+    let left = serde_json::json!({ "ear": "left", "on": true, "source": { "stream": stream, "channel": 2 } });
+    assert_eq!(ears, serde_json::json!([left]));
+    assert_eq!(core.lock().ears_taken(), "[]", "given once");
+    assert_eq!(lock_state(&core)["mode"], "locked");
 }
 
 /// The routing page's edits over a bare control client (what the phone's device pages call).
