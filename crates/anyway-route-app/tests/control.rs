@@ -4903,3 +4903,35 @@ fn in_the_background_nothing_is_asked_for_the_sake_of_asking() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(way.commands(), before + 1);
 }
+
+/// The owner's first evening with the phone, 2026-12-28: a first start, two engines only found (the
+/// Mac and the Pi), the Pi's test tone planned onto the Mac's speakers, TAKE, and it plays there.
+/// Nothing is asked on the way, nothing is added, and no refusal comes.
+#[test]
+fn from_a_first_start_what_is_only_found_is_planned_taken_and_plays() {
+    let dir = Folder::new("open-first");
+    let mac = Face::serve(&dir, "a.toml", "Mac", Mode::Normal);
+    let pi = Face::serve(&dir, "b.toml", "Pi 2", Mode::Normal);
+    let core = phone(&dir);
+    for (face, name) in [(&mac, "Mac"), (&pi, "Pi 2")] {
+        core.found_nearby("127.0.0.1".into(), face.port, name.into());
+        until("the found engine is read", || {
+            core.device(face.id())
+                .is_some_and(|d| d.row.reachable && !d.outputs.is_empty() && !d.sends.is_empty())
+        });
+    }
+    into_edit(&core);
+    let cell = crossing_from(&core, &pi.id(), &mac.id(), 1);
+    assert_eq!(
+        press_edit(&core, cell),
+        "Mic → Mac Speakers L",
+        "planned at the first press"
+    );
+    press_take(&core, "Take 1");
+    core.take();
+    assert_eq!(played_on(&mac, 1), ["Pi 2"]);
+    assert!(played_on(&pi, 1).is_empty());
+    until("the list says so", || lock_list(&core)["title"] == "1 taken");
+    // Its own fields too, and in Direct.
+    assert_eq!(core.set_location(mac.id(), "Living room".into()), Ok(()));
+}
