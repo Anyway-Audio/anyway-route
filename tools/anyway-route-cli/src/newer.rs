@@ -248,9 +248,54 @@ fn lines(engines: &[Runs]) -> Vec<String> {
                 Some(command) => command.clone(),
                 None => "stop it, and start it again".into(),
             };
+            // After a step back to an older release the engine is the newer of the two: the
+            // program in place is not "ready", it is the older one.
+            if e.version.as_deref().is_some_and(|v| is_later(v, VERSION)) {
+                return format!("Anyway Route {runs} runs, a later version than the {VERSION} in place. To change over to the one in place (its sound stops for a few seconds): {how}");
+            }
             format!("Anyway Route {VERSION} is ready; {runs} still runs. To change over (its sound stops for a few seconds): {how}")
         })
         .collect()
+}
+
+/// The numbers of a version, and its pre-release part: `0.1.0-beta.9` is ([0, 1, 0], [beta, 9]).
+fn parts(v: &str) -> (Vec<u64>, Option<Vec<String>>) {
+    let v = v.split('+').next().unwrap_or(v);
+    let (core, pre) = match v.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (v, None),
+    };
+    let numbers = core.split('.').map(|n| n.parse().unwrap_or(0)).collect();
+    (
+        numbers,
+        pre.map(|p| p.split('.').map(String::from).collect()),
+    )
+}
+
+/// Whether version `a` is later than `b`, as semantic versioning orders them: a release is
+/// later than its own pre-releases, and `beta.10` than `beta.9`.
+fn is_later(a: &str, b: &str) -> bool {
+    let ((na, pa), (nb, pb)) = (parts(a), parts(b));
+    if na != nb {
+        return na > nb;
+    }
+    match (pa, pb) {
+        (None, Some(_)) => true,
+        (Some(pa), Some(pb)) => {
+            let before = |x: &String, y: &String| match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                _ => x.cmp(y),
+            };
+            pa.iter()
+                .zip(&pb)
+                .map(|(x, y)| before(x, y))
+                .find(|o| o.is_ne())
+                .map_or(pa.len() > pb.len(), |o| o.is_gt())
+        }
+        _ => false,
+    }
 }
 
 /// The version and the rest of a status line of the engine's ([`status_text`]).
@@ -471,6 +516,19 @@ mod tests {
         );
         let old = of("0.0.9, running on 192.0.2.10; Anyway Route 1.0.0 is ready, taken up when this is started again");
         assert_eq!(old, [format!("Anyway Route {VERSION} is ready; 0.0.9 still runs. To change over (its sound stops for a few seconds): {again}")]);
+        // After a step back: the engine is the later version, and the program in place is no
+        // "ready" one.
+        let later = of("99.0.0, running on 192.0.2.10");
+        assert!(!later[0].contains("is ready"), "{later:?}");
+        assert!(later[0].contains("99.0.0 runs"), "{later:?}");
+        for (a, b) in [
+            ("0.1.0-beta.10", "0.1.0-beta.9"),
+            ("0.1.0", "0.1.0-beta.9"),
+            ("0.2.0-alpha.1", "0.1.9"),
+        ] {
+            assert!(is_later(a, b) && !is_later(b, a), "{a} {b}");
+        }
+        assert!(!is_later(VERSION, VERSION));
         // An engine from before it said its version.
         let earlier = of("running on 192.0.2.10");
         assert!(
