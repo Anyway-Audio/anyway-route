@@ -718,13 +718,6 @@ a.ctx {
   background: var(--mute);
 }
 
-/* Playing, and losing sound: a ring, thicker than the outline of what is silent. */
-.x[data-kind="dropouts"]::after,
-.mk[data-kind="dropouts"] {
-  background: var(--red);
-  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, 3px 3px, 3px 9px, 9px 9px, 9px 3px, 3px 3px);
-}
-
 /* A shaded cell of the grid (td.own), in its key. */
 .mk[data-kind="own"] {
   background: var(--hl);
@@ -1630,6 +1623,13 @@ table {
 
 .x[aria-pressed="true"]::after {
   background: var(--fg);
+}
+
+/* Playing, and losing sound: a ring, thicker than the outline of what is silent. */
+.x[data-kind="dropouts"]::after,
+.mk[data-kind="dropouts"] {
+  background: var(--red);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, 3px 3px, 3px 9px, 9px 9px, 9px 3px, 3px 3px);
 }
 
 .x[data-kind="nosound"]::after {
@@ -2555,7 +2555,7 @@ table.tree tr.leaf td:first-child {
 
 table.tree tr.leaf .kind {
   display: inline-block;
-  width: calc(5 * var(--u));
+  width: calc(6 * var(--u));
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }

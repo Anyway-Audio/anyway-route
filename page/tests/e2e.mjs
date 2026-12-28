@@ -1009,13 +1009,13 @@ async function main() {
   ok(still.built === 0 && still.same, `two seconds of levels rebuild nothing, and the loudest move no crosspoint (${JSON.stringify(still)})`);
 
   // The key under the matrix: every square there is, always; the shaded one looks as the cells do.
-  const key = await browser.evaluate(`(() => { const k = document.getElementById('grid-key'); return {
+  const under = await browser.evaluate(`(() => { const k = document.getElementById('grid-key'); return {
     text: k.innerText.replace(/\\s+/g, ' ').trim(), shown: k.getClientRects().length > 0,
     marks: [...k.querySelectorAll('.mk')].map((m) => m.dataset.kind),
     seen: [...k.querySelectorAll('.mk')].every((m) => { const s = getComputedStyle(m); return m.getBoundingClientRect().width === 12 && (s.backgroundColor !== 'rgba(0, 0, 0, 0)' || s.boxShadow !== 'none'); }),
     shade: [getComputedStyle(k.querySelector('[data-kind="own"]')).backgroundColor, getComputedStyle(document.querySelector('#matrix td.own')).backgroundColor],
   }; })()`);
-  ok(key.shown && key.text === "plays not confirmed fault same device" && same(key.marks, ["playing", "unknown", "nosound", "dropouts", "own"]) && key.seen && key.shade[0] === key.shade[1], `the key under the matrix names every square (${JSON.stringify(key)})`);
+  ok(under.shown && under.text === "plays not confirmed fault same device" && same(under.marks, ["playing", "unknown", "nosound", "dropouts", "own"]) && under.seen && under.shade[0] === under.shade[1], `the key under the matrix names every square (${JSON.stringify(under)})`);
   // "1" over the column, its whole name for a screen reader and in the title.
   const outs = await browser.evaluate(`[...document.querySelectorAll('#matrix th.ch[data-col] button.name')].slice(0, 2).map((b) => [b.textContent, b.getAttribute('aria-label'), b.closest('th').title])`);
   ok(same(outs, [["1", "Out 1", "Engine A · Out 1"], ["2", "Out 2", "Engine A · Out 2"]]), `an output nobody named is its number, and in words its name (${JSON.stringify(outs)})`);
