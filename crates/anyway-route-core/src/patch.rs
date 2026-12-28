@@ -309,8 +309,7 @@ impl Patch {
         }
         // The version first: a newer file may have changed the type of any other field, and
         // would then be taken for a damaged one instead of a newer one the person still owns.
-        let v: VersionOnly =
-            toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
+        let v: VersionOnly = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
         if v.version > NEWEST_VERSION {
             return Err(ReadError::Newer(v.version));
         }
