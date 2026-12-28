@@ -406,20 +406,6 @@ pub fn stop(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|w| unsafe { (*w.inner().cast::<WKWebView>()).stopLoading() })
 }
 
-/// Says something before `then`.
-pub fn say_first(window: &WebviewWindow, words: &str, go_on: &str, then: impl Fn() + 'static) {
-    let (Some(mtm), Ok(parent)) = (MainThreadMarker::new(), window.ns_window()) else {
-        return then();
-    };
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(words));
-    alert.addButtonWithTitle(&NSString::from_str(go_on));
-    let done = RcBlock::new(move |_: NSModalResponse| then());
-    // SAFETY: Tauri gives the live window, on the main thread.
-    let parent = unsafe { &*parent.cast::<NSWindow>() };
-    alert.beginSheetModalForWindow_completionHandler(parent, Some(&done));
-}
-
 pub fn ask(window: &WebviewWindow, q: Question, answer: impl FnOnce(bool) + Send + 'static) {
     let answer = RefCell::new(Answer(Some(Box::new(answer))));
     let (Some(mtm), Ok(parent)) = (MainThreadMarker::new(), window.ns_window()) else {

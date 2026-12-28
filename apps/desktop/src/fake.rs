@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::core::{Changed, Core, Engine, Notice, Shown, View, nothing};
+use crate::core::{Changed, Core, Engine, Notice, Shown, View, nothing, words};
 
 /// The file, as JSON.
 #[derive(Default, serde::Deserialize)]
@@ -51,6 +51,7 @@ impl Script {
     fn shown(self) -> Shown {
         let engine = |e: ScriptEngine| Engine {
             id: e.id,
+            listed: words::listed(&e.name, e.here, None),
             name: e.name,
             state: e.state,
             ok: e.ok,

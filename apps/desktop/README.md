@@ -32,6 +32,7 @@ libraries, and no other for its tray. Windows 11 has the web engine (WebView2).
 | `src/guard.rs` | where the window may go |
 | `src/system/` | what each system's web engine has to be told itself, and the app's one dialog |
 | `src/notify.rs` | the system's notifications |
+| `src/asks.rs` | the system's question whether the app may notify, and one made up for tests |
 | `src/one.rs` | one running app per person, on macOS |
 | `src/menus.rs` | what stands in the menus and the tray, as data |
 | `src/tray_there.rs` | whether this desktop shows tray icons |
@@ -80,16 +81,21 @@ It is somebody else's content.
 - The title, the menus and the tray are the system's own, drawn from the core: they hold when the web
   engine does not. What does not work on this computer (a full disk, notifications the system does
   not take) is said in all three.
+- Where the system has the person asked before an app may notify (macOS), the app never brings that
+  question up by itself: a line under the list of engines says how it stands, with a button. A "Not
+  now", that the system was asked, and that it refused this copy of the app are kept (`alerts.json`).
+  The menu Anyway, Alerts leads to that line.
 
 ## Tests
 
     cargo test --features fake-core
     cargo build --features fake-core && node tests/live.mjs    # Linux: the app itself, a hostile page in it
     cargo build --features fake-core && node tests/hostile.mjs # Linux: the worst a page can do, each on its own
+    cargo build --features fake-core && node tests/alerts.mjs  # Linux: the question whether the app may notify
     cargo build && node tests/engines.mjs                      # Linux: the real core and real engines
     tests/page.sh                                              # Linux: the page's own test in the app's window
 
-`fake-core` does not compile in a release build. The last four need Xvfb, openbox, xdotool, xwininfo, ImageMagick, WebKitWebDriver, Node and Python's gi.
+`fake-core` does not compile in a release build. The last five need Xvfb, openbox, xdotool, xwininfo, ImageMagick, WebKitWebDriver, Node and Python's gi.
 
 ## What differs between the systems
 
@@ -97,5 +103,5 @@ It is somebody else's content.
 |---|---|---|---|
 | Closing the window | leaves the menu bar icon | leaves the tray icon | leaves the tray icon; without a tray (GNOME as it comes) the window is minimized and says so |
 | Pressing a notification | opens the window | opens the window | opens the window |
-| Notifications before installing | need the `.app` bundle; the first start asks the person to allow them | need the Start menu's shortcut, which carries the ID `audio.anyway.desktop` | work |
+| Notifications before installing | need the `.app` bundle; the person turns them on in the window | need the Start menu's shortcut, which carries the ID `audio.anyway.desktop` | work |
 | Window's place kept | yes | yes | size only on Wayland |

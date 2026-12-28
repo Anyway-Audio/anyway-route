@@ -11,6 +11,7 @@
 #[cfg(all(feature = "fake-core", not(debug_assertions)))]
 compile_error!("the feature `fake-core` watches nothing: it is for tests, never for a release");
 
+mod asks;
 mod core;
 #[cfg(feature = "fake-core")]
 mod fake;

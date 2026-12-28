@@ -57,8 +57,7 @@ osa(`tell application "System Events" to tell appearance preferences to set dark
 show("/press", 1); launch();
 await until("first page", () => count("A /press"));
 await sleep(3000); shot("first-start");
-console.log("   the sheet:", ui("get name of every button of sheet 1 of window 1"), "|", ui("get value of every static text of sheet 1 of window 1"));
-console.log("   ", ui(`click button "Continue" of sheet 1 of window 1`)); await sleep(3000); shot("system-question");
+ok(/execution error/.test(ui("get name of sheet 1 of window 1")), "nothing stands over the window at the first start");
 for (const t of [5000, 8000]) { await sleep(t); shot("system-question-later"); }
 console.log("   who shows windows:", osa(`tell application "System Events" to get name of every process whose (count of windows) > 0`)); console.log("   notes:", said().trim());
 const bar = ui("get name of every menu bar item of menu bar 1"); ok(/Anyway, File, Edit, Engine, View, Window, Help/.test(bar), `the app's own menu bar: ${bar}`); console.log("   Engine:", ui(`get name of every menu item of menu 1 of menu bar item "Engine" of menu bar 1`));

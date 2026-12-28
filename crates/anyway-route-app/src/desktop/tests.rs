@@ -929,9 +929,9 @@ fn two_of_one_name_on_this_computer_are_told_apart_by_their_ports() {
     );
     // The window says which of the two it is on.
     assert_eq!(s.title, "Desk (this computer, port 65000)");
-    // One is gone: still two in the list, still told apart.
+    // One does not answer: still told apart.
     let s = b.see(std::slice::from_ref(&two));
-    assert_eq!(s.engines.len(), 2);
+    assert!(!s.engines[0].answers && s.engines[1].answers);
     assert_ne!(s.engines[0].listed, s.engines[1].listed);
 }
 

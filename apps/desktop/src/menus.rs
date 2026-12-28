@@ -117,7 +117,7 @@ fn act(id: &str, words: &str, key: Option<&'static str>) -> Item {
 
 /// An engine's words in a menu, where `&` marks a shortcut's letter unless it is doubled.
 fn engine(e: &Engine) -> Item {
-    let words = words::menu_line(&e.name, e.here, &e.state);
+    let words = words::menu_line(&e.listed, &e.state);
     Item::Engine(
         format!("engine:{}", e.id),
         words.replace('&', "&&"),
@@ -192,6 +192,8 @@ pub fn bar(os: Os, shown: &Shown) -> Vec<(&'static str, Vec<Item>)> {
                     words::APP,
                     vec![
                         sys(About),
+                        // The list of engines, where the line on alerts is.
+                        act("other", words::MENU_ALERTS, None),
                         Item::Line,
                         sys(Services),
                         Item::Line,
@@ -267,6 +269,7 @@ mod tests {
         let engine = |(i, n): (usize, &&str)| Engine {
             id: format!("id{i}"),
             name: n.to_string(),
+            listed: words::listed(n, i == 0, None),
             state: "ok".into(),
             ok: true,
             answers: true,
@@ -404,6 +407,16 @@ mod tests {
         assert!(stays(&two, &tray_menu(&s)));
         s.engines[0].id = "another".into();
         assert!(!stays(&two, &tray_menu(&s)));
+    }
+
+    /// Only where the system has the person asked is there something to set up.
+    #[test]
+    fn the_mac_has_a_way_to_the_alerts() {
+        let way = act("other", words::MENU_ALERTS, None);
+        for os in ALL {
+            let has = all_items(os, &shown(&["Console"])).contains(&way);
+            assert_eq!(has, os == Os::Mac, "{os:?}");
+        }
     }
 
     #[test]

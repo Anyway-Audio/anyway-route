@@ -37,6 +37,8 @@ pub enum Ask {
     Forget(String),
     /// All that do not answer: the list the person was asked about, by its number.
     ForgetLost(u64),
+    /// The button of the line on alerts, or (false) its other one.
+    Alerts(bool),
 }
 
 /// What stands in the window.
@@ -161,6 +163,7 @@ impl Guard {
             .or_else(|| one("choose").map(Ask::Choose))
             .or_else(|| one("address").map(Ask::Address))
             .or_else(|| one("forget").map(Ask::Forget))
+            .or_else(|| one("alerts").map(|v| Ask::Alerts(v == "yes")))
             .or_else(|| one("forget-lost")?.parse().ok().map(Ask::ForgetLost))
     }
 }
@@ -347,6 +350,9 @@ mod tests {
                 Go::Do(Ask::ForgetLost(3))
             );
             assert_eq!(g.judge(&ask(&first, "forget-lost=x")), Go::No);
+            for (said, yes) in [("alerts=yes", true), ("alerts=no", false)] {
+                assert_eq!(g.judge(&ask(&first, said)), Go::Do(Ask::Alerts(yes)));
+            }
             assert_eq!(g.judge(&ask("", "choose=a1")), Go::No);
             assert_eq!(g.judge(&ask(&first, "else=a1")), Go::No);
             assert_eq!(g.judge(&url(own).join("do?choose=a1").unwrap()), Go::No);
