@@ -161,7 +161,7 @@ struct W {
     given: bool,
     /// Whom a person accepted while it played on the second path alone, and who has not left the
     /// place since; and since when only the second path of what plays is sent on.
-    yes: Option<usize>,
+    yes: Option<(usize, u8)>,
     alone: Option<u64>,
     id: u32,
 }
@@ -243,8 +243,14 @@ impl W {
         self.base = self.now;
         self.core = W::open(&self.dir, 0);
         self.held.clear();
-        // (Kept in the patch only of a unit that is known.)
-        self.yes = None;
+        // A yes to one on the second path alone is kept in the patch only of a unit that is known.
+        let known = lock(&self.core)
+            .patch()
+            .get(self.id)
+            .map(|s| s.identity.is_some());
+        if self.yes.take().is_some() && known == Some(false) {
+            (self.confirmed, self.vouched) = Default::default();
+        }
         (self.began, self.sender) = (None, None);
         (self.at, self.from, self.last, self.plays, self.listen) =
             (None, [None; 2], None, None, false);
@@ -542,14 +548,22 @@ impl W {
             let known = known.is_some_and(|k| {
                 k.contains(&format!("from={};", host(u.from))) && !k.contains("disputed")
             });
-            known && !u.sends(0)
+            known && (self.from[0].is_none() || !u.sends(0))
         };
-        let accepted = |i: usize| self.yes == Some(i) && self.alerts().contains("24");
+        let accepted =
+            |i: usize| self.yes.is_some_and(|(y, _)| y == i) && self.alerts().contains("24");
         let wrong = |i: usize, r: &U| {
             let u = &self.units[i];
             u.from != r.from && !other(u) && !known(u) && !accepted(i)
         };
         right.is_some_and(|r| self.plays.is_some_and(|i| wrong(i, r)))
+    }
+    /// Who has played on the second path alone for long enough to be known to do so, and from where.
+    fn alone_now(&self) -> Option<(usize, u8)> {
+        let long = self.alone.is_some_and(|t| self.now - t >= 2_000);
+        self.plays
+            .filter(|_| long)
+            .map(|i| (i, self.units[i].at(1)))
     }
     /// What alert 24 asks now.
     fn asked(&self) -> Option<String> {
@@ -1692,9 +1706,7 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
             w.confirmed.clear();
             w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
             w.word = true;
-            w.yes = w
-                .plays
-                .filter(|_| w.alone.is_some_and(|t| w.now - t >= 2_000));
+            w.yes = w.alone_now();
             w.change(Change::SetSource {
                 id,
                 stream: StreamRef {
@@ -1874,9 +1886,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                     w.confirmed.clear();
                     w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
                     w.word = true;
-                    w.yes = w
-                        .plays
-                        .filter(|_| w.alone.is_some_and(|t| w.now - t >= 2_000));
+                    w.yes = w.alone_now();
                     w.change(Change::SetSource {
                         id,
                         stream: StreamRef {
@@ -2032,16 +2042,16 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 .values()
                 .any(|(s, _)| !named(s) && place(s).is_some_and(here));
             // Whom a person accepted there plays for as long as it sends there, and nowhere else.
-            let gone = |i: usize| {
+            let gone = |(i, from): (usize, u8)| {
                 let u = &w.units[i];
-                u.sends(0) || !second_here(u) || state.fine == Fine::Disabled
+                u.at(1) != from || u.sends(0) || !second_here(u) || state.fine == Fine::Disabled
             };
             let disputed = identity.as_deref().is_some_and(|k| k.contains("disputed"));
             if w.yes.is_some_and(gone) || shared || disputed || !by_name {
                 w.yes = None;
             }
             let off = state.fine == Fine::Disabled;
-            let away = w.yes.is_some() && !off && w.plays != w.yes;
+            let away = w.yes.is_some_and(|(i, _)| w.plays != Some(i)) && !off;
             thrown = if away { thrown + 1 } else { 0 };
             if thrown > 30 {
                 let what = "THROWN OFF: a person accepted it, it sends on, and it does not play";
