@@ -36,12 +36,12 @@ Known limits:
 - **The times below were measured on a PC with a simulated sound card,** not on a Raspberry Pi or another small
   board, and not at the output of a real device. The memory of `--profile small` was measured on a PC too; the
   figures for a Raspberry Pi in [docs/running.md](docs/running.md) are those of an earlier version.
-- **After a cable was out for less than about 1.5 s,** on a network switch that forgets which streams were asked for,
-  sound comes back after 1 to 5 s, at times only after 10 to 30 s. 0.1.0-beta.7 and beta.8 have the same fault, though
-  the entry of beta.7 says 0.5 to 1.3 s: that holds for a cable that was out for longer. A
-  mend is being tested, for the next version.
 - **Two unicast streams that are both sent to one address and port of this computer** cannot be told apart by it: either
   may be heard. Give each a port of its own.
+- **A stream over two paths can play the wrong device, very rarely.** It takes all of this: the stream's device is off;
+  another device, heard on the second path only, was renamed and is still announced under the old name; and somebody
+  routes the stream again just then. When the right device comes back, the wrong one plays on. An alert says so after
+  some three minutes, and routing the stream again cures it. 0.1.0-beta.8 has it too.
 - **After a restart of the engine** an output is silent until its source comes: what it played before is not kept.
 - **PTP by address was not tried with a grandmaster of another make.**
 - **No screen offers another language yet,** though the alerts are ready for it.
@@ -61,6 +61,8 @@ Known limits:
 - **A unicast stream to the same address and port as the new one stops first** (5004 is the usual port), as the computer
   could hand the packets of either to the other. The output is silent for a moment, some 0.2 s, until the new one is
   heard. The same holds where a unicast stream that plays is described anew, and for a Dante device's source.
+  If the new one is announced and its sound never comes, the output stays silent, and its square says that no sound
+  arrives: choose the old one again.
 - **It plays on only while it is itself.** Once the old one has brought nothing for 2 s, or another name is
   announced at its address, it is let go of, so that no other device is heard in its place.
 - **An output is silent when the new stream is there without the channel you chose.** The alert about its channels
@@ -130,6 +132,10 @@ It was 0.1.0-beta.15. Beside what stands above:
 
 ### Fixed
 
+- **After a short break of the cable the sound is back within about 3 s.** On a network switch that forgets which streams
+  were asked for, a cable that was out for up to some 1.5 s could cost 10 to 30 s of silence, as Route itself kept the
+  computer from asking again. 0.1.0-beta.7 and beta.8 have the fault. Measured with 300 breaks of 5 to 1,500 ms on
+  a simulated switch: back after 3.1 s at the latest, half of them within about 1 s.
 - **A Dante device's change of source has no gap,** but between two unicast streams to one port. It was 2 to 210 ms.
 - **A stream on two unicast paths is not taken over by another sender** in a silence, nor when it is joined again. The
   alert says who sends there; route it again to play that one. The same device at a new address plays by itself once

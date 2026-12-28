@@ -558,6 +558,12 @@ struct Ear {
     /// Each with its membership, joined again when the cable is back (`anyway_stream::link`): a
     /// stream that went missing has no session, so this socket alone waits for it.
     sockets: [Option<(UdpSocket, Membership)>; 2],
+    /// Each path's group and interface, with the membership of the last time it was open. All
+    /// that hold a group leave it together when the cable is back, or the system has nothing to
+    /// tell the switch; and a membership that begins only then (this one does, beside a session
+    /// silent for a second) takes the cable for never away. `anyway-stream` 0.1.0-beta.17 and
+    /// before; later ones see to it themselves.
+    known: [Option<(Ipv4Addr, Ipv4Addr, Membership)>; 2],
     /// Why a path cannot be heard: its group cannot be joined on its interface.
     refused: [Option<String>; 2],
     table: [Vec<Heard>; 2],
@@ -586,9 +592,18 @@ impl Ear {
             let opened = group.map(|(interface, s)| {
                 let socket = net::open_receiver(s.destination, s.port, interface, true)?;
                 socket.set_nonblocking(true)?;
-                let mut membership = Membership::joined(s.destination, interface);
+                let known = self.known[p].filter(|k| (k.0, k.1) == (s.destination, interface));
+                let mut membership = match known {
+                    Some((_, _, mut membership)) => {
+                        // Of another socket: this one is joined by it afresh.
+                        membership.change_sources(&socket, &[])?;
+                        membership
+                    }
+                    None => Membership::joined(s.destination, interface),
+                };
                 // It is told of every packet: silent until the first.
                 membership.heard(i64::MIN);
+                self.known[p] = Some((s.destination, interface, membership));
                 Ok::<_, std::io::Error>((socket, membership))
             });
             (self.sockets[p], self.refused[p]) = match opened {
@@ -604,7 +619,11 @@ impl Ear {
     }
 
     fn close(&mut self) {
-        self.sockets = [None, None];
+        for (socket, known) in self.sockets.iter_mut().zip(&mut self.known) {
+            if let (Some((_, membership)), Some(known)) = (socket.take(), known) {
+                known.2 = membership;
+            }
+        }
         self.table = Default::default();
     }
 
@@ -640,6 +659,22 @@ impl Ear {
             paths: std::mem::take(&mut self.table),
         };
         true
+    }
+
+    /// While a session plays and nobody else is listened to: opened once, for a pass, so that its
+    /// memberships know the cable as it is now (see `known`).
+    fn learn(&mut self, paths: [Option<(Ipv4Addr, &StreamInfo)>; 2], now_ns: i64) {
+        if self.is_open() {
+            self.read(now_ns);
+            self.close();
+        } else if self.known.iter().all(Option::is_none)
+            && paths
+                .iter()
+                .flatten()
+                .any(|(_, s)| s.destination.is_multicast())
+        {
+            self.look(paths, false, now_ns);
+        }
     }
 
     /// While a session runs: goes on with the window under way, or starts one that is due.
@@ -690,12 +725,12 @@ impl Held {
         let silent = session
             .last_packet_ns()
             .is_none_or(|t| now_ns.saturating_sub(t) >= QUIET_NS);
+        let second = self.second.as_ref().map(|s| (interfaces.second, s));
+        let paths = [Some((interfaces.first, &self.stream)), second];
         if self.watch || closed || legs || silent {
-            let second = self.second.as_ref().map(|s| (interfaces.second, s));
-            let paths = [Some((interfaces.first, &self.stream)), second];
             self.ear.look(paths, silent, now_ns);
         } else {
-            self.ear.close();
+            self.ear.learn(paths, now_ns);
         }
     }
 }
