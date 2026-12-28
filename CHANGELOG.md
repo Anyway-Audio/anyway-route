@@ -9,6 +9,15 @@ listed at its end.
 
 ## 0.1.0-beta.9 (not released)
 
+### Fixed: a stream stayed away after a short break of the cable
+
+- After a cable was out for up to about a second, on a switch that forgets what a port wanted and does not
+  ask again, a stream could stay away until the switch's next question. The listener that Route opens
+  beside a silent stream, to say who sends, kept its group while the stream's own socket left and joined it
+  again, and the system then has nothing to tell the switch. The two now leave it together. Since beta.7 or
+  before; a cable out for longer was not affected.
+- `scripts/test-short-break.sh` measures it, in network namespaces.
+
 ### Changed: what plays goes on until what you chose is there
 
 - **A press no longer silences the output.** The stream before is heard until the new one has come, and the
