@@ -4316,7 +4316,7 @@ fn weigh_unit(
     };
     sub.accept_next = false;
     remember_unit(sub, kept, acts);
-    let its = from.is_some() && from == sub.known_unit();
+    let its = from.is_some() && from == sub.known_unit() && from == sub.known[0].map(|(_, a)| a);
     if let Some(second) = sub.known[1].filter(|_| its && sub.certain[1] && sub.paired) {
         sub.its_second = Some(([Some(first), Some(second.0)], second.1));
     }
