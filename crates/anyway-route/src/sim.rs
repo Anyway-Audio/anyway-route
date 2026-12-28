@@ -38,12 +38,29 @@ pub(crate) struct Stream {
     pub reader: RingReader,
     /// The level of each channel.
     levels: Vec<f32>,
+    /// Every channel is the number of its frame instead ([`ramp`]).
+    pub ramp: bool,
     next: i64,
     pub sends: bool,
     /// How long its packets are on the way.
     pub late_ms: i64,
     /// Of 100 packets, how many are lost.
     pub loses: u64,
+}
+
+/// After as many frames a [`ramp`] begins anew.
+pub(crate) const RAMP: i64 = 96_000;
+
+/// A frame as a level that says which it is.
+pub(crate) fn ramp(frame: i64) -> f32 {
+    0.2 + 0.6 * frame.rem_euclid(RAMP) as f32 / RAMP as f32
+}
+
+/// Which frame a level is, of the last [`RAMP`] before `now`.
+pub(crate) fn frame_of(level: f32, now: i64) -> f64 {
+    let at = f64::from(level - 0.2) / 0.6 * RAMP as f64;
+    let behind = (now as f64 - at).rem_euclid(RAMP as f64);
+    now as f64 - behind
 }
 
 pub(crate) struct Sim {
@@ -97,6 +114,11 @@ impl Sim {
         MEDIA.frame(PTP_NS + self.now_ns() - self.began_ns)
     }
 
+    /// The frame of the streams' clock at which the device began.
+    pub fn first_frame(&self) -> i64 {
+        MEDIA.frame(PTP_NS)
+    }
+
     /// A stream that sends from now on, a channel for each level. Its number.
     pub fn stream(&mut self, levels: &[f32]) -> usize {
         let (writer, reader) = ring(levels.len(), RATE as usize * 2);
@@ -104,6 +126,7 @@ impl Sim {
             writer,
             reader,
             levels: levels.to_vec(),
+            ramp: false,
             next: self.frame(),
             sends: true,
             late_ms: 0,
@@ -138,7 +161,12 @@ impl Sim {
                 let s = &mut self.streams[n];
                 if sends && !lost {
                     let samples = s.levels.iter().copied().cycle();
-                    let samples: Vec<f32> = samples.take(48 * s.levels.len()).collect();
+                    let mut samples: Vec<f32> = samples.take(48 * s.levels.len()).collect();
+                    if s.ramp {
+                        for (n, frame) in samples.chunks_mut(s.levels.len()).enumerate() {
+                            frame.fill(ramp(next + n as i64));
+                        }
+                    }
                     s.writer.put(MEDIA.timestamp(next), &samples);
                 }
                 s.next += 48;

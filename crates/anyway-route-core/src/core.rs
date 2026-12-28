@@ -4583,6 +4583,7 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
     })
 }
 
+pub mod delay;
 pub mod outputs;
 #[cfg(test)]
 mod tests;

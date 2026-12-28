@@ -15,8 +15,8 @@
 //!
 //! By hand, for long: `J_N=3000 cargo test --release -p anyway-route --lib judge_random -- --nocapture`.
 //! `J_FROM` is the first seed, `J_STEPS` how many changes each run has, `J_KINDS` what may happen beside them
-//! (1: sessions made anew with a break, 2: devices lost or standing still, 4: packets lost; without it each in
-//! turn). One run alone (`J_N=1`) tells all it did, and what the runner held from `J_DUMP` to `J_DUMP_TO`, in ms.
+//! (1: sessions made anew with a break, 2: devices lost or standing still, 4: packets lost, 8: delays chosen;
+//! without it each in turn). One run alone (`J_N=1`) tells all it did, and what the runner held from `J_DUMP` to `J_DUMP_TO`, in ms.
 
 use std::cell::RefCell;
 
@@ -1050,6 +1050,15 @@ fn random(seed: u64, steps: usize, kinds: u64) -> Judge {
                 j.say(format!("stream {n} sends: {on}"));
             }
         }
+        if kinds & 8 > 0 && j.rand(3) == 0 {
+            let id = j.rand(4) as u32;
+            let us = [None, Some(30_000), Some(45_500), Some(80_000)][j.rand(4) as usize];
+            let mut delays = j.runner.delays.clone();
+            delays.remove(&id);
+            delays.extend(us.map(|us| (id, us)));
+            j.say(format!("delays: {delays:?}"));
+            j.runner.set_delays(delays);
+        }
         let wait = [0, 1, 5, 12, 40, 150, 400, 2500][j.rand(8) as usize];
         j.run(wait);
         if j.rand(3) == 0 {
@@ -1089,7 +1098,7 @@ fn judge_random() {
     let (from, n, steps) = (env("J_FROM", 0), env("J_N", 24), env("J_STEPS", 36));
     let mut all: BTreeMap<String, (u64, f64, u64)> = BTreeMap::new();
     for seed in from..from + n {
-        let kinds = env("J_KINDS", [0, 1, 3, 7][seed as usize % 4]);
+        let kinds = env("J_KINDS", [0, 1, 3, 7, 8, 9, 11, 15][seed as usize % 8]);
         let j = random(seed, steps as usize, kinds);
         for (k, (_, ms)) in &j.found {
             let e = all.entry(k.clone()).or_insert((0, 0.0, seed));

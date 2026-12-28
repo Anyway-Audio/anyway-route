@@ -1526,7 +1526,7 @@ impl Pass {
         self.at(Part::Decide);
         let (now, unix) = (self.now_ms(), unix_ms());
         let mut for_lines = Vec::new();
-        let (wanted, chosen);
+        let (wanted, chosen, delays);
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
             self.timed_by
@@ -1555,7 +1555,7 @@ impl Pass {
                     (action, map)
                 })
                 .collect();
-            (wanted, chosen) = (core.wanted(), core.take_chosen());
+            (wanted, chosen, delays) = (core.wanted(), core.take_chosen(), core.delays());
             (actions, core.take_send_actions())
         };
 
@@ -1566,6 +1566,7 @@ impl Pass {
         }
         // Before any of them is applied: it says what goes on until its successor is there.
         self.runner.set_wanted(wanted, chosen);
+        self.runner.set_delays(delays);
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;

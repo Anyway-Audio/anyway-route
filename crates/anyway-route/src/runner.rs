@@ -45,12 +45,14 @@ use crate::levels::{LevelHub, Points, ReceivePoint};
 use crate::outputs::Outputs;
 use crate::sink::Sink;
 
+mod delay;
 #[cfg(test)]
 mod judge;
 #[cfg(test)]
 mod judge2;
 mod lines;
 mod play;
+use delay::Delay;
 pub use lines::channel_set;
 use play::{Driven, Hush, Output, Play};
 
@@ -360,6 +362,8 @@ struct Held {
     played_ms: f64,
     /// When that was last looked at (Paradiso's local clock).
     counted_ns: Option<i64>,
+    /// The delay a person chose, and what was said of it.
+    delay: Delay,
     /// Why the session could not be started or played.
     failed: Option<String>,
     /// No room for its audio: tried again until there is.
@@ -407,6 +411,8 @@ pub struct Runner {
     left: BTreeMap<u32, Left>,
     /// Subscriptions that a person or a controller has just given another stream.
     chosen: BTreeSet<u32>,
+    /// The delays people chose ([`Runner::set_delays`]).
+    delays: BTreeMap<u32, u32>,
     /// Joins that were left for that, or whose outputs were given to others: with nothing to play of
     /// their own, but for what is still heard of them until its successor is there.
     leaving: Vec<(u32, Held)>,
@@ -1757,6 +1763,7 @@ impl Held {
             session_number: 0,
             played_ms: 0.0,
             counted_ns: None,
+            delay: Delay::default(),
         }
     }
 
@@ -1839,7 +1846,10 @@ impl Held {
         let session = self.session.as_ref()?;
         let rate = self.stream.sample_rate;
         let ms_to_frames = |ms: f64| (ms * rate as f64 / 1000.0).round() as u32;
-        let offset = if session.stream_timed() {
+        let offset = if let Some(us) = self.delay.us {
+            // One delay, on one path or two and whatever times it: longer only where the card needs it.
+            LinkOffset::fixed(rate, ms_to_frames(f64::from(us) / 1000.0))
+        } else if session.stream_timed() {
             LinkOffset::told(rate, ms_to_frames(STREAM_ALLOWANCE_MS))
         } else if session.leg_count() > 1 {
             // On two paths the network's part is fixed at the start, covering the slower path
@@ -1859,6 +1869,7 @@ impl Held {
             clock: session.clock(),
             media: session.media(),
             offset,
+            chosen: self.delay.us,
             channels: usize::from(self.stream.channels),
             has: (!self.idle).then(|| session.used_channels()),
             running_late: session.running_late(),
@@ -1989,6 +2000,7 @@ impl Runner {
             beside: BTreeMap::new(),
             left: BTreeMap::new(),
             chosen: BTreeSet::new(),
+            delays: BTreeMap::new(),
             leaving: Vec::new(),
             ptp: BTreeMap::new(),
             serve: None,
@@ -2558,6 +2570,19 @@ impl Runner {
         self.chosen = chosen;
     }
 
+    /// The delays that people chose, in microseconds, by subscription; the others' are automatic. What
+    /// plays at another goes on until it is heard at its new one, in the same block.
+    pub fn set_delays(&mut self, delays: BTreeMap<u32, u32>) {
+        for (id, held) in &mut self.held {
+            let us = delays.get(id).copied();
+            if held.delay.us != us {
+                held.delay = Delay::of(us);
+                held.plays.values_mut().for_each(|p| p.asked = true);
+            }
+        }
+        self.delays = delays;
+    }
+
     /// Takes in which feeds the mixers have begun, for all that is played, before anything is decided.
     fn look(&mut self) {
         let left = self.leaving.iter_mut().map(|(_, h)| h);
@@ -2691,6 +2716,7 @@ impl Runner {
         let mut held = Held::new(stream, want, domain, stream_clock);
         held.go_on(left);
         held.second = second.clone();
+        held.delay = Delay::of(self.delays.get(&id).copied());
         (held.listening, held.watch, held.from) = take;
         held.not_its = not_its;
         let listen = held.listening;
@@ -2931,6 +2957,9 @@ impl Runner {
                 keep_memory(held);
             }
             let (mut report, sample) = report(cards, held, ptp.as_deref(), now_ns);
+            if let Some(said) = delay::mind(held, &report, &sample, now_ns) {
+                self.notes.push((*id, said));
+            }
             report.beside = window_beside(&mut self.beside, *id, interfaces.first, now_ns);
             reports.push((*id, report));
             self.samples.push((*id, sample));
@@ -3391,6 +3420,8 @@ pub(crate) mod tests {
     // Without the feature `ptp` the tests that start PTP clocks are not built, nor is what
     // only they use.
     #![cfg_attr(not(feature = "ptp"), allow(unused_imports, dead_code))]
+    mod delay;
+
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread::JoinHandle;

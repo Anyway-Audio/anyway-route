@@ -82,6 +82,8 @@ pub(super) struct Source {
     pub clock: Arc<dyn ClockSource>,
     pub media: MediaClock,
     pub offset: LinkOffset,
+    /// The delay a person chose, in microseconds, that the offset was made of; None: automatic.
+    pub chosen: Option<u32>,
     pub channels: usize,
     /// Those that the session has memory for now; None: it gave all of it back, and nothing of it is heard.
     pub has: Option<ChannelSet>,
@@ -283,6 +285,7 @@ impl Hush {
             clock: Arc::new(LocalTime),
             media: Hush::MEDIA,
             offset: LinkOffset::fixed(HUSH_RATE, 0),
+            chosen: None,
             channels: 1,
             has: None,
             running_late: Arc::default(),
@@ -671,12 +674,14 @@ impl Play {
         now_ns: i64,
     ) -> Result<Driven, AddError> {
         let own = |f: &Feed| f.source.session == source.session;
-        let same = |f: &Feed| own(f) && same_map(&f.map, map);
+        // Another delay is a feed of its own, which begins in the block in which this one fades.
+        let as_chosen = |f: &Feed| own(f) && f.source.chosen == source.chosen;
+        let same = |f: &Feed| as_chosen(f) && same_map(&f.map, map);
         // Where only outputs that it has lost are not to be played any more, it need not be added anew: that
         // gives the memory of their channels back, once there is room to spare.
         let full = sink.feeds() + 1 >= MAX_FEEDS;
         let enough = |f: &Feed, table: &[Output]| {
-            same(f) && !f.has_lost(table) || full && own(f) && f.plays_now(table, map)
+            same(f) && !f.has_lost(table) || full && as_chosen(f) && f.plays_now(table, map)
         };
         if self.feed.as_ref().is_some_and(|f| enough(f, table)) {
             return Ok(Driven::Same);
