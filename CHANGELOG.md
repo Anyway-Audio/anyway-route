@@ -9,6 +9,20 @@ listed at its end.
 
 ## Unreleased
 
+### Added: the clocks in the apps
+
+- **Clock**, a page of the desktop app beside its engines (and in the menu **Engine**), and in the core for the
+  iPhone app: one sentence says whether everyone is in step, or who is not; then the clock that leads and what it
+  says of itself, each device that follows it with how far off it is, and those that do not say. Two clocks that
+  lead at once, and devices on separate clocks, are said plainly. A device is never called locked while it says
+  that it is not.
+
+### Added: levels in the apps' core
+
+- Every send and receive on the screen has a level, as on the routing page, and so have this phone's two ears. The
+  engines are asked only for what is on the screen, and for nothing while the matrix is not shown. (The iPhone
+  app does not draw them yet. The desktop app shows the engine's page, which has them at its sends.)
+
 ### Changed: the iPhone and iPad app
 
 - **Every device that is found can be used at once.** Nothing has to be added or allowed first: no "Add as

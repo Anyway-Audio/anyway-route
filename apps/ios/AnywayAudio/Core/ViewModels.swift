@@ -673,6 +673,70 @@ struct NoPage: Decodable, Equatable, Sendable {
     let words: String
 }
 
+// MARK: The clock page
+
+/// The clock page (the core's `clock_page::ClockPage`): every word on it, the headings too. The
+/// headings are drawn in capitals; nothing here is worked out from another field.
+struct ClockPage: Decodable, Equatable, Sendable {
+    struct Headings: Decodable, Equatable, Sendable {
+        let page, leads, follow, off, alone, idle, silent: String
+    }
+    struct Row: Decodable, Equatable, Sendable, Identifiable {
+        /// The device's id, to open its page.
+        let id: String
+        let name: String
+        /// "Locked", or what it does instead; "" where the heading says it all.
+        let state: String
+        /// "41 µs", or a word that it does not say; "" for none.
+        let off: String
+        /// It is not in step: `state` in red.
+        let problem: Bool
+    }
+    struct Leading: Decodable, Equatable, Sendable {
+        /// The device's id; nil for a clock that is no device here.
+        let id: String?
+        let name: String
+        /// Whole sentences, drawn in one line after one another.
+        let said: [String]
+        /// "Domain 3" where more than one clock leads; else "".
+        let domain: String
+        let follow: [Row]
+    }
+    let headings: Headings
+    let title: String
+    let lines: [String]
+    let ok: Bool
+    /// One, or several, each with its own followers under it.
+    let clocks: [Leading]
+    let alone: [Row]
+    let idle: [Row]
+    let silent: [Row]
+    /// At the foot; "" for none.
+    let note: String
+}
+
+// MARK: The levels
+
+/// What the mark at a row or a column looks like: told apart by shape, not only by colour.
+enum LevelState: Sendable {
+    /// Nothing is known: a dotted line, never an empty frame.
+    case notMeasured
+    /// An empty frame.
+    case silent
+    /// A bar in the frame, `bar` twelfths of it long.
+    case signal
+    /// The bar full, with a mark at its end.
+    case clip
+}
+
+struct LevelMark: Equatable, Sendable {
+    /// The matrix's key of the row or column.
+    let key: String
+    var state: LevelState = .notMeasured
+    /// 0 to 12.
+    var bar: UInt8 = 0
+}
+
 // MARK: Alerts, a device, a location
 
 struct AlertItem: Decodable, Equatable, Sendable {

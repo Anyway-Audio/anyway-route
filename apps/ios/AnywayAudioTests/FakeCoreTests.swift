@@ -10,7 +10,39 @@ final class CountingObserver: CoreObserver, @unchecked Sendable {
     func coreChanged() { count += 1 }
 }
 
+private final class LevelsTold: LevelObserver, @unchecked Sendable {
+    private(set) var told: [[LevelMark]] = []
+    func levelsChanged(_ marks: [LevelMark]) { told.append(marks) }
+}
+
 struct FakeCoreTests {
+    /// The sample's clocks decode as the core gives them, and say that all is well.
+    @Test func theClockPageIsTheCores() throws {
+        let page = try #require(FakeCore().screen().clocks())
+        #expect(page.title == "Everyone is in step" && page.ok)
+        #expect(page.clocks.count == 1 && page.clocks[0].follow.count == 5)
+        #expect(page.clocks[0].follow[1].off == "12 µs")
+        #expect(page.headings.follow == "Follow it" && !page.note.isEmpty)
+    }
+
+    /// Only the marks that look different are told, and none of what is not shown.
+    @Test func levelsAreToldOfWhatIsShown() {
+        let (core, told) = (FakeCore(), LevelsTold())
+        core.setLevelObserver(told)
+        core.moveLevels()
+        #expect(told.told.isEmpty && core.levelMarks().isEmpty)
+        let keys = (1...24).map { "row \($0)" }
+        core.showLevels(keys)
+        #expect(core.levelMarks().map(\.key) == keys)
+        #expect(Set(told.told.joined().map(\.key)).isSubset(of: keys))
+        core.moveLevels()
+        #expect(told.told.last?.allSatisfy { $0.state == .signal } == true)
+        core.showLevels([])
+        let n = told.told.count
+        core.moveLevels()
+        #expect(told.told.count == n)
+    }
+
     @Test func fixtureHasEachKind() {
         let rows = FakeCore().devices()
         #expect(rows.contains { $0.kind == .engine })

@@ -90,6 +90,7 @@ It is somebody else's content.
 
     cargo test --features fake-core
     cargo build --features fake-core && node tests/live.mjs    # Linux: the app itself, a hostile page in it
+    cargo build --features fake-core && node tests/clocks.mjs  # Linux: its clock page
     cargo build --features fake-core && node tests/hostile.mjs # Linux: the worst a page can do, each on its own
     cargo build --features fake-core && node tests/alerts.mjs  # Linux: the question whether the app may notify
     cargo build && node tests/engines.mjs                      # Linux: the real core and real engines

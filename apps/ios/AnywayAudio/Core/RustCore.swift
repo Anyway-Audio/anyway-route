@@ -185,6 +185,18 @@ final class RustCore: RouteCore, @unchecked Sendable {
         core.setObserver(observer: relay)
     }
 
+    func setLevelObserver(_ observer: LevelObserver?) {
+        core.setLevelObserver(observer: observer.map(LevelRelay.init))
+    }
+
+    func showLevels(_ keys: [String]) { core.showLevels(keys: keys) }
+
+    func levelMarks() -> [LevelMark] { core.levelMarks().map(LevelMark.init) }
+
+    func levelWords(_ key: String) -> String { core.levelWords(key: key) }
+
+    func showClocks(_ show: Bool) { core.showClocks(show: show) }
+
     private func mapped(_ call: () throws -> Void) throws(CoreError) {
         do {
             try call()
@@ -233,6 +245,8 @@ struct RustScreenData: ScreenData {
         view.crossing(mode: mode.rawValue, row: row, col: col).flatMap { Self.decode($0) }
     }
 
+    func clocks() -> ClockPage? { Self.decode(view.clocks()) }
+
     func alerts() -> [AlertItem] { Self.decode(view.alerts()) ?? [] }
 
     func devicePage(_ id: String) -> DevicePage? { view.devicePage(id: id).flatMap { Self.decode($0) } }
@@ -276,6 +290,25 @@ private final class Relay: AnywayRouteMobile.CoreObserver, @unchecked Sendable {
     private let target: CoreObserver
     init(_ target: CoreObserver) { self.target = target }
     func coreChanged() { target.coreChanged() }
+}
+
+private final class LevelRelay: AnywayRouteMobile.LevelObserver, @unchecked Sendable {
+    /// Weak: the core keeps the relay for as long as it runs.
+    private weak var target: LevelObserver?
+    init(_ target: LevelObserver) { self.target = target }
+    func levelsChanged(marks: [AnywayRouteMobile.LevelMark]) { target?.levelsChanged(marks.map(LevelMark.init)) }
+}
+
+private extension LevelMark {
+    init(_ m: AnywayRouteMobile.LevelMark) {
+        let state: LevelState = switch m.state {
+        case .notMeasured: .notMeasured
+        case .silent: .silent
+        case .signal: .signal
+        case .clip: .clip
+        }
+        self.init(key: m.key, state: state, bar: m.bar)
+    }
 }
 
 private extension DeviceKind {

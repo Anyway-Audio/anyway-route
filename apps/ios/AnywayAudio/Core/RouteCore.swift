@@ -141,6 +141,12 @@ protocol CoreObserver: AnyObject, Sendable {
     func coreChanged()
 }
 
+/// Told of the levels' marks that look different now, and of no other: from the core's thread, at
+/// most ten times a second. Set the marks named; draw nothing else for it.
+protocol LevelObserver: AnyObject, Sendable {
+    func levelsChanged(_ marks: [LevelMark])
+}
+
 /// The routing view of the devices as they stood when it was made: what the screens draw, as
 /// the core decides it.
 protocol ScreenData: Sendable {
@@ -159,6 +165,8 @@ protocol ScreenData: Sendable {
     /// The crossing in words; nil when its row or column is no longer there.
     func crossing(_ mode: Mode, row: String, col: String) -> Crossing?
     func alerts() -> [AlertItem]
+    /// The clock page; nil: not the core's.
+    func clocks() -> ClockPage?
     func devicePage(_ id: String) -> DevicePage?
     /// What to offer while a location is typed for device `except`.
     func suggest(except: String, typed: String) -> [Suggestion]
@@ -176,6 +184,7 @@ protocol ScreenData: Sendable {
 
 extension ScreenData {
     var routeView: RouteView? { nil }
+    func clocks() -> ClockPage? { nil }
 }
 
 protocol RouteCore: AnyObject, Sendable {
@@ -271,9 +280,28 @@ protocol RouteCore: AnyObject, Sendable {
     /// phone's interface now. Waits for the browse before to end: not on the main thread.
     func networkChanged()
     func setObserver(_ observer: CoreObserver?)
+    func setLevelObserver(_ observer: LevelObserver?)
+    /// The rows and columns whose level marks are drawn now, by the matrix's keys: what is on the
+    /// screen, not all there is, for the engines measure only while asked. Empty when the matrix
+    /// is not shown or a sheet covers it. (In the background the core stops by itself.)
+    func showLevels(_ keys: [String])
+    /// The marks of those, as the observer was told them last.
+    func levelMarks() -> [LevelMark]
+    /// A mark in words, for VoiceOver.
+    func levelWords(_ key: String) -> String
+    /// The clock page is on the screen, or not any more: how far off each clock is, is asked for
+    /// only while it is.
+    func showClocks(_ show: Bool)
 }
 
 extension RouteCore {
+    /// A core with no levels (the tests' stand-ins).
+    func setLevelObserver(_ observer: LevelObserver?) {}
+    func showLevels(_ keys: [String]) {}
+    func levelMarks() -> [LevelMark] { [] }
+    func levelWords(_ key: String) -> String { "" }
+    func showClocks(_ show: Bool) {}
+
     /// Until the core gives its own (one function shared with the page): the stand-in rule, from
     /// the devices and the search.
     func linkSummary() -> LinkSummary {
