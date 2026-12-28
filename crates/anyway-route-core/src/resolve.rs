@@ -4081,7 +4081,7 @@ fn weigh_unit(
         let its = given.is_some() && unit.session == given;
         let device = device_of(devices, b, unit.device.as_ref());
         let same = device.is_some() && device == unit.device;
-        let same = same || sub.known_unit() == Some(b) || sub.accepted == Some(b);
+        let same = same || sub.is_its_second(b) || sub.accepted == Some(b);
         let at = at[1].filter(|_| sub.certain[1]);
         if unit.is_known() && !(twin || its || same) {
             sub.doubted(b, false, false, false);
@@ -4773,10 +4773,9 @@ impl Resolver {
             let same = person && plays.is_some() && plays == sub.known_unit();
             sub.not_rival = sub.rival.or(sub.not_rival.filter(|_| same));
             let receiving = sub.state.fine == Fine::Receiving;
-            let alone = sub
-                .joined
-                .as_ref()
-                .filter(|j| receiving && j.from[0].is_none());
+            let first_down = sub.path_down.is_some_and(|(p, _)| p == 0);
+            let alone = sub.joined.as_ref();
+            let alone = alone.filter(|j| receiving && (first_down || j.from[0].is_none()));
             sub.accepted = alone.and_then(|j| j.from[1]);
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.

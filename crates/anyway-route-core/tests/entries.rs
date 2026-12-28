@@ -1673,7 +1673,9 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
             w.confirmed.clear();
             w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
             w.word = true;
-            w.yes = w.plays.filter(|_| w.from[0].is_none());
+            w.yes = w
+                .plays
+                .filter(|i| w.from[0].is_none() || !w.units[*i].sends(0));
             w.change(Change::SetSource {
                 id,
                 stream: StreamRef {
@@ -1850,7 +1852,9 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                     w.confirmed.clear();
                     w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
                     w.word = true;
-                    w.yes = w.plays.filter(|_| w.from[0].is_none());
+                    w.yes = w
+                        .plays
+                        .filter(|i| w.from[0].is_none() || !w.units[*i].sends(0));
                     w.change(Change::SetSource {
                         id,
                         stream: StreamRef {
