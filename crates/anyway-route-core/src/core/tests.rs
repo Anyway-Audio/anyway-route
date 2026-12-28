@@ -70,6 +70,7 @@ fn sub(id: u32, name: &str, map: &[(u16, u16)], stored: Option<&StreamInfo>) -> 
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
+        delay_us: None,
         map: map
             .iter()
             .map(|&(output, channel)| MapEntry { output, channel })
@@ -2077,7 +2078,7 @@ fn a_newer_version_is_unreadable() {
     let d = Dir::new("v3");
     let text = fs::read_to_string(open_sends_path(&d))
         .unwrap()
-        .replace("version = 4", "version = 7");
+        .replace("version = 4", "version = 8");
     // No checksum line: with one that fails, a version number is read as damage.
     let text: String = text
         .lines()

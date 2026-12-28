@@ -27,6 +27,14 @@ pub struct Subscription {
     pub last_ptp: bool,
     /// 0 = none.
     pub redundant_set: u16,
+    /// The delay a person chose, in microseconds ([`DELAY_US`]); None: automatic. New in version 7;
+    /// in an older file it is read past.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_delay"
+    )]
+    pub delay_us: Option<u32>,
     #[serde(default)]
     pub map: Vec<MapEntry>,
     /// 1 or 2; the engine runs the first.

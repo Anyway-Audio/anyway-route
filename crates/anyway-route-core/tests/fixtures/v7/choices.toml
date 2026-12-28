@@ -1,0 +1,89 @@
+version = 7
+name = "Golden Engine"
+location = "FOH Booth"
+outputs = [
+    "Out 1",
+    "Out 2",
+    "Out 3",
+]
+inputs = [
+    "In 1",
+    "In 2",
+]
+default_send_decided = true
+last_id = 2
+sends_on_card = true
+
+[card]
+kind = "virtual"
+outputs = 2
+inputs = 2
+
+[[known_output]]
+block = 1
+name = "Speakers"
+outputs = [
+    "Speakers 1",
+    "Speakers 2",
+]
+
+[[known_output]]
+block = 2
+id = "example.usb-two"
+name = "USB Two"
+outputs = [
+    "Left",
+    "Right",
+]
+
+[message]
+to = "https://example.com/alerts?of=foh"
+level = "fail"
+
+[[subscription]]
+id = 1
+label = "Stage"
+name = "Example Stage"
+enabled = true
+last_ptp = true
+redundant_set = 0
+delay_us = 2000
+
+[[subscription.map]]
+output = 1
+channel = 1
+
+[[subscription.map]]
+output = 3
+channel = 2
+
+[[subscription.map]]
+output = 257
+channel = 1
+
+[[subscription.map]]
+output = 514
+channel = 1
+
+[[subscription.path]]
+endpoint = 1
+
+[[send]]
+id = 2
+uid = "00112233445566778899aabbccddeeff"
+session_id = 7
+name = "Example Desk"
+enabled = true
+group = "239.69.1.2"
+port = 5004
+sources = [
+    2,
+    0,
+    2,
+]
+
+[send.format]
+encoding = "L24"
+sample_rate = 48000
+frames_per_packet = 48
+# crc32 44f62b1f: written by Anyway Route over the lines above; remove this line if you edit the file by hand

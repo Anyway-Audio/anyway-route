@@ -21,8 +21,9 @@
 //!    diff, and check the fixtures still load.
 
 use anyway_route_core::patch::{
-    Card, CardKind, ClockPin, Follow, Format, KnownOutput, MapEntry, Patch, PathEntry, SendStream,
-    Subscription, CARD_VERSION, LOCATION_VERSION, NEWEST_VERSION, PATCH_VERSION,
+    Card, CardKind, ClockPin, Follow, Format, KnownOutput, MapEntry, Message, MessageLevel, Patch,
+    PathEntry, SendStream, Subscription, CARD_VERSION, LOCATION_VERSION, NEWEST_VERSION,
+    PATCH_VERSION,
 };
 use anyway_route_core::store::{Loaded, Store};
 use std::fs;
@@ -89,6 +90,7 @@ fn v3_full() -> Patch {
         enabled: true,
         last_ptp: true,
         redundant_set: 1,
+        delay_us: None,
         map: vec![
             MapEntry {
                 output: 1,
@@ -120,6 +122,7 @@ fn v3_full() -> Patch {
         enabled: false,
         last_ptp: false,
         redundant_set: 0,
+        delay_us: None,
         map: vec![MapEntry {
             output: 4,
             channel: 1,
@@ -253,6 +256,7 @@ fn the_version_3_bytes_written_for_what_is_followed_are_pinned() {
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
+            delay_us: None,
             map: vec![MapEntry {
                 output: id as u16,
                 channel: 1,
@@ -294,6 +298,7 @@ fn v4_card() -> Patch {
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
+        delay_us: None,
         map: vec![
             MapEntry {
                 output: 1,
@@ -363,8 +368,7 @@ fn a_location_over_a_card_is_written_as_version_5_with_the_card() {
 }
 
 /// New in version 6: the sound outputs beside the card, and routes on them.
-#[test]
-fn the_version_6_bytes_written_for_other_outputs_are_pinned() {
+fn v6_known() -> Patch {
     let mut p = v4_card();
     let known = |block, id: &str, name: &str, outputs: &[&str]| KnownOutput {
         block,
@@ -380,9 +384,106 @@ fn the_version_6_bytes_written_for_other_outputs_are_pinned() {
     for output in [257, 514] {
         p.subscriptions[0].map.push(MapEntry { output, channel: 1 });
     }
-    let bytes = saved(&p, "known");
+    p
+}
+
+#[test]
+fn the_version_6_bytes_written_for_other_outputs_are_pinned() {
+    let bytes = saved(&v6_known(), "known");
     assert!(String::from_utf8_lossy(&bytes).starts_with("version = 6\n"));
     check_golden_in(6, "known-outputs.toml", &bytes);
+}
+
+/// New in version 7: a delay a person chose, a send's channel with no input, and whom the engine
+/// tells; here over everything version 6 holds.
+fn v7_choices() -> Patch {
+    let mut p = v6_known();
+    p.location = "FOH Booth".into();
+    p.subscriptions[0].delay_us = Some(2_000);
+    p.add_send(SendStream {
+        id: 2,
+        uid: "00112233445566778899aabbccddeeff".into(),
+        session_id: 7,
+        name: "Example Desk".into(),
+        enabled: true,
+        group: Ipv4Addr::new(239, 69, 1, 2),
+        port: 5004,
+        sources: vec![2, 1, 2],
+        format: Format::default(),
+    })
+    .unwrap();
+    p.sends[0].sources[1] = 0;
+    p.message = Some(Message {
+        to: "https://example.com/alerts?of=foh".into(),
+        level: MessageLevel::Fail,
+    });
+    p
+}
+
+#[test]
+fn the_version_7_bytes_written_for_a_persons_choices_are_pinned() {
+    let bytes = saved(&v7_choices(), "choices");
+    assert!(String::from_utf8_lossy(&bytes).starts_with("version = 7\n"));
+    check_golden_in(7, "choices.toml", &bytes);
+}
+
+/// Each of the three raises the file to version 7 by itself, and none left brings it back to the
+/// version it was, the same bytes.
+#[test]
+fn a_file_is_version_7_only_while_it_holds_a_choice() {
+    let plain = v6_known();
+    let before = saved(&plain, "way-back");
+    let all = v7_choices();
+    let (mut delay, mut message) = (plain.clone(), plain.clone());
+    delay.subscriptions[0].delay_us = Some(1_000);
+    message.message = all.message.clone();
+    let mut gap = v3_full();
+    gap.sends[0].sources[0] = 0;
+    for p in [&delay, &message, &gap] {
+        assert!(saved(p, "one").starts_with(b"version = 7\n"));
+    }
+    delay.version = 7;
+    delay.subscriptions[0].delay_us = None;
+    assert_eq!(saved(&delay, "back"), before);
+}
+
+/// A computer updated from beta.7, .8 or .9 (the fixture is what all three write): nothing is lost,
+/// the first choice keeps the older file's bytes, and those are what an older program goes back to.
+#[test]
+fn a_version_6_file_keeps_every_route_forward_and_back() {
+    let text = fs::read_to_string(fixtures().join("v6/known-outputs.toml")).unwrap();
+    let d = Dir::new("forward-back");
+    let file = d.0.join("patch.toml");
+    fs::write(&file, &text).unwrap();
+    let mut store = Store::at(file.clone());
+    let Loaded::Patch(mut p) = store.load() else {
+        panic!("not read");
+    };
+    assert_eq!(p, v6_known_as_read());
+    // A save with no choice: the same bytes, no copy.
+    store.save(&p).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    let kept = d.0.join("patch.toml.v6");
+    assert!(!kept.exists());
+    p.subscriptions[0].delay_us = Some(6_000);
+    store.save(&p).unwrap();
+    assert!(fs::read_to_string(&file)
+        .unwrap()
+        .starts_with("version = 7\n"));
+    assert_eq!(fs::read_to_string(&kept).unwrap(), text);
+    // The routes of the version 7 file are those of the version 6 one.
+    let (seven, _) = Patch::parse_file(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(seven.subscriptions[0].map, v6_known().subscriptions[0].map);
+    // The choice taken back: version 6 again, readable by the older program as it stands.
+    p.subscriptions[0].delay_us = None;
+    store.save(&p).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+fn v6_known_as_read() -> Patch {
+    let mut p = v6_known();
+    p.version = 6;
+    p
 }
 
 #[test]
@@ -408,12 +509,13 @@ fn every_fixture_of_every_version_loads() {
             assert_eq!(p.version, version.max(PATCH_VERSION), "{}", file.display());
             // Version 4 holds a card; version 5 holds a location, and a card when it says so.
             let name = file.file_name().unwrap().to_string_lossy();
-            let card =
-                version == CARD_VERSION || (version == LOCATION_VERSION && name.contains("card"));
+            let card = version == CARD_VERSION
+                || (version == LOCATION_VERSION && name.contains("card"))
+                || version > LOCATION_VERSION;
             assert_eq!(p.card.is_some(), card, "{}", file.display());
             assert_eq!(
                 !p.location.is_empty(),
-                version == LOCATION_VERSION,
+                version == LOCATION_VERSION || version == 7,
                 "{}",
                 file.display()
             );
@@ -443,11 +545,13 @@ fn every_fixture_of_every_version_loads() {
 /// compatible field addition cannot fail on a file nobody may edit.
 #[test]
 fn every_golden_round_trips_byte_for_byte() {
-    let goldens = [3, 4, 5, 6].map(|v| format!("tests/golden/v{v}")).map(|g| {
-        fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(g))
-            .unwrap()
-            .collect::<Vec<_>>()
-    });
+    let goldens = [3, 4, 5, 6, 7]
+        .map(|v| format!("tests/golden/v{v}"))
+        .map(|g| {
+            fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(g))
+                .unwrap()
+                .collect::<Vec<_>>()
+        });
     for file in goldens.into_iter().flatten() {
         let file = file.unwrap().path();
         let want = fs::read(&file).unwrap();
@@ -618,6 +722,16 @@ const PINS: &[(&str, usize, &str)] = &[
         "v5/location.toml",
         320,
         "1d5392ce96d394986de0180b160349eb676b2e150fd5546adee56d5e4c536423",
+    ),
+    (
+        "v6/known-outputs.toml",
+        890,
+        "712f811bbf9fe1eedba49877a1621126a896b09319e17718c58d40bb4c5c2cb6",
+    ),
+    (
+        "v7/choices.toml",
+        1239,
+        "072d5adb01cc8aff62876ca2768f8b9db1689fe41b9902392ea63c7990db4cfa",
     ),
 ];
 

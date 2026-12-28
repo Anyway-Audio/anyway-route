@@ -890,6 +890,7 @@ mod tests {
                     follow: Some(Follow::Name),
                     last_ptp: false,
                     redundant_set: 0,
+                    delay_us: None,
                     map: vec![MapEntry { output: 1, channel: 1 }],
                     paths: vec![PathEntry { endpoint: n as u32 + 1, sdp: Some(sdp) }],
                 };

@@ -50,6 +50,7 @@ fn sub(id: u32, name: &str, stored: Option<&StreamInfo>) -> Subscription {
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
+        delay_us: None,
         map: vec![
             MapEntry {
                 output: 1,

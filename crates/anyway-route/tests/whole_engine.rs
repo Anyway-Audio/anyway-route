@@ -113,6 +113,7 @@ fn sub(name: &str, sdp: Option<String>) -> Subscription {
         enabled: true,
         last_ptp: false,
         redundant_set: 0,
+        delay_us: None,
         map: vec![MapEntry {
             output: 3,
             channel: 1,

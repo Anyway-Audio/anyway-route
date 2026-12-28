@@ -1802,9 +1802,10 @@ impl Core {
     ) -> Result<RoutesEdit, Refused> {
         let mut resourced = Vec::new();
         for (id, sources) in sends {
-            edit.patch.check_sources(sources)?;
-            let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
+            let send = edit.patch.send(*id).ok_or(PatchError::UnknownId(*id))?;
             if send.sources != *sources {
+                edit.patch.check_sources(sources)?;
+                let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
                 let was = std::mem::replace(&mut send.sources, sources.clone());
                 resourced.push((*id, was));
             }
@@ -2137,7 +2138,10 @@ impl Core {
         change(send);
         let send = send.clone();
         send.check_change(&was)?;
-        copy.check_sources(&send.sources)?;
+        // One left as it was may have a channel with no input, from the file.
+        if send.sources != was.sources {
+            copy.check_sources(&send.sources)?;
+        }
         if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
             return Err(PatchError::DuplicateSendName.into());
         }

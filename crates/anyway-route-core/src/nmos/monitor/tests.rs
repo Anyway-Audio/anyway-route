@@ -217,6 +217,7 @@ fn subscription(refclk: Option<&str>) -> Subscription {
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
+        delay_us: None,
         map: vec![],
         paths: vec![PathEntry { endpoint: 1, sdp }],
     }

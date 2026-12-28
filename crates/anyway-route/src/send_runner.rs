@@ -591,7 +591,8 @@ impl SessionSends {
             let _ = self.check_source(true);
         }
         let source = self.source.as_mut().ok_or("no input device")?;
-        let pick: Vec<u16> = picked.iter().map(|s| s.saturating_sub(1)).collect();
+        let pick: Option<Vec<u16>> = picked.iter().map(|s| s.checked_sub(1)).collect();
+        let pick = pick.ok_or("a channel has no input")?;
         Ok((source.packet_source(&pick)?, pick.len()))
     }
 }

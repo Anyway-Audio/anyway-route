@@ -13,6 +13,7 @@ fn sub(id: u32, name: &str, map: &[(u16, u16)]) -> Subscription {
         enabled: true,
         last_ptp: false,
         redundant_set: 0,
+        delay_us: None,
         map: map
             .iter()
             .map(|&(output, channel)| MapEntry { output, channel })
@@ -1006,8 +1007,8 @@ fn parse_file_reports_which_way_a_file_is_refused() {
         Err(ReadError::Syntax(_))
     ));
     assert!(matches!(
-        Patch::parse_file("version = 7\nname = \"n\"\noutputs = []\n"),
-        Err(ReadError::Newer(7))
+        Patch::parse_file("version = 8\nname = \"n\"\noutputs = []\n"),
+        Err(ReadError::Newer(8))
     ));
     assert!(matches!(
             Patch::parse_file("version = 2\nname = \"n\"\noutputs = []\nlast_id = 0\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.map]]\noutput = 1\nchannel = 1\n"),
@@ -1136,8 +1137,8 @@ fn a_card_is_read_from_version_4_read_past_in_an_older_file_and_checked() {
     }
     // A version above 6 is refused as newer.
     assert!(matches!(
-        Patch::parse_file("version = 7\nname = \"n\"\noutputs = []\n"),
-        Err(ReadError::Newer(7))
+        Patch::parse_file("version = 8\nname = \"n\"\noutputs = []\n"),
+        Err(ReadError::Newer(8))
     ));
 }
 
@@ -1203,9 +1204,129 @@ fn a_version_5_location_the_rules_refuse_refuses_the_file() {
 }
 
 #[test]
-fn a_version_7_file_is_refused() {
+fn a_version_8_file_is_refused() {
     assert!(matches!(
-        Patch::parse_file("version = 7\nname = \"n\"\noutputs = []\n"),
-        Err(ReadError::Newer(7))
+        Patch::parse_file("version = 8\nname = \"n\"\noutputs = []\n"),
+        Err(ReadError::Newer(8))
     ));
+}
+
+/// What version 7 added, written into an older file, is read past, whatever it is; in a version 7
+/// file it refuses the file when it is wrong, and says where.
+#[test]
+fn a_choice_is_read_past_below_version_7_and_checked_in_it() {
+    let text = |version: u32, delay: &str, message: &str| {
+        format!(
+            "version = {version}\nname = \"n\"\noutputs = [\"1\"]\n{message}\n\
+             [[subscription]]\nid = 1\nlabel = \"\"\nname = \"Desk\"\nenabled = true\nlast_ptp = false\n\
+             redundant_set = 0\ndelay_us = {delay}\npath = [{{ endpoint = 1 }}]\n"
+        )
+    };
+    let good = "[message]\nto = \"http://a\"\nlevel = \"warn\"";
+    let (p, _) = Patch::parse_file(&text(7, "1000", good)).unwrap();
+    assert_eq!(p.subscriptions[0].delay_us, Some(1_000));
+    assert_eq!(p.message.unwrap().level, MessageLevel::Warn);
+    Patch::parse_file(&text(7, "250000", "")).unwrap();
+    let long = format!(
+        "[message]\nto = \"http://{}\"\nlevel = \"warn\"",
+        "a".repeat(MAX_MESSAGE_TO)
+    );
+    for (delay, message, says) in [
+        ("0", "", "delay_us"),
+        ("999", "", "delay_us"),
+        ("250001", "", "delay_us"),
+        ("-1", "", "delay_us"),
+        ("4294968296", "", "delay_us"),
+        ("1.5", "", "delay_us"),
+        ("\"2 ms\"", "", "delay_us"),
+        ("[2000]", "", "delay_us"),
+        ("1000", "message = 5", "message"),
+        ("1000", "[message]\nto = \"http://a\"", "message"),
+        (
+            "1000",
+            "[message]\nto = \"http://a\"\nlevel = \"loud\"",
+            "message",
+        ),
+        (
+            "1000",
+            "[message]\nto = \"http://a\"\nlevel = \"warn\"\ncc = 1",
+            "message",
+        ),
+        (
+            "1000",
+            "[message]\nto = \"ftp://a\"\nlevel = \"warn\"",
+            "message",
+        ),
+        (
+            "1000",
+            "[message]\nto = \"http:///x\"\nlevel = \"warn\"",
+            "message",
+        ),
+        (
+            "1000",
+            "[message]\nto = \"http://a b\"\nlevel = \"warn\"",
+            "message",
+        ),
+        (
+            "1000",
+            "[message]\nto = \"http://a\\n\"\nlevel = \"warn\"",
+            "message",
+        ),
+        ("1000", long.as_str(), "message"),
+    ] {
+        match Patch::parse_file(&text(7, delay, message)) {
+            Err(ReadError::Contradicts(why)) => assert!(why.contains(says), "{why}"),
+            other => panic!("{delay} {message}: {other:?}"),
+        }
+        for version in [3, 5, 6] {
+            let (p, _) = Patch::parse_file(&text(version, delay, message))
+                .unwrap_or_else(|e| panic!("version {version}: {delay} {message}: {e:?}"));
+            assert_eq!((p.subscriptions[0].delay_us, p.message), (None, None));
+        }
+    }
+}
+
+/// A send's channel with no input: only from version 7 on, and never all of them.
+#[test]
+fn a_sends_channel_without_an_input_is_read_only_from_version_7_on() {
+    let text = |version: u32, sources: &str| {
+        format!(
+            "version = {version}\nname = \"n\"\noutputs = []\ninputs = [\"1\", \"2\"]\n[[send]]\nid = 1\n\
+             uid = \"00112233445566778899aabbccddeeff\"\nsession_id = 7\nname = \"Desk\"\nenabled = true\n\
+             group = \"239.69.1.2\"\nport = 5004\nsources = {sources}\n"
+        )
+    };
+    let (p, _) = Patch::parse_file(&text(7, "[0, 2]")).unwrap();
+    assert_eq!(p.sends[0].sources, [0, 2]);
+    assert_eq!(p.file_version(), CHOICES_VERSION);
+    // A controller's own pick may not have one yet.
+    assert!(p.check_sources(&[0, 2]).is_err());
+    for (version, sources) in [
+        (6, "[0, 2]"),
+        (3, "[2, 0]"),
+        (7, "[0]"),
+        (7, "[0, 0]"),
+        (7, "[]"),
+        (7, "[0, 3]"),
+        (7, "[1, 0, 0, 0, 0, 0, 0, 0, 0]"),
+    ] {
+        let read = Patch::parse_file(&text(version, sources));
+        assert!(
+            matches!(read, Err(ReadError::Contradicts(_))),
+            "{version} {sources}"
+        );
+    }
+}
+
+/// A patch with nothing but a message is written so that it reads: the table stands after the keys.
+#[test]
+fn a_message_in_an_empty_patch_is_read_again() {
+    let mut p = Patch::new("n", None, vec![]);
+    p.message = Some(Message {
+        to: "https://example.com".into(),
+        level: MessageLevel::Warn,
+    });
+    p.version = p.file_version();
+    let text = toml::to_string_pretty(&p).unwrap();
+    assert_eq!(Patch::parse_file(&text).unwrap().0, p, "{text}");
 }
