@@ -1607,6 +1607,51 @@ fn nobody_else_is_taken_for_the_unit_known_on_the_second_path() {
     assert!(bad.is_empty(), "{all:#?}, the first:\n{first}");
 }
 
+/// On the second path alone, by the address of its second port, which no announcement gives: with
+/// another name announced there the unit known plays on, one renamed is silent within a second,
+/// and so is one of which nothing is known; and why is said.
+#[test]
+fn another_name_on_the_second_path_alone_silences_whom_nothing_tells() {
+    for (n, (known, renamed)) in [(true, false), (true, true), (false, false), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
+        for again in [false, true] {
+            let what = format!("known {known}, renamed {renamed}, again {again}");
+            let mut w = W::new(&format!("name{n}{again}"));
+            let d = w.unit(0, 0, 11, 11, true);
+            let v = w.unit(1, 0, 13, 13, false);
+            for i in [d, v] {
+                (w.units[i].twice, w.units[i].own2) = (true, true);
+            }
+            if !known {
+                w.units[d].down = [true, false];
+            }
+            w.run(1_000);
+            let u = w.units[d].clone();
+            w.enter(Click, &u, true);
+            w.run(60_000);
+            w.units[d].down = [true, false];
+            w.run(5_000);
+            if again {
+                w.restart();
+                w.run(5_000);
+            }
+            assert_eq!(w.plays, Some(d), "{what}: {}", w.log.join("\n"));
+            let named = if renamed { d } else { v };
+            w.units[named].name = 1;
+            (w.units[named].on, w.units[named].next) = (true, w.now + 100);
+            w.run(1_500);
+            let played = w.run(30_000)[d].0;
+            let want = if known && !renamed { 30_000 } else { 0 };
+            assert_eq!(played, want, "{what}: {}", w.log.join("\n"));
+            let state = lock(&w.core).state(w.id).cloned().unwrap();
+            let said = state.taken.is_some() || state.stranger.is_some();
+            assert!(want > 0 || said, "{what}: {state:?}");
+        }
+    }
+}
+
 /// What a person accepted once is not asked again: with nothing announced, whoever was known
 /// before, over gaps and engine starts, with no wait.
 #[test]
