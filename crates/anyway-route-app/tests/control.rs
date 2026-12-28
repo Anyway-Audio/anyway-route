@@ -4093,7 +4093,7 @@ fn a_plan_and_what_became_of_a_take_are_kept_when_the_app_is_closed() {
         "{s}"
     );
     let l = lock_list(&core);
-    assert_eq!(l["steps"][0]["after"], ". Off as before", "{l}");
+    assert_eq!(l["steps"][0]["after"], ". Stays off", "{l}");
     assert!(played_on(&face, 1).is_empty());
     core.lock().again(&core.route_view());
     press_take(&core, "Take 1");
@@ -4130,7 +4130,7 @@ fn what_an_engine_silent_at_the_take_plays_is_said_once_it_answers_again() {
     assert_eq!(step()["after"], "", "nothing is known of it");
     way.hangs(false);
     until("it is said what it plays", || {
-        step()["after"] == ". Off as before"
+        step()["after"] == ". Stays off"
     });
     assert_eq!(step()["red"], "the device did not answer");
     assert!(way.none_ended());
