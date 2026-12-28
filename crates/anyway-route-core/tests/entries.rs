@@ -570,8 +570,8 @@ impl W {
         };
         let accepted = |i: usize| {
             let there = Some((i, self.units[i].at(1), self.units[i].group));
-            self.said_yes == there && self.told_beside
-                || [self.said_yes, self.pressed].contains(&there) && self.alerts().contains("24")
+            [self.said_yes, self.pressed].contains(&there)
+                && (self.told_beside || self.alerts().contains("24"))
         };
         let wrong = |i: usize, r: &U| {
             let u = &self.units[i];
@@ -595,7 +595,8 @@ impl W {
         let again = yes.is_some() && yes == self.said_yes;
         self.told_beside = again && self.told_beside || self.alerts().contains("24");
         (self.yes, self.said_yes) = (yes, yes);
-        let alone = self.plays.filter(|_| self.from[0].is_none());
+        let alone = |i: &usize| self.from[0].is_none() || !self.units[*i].sends(0);
+        let alone = self.plays.filter(alone);
         self.pressed = alone.map(|i| (i, self.units[i].at(1), self.units[i].group));
     }
     /// What alert 24 asks now.

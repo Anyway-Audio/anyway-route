@@ -4160,6 +4160,10 @@ fn weigh_unit(
             if twin || its || device.is_some() && device == unit.device {
                 sub.its_second = at.map(|at| ([Some(first), Some(at)], b)).or(sub.its_second);
             }
+            // A dispute that is over is so in the patch too.
+            if let Some(unit) = sub.unit.clone().filter(|_| sub.unwritten) {
+                remember_unit(sub, unit, acts);
+            }
             return;
         }
         if !unit.is_known() {
