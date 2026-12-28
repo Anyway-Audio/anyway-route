@@ -2077,7 +2077,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
             }
             let off = state.fine == Fine::Disabled;
             let from = |i: usize| w.units[i].from;
-            let away = |(i, ..)| w.plays.map(from) != Some(from(i));
+            let away = |(i, ..): (usize, Ipv4Addr, usize)| w.plays.map(from) != Some(from(i));
             let away = w.yes.is_some_and(away) && !off;
             thrown = if away { thrown + 1 } else { 0 };
             if thrown > 30 {
