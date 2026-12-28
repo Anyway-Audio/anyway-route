@@ -51,9 +51,12 @@ mod judge;
 #[cfg(test)]
 mod judge2;
 mod lines;
+mod local;
 mod play;
+use crate::hear::HearOffer;
 use delay::Delay;
 pub use lines::channel_set;
+use local::{Local, Session};
 use play::{Driven, Hush, Output, Play};
 
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
@@ -324,7 +327,7 @@ struct Held {
     watch: bool,
     /// Sessions replaced by another, with their numbers: they stay while a feed of theirs is left on any
     /// device, heard or not yet answered for.
-    replaced: Vec<(u64, ReceiveSession)>,
+    replaced: Vec<(u64, Session)>,
     /// The unicast ports that those are at ([`unicast_ports`]), or were: while any is left.
     old_ports: Vec<(Ipv4Addr, u16)>,
     /// Who sends to the paths.
@@ -355,7 +358,12 @@ struct Held {
     stream_clock: bool,
     /// Held for a PTP lock until this local time; no session yet.
     wait_until_ns: Option<i64>,
-    session: Option<ReceiveSession>,
+    session: Option<Session>,
+    /// One of this engine's own sends that this subscription is for, which it hears without the
+    /// network (see [`crate::hear`]).
+    hear: Option<HearOffer>,
+    /// The join as it was asked for, to be made again where what is heard changes.
+    join: Option<Action>,
     /// The session's number (see STARTED); 0 before the first.
     session_number: u64,
     /// How long the audio is that it has played, in ms; on several devices, where most of it was.
@@ -413,6 +421,8 @@ pub struct Runner {
     chosen: BTreeSet<u32>,
     /// The delays people chose ([`Runner::set_delays`]).
     delays: BTreeMap<u32, u32>,
+    /// The engine's own sends that may be heard without the network ([`Runner::set_hears`]).
+    hears: Vec<HearOffer>,
     /// Joins that were left for that, or whose outputs were given to others: with nothing to play of
     /// their own, but for what is still heard of them until its successor is there.
     leaving: Vec<(u32, Held)>,
@@ -459,6 +469,15 @@ pub struct Runner {
     lines: lines::LineSide,
 }
 
+/// The own send that a stream is, if it is one and has no second path.
+fn pick_hear(offers: &[HearOffer], stream: &StreamInfo, two: bool) -> Option<HearOffer> {
+    let is = |o: &&HearOffer| {
+        (o.origin, o.session_id, &o.name) == (stream.origin, stream.session_id, &stream.name)
+            && (o.rate, o.channels) == (stream.sample_rate, stream.channels)
+    };
+    offers.iter().find(is).filter(|_| !two).cloned()
+}
+
 /// The PTP domain a stream is timed in, if it names PTP; a stream that names traceable time
 /// and no domain is timed in the engine's.
 fn ptp_domain(stream: &StreamInfo, engines: u8) -> Option<u8> {
@@ -487,7 +506,7 @@ fn open_both(
     second: &StreamInfo,
     ptp: Option<Arc<PtpService>>,
     options: ReceiveOptions,
-) -> std::io::Result<ReceiveSession> {
+) -> std::io::Result<Session> {
     let leg = |interface, stream, only: Option<Ipv4Addr>| match only {
         Some(sender) => Leg::new(interface, stream).only_from(sender),
         None => Leg::new(interface, stream),
@@ -503,6 +522,7 @@ fn open_both(
         RedundancyOptions::default(),
         StreamDescription::of(&held.stream),
     )
+    .map(Session::from)
 }
 
 /// Opens a session on one path, for packets from `only` alone when it is given.
@@ -512,11 +532,12 @@ fn open_one(
     only: Option<Ipv4Addr>,
     ptp: Option<Arc<PtpService>>,
     options: ReceiveOptions,
-) -> std::io::Result<ReceiveSession> {
+) -> std::io::Result<Session> {
     match only {
         Some(sender) => ReceiveSession::start_from(interface, stream, ptp, options, sender),
         None => ReceiveSession::start(interface, stream, ptp, options),
     }
+    .map(Session::from)
 }
 
 /// The most senders told apart on a path in one window, and the most packets read of one path in
@@ -767,7 +788,7 @@ fn start(
     held.second_refused = None;
     held.retry_at_ns = None;
     let no_room = held.no_room.take();
-    let mut session: Option<ReceiveSession> = None;
+    let mut session: Option<Session> = None;
     // What played and goes on comes first, and the rest once the others of this pass have
     // started: else the first would take the room of what the next one played. One that takes
     // the place of a session that plays on beside it takes no room from any: all or that.
@@ -846,8 +867,12 @@ fn open(
     used: ChannelSet,
     now_ns: i64,
     retry_ns: (i64, i64),
-) -> std::io::Result<ReceiveSession> {
+) -> std::io::Result<Session> {
     (held.second_refused, held.retry_at_ns) = (None, None);
+    // One of the engine's own sends is not received: its thread hands over what it fills.
+    if let (Some(offer), None) = (&held.hear, &held.second) {
+        return Local::join(offer).map(Session::Local);
+    }
     // A path with no sender is closed. A second that cannot be one stream with the first is
     // tried all the same, for that one's sender: Paradiso says why not.
     let closed = |p: usize, s: &StreamInfo| held.from[p].is_none() && s.destination.is_multicast();
@@ -1029,7 +1054,7 @@ fn decide(
 
 /// [`decide`] for a running session, whose memory it takes.
 fn decide_running(
-    session: &ReceiveSession,
+    session: &Session,
     held: &Held,
     goal: &[Option<u16>],
 ) -> std::io::Result<Vec<Option<u16>>> {
@@ -1248,7 +1273,7 @@ fn used_channels(map: &[Option<u16>], also: ChannelSet) -> ChannelSet {
 fn replace_session(
     cards: &mut Cards,
     held: &mut Held,
-    session: ReceiveSession,
+    session: Session,
     now_ns: i64,
 ) -> Result<(), String> {
     held.map = stays(&held.map, &held.want);
@@ -1537,7 +1562,7 @@ fn report(
     let last_packet = session
         .into_iter()
         .chain(held.replaced.iter().map(|(_, s)| s))
-        .filter_map(ReceiveSession::last_packet_ns)
+        .filter_map(Session::last_packet_ns)
         .max();
     let packet_age_ms = last_packet.map(|t| (now_ns.saturating_sub(t).max(0) / 1_000_000) as u64);
     // The link offset is set once the feed's first blocks have played from a clock; with packets
@@ -1558,12 +1583,12 @@ fn report(
         // `Health` is `#[non_exhaustive]`: a state this program does not know is not a failure.
         _ => None,
     });
-    let counts = session.map(|s| s.counts());
+    let counts = session.and_then(Session::counts);
     let tally = counts.as_ref().map(Tally::of);
     // Packets in another format than described, or whose timestamps its media clock offset does
     // not fit (the session holds its audio then).
     let misframed = counts.as_ref().map_or(0, |c| c.misframed);
-    let unheld = session.is_none_or(|s| s.stream_timed() || s.anchor().read().playing);
+    let unheld = session.is_none_or(Session::is_settled);
     let comes = packet_age_ms.is_some_and(|a| a <= 100);
     let misread_ms = held
         .misread
@@ -1588,7 +1613,10 @@ fn report(
         }
         (Some(s), Some(_)) if s.leg_count() > 1 => {
             let other = |leg| {
-                let refused = s.leg_senders(leg).and_then(|l| l.refused);
+                let refused = s
+                    .net()
+                    .and_then(|n| n.leg_senders(leg))
+                    .and_then(|l| l.refused);
                 let refused = refused.filter(|_| held.from[leg].is_none());
                 refused.filter(|r| now_ns.saturating_sub(r.since_ns) >= STRANGER_NS)
             };
@@ -1617,16 +1645,18 @@ fn report(
             let jitter_ns = p.status().follower.jitter_ns;
             choose_timing(false, true, true, jitter_ns) == Timing::Ptp
         });
-    let stream_clock_why = session.and_then(|s| match s.timing() {
-        Timing::Ptp => None,
-        Timing::Stream { why: Why::NoLock } => Some(StreamClockWhy::NoLock),
-        Timing::Stream {
-            why: Why::NoisyLock { .. },
-        } => Some(StreamClockWhy::NoisyLock),
-        Timing::Stream { .. } => Some(StreamClockWhy::Other),
-        // `Timing` is `#[non_exhaustive]`: a timing this program does not know is said as other.
-        _ => Some(StreamClockWhy::Other),
-    });
+    let stream_clock_why = session
+        .and_then(Session::net)
+        .and_then(|s| match s.timing() {
+            Timing::Ptp => None,
+            Timing::Stream { why: Why::NoLock } => Some(StreamClockWhy::NoLock),
+            Timing::Stream {
+                why: Why::NoisyLock { .. },
+            } => Some(StreamClockWhy::NoisyLock),
+            Timing::Stream { .. } => Some(StreamClockWhy::Other),
+            // `Timing` is `#[non_exhaustive]`: a timing this program does not know is said as other.
+            _ => Some(StreamClockWhy::Other),
+        });
     let sample = Sample {
         session: if session.is_some() {
             held.session_number
@@ -1656,7 +1686,7 @@ fn report(
         joined: session.is_some() || held.listening,
         packet_age_ms,
         playing,
-        ptp: session.map(|s| !s.stream_timed()),
+        ptp: session.and_then(Session::net).map(|s| !s.stream_timed()),
         ptp_locked,
         ptp_usable,
         stream_clock_why,
@@ -1753,6 +1783,8 @@ impl Held {
             stream_clock,
             wait_until_ns: None,
             session: None,
+            hear: None,
+            join: None,
             failed: None,
             no_room: None,
             waits: None,
@@ -1808,7 +1840,12 @@ impl Held {
         {
             self.not_its = None;
         } else if self.not_its.is_none() && self.from == [None; 2] {
-            let on = [0, 1].map(|l| session.leg_senders(l).unwrap_or_default());
+            let on = [0, 1].map(|l| {
+                session
+                    .net()
+                    .and_then(|n| n.leg_senders(l))
+                    .unwrap_or_default()
+            });
             let known = on[0].playing.or(on[1].playing);
             let mut others = on.iter().filter_map(|l| l.refused);
             let other = others.find(|r| now_ns.saturating_sub(r.since_ns) >= STRANGER_NS);
@@ -1886,7 +1923,7 @@ impl Held {
 
     /// When the session of this number had its last packet.
     #[cfg_attr(not(test), allow(unused_variables))]
-    fn last_packet_ns(&self, number: u64, session: &ReceiveSession) -> Option<i64> {
+    fn last_packet_ns(&self, number: u64, session: &Session) -> Option<i64> {
         #[cfg(test)]
         if let Some(last) = judge::last_packet_ns(&self.stream.name, number) {
             return last;
@@ -2001,6 +2038,7 @@ impl Runner {
             left: BTreeMap::new(),
             chosen: BTreeSet::new(),
             delays: BTreeMap::new(),
+            hears: Vec::new(),
             leaving: Vec::new(),
             ptp: BTreeMap::new(),
             serve: None,
@@ -2572,6 +2610,39 @@ impl Runner {
 
     /// The delays that people chose, in microseconds, by subscription; the others' are automatic. What
     /// plays at another goes on until it is heard at its new one, in the same block.
+    /// The engine's own sends that may be heard without the network: a subscription to one is played from
+    /// what its thread fills, and goes back to the network when that is gone. One that is played from
+    /// the other way changes over with no gap, as a new session does for one that plays.
+    pub fn set_hears(&mut self, offers: Vec<HearOffer>) {
+        self.hears = offers;
+        let mut again = Vec::new();
+        for (id, held) in &mut self.held {
+            held.hear = pick_hear(&self.hears, &held.stream, held.second.is_some());
+            let wanted = held.hear.as_ref().map(|o| o.generation);
+            let playing = held.session.as_ref().map(Session::hears);
+            let Some(mut action) = held
+                .join
+                .clone()
+                .filter(|_| playing.is_some_and(|p| p != wanted))
+            else {
+                continue;
+            };
+            if let Action::Join { over_running, .. } = &mut action {
+                *over_running = true;
+            }
+            again.push((*id, action, held.want.clone()));
+        }
+        for (id, action, map) in again {
+            if let Err(line) = self.apply(&action, Some(map)) {
+                self.notes.push((id, line));
+            }
+        }
+    }
+
+    fn hear_for(&self, stream: &StreamInfo, two: bool) -> Option<HearOffer> {
+        pick_hear(&self.hears, stream, two)
+    }
+
     pub fn set_delays(&mut self, delays: BTreeMap<u32, u32>) {
         for (id, held) in &mut self.held {
             let us = delays.get(id).copied();
@@ -2717,6 +2788,8 @@ impl Runner {
         held.go_on(left);
         held.second = second.clone();
         held.delay = Delay::of(self.delays.get(&id).copied());
+        held.hear = self.hear_for(&held.stream, held.second.is_some());
+        held.join = Some(action.clone());
         (held.listening, held.watch, held.from) = take;
         held.not_its = not_its;
         let listen = held.listening;
@@ -3816,6 +3889,168 @@ pub(crate) mod tests {
         runner.stop_all();
         assert!(runner.reports(net::local_now_ns()).is_empty());
         sender.stop();
+    }
+
+    /// What an engine's send thread does for those that hear it here: a packet of 1 ms each time one is
+    /// due, a sine of 441 Hz at -20 dBFS on every channel, written as the thread would. It ends when
+    /// `stop` is set, and gives back how many packets it wrote.
+    fn feed_like_a_send(offer: HearOffer, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<u64> {
+        std::thread::spawn(move || {
+            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+            let media = anyway_stream::clock::MediaClock {
+                sample_rate: offer.rate,
+                offset: 0,
+            };
+            let channels = usize::from(offer.channels);
+            let frames = 48usize;
+            let mut wrote = 0u64;
+            let mut next = net::local_now_ns();
+            while !stop.load(Ordering::Relaxed) {
+                let now = net::local_now_ns();
+                if now < next {
+                    std::thread::sleep(Duration::from_micros(200));
+                    continue;
+                }
+                next += 1_000_000;
+                // The packet that ended a moment ago.
+                let first = media.frame(model.ptp_ns(now)) - frames as i64;
+                let mut samples = Vec::with_capacity(frames * channels);
+                for f in 0..frames as i64 {
+                    let t = (first + f) as f64 / f64::from(offer.rate);
+                    let v = (t * 441.0 * std::f64::consts::TAU).sin() as f32 * 0.1;
+                    samples.extend(std::iter::repeat_n(v, channels));
+                }
+                offer.slot.put(first, &model, &samples, now);
+                wrote += 1;
+            }
+            wrote
+        })
+    }
+
+    fn own_offer(stream: &StreamInfo, generation: u64) -> HearOffer {
+        HearOffer {
+            origin: stream.origin,
+            session_id: stream.session_id,
+            name: stream.name.clone(),
+            rate: stream.sample_rate,
+            channels: stream.channels,
+            generation,
+            slot: crate::hear::HearSlot::new(),
+        }
+    }
+
+    /// Own input on own output: a subscription to a send of the engine plays what the send's thread fills,
+    /// with no socket opened for it, and gives the ring back when it leaves.
+    #[test]
+    fn a_subscription_to_an_own_send_plays_what_the_thread_fills_without_the_network() {
+        let Some(interface) = interface() else { return };
+        // Nobody sends this stream on the network, and nothing listens at its address.
+        let stream = unsent(interface, "anyway-route own send", 77, 5199);
+        let offer = own_offer(&stream, 1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let sink = TestSink::new(4, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner.set_hears(vec![offer.clone()]);
+        let feeder = feed_like_a_send(offer.clone(), stop.clone());
+        runner
+            .apply(&join(&stream), Some(vec![None, None, Some(1), None]))
+            .unwrap();
+        assert_eq!(offer.slot.users(), 1, "it is heard from the send");
+        let first = report(&mut runner);
+        assert!(first.joined && first.failed.is_none(), "{first:?}");
+        assert_eq!(
+            first.ptp, None,
+            "no clock is claimed for what is not received"
+        );
+        let mut card = Card::new(&sink, 4);
+        until_playing(&mut runner, &mut card);
+        card.run_blocks(30);
+        let last = card.run_blocks(30)[10 * BLOCK * 4..].to_vec();
+        let level = 20.0 * f64::from(peak(&Card::channel(&last, 2, 4))).log10();
+        assert!(
+            (level - LEVEL_DB).abs() < 1.5,
+            "output 3 at {level:.2} dBFS"
+        );
+        for silent in [0, 1, 3] {
+            assert!(
+                Card::channel(&card.out, silent, 4)
+                    .iter()
+                    .all(|s| *s == 0.0),
+                "output {} is not silent",
+                silent + 1
+            );
+        }
+        let heard = report(&mut runner);
+        assert!(heard.packet_age_ms.is_some_and(|a| a < 200), "{heard:?}");
+        runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+        runner.stop_all();
+        stop.store(true, Ordering::Relaxed);
+        assert!(feeder.join().unwrap() > 100);
+        assert_eq!(offer.slot.users(), 0, "the ring is given back");
+    }
+
+    /// A send that is opened again is another: what heard the first is made again for it, with no
+    /// socket, and one whose send is gone goes back to the network.
+    #[test]
+    fn a_new_open_of_the_send_is_heard_again_and_a_send_gone_leaves_the_ring() {
+        let Some(interface) = interface() else { return };
+        let stream = unsent(interface, "anyway-route own send again", 78, 5198);
+        let (first, second) = (own_offer(&stream, 1), own_offer(&stream, 2));
+        let stop = Arc::new(AtomicBool::new(false));
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner.set_hears(vec![first.clone()]);
+        let feeders = [
+            feed_like_a_send(first.clone(), stop.clone()),
+            feed_like_a_send(second.clone(), stop.clone()),
+        ];
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        assert_eq!((first.slot.users(), second.slot.users()), (1, 0));
+        runner.set_hears(vec![second.clone()]);
+        for _ in 0..200 {
+            card.run();
+            report(&mut runner);
+            if first.slot.users() == 0 {
+                break;
+            }
+        }
+        assert_eq!((first.slot.users(), second.slot.users()), (0, 1));
+        let after = card.run_blocks(30)[10 * BLOCK * 2..].to_vec();
+        let level = 20.0 * f64::from(peak(&Card::channel(&after, 0, 2))).log10();
+        assert!((level - LEVEL_DB).abs() < 1.5, "heard at {level:.2} dBFS");
+        // Gone: the subscription is joined on the network again, and the ring is given back.
+        runner.set_hears(Vec::new());
+        assert_eq!(second.slot.users(), 0);
+        runner.stop_all();
+        stop.store(true, Ordering::Relaxed);
+        for feeder in feeders {
+            feeder.join().unwrap();
+        }
+    }
+
+    /// A stream that merely has the name of an own send, or two paths, is received.
+    #[test]
+    fn only_a_stream_that_is_the_own_send_is_heard_from_it() {
+        let Some(interface) = interface() else { return };
+        let stream = unsent(interface, "anyway-route own send name", 79, 5197);
+        let offer = own_offer(&stream, 1);
+        let mut other = stream.clone();
+        other.session_id = 2;
+        let mut wider = stream.clone();
+        wider.channels = 8;
+        let elsewhere = StreamInfo {
+            origin: Ipv4Addr::new(192, 0, 2, 9),
+            ..stream.clone()
+        };
+        for not in [&other, &wider, &elsewhere] {
+            assert!(pick_hear(std::slice::from_ref(&offer), not, false).is_none());
+        }
+        assert!(pick_hear(std::slice::from_ref(&offer), &stream, false).is_some());
+        assert!(pick_hear(std::slice::from_ref(&offer), &stream, true).is_none());
     }
 
     /// The cable pulled and put back on the stream's way (its packets stop and come back), on
@@ -4966,6 +5201,8 @@ pub(crate) mod tests {
             .session
             .as_ref()
             .expect("a session")
+            .net()
+            .expect("a received one")
             .stats()
             .packets
     }
@@ -5366,7 +5603,7 @@ pub(crate) mod tests {
         let session = held.session.as_ref().unwrap();
         assert_eq!(session.leg_count(), 2);
         for leg in 0..2 {
-            let c = session.leg_counts(leg).unwrap();
+            let c = session.net().unwrap().leg_counts(leg).unwrap();
             assert!(c.packets > 0 && c.first > 0, "leg {leg}: {c:?}");
         }
         // The output never fell silent once playing: no block of 10 ms without the tone.

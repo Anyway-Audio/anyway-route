@@ -50,6 +50,7 @@ use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::relay::{relay, RelayControl, RelayCounts, RelaySource, Tap};
 use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
 
+use crate::hear::{HearOffer, HearSlot};
 use crate::input_gaps::InputGaps;
 use crate::levels::{Levels, MeteredFeed, Points};
 use crate::listing::Listing;
@@ -106,6 +107,10 @@ pub trait SendPath: Send {
     /// How often the input device stopped for a moment, and for how long in all (ms).
     fn input_gaps(&self) -> (u64, u64) {
         (0, 0)
+    }
+    /// The open sends that may be heard here, without the network (see [`crate::hear`]).
+    fn hears(&self) -> Vec<HearOffer> {
+        Vec::new()
     }
     /// What each channel of an open Dante line carries from now on (None: silence).
     fn set_taps(&mut self, _line: u32, _taps: Vec<Option<Tap>>) -> Result<(), String> {
@@ -202,6 +207,8 @@ struct Running {
     predecessor: Option<SendSession>,
     /// The other end of its feed, where it is a Dante line.
     relay: Option<RelayControl>,
+    /// What this engine's own subscriptions hear of it, without the network (None: a Dante line).
+    hear: Option<HearOffer>,
 }
 
 /// A Dante line's feed: what other streams bring. (Its missing audio is counted by the relay.)
@@ -581,6 +588,40 @@ fn described(stream: &StreamInfo) -> String {
     sdp.replace(&with_ttl, &format!("c=IN IP4 {}\r\n", stream.destination))
 }
 
+/// A feed that also gives what it fills to those that hear it here ([`HearSlot`]).
+struct Tee {
+    feed: Box<dyn SendFeed>,
+    slot: Arc<HearSlot>,
+}
+
+impl PacketSource for Tee {
+    fn fill(
+        &mut self,
+        frame: i64,
+        model: &ClockModel,
+        media: &MediaClock,
+        samples: &mut [f32],
+    ) -> i64 {
+        let first = self.feed.fill(frame, model, media, samples);
+        self.slot.put(first, model, samples, local_now_ns());
+        first
+    }
+
+    fn format(&self) -> Option<(u32, u16)> {
+        self.feed.format()
+    }
+
+    fn left_out(&self) -> bool {
+        self.feed.left_out()
+    }
+}
+
+impl SendFeed for Tee {
+    fn source_gaps(&self) -> u64 {
+        self.feed.source_gaps()
+    }
+}
+
 /// A feed of the inputs picked, on the channels that have one: the others are silent.
 struct Gapped {
     feed: Box<dyn SendFeed>,
@@ -662,6 +703,13 @@ impl SessionSends {
 }
 
 impl SendPath for SessionSends {
+    fn hears(&self) -> Vec<HearOffer> {
+        self.running
+            .values()
+            .filter_map(|r| r.hear.clone())
+            .collect()
+    }
+
     fn open(&mut self, spec: &SendSpec, ptp: Option<Arc<PtpService>>) -> Result<(), String> {
         if let Some(running) = self.running.remove(&spec.id) {
             if let Some(session) = self.stop(spec.id, running, Instant::now() + STOP_WAIT, LEFT_MAX)
@@ -724,10 +772,27 @@ impl SendPath for SessionSends {
         // `ts-refclk`, `ptp=...:traceable` when it is, and the version it announces).
         let announced = session.description().to_string();
         let shared = Arc::new(Shared::with_announced(&announced));
+        // What this engine's own subscriptions hear of it, without the network: not a Dante line's.
+        let hear = control.is_none().then(|| HearOffer {
+            origin: stream.origin,
+            session_id: stream.session_id,
+            name: stream.name.clone(),
+            rate: stream.sample_rate,
+            channels: stream.channels,
+            generation: spec.generation,
+            slot: HearSlot::new(),
+        });
         let thread = {
             let shared = shared.clone();
+            let feed: Box<dyn SendFeed> = match &hear {
+                Some(offer) => Box::new(Tee {
+                    feed: Box::new(feed),
+                    slot: offer.slot.clone(),
+                }),
+                None => Box::new(feed),
+            };
             let feed = Guarded {
-                feed: Box::new(feed),
+                feed,
                 shared: shared.clone(),
             };
             std::thread::Builder::new()
@@ -762,6 +827,7 @@ impl SendPath for SessionSends {
                 ptp,
                 predecessor,
                 relay: control,
+                hear,
             },
         );
         Ok(())

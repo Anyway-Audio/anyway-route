@@ -1567,6 +1567,7 @@ impl Pass {
         // Before any of them is applied: it says what goes on until its successor is there.
         self.runner.set_wanted(wanted, chosen);
         self.runner.set_delays(delays);
+        self.runner.set_hears(self.sends.hears());
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;

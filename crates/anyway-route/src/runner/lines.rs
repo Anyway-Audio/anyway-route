@@ -254,7 +254,7 @@ impl LineEar {
 }
 
 struct Going {
-    session: ReceiveSession,
+    session: Session,
     until_ns: i64,
     ports: Vec<(Ipv4Addr, u16)>,
 }
@@ -638,10 +638,8 @@ impl Runner {
             }
             let (mut report, mut sample) =
                 report(&Cards::default(), &mut s.held, ptp.as_deref(), now_ns);
-            let sends = |session: &ReceiveSession| {
-                let held = !session.stream_timed() && !session.anchor().read().playing;
-                session.last_packet_ns().is_some() && !held
-            };
+            let sends =
+                |session: &Session| session.last_packet_ns().is_some() && session.is_settled();
             let replaced = s.held.replaced.iter().map(|(_, s)| s);
             let sessions = s.held.session.iter().chain(replaced);
             report.playing = sessions.into_iter().any(sends);
@@ -733,7 +731,11 @@ impl Runner {
         };
         // One that nobody used yet takes memory.
         self.lines.bound(one);
-        let tap = session.ok_or_else(gone)?.tap(channel.wrapping_sub(1));
+        let tap = session
+            .ok_or_else(gone)?
+            .net()
+            .ok_or_else(gone)?
+            .tap(channel.wrapping_sub(1));
         self.lines.bound(0);
         tap.map_err(|e| entry!(Error, Stream, "{}", line::other(e)))
     }
