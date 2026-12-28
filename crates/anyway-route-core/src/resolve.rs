@@ -873,7 +873,7 @@ struct Sub {
     /// which none gives, though it was confirmed under another; and the one a person has said is
     /// not theirs.
     rival: Option<Ipv4Addr>,
-    not_rival: Option<Ipv4Addr>,
+    not_rival: Vec<Ipv4Addr>,
     /// Rule 21: the second path's sender of the unit it is known by, and where its two paths are
     /// sent to, also while another plays in its place.
     its_second: Option<([Option<Address>; 2], Ipv4Addr)>,
@@ -1049,7 +1049,7 @@ impl Sub {
             not_by: None,
             hints: Vec::new(),
             rival: None,
-            not_rival: None,
+            not_rival: Vec::new(),
             its_second: None,
             paired: false,
             accepted: None,
@@ -3373,7 +3373,8 @@ fn group(
         },
         known: sub.known_at(path, at),
         certain: sub.certain[path],
-        vouched: sub.vouched,
+        // (Whom a person accepted on the second path alone is meant, not who comes on the first.)
+        vouched: sub.vouched && sub.accepted_here().is_none(),
         // The device may have another name now, when it was in dispute.
         device: match disputed {
             true => Vec::new(),
@@ -4123,7 +4124,7 @@ fn weigh_unit(
         // Alert 29 says that.
         return;
     }
-    let rival = sub.rival.filter(|b| sub.not_rival != Some(*b));
+    let rival = sub.rival.filter(|b| !sub.not_rival.contains(b));
     if let (Some(a), Some(b)) = (from.or(j.from[1]), rival) {
         // It may be the other announcement's; or a unit renamed or replaced, whose old one stands.
         let line = entry!(
@@ -4872,7 +4873,14 @@ impl Resolver {
             let plays = sub.joined.as_ref().and_then(|j| j.from[0]);
             let person = sub.unit.as_ref().is_some_and(|u| u.by == Some(By::Person));
             let same = person && plays.is_some() && plays == sub.known_unit();
-            sub.not_rival = sub.rival.or(sub.not_rival.filter(|_| same));
+            // Each answer stands for as long as the one it was given for plays.
+            if !same {
+                sub.not_rival.clear();
+            }
+            if let Some(b) = sub.rival.filter(|b| !sub.not_rival.contains(b)) {
+                sub.not_rival.truncate(15);
+                sub.not_rival.push(b);
+            }
             let receiving = sub.state.fine == Fine::Receiving;
             let first_down = sub.path_down.is_some_and(|(p, _)| p == 0);
             let alone = sub.joined.as_ref();
