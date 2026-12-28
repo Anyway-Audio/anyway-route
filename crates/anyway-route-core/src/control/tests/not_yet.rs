@@ -18,17 +18,7 @@ fn what_is_not_built_yet_says_so_and_changes_nothing() {
     let e = engine_ono(&h);
     let r = objects::ROUTES;
 
-    let set = SetEntry {
-        format: FORMAT,
-        id: [1; 16],
-        edit: [2; 16],
-        name: "Show".into(),
-        ..SetEntry::default()
-    };
     let not = Err::<(), _>(OcaStatus::NotImplemented);
-    assert_eq!(p.call(&mut dev, r, rt::GET_SETS, &()), not);
-    assert_eq!(p.call(&mut dev, r, rt::GET_SET, &([1u8; 16],)), not);
-    assert_eq!(p.call(&mut dev, r, rt::PUT_SET, &(set,)), not);
     assert_eq!(p.call(&mut dev, r, rt::GET_PLACE, &()), not);
     assert_eq!(p.call(&mut dev, r, rt::GET_PLACE_STATE, &()), not);
     assert_eq!(p.call(&mut dev, r, rt::SET_PLACE_PLAYS, &(true,)), not);

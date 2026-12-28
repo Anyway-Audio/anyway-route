@@ -3,17 +3,19 @@
 
 //! The sets of routes an engine keeps, beside the patch file: the folder `sets`, one file a set,
 //! `<set ID>.set`. This is the file: read, written, its name. Which sets are kept, their limits
-//! together and what a recall does come with the feature; nothing calls this yet.
+//! together are [`Kept`]'s; what a recall does is the core's (`core::takes`).
 //!
 //! A file is the bytes the set has over AES70 (`AnywaySet`, whose first byte is its format), then
 //! their CRC-32 (the zlib one) in four bytes, the highest first, in every format. It is written whole
 //! (a temporary, synced, renamed), and the one before it stays as `<set ID>.set.previous`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use anyway_control_device::ocp1::to_bytes;
-use anyway_control_face::numbers::limits::SET_BYTES;
+use anyway_control_face::numbers::limits::{self, SET_BYTES};
+use anyway_control_face::numbers::set_flags;
 use anyway_control_face::routes::check_set;
 use anyway_control_face::wire::{from_kept, KeptError, SetEntry};
 
@@ -180,6 +182,152 @@ pub fn save(dir: &Path, set: &SetEntry) -> io::Result<()> {
 /// next save does not write over it.
 pub fn set_aside(dir: &Path, id: &[u8; 16]) -> io::Result<Option<PathBuf>> {
     aside(&path(dir, id))
+}
+
+/// The most marks of deleted sets that are kept, beside the sets.
+pub const MARKS: usize = limits::SETS;
+
+/// Why a set is not kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PutError {
+    /// Made from another edit than the one here: changed on another screen meanwhile.
+    Changed,
+    /// More sets, or more bytes of all of them, than an engine keeps.
+    Full,
+    /// Its file is a later program's, or cannot be read now: it is not written over.
+    LeftAlone,
+    /// The engine's files are fixed (`--pinned`).
+    Pinned,
+    /// It could not be written.
+    NotSaved(String),
+}
+
+/// The sets an engine keeps, the marks of those deleted among them, in memory and in their folder.
+#[derive(Debug, Default)]
+pub struct Kept {
+    /// None: kept in memory only (`--read-only`, or no folder).
+    dir: Option<PathBuf>,
+    pinned: bool,
+    all: BTreeMap<[u8; 16], (SetEntry, usize)>,
+    /// Those whose file is left alone.
+    left_alone: BTreeSet<[u8; 16]>,
+}
+
+impl Kept {
+    /// The sets in `dir`; and for each file that does not read, what is said of it. One damaged with
+    /// no previous that reads is set aside; one read from its previous is written again.
+    pub fn open(dir: Option<PathBuf>, pinned: bool) -> (Kept, Vec<String>) {
+        let mut k = Kept {
+            dir,
+            pinned,
+            ..Kept::default()
+        };
+        let mut said = Vec::new();
+        let Some(dir) = k.dir.clone() else {
+            return (k, said);
+        };
+        let ids = match kept(&dir) {
+            Ok(ids) => ids,
+            Err(e) => {
+                said.push(format!("the sets in {} cannot be read: {e}", dir.display()));
+                return (k, said);
+            }
+        };
+        for id in ids {
+            match load(&dir, &id) {
+                Loaded::Set(set) => k.hold(set),
+                Loaded::Previous(set, why) => {
+                    said.push(format!("{why}; the set is read from the copy before it"));
+                    if !pinned {
+                        let _ = set_aside(&dir, &id);
+                        let _ = save(&dir, &set);
+                    }
+                    k.hold(set);
+                }
+                Loaded::LeftAlone(why) => {
+                    said.push(why);
+                    k.left_alone.insert(id);
+                }
+                Loaded::Damaged(why) => {
+                    let aside = (!pinned).then(|| set_aside(&dir, &id).ok().flatten());
+                    match aside.flatten() {
+                        Some(to) => said.push(format!("{why}; it is kept as {}", to.display())),
+                        None => said.push(why),
+                    }
+                }
+                Loaded::Absent => {}
+            }
+        }
+        (k, said)
+    }
+
+    /// Read already: from now on nothing is written.
+    pub fn in_memory(&mut self) {
+        self.dir = None;
+    }
+
+    fn hold(&mut self, set: SetEntry) {
+        let bytes = to_bytes(&set).map_or(SET_BYTES, |b| b.len());
+        self.all.insert(set.id, (set, bytes));
+    }
+
+    pub fn get(&self, id: &[u8; 16]) -> Option<&SetEntry> {
+        self.all.get(id).map(|(s, _)| s)
+    }
+
+    /// Every set and mark, by ID.
+    pub fn all(&self) -> impl Iterator<Item = &SetEntry> {
+        self.all.values().map(|(s, _)| s)
+    }
+
+    /// Keeps `set` in the place of the one of its ID. The same edit again does nothing; one made
+    /// from another edit than the one held is refused; a mark past [`MARKS`] lets the oldest go.
+    pub fn put(&mut self, set: SetEntry) -> Result<bool, PutError> {
+        let held = self.get(&set.id);
+        if held.is_some_and(|h| h.edit == set.edit) {
+            return Ok(false);
+        }
+        if held.is_some_and(|h| !set.earlier.contains(&h.edit)) {
+            return Err(PutError::Changed);
+        }
+        if self.left_alone.contains(&set.id) {
+            return Err(PutError::LeftAlone);
+        }
+        if self.pinned {
+            return Err(PutError::Pinned);
+        }
+        let deleted = |s: &SetEntry| s.flags & set_flags::DELETED != 0;
+        let bytes = to_bytes(&set).map_err(|_| PutError::Full)?.len();
+        let others = || self.all.values().filter(|(s, _)| s.id != set.id);
+        let sets = others().filter(|(s, _)| !deleted(s)).count();
+        let total: usize = others().map(|(_, b)| b).sum();
+        if !deleted(&set) && (sets >= limits::SETS || total + bytes > limits::SETS_BYTES) {
+            return Err(PutError::Full);
+        }
+        // The oldest marks go, by when they were saved, past the most kept.
+        let mut marks: Vec<(u64, [u8; 16])> = others()
+            .filter(|(s, _)| deleted(s))
+            .map(|(s, _)| (s.saved_at.seconds, s.id))
+            .collect();
+        marks.sort_unstable();
+        let over = (marks.len() + usize::from(deleted(&set))).saturating_sub(MARKS);
+        if let Some(dir) = &self.dir {
+            save(dir, &set).map_err(|e| PutError::NotSaved(e.to_string()))?;
+            for (_, id) in &marks[..over] {
+                let file = path(dir, id);
+                let _ = std::fs::remove_file(with_suffix(&file, ".previous"));
+                let _ = std::fs::remove_file(&file);
+            }
+            if over > 0 {
+                sync_folder(&path(dir, &set.id));
+            }
+        }
+        for (_, id) in &marks[..over] {
+            self.all.remove(id);
+        }
+        self.all.insert(set.id, (set, bytes));
+        Ok(true)
+    }
 }
 
 #[cfg(test)]

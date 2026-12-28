@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyway_control_face::numbers::{limits, set_flags, source_match, take_result};
 use anyway_control_face::wire::{
-    SetDeviceEntry, SetEntry, SetHeadEntry, SetLine, SetOutputEntry, SetSendEntry, SourceKey,
-    TakeAnswerEntry, TakeEntry, TakeLineEntry, TakeResultEntry, FORMAT,
+    SetDeviceEntry, SetEntry, SetHeadEntry, SetLine, SetLineEntry, SetOutputEntry, SetSendEntry,
+    SourceKey, TakeAnswerEntry, TakeEntry, TakeLineEntry, TakeResultEntry, FORMAT,
 };
 use anyway_stream_proto::sdp::StreamInfo;
 
@@ -33,6 +33,9 @@ use crate::unit::Unit;
 /// The Takes answered lately, the newest last.
 #[derive(Debug, Default)]
 pub struct Takes {
+    sets: crate::sets::Kept,
+    /// Goes up whenever the list of sets changes, the Undos' among them.
+    number: u32,
     answers: VecDeque<([u8; 8], TakeAnswerEntry)>,
     undos: VecDeque<Undo>,
 }
@@ -696,13 +699,83 @@ impl Core {
 }
 
 impl Core {
-    /// The lines of this engine in a set it keeps, and the set's name.
-    fn own_lines(&self, _set: &[u8; 16]) -> Option<(String, Vec<TakeLineEntry>)> {
-        None
+    /// Reads the sets kept beside the patch file: `--read-only`, then kept in memory only;
+    /// `--pinned`, none is saved.
+    pub fn open_sets(&mut self, unix_ms: u64) {
+        let dir = self
+            .store
+            .path()
+            .parent()
+            .map(|p| p.join(crate::sets::SETS_DIR));
+        let mode = self.store.store_mode();
+        let (mut kept, said) = crate::sets::Kept::open(dir, mode == Mode::Pinned);
+        if mode == Mode::ReadOnly {
+            kept.in_memory();
+        }
+        self.takes.sets = kept;
+        for why in said {
+            self.say(unix_ms, 0, entry!(Warn, File, "{}", line::other(why)));
+        }
+    }
+
+    /// The list of sets: those kept, the marks of deleted ones, and the Undos, with its number.
+    pub fn set_heads(&self) -> (u32, Vec<SetHeadEntry>) {
+        let mut all: Vec<SetHeadEntry> = self.takes.sets.all().map(SetEntry::head).collect();
+        all.extend(self.undo_heads());
+        (self.takes.number, all)
+    }
+
+    /// One set, or an Undo.
+    pub fn set(&self, id: &[u8; 16]) -> Option<SetEntry> {
+        let kept = self.takes.sets.get(id).cloned();
+        kept.or_else(|| self.undo_set(id))
+    }
+
+    /// Keeps a set, or the mark of a deleted one, as the face has checked it.
+    pub fn put_set(&mut self, unix_ms: u64, set: SetEntry) -> Result<(), crate::sets::PutError> {
+        let name = set.name.clone();
+        let deleted = set.flags & set_flags::DELETED != 0;
+        if !self.takes.sets.put(set)? {
+            return Ok(());
+        }
+        let line = match deleted {
+            true => entry!(Info, Control, "a set was deleted"),
+            false => entry!(Info, Control, "set {} saved", line::name(&name)),
+        };
+        self.say(unix_ms, 0, line);
+        self.sets_changed();
+        Ok(())
+    }
+
+    /// The lines of this engine in a set it keeps, and the set's name: its device by its ID, else
+    /// one with no ID known by this engine's name.
+    fn own_lines(&self, set: &[u8; 16]) -> Option<(String, Vec<TakeLineEntry>)> {
+        let set = self.takes.sets.get(set)?;
+        let own = |d: &&SetDeviceEntry| d.device_id == self.identity.aid;
+        let by_name = |d: &&SetDeviceEntry| d.device_id == [0; 16] && d.name == self.patch.name;
+        let devices = || set.devices.iter();
+        let device = devices().find(own).or_else(|| devices().find(by_name))?;
+        let line = |l: &SetLineEntry| {
+            let SetLine::Route { output, source } = l.read()? else {
+                return None;
+            };
+            let to = source.map(|(send, channel)| {
+                let send = set.sends.get(usize::from(send))?;
+                Some(send.channel(channel))
+            });
+            Some(TakeLineEntry {
+                output,
+                to: to.map_or(Some(SourceKey::default()), |t| t)?,
+                ..TakeLineEntry::default()
+            })
+        };
+        let lines = device.lines.iter().filter_map(line).collect();
+        Some((set.name.clone(), lines))
     }
 
     /// The list of sets is another now.
     fn sets_changed(&mut self) {
+        self.takes.number = self.takes.number.wrapping_add(1);
         self.notices.push(Notice::Sets);
     }
 }

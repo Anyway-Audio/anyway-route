@@ -44,6 +44,7 @@ use crate::store::{Loaded, Store};
 mod dante;
 mod not_yet;
 mod routes;
+mod sets;
 
 struct Dir(PathBuf);
 impl Dir {

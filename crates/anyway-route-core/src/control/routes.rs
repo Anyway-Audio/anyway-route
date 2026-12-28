@@ -7,7 +7,7 @@
 //! What a Take does is the core's (`core::takes`).
 
 use anyway_control_face::routes::RoutesFacts;
-use anyway_control_face::wire::{PlaceEntry, SetEntry, TakeEntry};
+use anyway_control_face::wire::{PlaceEntry, SetEntry, SetHeadEntry, TakeEntry};
 use anyway_control_face::{Applied, Refused as FaceRefused};
 
 use super::host::EngineHost;
@@ -18,6 +18,14 @@ use crate::core::Core;
 impl RoutesFacts for EngineHost<'_> {
     fn takes(&self) -> bool {
         true
+    }
+
+    fn sets(&self) -> Option<(u32, Vec<SetHeadEntry>)> {
+        Some(self.core.set_heads())
+    }
+
+    fn set(&self, id: &[u8; 16]) -> Option<SetEntry> {
+        self.core.set(id)
     }
 }
 
@@ -37,11 +45,18 @@ pub(super) fn take(
 
 /// Keeps a set, or the mark of a deleted one.
 pub(super) fn put_set(
-    _core: &mut Core,
-    _unix_ms: u64,
-    _set: SetEntry,
+    core: &mut Core,
+    unix_ms: u64,
+    set: SetEntry,
 ) -> Result<Applied, FaceRefused> {
-    Err(FaceRefused::NotImplemented)
+    use crate::sets::PutError;
+    match core.put_set(unix_ms, set) {
+        Ok(()) => Ok(Applied::Done),
+        Err(PutError::Changed | PutError::LeftAlone) => Err(FaceRefused::InTheWay),
+        Err(PutError::Full) => Err(FaceRefused::TooMany),
+        Err(PutError::Pinned) => Err(FaceRefused::Locked),
+        Err(PutError::NotSaved(_)) => Err(FaceRefused::NotSaved),
+    }
 }
 
 /// This computer is to take the place of another: OK is "I am looking".

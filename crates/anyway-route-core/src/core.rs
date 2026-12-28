@@ -970,6 +970,7 @@ impl Core {
             takes: takes::Takes::default(),
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
+        core.open_sets(unix_ms);
         match mode {
             Mode::Normal => {}
             Mode::ReadOnly => standing.push((AlertKind::ChangesNotKept, String::new())),

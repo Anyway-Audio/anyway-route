@@ -561,7 +561,7 @@ fn random(d: &Dir, dice: &mut Dice, twins: bool) -> Core {
         let mut stored = stream(name);
         stored.origin = Ipv4Addr::new(192, 0, 2, host);
         stored.destination = Ipv4Addr::new(239, 69, host, 1);
-        let stored = Some(&stored).filter(|_| host > 14);
+        let stored = (host > 14).then_some(&stored);
         let mut s = sub(id, name, &map, stored);
         s.redundant_set = id as u16;
         s.enabled = dice.next(4) != 0;
