@@ -11,11 +11,13 @@ listed at its end.
 
 ### Fixed: a stream stayed away after a short break of the cable
 
-- After a cable was out for up to about a second, on a switch that forgets what a port wanted and does not
+- After a cable was out for up to about a second and a half, on a switch that forgets what a port wanted and does not
   ask again, a stream could stay away until the switch's next question. The listener that Route opens
   beside a silent stream, to say who sends, kept its group while the stream's own socket left and joined it
-  again, and the system then has nothing to tell the switch. The two now leave it together. Since beta.7 or
-  before; a cable out for longer was not affected.
+  again, and the system then has nothing to tell the switch. The two now leave it together. Beta.7 and
+  beta.8 have the fault.
+- Measured with 300 breaks of 5 to 1,500 ms: heard again after 3.1 s at the latest, was 30 s; half of them
+  within about 1 s.
 - `scripts/test-short-break.sh` measures it, in network namespaces.
 
 ### Changed: what plays goes on until what you chose is there

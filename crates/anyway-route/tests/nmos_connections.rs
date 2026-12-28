@@ -639,9 +639,11 @@ fn a_stream_is_heard_again_at_once_after_a_break_of_any_length() {
         );
         worst = worst.max(took[times - 1]);
     }
-    // Where the switch takes nothing at first: at the next try after it does.
+    // The return is noticed within a second and the next try is 2 s later (anyway-stream
+    // 0.1.0-beta.17; 1.5 s in all with the next). Where the switch takes nothing at first: at the
+    // next try after it does.
     let most = match listens {
-        0 => 2_000,
+        0 => 4_000,
         s => 2_000 * s + 16_000,
     };
     assert!(
