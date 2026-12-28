@@ -440,7 +440,7 @@ async function startChrome(folder = "chrome") {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     },
-    // A finger held down and let go again (the long press); Firefox's BiDi touch source is the follow-up.
+    // A finger held down and let go again (the long press).
     async touchDown({ x, y }) {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
     },
@@ -622,6 +622,10 @@ async function startFirefox() {
       wheel: (p, dy) => send("input.performActions", { context, actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", ...at(p), deltaX: 0, deltaY: Math.round(dy) }] }] }),
       mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
       tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+      // A finger held down and let go again.
+      touchDown: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
+      touchMove: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }]),
+      touchUp: () => pointer("touch", [{ type: "pointerUp", button: 0 }]),
       key: (k) =>
         send("input.performActions", {
           context,
@@ -1673,7 +1677,7 @@ async function main() {
   await lockTo(browser, "direct");
   await lockTo(browser, "direct");
   const kitchenC2 = outputColKey(keyC, 2);
-  if (browser.touchDown) {
+  {
     const at = await cellAt(browser, "Kitchen line 1", kitchenC2);
     await settled(browser);
   await browser.touchDown(at);
@@ -1738,8 +1742,6 @@ async function main() {
     await sleep(400);
     ok(!shownName && JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]) === before, "a press on a sticky name in a scrolled phone grid shows no callout and routes nothing");
     await browser.evaluate(`(() => { const t = [...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Close'); if (t) t.click(); const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; })()`);
-  } else {
-    console.log("skip: the long press needs Chrome's Input.dispatchTouchEvent (Firefox: WebDriver BiDi touch actions are the follow-up)");
   }
   // A tap on a cell acts, on the nearest of them.
   await tap(browser, await cellAt(browser, "Kitchen line 1", kitchenC2));
@@ -2500,7 +2502,7 @@ async function mockupScene(browser) {
   // Stage 1-8 8 (Vox) to Laptop Rec 4, as the mockup's long press is on Vox.
   const vox = () => cellAt(browser, "Stage 1-8 8", outputColKey(keyLap, 4));
   await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; window.scrollTo(0, 0); })()`);
-  if (browser.touchDown) {
+  {
     // The long press on a playing crosspoint that stands in the grid as it opens (Stage's rows,
     // in name order, are below the fold): Console mix 1 to Laptop Rec 1, at the grid's right edge.
     const at = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Console mix 1", ${JSON.stringify(outputColKey(keyLap, 1))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
@@ -2517,10 +2519,6 @@ async function mockupScene(browser) {
     await browser.touchUp();
     await until("the callout gone", () => browser.evaluate(`!document.querySelector('.callout')`));
     ok(await browser.evaluate(`!document.querySelector('#matrix [data-press]')`), "the press's lights go with the finger");
-  } else {
-    console.log("skip: the phone's long-press callout needs Chrome's Input.dispatchTouchEvent; phone-matrix.png is the grid without it");
-    await shot("phone-matrix.png");
-    await dark("phone-matrix-dark.png");
   }
   // phone-trace: a tap on the same crosspoint, Locked: the sheet.
   await tap(browser, await vox());
@@ -3306,8 +3304,7 @@ async function movedUnderThePointer(browser) {
     ok(aimed || (r.length === 0 && said === words), `moved: ${what}: ${aimed ? "the route aimed at, kept in its place" : r.length === 0 ? "nothing, and the page says so" : `ANOTHER ROUTE ${JSON.stringify(r)}`} ("${said}")`);
     return aimed;
   };
-  const kinds = browser.touchDown ? [false, true] : [false];
-  for (const phone of kinds) {
+  for (const phone of [false, true]) {
     const kind = phone ? "a tap on the phone" : "the mouse";
     const down = (p) => (phone ? browser.touchDown(p) : browser.mouseDown(p));
     const up = (p) => (phone ? browser.touchUp() : browser.mouseUp(p));
@@ -3409,7 +3406,7 @@ async function movedUnderThePointer(browser) {
   // The status line never moves the matrix: on a phone, words that would take three lines
   // (long names, "on, takes over from") once pushed every row down by one, outside any draw, and
   // the next tap made another route.
-  if (browser.touchDown) {
+  {
     const L1 = "Wireless handheld microphone stage left four";
     const L2 = "Wireless headset microphone stage right six";
     await fresh(true);
@@ -3590,7 +3587,8 @@ async function movedUnderThePointer(browser) {
     // finger, which says nothing before it lands.
     const looking = () => browser.evaluate(`document.documentElement.dataset.looking === "1"`);
     ok(await looking(), "moved: the page looks ten times a second while the mouse is in the window");
-    if (browser.touchDown) {
+    // WebDriver moves no pointer out of the window.
+    if (!FIREFOX) {
       for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
       await until("no routes", () => routes().length === 0);
       // At the page's top, where nothing scrolls by itself: what moves now has no event at all.
@@ -3713,7 +3711,6 @@ const lines = (browser, scene) => scene(browser, { ok, until, startEngine, check
 const take = (browser, scene = takes) =>
   scene(browser, {
     ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
-    touch: Boolean(browser.touchDown),
     startSecond: () => (FIREFOX ? browser.second() : startChrome("second")),
   });
 

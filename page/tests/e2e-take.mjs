@@ -80,7 +80,7 @@ export const BEGIN = "Press LOCKED to edit";
 
 /** The scene. `t`: e2e.mjs's own tools. */
 export async function takes(browser, t) {
-  const { ok, until, startEngine, checker, freePort, PAGE, screenshot, SHOTS, touch } = t;
+  const { ok, until, startEngine, checker, freePort, PAGE, screenshot, SHOTS } = t;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const [aWeb, bWeb] = [await freePort(), await freePort()];
   const allow = [aWeb, bWeb].flatMap((w) => ["--allow-page", `http://127.0.0.1:${w}`]);
@@ -919,7 +919,7 @@ export async function takes(browser, t) {
   await t.lockTo(browser, "locked");
 
   // --- the phone
-  if (touch) await phone(browser, t, { page, clear, col, all, every, set, peers, said, other });
+  await phone(browser, t, { page, clear, col, all, every, set, peers, said, other });
   ok(browser.errors.length === 0, `take: no script errors${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   for (const p of peers) p.close();
   // Their streams go with them: what runs next has the same names.
@@ -1046,8 +1046,13 @@ export async function takePictures(browser, t) {
   const base = async () => {
     for (const p of peers) for (const s of subscriptionsOf(p.snapshot())) await p.call("DeleteEndpoint", [s.id]);
     for (const [name, channel, d, output] of routes) {
-      const snap = async () => (await until("read", () => !peers[d].endpointsStale && peers[d].snapshot()));
-      for (const op of routePlan(await snap(), { name, channel, output }, true).ops) await peers[d].call(op.method, op.args);
+      // An engine that was stopped a moment ago is read again piece by piece: until all of it is, no change is planned.
+      const plan = await until(`a plan for ${name} ${channel}`, () => {
+        const made = routePlan(peers[d].snapshot(), { name, channel, output }, true);
+        if (made.error) throw new Error(made.error);
+        return made;
+      });
+      for (const op of plan.ops) await peers[d].call(op.method, op.args);
       await until("the route", () => subscriptionsOf(peers[d].snapshot()).some((s) => s.name === name && s.map.some(([c, p]) => c === channel && p.Index === output)));
     }
   };

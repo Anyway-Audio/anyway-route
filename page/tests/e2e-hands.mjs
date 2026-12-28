@@ -636,7 +636,7 @@ export async function hands(browser, t) {
     await sleep(300);
     const gap = await ev(`(() => { const d = document.getElementById('direct').getBoundingClientRect(), x = d.left + d.width / 2; const at = (y) => document.elementFromPoint(x, y); const c = [...document.querySelectorAll('nav.tabs a')].find((a) => /clocks/i.test(a.textContent)); let foot = 0, top = 0; for (let y = c.getBoundingClientRect().top; y < d.bottom; y += 1) { if (c.contains(at(y))) foot = y; if (!top && at(y)?.id === 'direct') top = y; } return { gap: top - foot, high: Math.round(d.bottom + 11 - top) }; })()`);
     ok(gap.gap >= 8 && gap.high >= 24, `phone: DIRECT keeps its distance from CLOCKS (${js(gap)})`);
-    if (t.touch) {
+    {
       await lockTo(browser, "locked");
       await sleep(900);
       const p = await page.box("#lock");
