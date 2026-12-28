@@ -3976,6 +3976,10 @@ impl Sub {
                 self.known[p] = Some((at, a));
                 self.certain[p] = false;
             }
+            if p == 0 && known && !self.paired && self.known[1].map(|(_, b)| b) != from[1] {
+                // Who was heard there alone meanwhile was another, or may have been.
+                self.known[1] = None;
+            }
             if p == 1 && self.known[1] == Some((at, a)) {
                 // One heard alone, or with another than the first path's known, is not that one's.
                 let first = self.known[0].map(|(_, a)| a);
