@@ -135,6 +135,21 @@ by("forget-yes").addEventListener("click", () => {
   ask("forget-lost", list);
 });
 
+by("alerts-press").addEventListener("click", () => ask("alerts", "yes"));
+by("alerts-not").addEventListener("click", () => ask("alerts", "no"));
+function alerts(a) {
+  const had = by("alerts").contains(document.activeElement);
+  by("alerts").hidden = !a;
+  text(by("alerts-said"), a?.said ?? "");
+  by("alerts-said").className = a?.bad ? "bad" : "";
+  for (const [id, words] of [["alerts-press", a?.press], ["alerts-not", a?.not]]) {
+    by(id).hidden = !words;
+    text(by(id), words ?? "");
+  }
+  // The button that had the focus is gone.
+  if (had && document.activeElement?.closest("#alerts[hidden], #alerts [hidden]")) (a?.press ? by("alerts-press") : by("address")).focus();
+}
+
 let offer = null;
 let error = "";
 by("offer-button").addEventListener("click", () => offer && ask("choose", offer));
@@ -166,6 +181,7 @@ window.__show = (s) => {
   text(by("answered"), s.answered ?? "");
   text(by("gap"), s.gap ?? "");
   text(by("trouble"), s.trouble ?? "");
+  alerts(s.alerts);
   // What the page said itself (a press held back) stays until the shell has something else.
   if (s.error !== error) text(by("error"), (error = s.error));
   look();

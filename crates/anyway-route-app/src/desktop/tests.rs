@@ -868,3 +868,63 @@ fn one_that_was_silent_before_it_was_lost_is_lost_since_then() {
     let s = b.see(&[down(10, 7, "Desk")]);
     assert_eq!(names(&s), [("Desk", "does not answer since 14:06")]);
 }
+
+fn listed(s: &Shown) -> Vec<&str> {
+    s.engines.iter().map(|e| e.listed.as_str()).collect()
+}
+
+/// Two engines on this computer, each with a state folder of its own, have the computer's name.
+#[test]
+fn two_of_one_name_on_this_computer_are_told_apart_by_their_ports() {
+    let mut b = bench("one-name-here");
+    let here = |port: u16, aid, conn| {
+        let mut w = up(10, aid, "Desk", conn, aid);
+        w.id = format!("127.0.0.1:{port}");
+        w.at = w.id.parse().ok();
+        w
+    };
+    let (one, two) = (here(65_000, 7, 1), here(65_010, 8, 2));
+    let s = b.see(std::slice::from_ref(&one));
+    assert_eq!(listed(&s), ["Desk (this computer)"]);
+    let s = b.see(&[one.clone(), two.clone(), up(11, 9, "Lobby", 3, 9)]);
+    assert_eq!(
+        listed(&s),
+        [
+            "Desk (this computer, port 65000)",
+            "Desk (this computer, port 65010)",
+            "Lobby"
+        ]
+    );
+    // The window says which of the two it is on.
+    assert_eq!(s.title, "Desk (this computer, port 65000)");
+    // One does not answer: still told apart.
+    let s = b.see(std::slice::from_ref(&two));
+    assert!(!s.engines[0].answers && s.engines[1].answers);
+    assert_ne!(s.engines[0].listed, s.engines[1].listed);
+}
+
+#[test]
+fn two_of_one_name_elsewhere_are_told_apart_by_their_addresses() {
+    let mut b = bench("one-name-there");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1), up(11, 8, "Desk", 2, 2)]);
+    assert_eq!(listed(&s), ["Desk (192.0.2.10)", "Desk (192.0.2.11)"]);
+    let mut s = b.see(&[up(10, 7, "Desk", 1, 1), up(11, 8, "Lobby", 2, 2)]);
+    s.engines.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(listed(&s), ["Desk", "Lobby"]);
+}
+
+/// A laptop that wakes for a moment now and then: the night is said, not the last moment of it.
+#[test]
+fn a_long_gap_is_not_hidden_by_a_short_one_and_a_short_one_is_said_for_an_hour() {
+    const H: u64 = 3_600_000;
+    let gap = |from: u64, to: u64| gap_event(awake::Gap { from, to }, words::GAP_ASLEEP);
+    let (night, moment) = (gap(H, 8 * H), gap(9 * H, 9 * H + 60_000));
+    let all = [moment.clone(), night.clone()];
+    let said = |now| gap_said(all.iter(), now).cloned();
+    assert_eq!(said(9 * H + 120_000), Some(night.clone()));
+    assert_eq!(said(31 * H), Some(night));
+    assert_eq!(said(33 * H), None);
+    let one = |now| gap_said([&moment].into_iter(), now).cloned();
+    assert_eq!(one(10 * H), Some(moment.clone()));
+    assert_eq!(one(11 * H), None);
+}

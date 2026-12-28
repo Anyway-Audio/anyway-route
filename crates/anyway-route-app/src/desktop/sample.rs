@@ -69,6 +69,7 @@ impl Fake {
                     chosen: id == s.chosen,
                     id,
                     name: name.into(),
+                    listed: crate::words::listed(name, n == 1, None),
                     state: if off { "does not answer" } else { "ok" }.into(),
                     ok: !off,
                     answers: !off,

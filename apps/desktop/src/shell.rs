@@ -21,6 +21,7 @@ use tauri::{
 
 use anyway_route_core::view::PRESS_SETTLE_MS;
 
+use crate::core::alerts::{Alerts, Do};
 use crate::core::links::{Link, Links};
 use crate::core::page_life::{Away, End, Ends};
 use crate::core::words::clean;
@@ -30,7 +31,7 @@ use crate::menus::{self, Act, Item, Os, System};
 use crate::options::Options;
 use crate::place::{self, Place};
 use crate::system::{self, Told};
-use crate::{TRIAL, note, notify, tray_there};
+use crate::{TRIAL, asks, note, notify, tray_there};
 
 /// Starts the core.
 pub type Start = fn(Config, Changed) -> Result<Box<dyn Core>, String>;
@@ -107,8 +108,8 @@ struct Shell {
     missed: AtomicU32,
     /// Whether the window was in sight when that was asked last.
     watched_seen: AtomicBool,
-    /// The last notification was not taken by the system.
-    unnotified: AtomicBool,
+    /// Whether notifications reach the person.
+    alerts: Mutex<Alerts>,
     /// Links that lead out of an engine's page.
     links: Mutex<Links>,
     /// What the times given to the core count from.
@@ -257,7 +258,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         busy: AtomicBool::new(false),
         missed: AtomicU32::new(0),
         watched_seen: AtomicBool::new(true),
-        unnotified: AtomicBool::new(false),
+        alerts: Mutex::new(Alerts::load(&folder, asks::here(), this_copy())),
         links: Mutex::default(),
         begun: Instant::now(),
         titled: Mutex::default(),
@@ -294,10 +295,8 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
     watch_page(app, 0);
     weigh_page(app, 0);
     #[cfg(target_os = "macos")]
-    {
-        system::notices::hear_presses(app);
-        system::notices::look(app);
-    }
+    system::notices::hear_presses(app);
+    asks::look(app);
     start_core(app, start);
     // Not by Config: an address that is none is then said in the window, and the app runs.
     if let Some(engine) = options.engine {
@@ -463,32 +462,30 @@ pub fn pressed(app: &AppHandle) {
     later(app, Duration::ZERO, open);
 }
 
-/// Whether the app may notify (macOS). Not asked yet: the person is told what for, then the system
-/// asks.
-#[cfg(target_os = "macos")]
-pub fn alerts(app: &AppHandle, are: system::notices::Alerts) {
-    use system::notices::{Alerts, request};
-    if are == Alerts::Open {
-        return later(app, Duration::ZERO, |app| {
-            let to = app.clone();
-            match app.get_webview_window(WINDOW) {
-                Some(w) => {
-                    let why = words::alerts_why(words::System::HERE).unwrap_or_default();
-                    system::say_first(&w, why, words::GO_ON, move || request(&to))
-                }
-                None => request(app),
-            }
-        });
-    }
-    told_notices(app, are == Alerts::Allowed);
-}
-
-/// Whether notifications reach the person: said in the window, the menus and the tray when not.
-fn told_notices(app: &AppHandle, taken: bool) {
+/// Something is new about the alerts: drawn where it says something else. Nothing here asks.
+pub fn alerts(app: &AppHandle, change: impl FnOnce(&mut Alerts)) {
     let shell = app.state::<Shell>();
-    if shell.unnotified.swap(!taken, Ordering::SeqCst) == taken {
+    let mut alerts = lock(&shell.alerts);
+    let was = alerts.stand();
+    change(&mut alerts);
+    let new = alerts.stand() != was;
+    drop(alerts);
+    if new {
         refresh_soon(app);
     }
+}
+
+/// This copy of the program, as text: its place, its size and when it was made.
+fn this_copy() -> String {
+    let Ok(program) = std::env::current_exe() else {
+        return String::new();
+    };
+    let of = std::fs::metadata(&program).ok();
+    let size = of.as_ref().map_or(0, |m| m.len());
+    let made = of.and_then(|m| m.modified().ok());
+    let made = made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    let made = made.map_or(0, |t| t.as_secs());
+    format!("{} {size} {made}", program.display())
 }
 
 /// Notices an engine's page that grows without end, in sight or not.
@@ -722,6 +719,16 @@ impl Shell {
                     }
                 });
             }
+            (_, Ask::Alerts(yes)) => {
+                let mut what = Do::Nothing;
+                alerts(app, |a| what = a.pressed(yes));
+                match what {
+                    Do::Ask => asks::request(app),
+                    Do::Settings => asks::settings(app),
+                    Do::Nothing => {}
+                }
+                return self.asked(app);
+            }
             (None, ask) => {
                 *lock(&self.asked_before) = Some(ask);
                 return self.asked(app);
@@ -788,7 +795,6 @@ impl Shell {
         shown.problem |= shown.trouble.is_some() || self.ended.load(Ordering::SeqCst);
         let own = [
             (&self.ended, words::WINDOW_ENDED),
-            (&self.unnotified, words::NOTICES_FAIL),
             (&self.busy, words::BUSY),
         ];
         let mut all: Vec<String> = shown.trouble.take().into_iter().collect();
@@ -817,10 +823,15 @@ impl Shell {
         if let Some(w) = &window {
             self.draw_title(w, &new);
         }
-        said("tray", self.draw_tray(app, old, &new));
+        // The window has a line of its own for the alerts (`draw_own`).
+        let mut menus = new.clone();
+        let wrong = lock(&self.alerts).wrong().map(str::to_string);
+        let all: Vec<String> = menus.trouble.take().into_iter().chain(wrong).collect();
+        menus.trouble = (!all.is_empty()).then(|| all.join(" "));
+        said("tray", self.draw_tray(app, old, &menus));
         said(
             "menu",
-            lock(&self.engines).draw(app, menus::engine_menu(&new)),
+            lock(&self.engines).draw(app, menus::engine_menu(&menus)),
         );
         let Some(window) = window else { return };
         if old.is_none_or(|o| o.view != new.view) {
@@ -842,7 +853,6 @@ impl Shell {
     fn draw_title(&self, window: &WebviewWindow, shown: &Shown) {
         let own = [
             (&self.ended, words::WINDOW_ENDED),
-            (&self.unnotified, words::NOTICES_FAIL_BRIEF),
             (&self.busy, words::BUSY),
         ];
         let own = own.iter().filter(|(is, _)| is.load(Ordering::SeqCst));
@@ -850,6 +860,7 @@ impl Shell {
             .brief
             .into_iter()
             .chain(own.map(|(_, w)| *w))
+            .chain(lock(&self.alerts).brief())
             .collect();
         let mut title = words::title(&shown.title, &wrong);
         if !TRIAL.is_empty() {
@@ -1117,8 +1128,7 @@ impl Shell {
             .engines
             .iter()
             .map(|e| {
-                let name = words::listed(&e.name, e.here);
-                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.answers })
+                serde_json::json!({ "id": e.id, "name": e.listed, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.answers })
             })
             .collect();
         let lost: Vec<String> = shown
@@ -1134,6 +1144,7 @@ impl Shell {
             }
             last.0
         };
+        let alerts = lock(&self.alerts).line();
         let state = serde_json::json!({
             "heading": heading,
             "address": words::ADDRESS_OF,
@@ -1145,6 +1156,12 @@ impl Shell {
             "gap": shown.gap,
             "answered": shown.answered,
             "trouble": shown.trouble,
+            "alerts": alerts.map(|l| serde_json::json!({
+                "said": l.said.join(" ").trim(),
+                "press": l.press,
+                "not": l.not,
+                "bad": l.bad,
+            })),
             "error": *lock(&self.error),
             "forget": {
                 "lost": lost.len(),
@@ -1202,7 +1219,13 @@ fn web(window: &WebviewWindow) -> &Webview {
 
 fn notify(app: &AppHandle, notice: Notice) {
     let (heard, to) = (app.clone(), app.clone());
-    let done = move |taken| told_notices(&heard, taken);
+    let done = move |taken| {
+        alerts(&heard, |a| a.sent(taken));
+        if !taken {
+            // Turned off in the system's settings, perhaps.
+            asks::look(&heard);
+        }
+    };
     notify::show(notice, &app.config().identifier, done, move || {
         later(&to, Duration::ZERO, open);
     });
@@ -1219,11 +1242,8 @@ fn window_event(app: &AppHandle, event: &WindowEvent) {
         }
         WindowEvent::Destroyed => renew_soon(app),
         WindowEvent::Focused(false) => shell.keep_place(app),
-        // Back from the system's settings, perhaps, where alerts were allowed.
-        #[cfg(target_os = "macos")]
-        WindowEvent::Focused(true) if shell.unnotified.load(Ordering::SeqCst) => {
-            system::notices::look(app)
-        }
+        // Back from the system's settings, perhaps, where alerts were allowed or turned off.
+        WindowEvent::Focused(true) => asks::look(app),
         _ => {}
     }
 }

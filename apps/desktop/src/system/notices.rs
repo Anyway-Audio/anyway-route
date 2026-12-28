@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! macOS's notifications, which the person has to allow. The system asks once, whenever the app
-//! first asks for it: here at the first start, not at the first loss, whose alert would wait behind
-//! the question.
+//! macOS's notifications, which the person has to allow. The system asks once, when the person has
+//! pressed for it in the window (src/asks.rs): never by itself.
 
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
@@ -18,16 +17,8 @@ use objc2_user_notifications::{
 use std::ptr::NonNull;
 use tauri::AppHandle;
 
+use crate::core::alerts::{Answer, Says};
 use crate::{note, shell};
-
-/// Whether the person lets the app notify.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Alerts {
-    /// Not asked yet.
-    Open,
-    Allowed,
-    Refused,
-}
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -83,40 +74,46 @@ pub fn hear_presses(app: &AppHandle) {
 /// Looks up whether the app may notify, and tells `shell::alerts`.
 pub fn look(app: &AppHandle) {
     let Some(center) = center() else {
-        return shell::alerts(app, Alerts::Refused);
+        // In no bundle: this copy is never asked about.
+        return shell::alerts(app, |a| a.answered(Answer::Error));
     };
     let app = app.clone();
     let done = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
         // SAFETY: alive through the call.
         let status = unsafe { settings.as_ref() }.authorizationStatus();
-        let alerts = match status {
-            UNAuthorizationStatus::NotDetermined => Alerts::Open,
-            UNAuthorizationStatus::Denied => Alerts::Refused,
-            _ => Alerts::Allowed,
+        let says = match status {
+            UNAuthorizationStatus::NotDetermined => Says::Open,
+            UNAuthorizationStatus::Denied => Says::Off,
+            _ => Says::Allowed,
         };
-        shell::alerts(&app, alerts);
+        shell::alerts(&app, |a| a.system_says(says));
     });
     center.getNotificationSettingsWithCompletionHandler(&done);
 }
 
-/// Has the system ask the person, and tells `shell::alerts`.
+/// Has the system ask the person, who pressed for it, and tells `shell::alerts`.
 pub fn request(app: &AppHandle) {
-    let Some(center) = center() else { return };
+    let Some(center) = center() else {
+        return shell::alerts(app, |a| a.answered(Answer::Error));
+    };
     let app = app.clone();
     let done = RcBlock::new(move |yes: Bool, error: *mut NSError| {
         // SAFETY: null, or alive through the call.
-        if let Some(e) = unsafe { error.as_ref() } {
+        let error = unsafe { error.as_ref() };
+        if let Some(e) = error {
             note!(
                 "macOS does not ask about alerts: {}",
                 e.localizedDescription()
             );
         }
-        let alerts = if yes.as_bool() {
-            Alerts::Allowed
-        } else {
-            Alerts::Refused
+        let answer = match (yes.as_bool(), error) {
+            (true, _) => Answer::Yes,
+            (false, None) => Answer::No,
+            (false, Some(_)) => Answer::Error,
         };
-        shell::alerts(&app, alerts);
+        shell::alerts(&app, |a| a.answered(answer));
+        // What the settings say is surer: an error is said of one turned off there too.
+        look(&app);
     });
     center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
 }
