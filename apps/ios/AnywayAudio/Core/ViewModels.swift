@@ -86,7 +86,8 @@ enum DrawnColumn: Decodable, Equatable, Sendable {
     case folded(key: String, device: String, fold: [String])
     /// The fold of a computer's other sound outputs (`count` devices): `fold` the columns it
     /// stands for, none while it is open (they follow it then).
-    case more(key: String, device: String, count: Int, open: Bool, fold: [String])
+    /// `name`: what stands over it, "3 more".
+    case more(key: String, device: String, count: Int, open: Bool, fold: [String], name: String)
     case channel(key: String, device: String, block: String)
     case unknown
 
@@ -100,7 +101,7 @@ enum DrawnColumn: Decodable, Equatable, Sendable {
         case "folded": self = .folded(key: try text(.key), device: try text(.device), fold: try fold())
         case "more":
             self = .more(key: try text(.key), device: try text(.device), count: try c.decode(Int.self, forKey: .count),
-                         open: try c.decode(Bool.self, forKey: .open), fold: try fold())
+                         open: try c.decode(Bool.self, forKey: .open), fold: try fold(), name: try text(.name))
         case "channel": self = .channel(key: try text(.key), device: try text(.device), block: try text(.block))
         default: self = .unknown
         }
@@ -234,6 +235,8 @@ struct ColChannel: Decodable, Equatable, Sendable {
     let key: String
     let n: UInt16
     let label: String
+    /// The same over its column: "1" for "Out 1".
+    let short: String
     let target: ColTarget
 }
 
@@ -658,6 +661,8 @@ enum Tap: Decodable, Equatable, Sendable {
 struct Acted: Decodable, Equatable, Sendable {
     let said: String
     let open: Open?
+    /// Nothing was done: this device's question (`RouteCore.question`) comes first.
+    var ask: String? = nil
 }
 
 /// Why a device has no page (the core's `device_page::NoPage`), and the words drawn in its place.
@@ -702,9 +707,18 @@ struct Port: Decodable, Equatable, Sendable {
     let name: String
 }
 
+/// A port as a person reads it under its group's name: `n` from 1, and `name` only where it says
+/// more than that ("" for "Out 1", and for "Speakers 1" under Speakers).
+struct PortShown: Decodable, Equatable, Sendable {
+    let index: UInt16
+    let n: UInt16
+    let name: String
+}
+
 struct PortGroup: Decodable, Equatable, Sendable {
     let kind: String
     let ports: [Port]
+    let shown: [PortShown]
 }
 
 struct PageLine: Decodable, Equatable, Sendable {

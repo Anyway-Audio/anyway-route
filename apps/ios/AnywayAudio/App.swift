@@ -37,12 +37,10 @@ struct AnywayAudioApp: App {
         }
         // UI tests: the fake engine refuses its first acts.
         (core as? FakeCore)?.refuseActs = UserDefaults.standard.integer(forKey: "fake-refuse-acts")
-        // UI tests: a device that offers "Add as mine".
-        if let id = UserDefaults.standard.string(forKey: "fake-not-own") { (core as? FakeCore)?.notOwn(id) }
         if UserDefaults.standard.bool(forKey: "fake-show-contacts") { FakeCore.shown = core as? FakeCore }
         // UI tests: the engine a code leads to answers by this name.
         if let name = UserDefaults.standard.string(forKey: "fake-answer-as") { (core as? FakeCore)?.answerAs = name }
-        // UI tests: another device answers where the person's `id` did.
+        // UI tests: another device answers where the used `id` did.
         if let id = UserDefaults.standard.string(forKey: "fake-other") {
             (core as? FakeCore)?.otherAnswers(id, name: "Monitors")
         }
@@ -90,6 +88,8 @@ extension ScreenModel {
     /// - `-open-problems YES` and `-open-here <id>`: the tree's tools;
     /// - `-open-link YES`: the link's panel;
     /// - `-open-callout <input>-<ear>`, as `vox-left`: a finger held on that crossing;
+    /// - `-open-press <input>-<device>`, as `vox-lobby`: a tap on that crossing of the device's first
+    ///   output;
     /// - `-open-trace listen-left` (or `left`): that ear's trace, with the ear listening to
     ///   what the sample system patches to it, so that there is something measured.
     fileprivate func openStates(_ arguments: UserDefaults, listen: ListenModel) {
@@ -102,6 +102,13 @@ extension ScreenModel {
            let row = data.matrix()?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
                .first(where: { $0.input.lowercased() == words[0] }) {
             press(row: row.key, col: col)
+        }
+        if let words = arguments.string(forKey: "open-press")?.split(separator: "-"), words.count == 2,
+           let col = data.matrix()?.receives.lazy.flatMap(\.devices).first(where: { $0.key == words[1] })?
+               .blocks.first?.channels.first,
+           let row = data.matrix()?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
+               .first(where: { $0.input.lowercased() == words[0] }) {
+            tap(row: row.key, col: col.key)
         }
         if let word = arguments.string(forKey: "open-trace"),
            let ear = Ear(rawValue: String(word.trimmingPrefix("listen-"))) {

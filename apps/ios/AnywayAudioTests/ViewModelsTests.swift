@@ -160,7 +160,7 @@ struct ViewModelsTests {
         let box = try #require(stage.devices.first)
         #expect(box.name == "Stagebox A" && box.located == "Stage")
         let jack = try #require(box.blocks.first)
-        #expect(jack.kind == .jack && jack.name == "JACK")
+        #expect(jack.kind == .jack && jack.name.isEmpty)
         #expect(jack.channels.first?.target == .output(device: box.key, index: 1))
         let group = try #require(m.sends.flatMap(\.devices).flatMap(\.groups).first { $0.name == "Stage 1-8" })
         let vox = try #require(group.channels.first { $0.n == 8 })

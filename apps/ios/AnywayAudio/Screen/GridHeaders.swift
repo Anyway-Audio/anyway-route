@@ -5,13 +5,15 @@ import SwiftUI
 
 /// The fixed corner: which way the matrix reads.
 struct GridCorner: View {
+    let head: GridGeometry.Head
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Color.clear.frame(height: GridGeometry.locationHeader + GridGeometry.deviceHeader)
-            word("Receive →", GridGeometry.blockHeader)
-            word("Send ↓", GridGeometry.channelHeader)
+            Color.clear.frame(height: head.location + head.device)
+            word("Receive →", head.block)
+            word("Send ↓", head.channel)
         }
-        .frame(width: GridGeometry.labelWidth, height: GridGeometry.headerHeight, alignment: .topLeading)
+        .frame(width: GridGeometry.labelWidth, height: head.height, alignment: .topLeading)
         .background(Style.background)
         .overlay(alignment: .bottom) { Rectangle().fill(Style.ruleColor).frame(height: Style.rule) }
         .contentShape(Rectangle())
@@ -39,12 +41,13 @@ struct GridHeaders: View {
     let open: (String) -> Void
 
     private var geometry: GridGeometry { content.geometry }
+    private var head: GridGeometry.Head { geometry.head }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             // Nothing behind the headers is seen or touched.
             Style.background
-                .frame(width: port.width, height: GridGeometry.headerHeight)
+                .frame(width: port.width, height: head.height)
                 .contentShape(Rectangle())
                 .offset(x: port.minX)
             ForEach(shown(content.locationRuns)) { location($0) }
@@ -54,7 +57,7 @@ struct GridHeaders: View {
             ForEach(cols, id: \.self) { boundary($0) }
             Rectangle().fill(Style.ruleColor)
                 .frame(width: port.width, height: Style.rule)
-                .offset(x: port.minX, y: GridGeometry.headerHeight - Style.rule)
+                .offset(x: port.minX, y: head.height - Style.rule)
         }
     }
 
@@ -83,16 +86,22 @@ struct GridHeaders: View {
         // A folded location's name stands on end in the device row; its chevron stays here.
         let folded = run.folded && run.fold != nil
         return foldable(run, spoken: run.name) {
-            HStack(spacing: Style.unit / 2) {
+            HStack(alignment: .firstTextBaseline, spacing: Style.unit / 2) {
                 if run.fold != nil { Chevron(folded: run.folded) }
-                if !folded { Text(run.name).smallCaps(weight: .bold) }
+                // Over one column there is no room for a word: its place is in the row's label and in
+                // what is read out.
+                if !folded, run.cols.count > 1 {
+                    Text(run.name).smallCaps(weight: .bold)
+                        // Two lines, and a little smaller before a word is cut ("Listen" just fills
+                        // its two columns).
+                        .lineLimit(head == .low ? 1 : 2)
+                        .minimumScaleFactor(0.7)
+                        .multilineTextAlignment(.leading)
+                }
             }
-            .lineLimit(1)
-            // "Listen" just fills its two columns: cut at the edge, never to an ellipsis.
-            .fixedSize()
             .padding(.leading, 3)
             .padding(.bottom, Style.unit / 2)
-            .frame(width: width(run), height: GridGeometry.locationHeader, alignment: .bottomLeading)
+            .frame(width: width(run), height: head.location, alignment: .bottomLeading)
             .clipped()
         }
         .offset(x: geometry.x(run.cols.lowerBound))
@@ -101,7 +110,8 @@ struct GridHeaders: View {
     @ViewBuilder
     private func device(_ run: HeaderRun) -> some View {
         let spoken = run.place.isEmpty ? run.name : "\(run.place) / \(run.name)"
-        let name = OnEnd(length: 112) {
+        let name = OnEnd(length: head.device - (run.fold == nil ? Style.unit / 2 : Style.cell),
+                         lines: run.cols.count > 1 ? 2 : 1) {
             // Verbatim: a name from the network is text, never Markdown.
             Text("\(Text(verbatim: run.place.isEmpty ? "" : "\(run.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(Text(verbatim: run.name))")
                 .pageText(weight: .bold)
@@ -129,41 +139,41 @@ struct GridHeaders: View {
             }
         }
         .padding(.bottom, run.fold == nil ? Style.unit / 2 : 0)
-        .frame(width: width(run), height: GridGeometry.deviceHeader, alignment: .bottomLeading)
-        .offset(x: geometry.x(run.cols.lowerBound), y: GridGeometry.locationHeader)
+        .frame(width: width(run), height: head.device, alignment: .bottomLeading)
+        .offset(x: geometry.x(run.cols.lowerBound), y: head.location)
     }
 
     private func block(_ run: HeaderRun) -> some View {
         // Only the fold of a computer's other outputs is a button.
-        foldable(run, spoken: run.fold == nil ? run.name : "Other outputs, \(run.name.dropFirst())") {
-            OnEnd(length: GridGeometry.blockHeader - Style.unit / 2) {
+        foldable(run, spoken: run.fold == nil ? run.name : "Other outputs, \(run.name)") {
+            OnEnd(length: head.block - Style.unit / 2, lines: run.cols.count > 1 ? 2 : 1) {
                 Text(verbatim: run.name).smallCaps().foregroundStyle(run.fold == nil ? Style.mute : Color.primary)
             }
         }
         .padding(.bottom, Style.unit / 2)
         .offset(x: geometry.x(run.cols.lowerBound),
-                y: GridGeometry.locationHeader + GridGeometry.deviceHeader)
+                y: head.location + head.device)
     }
 
     /// A channel's name on end; a folded location's name in the device row.
     @ViewBuilder
     private func channel(_ col: Int) -> some View {
         if case .location(_, let name, _) = content.columns[col] {
-            OnEnd(length: GridGeometry.deviceHeader - Style.unit) {
+            OnEnd(length: head.device - Style.unit) {
                 Text(name).smallCaps(weight: .bold)
             }
             .padding(.bottom, Style.unit / 2)
-            .frame(height: GridGeometry.deviceHeader, alignment: .bottom)
-            .offset(x: geometry.x(col), y: GridGeometry.locationHeader)
+            .frame(height: head.device, alignment: .bottom)
+            .offset(x: geometry.x(col), y: head.location)
             .accessibilityHidden(true)
         } else {
             let name = content.columnLabel(col)
-            OnEnd(length: GridGeometry.channelHeader - Style.unit) {
+            OnEnd(length: head.channel - Style.unit) {
                 Text(name).font(.system(size: 11, weight: lit.contains(col) ? .bold : .regular).monospacedDigit())
             }
             .padding(.vertical, Style.unit / 2)
             .background(lit.contains(col) ? Style.highlight : .clear)
-            .offset(x: geometry.x(col), y: GridGeometry.headerHeight - GridGeometry.channelHeader)
+            .offset(x: geometry.x(col), y: head.height - head.channel)
             .accessibilityHidden(name.isEmpty)
         }
     }
@@ -175,11 +185,11 @@ struct GridHeaders: View {
         if boundary != .none {
             let top: CGFloat = switch boundary {
             case .location: 0
-            case .device: GridGeometry.locationHeader
-            default: GridGeometry.locationHeader + GridGeometry.deviceHeader
+            case .device: head.location
+            default: head.location + head.device
             }
             Rectangle().fill(Style.ruleColor)
-                .frame(width: boundary.width, height: GridGeometry.headerHeight - top)
+                .frame(width: boundary.width, height: head.height - top)
                 .offset(x: geometry.x(col), y: top)
                 .allowsHitTesting(false)
         }
@@ -232,8 +242,10 @@ struct GridRowLabel: View {
             case .location:
                 Text(label.name).smallCaps(weight: .bold)
             case .device:
-                deviceName.layoutPriority(1)
-                note
+                VStack(alignment: .leading, spacing: 0) {
+                    deviceName
+                    note
+                }
             case .group:
                 Text(label.name).pageText()
             case .channel:
@@ -257,6 +269,9 @@ struct GridRowLabel: View {
     private var deviceName: some View {
         Text("\(Text(verbatim: label.place.isEmpty ? "" : "\(label.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(Text(verbatim: label.name))")
             .pageText(weight: .bold)
+            // Its end is what tells two of one kind apart.
+            .minimumScaleFactor(0.8)
+            .truncationMode(.middle)
     }
 
     @ViewBuilder
@@ -280,17 +295,17 @@ struct GridRowLabel: View {
                 .accessibilityValue(label.folded ? "Folded" : "Open")
             }
             Button { open(page) } label: {
-                deviceName
+                VStack(alignment: .leading, spacing: 0) {
+                    deviceName
+                    note
+                }
                     .padding(.leading, label.fold == nil ? indent : 0)
                     .frame(maxWidth: label.fold == nil ? nil : .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .accessibilityHint("Opens the device")
             .layoutPriority(1)
-            if label.fold == nil {
-                note.padding(.leading, Style.unit / 2)
-                Spacer(minLength: 0)
-            }
+            if label.fold == nil { Spacer(minLength: 0) }
         }
         .buttonStyle(.plain)
         .lineLimit(1)
@@ -312,16 +327,23 @@ private struct Chevron: View {
     }
 }
 
-/// One line read from the bottom up, in a column 24 pt wide and `length` high.
+/// One line, or two where two columns leave the room, read from the bottom up: `length` high, a
+/// column's 24 pt wide a line. Cut only past that, and a little smaller before.
 private struct OnEnd<Line: View>: View {
     let length: CGFloat
+    var lines = 1
     @ViewBuilder let line: Line
 
     var body: some View {
+        let width = GridGeometry.cell * CGFloat(lines)
         line
-            .lineLimit(1)
-            .frame(width: length, height: GridGeometry.cell, alignment: .leading)
+            .lineLimit(lines)
+            .multilineTextAlignment(.leading)
+            .minimumScaleFactor(0.8)
+            // The first line stands in the first column, whether there is a second or not.
+            .padding(.top, lines > 1 ? 4 : 0)
+            .frame(width: length, height: width, alignment: lines > 1 ? .topLeading : .leading)
             .rotationEffect(.degrees(-90))
-            .frame(width: GridGeometry.cell, height: length)
+            .frame(width: width, height: length)
     }
 }

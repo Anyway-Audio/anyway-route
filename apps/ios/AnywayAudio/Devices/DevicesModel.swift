@@ -30,7 +30,7 @@ final class DevicesModel {
         if ended && owed { searchIfNothingReachable(gapped: false) }
     }
 
-    /// The core's line after an address was typed; nil: none.
+    /// Why the address typed was not added (the core's line); nil: it was.
     private(set) var addedLine: String?
 
     /// A search for engines with no Bonjour is under way.
@@ -185,7 +185,7 @@ final class DevicesModel {
             return false
         }
         guard let c = CoreRules.engineCode(code) else {
-            lastProblem = "not an Anyway engine code"
+            lastProblem = CoreRules.notOurCode
             return false
         }
         lastProblem = nil
@@ -205,7 +205,7 @@ final class DevicesModel {
     /// True when it is offered.
     func offerScanned(code: String) async -> Bool {
         guard let c = CoreRules.engineCode(code) else {
-            lastProblem = "not an Anyway engine code"
+            lastProblem = CoreRules.notOurCode
             return false
         }
         guard free else {
@@ -236,7 +236,7 @@ final class DevicesModel {
             raise(OfferedCode(text: code, name: c.name, addresses: c.addresses, shown: shown, replaces: replaces))
             return true
         case .failure(let error):
-            lastProblem = Self.words(error)
+            lastProblem = CoreRules.words(error)
             return false
         }
     }
@@ -269,7 +269,7 @@ final class DevicesModel {
             }.value
             switch answered {
             case .failure(let error):
-                lastProblem = Self.words(error)
+                lastProblem = CoreRules.words(error)
                 return false
             case .success(let (s, there)):
                 // Another name, another address, no name in the link, or another device saved
@@ -297,7 +297,7 @@ final class DevicesModel {
             lastProblem = nil
             return true
         case .failure(let error):
-            lastProblem = Self.words(error)
+            lastProblem = CoreRules.words(error)
             return false
         }
     }
@@ -306,15 +306,6 @@ final class DevicesModel {
     /// named one) at one of its addresses.
     static func isWhatTheLinkShowed(_ s: Shown, _ code: OfferedCode) -> Bool {
         !code.name.isEmpty && s.name == code.name && code.addresses.contains(s.address)
-    }
-
-    /// A refusal's words, for the status line.
-    static func words(_ error: CoreError) -> String {
-        switch error {
-        case .refused(let why): why
-        case .unreachable: "the engine is not reachable"
-        case .notFound: "no such engine"
-        }
     }
 
     /// Searches when no engine is reachable (a network that does not carry Bonjour to the

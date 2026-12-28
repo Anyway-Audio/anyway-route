@@ -34,17 +34,35 @@ private func stateDir() -> String {
 struct RustCoreLoopbackTests {
     let core = RustCore(stateDir: stateDir(), loopbackOnly: true)
 
-    /// The engine at the address the test gives, added as a person adds one. It says a device
-    /// ID the core has never saved, so the core first asks whether it is the one ("… answers
-    /// here. Use it?"); the test says yes, as the person would ("Use this one").
+    /// The engine at the address the test gives, added as a person adds one: whoever answers there
+    /// first is the one meant, and nothing is asked.
     func engineRow() async -> DeviceRow? {
         core.addAddress(host: engine!.host, port: engine!.port)
-        let id = "\(engine!.host):\(engine!.port)"
-        if await until(5, { core.otherDevice(device: id) != nil }), let shown = core.shownDevice(device: id) {
-            try? core.useThisOne(shown: shown)
-        }
         _ = await until(5) { core.devices().contains { $0.kind == .engine && $0.reachable } }
         return core.devices().first { $0.kind == .engine && $0.reachable }
+    }
+
+    /// The whole way of a first evening, on the real core: a device that answers is planned on and
+    /// written to, and nobody is asked whether they may.
+    @Test func whatAnswersCanBeUsedAtOnce() async throws {
+        let row = try #require(await engineRow())
+        #expect(core.question(device: row.id) == nil)
+        let page = try #require(core.screen().devicePage(row.id))
+        #expect(page.facts.contains { $0.label == "Version" } && !page.facts.contains { $0.value == "—" })
+        let place = page.location
+        try core.setLocation(device: row.id, text: "Living Room")
+        try core.setLocation(device: row.id, text: place)
+        let screen = core.screen()
+        let matrix = try #require(screen.matrix())
+        let device = try #require(matrix.sends.flatMap(\.devices).first { $0.key == row.id && !$0.groups.isEmpty })
+        let send = try #require(device.groups.first?.channels.first)
+        let output = try #require(matrix.receives.flatMap(\.devices).first { $0.key == row.id }?.blocks.first?.channels.first)
+        #expect(!core.screenLock.press("Locked", downAgo: .zero))
+        let acted = try core.act(.edit, .cell(row: send.key, col: output.key))
+        #expect(acted.ask == nil && !acted.said.isEmpty)
+        #expect(core.screenLock.state(core.screen()).word == "Take 1")
+        // Nothing is left behind on the engine: taken back before TAKE.
+        _ = core.screenLock.cancel()
     }
 
     @Test func seesLoopbackEngine() async {

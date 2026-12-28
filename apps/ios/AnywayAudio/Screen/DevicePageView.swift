@@ -16,7 +16,13 @@ struct DevicePageView: View {
     /// Grown with the text, but not past where the values keep their room.
     private var labelWidth: CGFloat { min(scaledLabelWidth, 160) }
     @ScaledMetric(relativeTo: .body) private var indexWidth: CGFloat = 16
-    @Environment(\.dynamicTypeSize) private var typeSize
+    /// How wide a group of ports is: its names can be read at it, and the edge of the next one shows
+    /// that there is more to the side.
+    @ScaledMetric(relativeTo: .body) private var scaledGroupWidth: CGFloat = 168
+    @State private var width: CGFloat = 0
+    private var groupWidth: CGFloat { min(scaledGroupWidth, max(width - 40, 120)) }
+    /// The page is scrolled: what goes under the head fades there.
+    @State private var scrolled = false
 
     init(model: ScreenModel, id: String) {
         self.model = model
@@ -26,10 +32,13 @@ struct DevicePageView: View {
     var body: some View {
         let page = state.page
         VStack(alignment: .leading, spacing: 0) {
-            HeaderView(model: model)
+            HeaderView(model: model, page: true)
             crumb(page?.name)
             if let problem = model.problem {
                 Text(problem).pageText().foregroundStyle(Style.attention).padding(.top, Style.unit)
+            } else if !model.fieldHint.isEmpty {
+                // A field was touched that waits for the lock: said quietly where a refusal stands.
+                Text(verbatim: model.fieldHint).pageText().foregroundStyle(Style.mute).padding(.top, Style.unit)
             }
             ScrollViewReader { proxy in
             ScrollView {
@@ -47,6 +56,16 @@ struct DevicePageView: View {
                 .padding(.bottom, Style.unit * 4)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, now in
+                scrolled = now
+            }
+            .overlay(alignment: .top) {
+                // No row is cut off hard under the head.
+                LinearGradient(colors: [Style.background, Style.background.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Style.unit * 2)
+                    .opacity(scrolled ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
             .task {
                 // Opened from a clock link: at its clock (UX standard 8.5).
                 guard model.clockShown == state.id, state.page != nil else { return }
@@ -56,6 +75,7 @@ struct DevicePageView: View {
             }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .padding(.horizontal, Style.margin)
         .padding(.top, Style.unit)
         .toolbar(.hidden, for: .navigationBar)
@@ -63,9 +83,16 @@ struct DevicePageView: View {
         .onChange(of: focus) { old, _ in
             if let old { state.submit(old) }
         }
-        .onChange(of: model.mode) { focus = nil }
-        .onAppear { state.appear() }
-        .onDisappear { state.leave() }
+        .onChange(of: model.fieldsOpen) { focus = nil }
+        .onAppear {
+            model.pageOpened()
+            state.appear()
+        }
+        .onDisappear {
+            // What is typed is saved first: then the lock is the matrix's again.
+            state.leave()
+            model.pageLeft()
+        }
         // Asked before it is done, naming the device as the core showed it; the button holds the
         // question it was made for (the alert's closing may clear it first).
         .alert(
@@ -73,7 +100,7 @@ struct DevicePageView: View {
             isPresented: Binding(get: { model.trustAsk != nil }, set: { if !$0 { model.cancelTrust() } }),
             presenting: model.trustAsk
         ) { ask in
-            Button(ask.button, role: ask.act == .forget ? .destructive : nil) { model.confirmTrust(ask) }
+            Button(ask.button, role: .destructive) { model.confirmTrust(ask) }
             Button("Cancel", role: .cancel) { model.cancelTrust() }
         } message: { ask in
             Text(verbatim: ask.message)
@@ -88,26 +115,22 @@ struct DevicePageView: View {
         }
     }
 
-    /// Whose the device is: the core's lines for its row, "Use this one" while another device
-    /// answers where the person's did, and "Forget" for one of theirs.
+    /// What is to be known of the device itself: the core's lines for its row; while another device
+    /// answers in its place, the button that takes it; and "Forget" for one that is saved.
     @ViewBuilder
     private var trust: some View {
         let id = state.id
         let note = model.deviceNote(id)
-        let other = model.otherDevice(id)
-        let needsYes = model.needsYes(id)
-        if note != nil || other != nil || needsYes || model.canForget(id) {
+        let question = model.question(id)
+        if note != nil || question != nil || model.canForget(id) {
             VStack(alignment: .leading, spacing: 0) {
                 hairline
                 if let note {
                     Text(verbatim: note).pageText().foregroundStyle(Style.attention)
                         .padding(.vertical, Style.unit)
                 }
-                if other != nil {
-                    trustButton("Use this one") { Task { await model.askUseThisOne(id) } }
-                }
-                if needsYes {
-                    trustButton("Allow changes") { model.askAllowChanges(id) }
+                if let question {
+                    trustButton(question.yes) { model.use(question) }
                 }
                 if model.canForget(id) {
                     trustButton("Forget") { model.askForget(id) }
@@ -263,7 +286,11 @@ struct DevicePageView: View {
         } else {
             Text(state.text(field)).pageText()
                 .padding(.vertical, Style.unit / 2)
-                .frame(minHeight: Style.cell)
+                .frame(maxWidth: .infinity, minHeight: Style.cell, alignment: .leading)
+                .contentShape(Rectangle())
+                // Held back by the lock alone: it is pointed to.
+                .onTapGesture { if state.waitsForLock { model.pointToLock() } }
+                .accessibilityHint(state.waitsForLock ? model.pageLock?.hint ?? "" : "")
         }
     }
 
@@ -324,54 +351,43 @@ struct DevicePageView: View {
         }
     }
 
-    /// One column a kind of channel, as the core groups them, two to the width.
+    /// One column a group of channels, as the core groups them, side by side. What the width does not
+    /// hold comes with a swipe over this row; the screen itself never moves sideways.
     @ViewBuilder
     private func ports(_ groups: [PortGroup], output: Bool) -> some View {
         if groups.isEmpty {
             none
-        } else if typeSize.isAccessibilitySize {
-            // Half the width would cut the names: one kind under another.
-            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                column(group, output: output)
-            }
         } else {
-            HStack(alignment: .top, spacing: 0) {
-                column(groups[0], output: output).padding(.trailing, Style.unit)
-                Group {
-                    if groups.count > 1 {
-                        HStack(alignment: .top, spacing: Style.unit) {
-                            ForEach(Array(groups.dropFirst().enumerated()), id: \.offset) { _, group in
-                                column(group, output: output)
-                            }
-                        }
-                        .padding(.leading, Style.unit)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(Style.ruleColor).frame(width: Style.line)
-                        }
-                    } else {
-                        Color.clear.frame(height: 0)
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: Style.unit * 2) {
+                    ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                        column(group, output: output).frame(width: groupWidth)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .scrollDismissesKeyboard(.never)
         }
     }
 
     private func column(_ group: PortGroup, output: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if !group.kind.isEmpty {
-                Text(group.kind).smallCaps().foregroundStyle(Style.mute)
+                Text(verbatim: group.kind).smallCaps().foregroundStyle(Style.mute)
                     .frame(minHeight: Style.cell, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
-                Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
             }
-            ForEach(group.ports, id: \.index) { port in
+            Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
+            ForEach(group.shown, id: \.index) { port in
                 HStack(spacing: Style.unit) {
-                    Text("\(port.index)").pageText().foregroundStyle(Style.mute)
-                        .frame(width: indexWidth, alignment: .leading)
+                    Text(verbatim: "\(port.n)").pageText().foregroundStyle(Style.mute)
+                        .fixedSize()
+                        .frame(minWidth: indexWidth, alignment: .leading)
                         .accessibilityHidden(state.editable)
                     field(.port(output: output, index: port.index),
-                          "\(output ? "Output" : "Input") \(port.index) name")
+                          "\(group.kind) \(output ? "output" : "input") \(port.n) name")
                 }
                 .frame(minHeight: Style.target)
                 .accessibilityElement(children: state.editable ? .contain : .combine)

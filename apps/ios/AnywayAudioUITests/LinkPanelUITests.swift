@@ -3,31 +3,44 @@
 
 import XCTest
 
-/// "Add as mine" through real taps on the fake core: the question's own button adds the device
-/// asked about, though the alert closes as it is tapped. Run by scripts/uitest.sh.
+/// The panel behind "3 of 4 live": every device with its state, and nothing to claim or allow.
+/// And the app turned: the head is one row, and the matrix is where it was. Run by scripts/uitest.sh.
 @MainActor
 final class LinkPanelUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
     }
 
-    func testAddAsMineAddsTheDeviceAskedAbout() {
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    func testThePanelOffersNothingToClaim() {
         let app = XCUIApplication()
-        app.launchArguments = ["-fake-core", "YES", "-open-lock", "direct", "-fake-not-own", "d-amp", "-open-link", "YES"]
+        app.launchArguments = ["-fake-core", "YES", "-open-link", "YES"]
         app.launch()
-        let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add as mine, ")).firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 10), "the panel offers Add as mine")
-        add.tap()
-        let alert = app.alerts["Add as mine?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "asked first")
-        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Address: 192.0.2.5:65000"))
-            .firstMatch.exists)
-        alert.buttons["Add as mine"].tap()
-        let gone = NSPredicate(format: "exists == false")
-        let closes = XCTNSPredicateExpectation(predicate: gone, object: alert)
-        XCTAssertEqual(XCTWaiter().wait(for: [closes], timeout: 5), .completed, "the question closed")
-        // Added: the device offers it no more.
-        let added = XCTNSPredicateExpectation(predicate: gone, object: add)
-        XCTAssertEqual(XCTWaiter().wait(for: [added], timeout: 5), .completed, "the device was not added")
+        XCTAssertTrue(app.staticTexts["Matrix"].waitForExistence(timeout: 10) || app.buttons["Matrix"].exists)
+        for word in ["mine", "Allow", "Use this one"] {
+            let any = NSPredicate(format: "label CONTAINS %@", word)
+            XCTAssertFalse(app.descendants(matching: .any).matching(any).firstMatch.exists, word)
+        }
+    }
+
+    func testTurnedNothingIsUnderTheCameraAndTheLockStays() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fake-core", "YES", "-open-lock", "edit", "-anyway-route-folded", "()"]
+        app.launch()
+        let lock = app.buttons["Edit"]
+        XCTAssertTrue(lock.waitForExistence(timeout: 10))
+        let upright = app.buttons["Matrix"].frame.minY
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        for _ in 0..<50 where window.frame.width < window.frame.height {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertGreaterThan(window.frame.width, window.frame.height, "it turned")
+        XCTAssertTrue(lock.isHittable, "the lock is on the screen, and as it was")
+        let matrix = app.buttons["Matrix"]
+        XCTAssertTrue(matrix.isHittable && matrix.frame.minY < upright, "the switches stand in the head")
     }
 }

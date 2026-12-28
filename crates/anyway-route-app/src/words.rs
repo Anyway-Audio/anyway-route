@@ -837,6 +837,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the phone says of a press fits its status line whole, beside two buttons, on the
+    /// smallest phone: three lines of 40 letters, with names of 20.
+    #[test]
+    fn every_sentence_of_the_apps_fits_the_phone() {
+        let all = include_str!("../../../words/en.json");
+        let all: std::collections::BTreeMap<String, String> = serde_json::from_str(all).unwrap();
+        let of_apps = all.iter().filter(|(key, _)| key.starts_with("app_"));
+        let mut n = 0;
+        for (key, text) in of_apps {
+            let name = "Amplifier stage left";
+            let places = ["device", "was", "count"].map(|p| (p, name));
+            let said = fill(text, &places);
+            assert!(!said.contains('{'), "{key}: {said}");
+            assert!(said.chars().count() <= 120, "{key}: {said}");
+            n += 1;
+        }
+        assert!(n > 25, "{n}");
+        assert_eq!(
+            another_ask("Stage left", "Stage left"),
+            "Another device answers as \u{2068}Stage left\u{2069}. Use it?"
+        );
+        assert_eq!(
+            another_ask("FOH", ""),
+            "\u{2068}FOH\u{2069} answers at an address you used before. Use it?"
+        );
+        for said in [
+            crate::control::UNANSWERED,
+            crate::take::TURNED,
+            SOMEBODY,
+            anyway_route_core::view::PRESS_MOVED,
+        ] {
+            assert!(said.chars().count() <= 120, "{said}");
+        }
+    }
+
     #[test]
     fn engines_in_lists_and_menus() {
         assert_eq!(menu_line("Desk", true, "ok"), "Desk (this computer): ok");

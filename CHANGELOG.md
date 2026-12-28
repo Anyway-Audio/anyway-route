@@ -9,6 +9,23 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the iPhone and iPad app
+
+- **Every device that is found can be used at once.** Nothing has to be added or allowed first: no "Add as
+  mine", no "Allow changes". The app asks only where another device answers under the name or at the address
+  of one it has used, and states another device ID: once, at the tap, before anything is planned on it. "Not
+  now" is not asked again. A device that states no ID is told by its name.
+- **A device's page has a lock of its own, Locked or Edit, never Direct.** A touch on a field while it is
+  locked points to the lock. Its model, version, page, metrics, state and access are read now; what a device
+  does not say has no line. Its groups of channels stand side by side, each numbered from 1, and scroll with a
+  swipe.
+- **The app turns**, on an iPhone and on an iPad, where it fills its window, in a split view too.
+- The header says how many devices are there, "3 of 4 live", where a cross stood beside "Live". Names over the
+  columns have two lines. An output that something is routed to stands beside the fold of a computer's other
+  outputs, not in it. The matrix comes to rest on whole rows and columns.
+- What cannot be routed (a pinned engine, one that another controller has locked, a viewer's access) is said at
+  the tap, not after Take. The tags over the columns follow the routing page: Apps, and no JACK.
+
 ### Added: Dante lines in the apps
 
 - A Dante line is a Receive column on the iPhone as on the routing page, routed in Direct and by Take.
@@ -101,17 +118,11 @@ listed at its end.
   it, where one bad byte lost it all. None is ever dropped for another: past 256 the app says
   that a new one is not saved. `forget` lets go of a device; the app offers it on the
   device's page.
-- **An address is not a device.** The phone saves which device each one a person added is (its
-  device ID and name) as it first answers. When another answers there one day, it is not shown
-  as the saved one: the row stays, off, and says "Another device answers here now (NAME); was
-  OLDNAME". Nothing is sent to the other until the person says that it is the one they mean
-  (`use_this_one`, offered on the device's page).
-  Every act a person is asked about (Add as mine, Use this one, Forget, pair) takes the device as
-  they read about it, and does nothing but say so when another is there by then. A device saved
-  by an earlier version holds no device ID: when one first answers there, the app shows who it
-  is and asks the person whether it is the one they mean. A device that is no Anyway device
-  says no ID, so another of that kind in its place is not told apart; changes there wait for
-  the person's yes.
+- **An address is not a device.** The phone saves which device each one a person added or used is (its
+  device ID and name). When another answers there one day, it is shown as what it is, nothing is changed on it
+  and nothing of it is played until the person says to use it. Every act a person is asked about (Use it,
+  Forget, pair) takes the device as they read about it, and does nothing but say so when another is there by
+  then.
 - **What the phone's own Bonjour browser hears is held to the rule for found devices.** The iPhone app
   gives it to the core (`found_nearby`) by the service's name, and tells it again of what it
   still hears every 20 s; it learns each address by DNS-SD and no longer opens a connection to

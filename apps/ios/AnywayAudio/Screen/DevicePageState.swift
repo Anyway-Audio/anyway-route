@@ -55,11 +55,14 @@ final class DevicePageState {
     }
     @ObservationIgnored private var kept: (generation: Int, page: DevicePage?)?
 
-    /// In Edit or Direct, and the engine lets this person rename and place it: at once in both.
+    /// Unlocked, and the engine lets this person rename and place it: at once.
     var editable: Bool { unlocked && page?.canAdminister == true }
 
-    /// In Edit or Direct (the engine may still hold the name and location back).
-    var unlocked: Bool { model.mode != .locked }
+    /// The page says Edit (the engine may still hold the name and location back).
+    var unlocked: Bool { model.fieldsOpen }
+
+    /// Only the lock holds the fields back: a touch on one points to it.
+    var waitsForLock: Bool { !unlocked && page?.canAdminister == true }
 
     /// Why there is no page, in the core's words; nil while there is one.
     var noPage: NoPage? { page == nil ? model.whole.noPage(id) : nil }
@@ -75,7 +78,9 @@ final class DevicePageState {
         case .name: page.name
         case .location: page.location
         case .port(let output, let index):
-            (output ? page.outputs : page.inputs).first { $0.index == index }?.name ?? ""
+            // As it is read under its group's name: nothing for "Out 1", whose number says it.
+            (output ? page.outputGroups : page.inputGroups).lazy.flatMap(\.shown)
+                .first { $0.index == index }?.name ?? ""
         }
     }
 

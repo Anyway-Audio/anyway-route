@@ -110,7 +110,6 @@ final class ScreenModel {
     func closeLinkPanel() {
         linkPanelOpen = false
         panelOrder = nil
-        addAsk = nil
     }
 
     /// The order of the panel's rows when it slid out.
@@ -127,28 +126,6 @@ final class ScreenModel {
         }.map(\.element)
     }
 
-    /// "Add as mine" asked about, waiting for the person to confirm: the device as the core
-    /// showed it when asked (`shown`: its name, address and device ID), given back to the core.
-    /// Confirmed, that device is added whatever the rows do, unless another is there by now.
-    struct AddAsk: Equatable {
-        let shown: Shown
-        let add: String
-        let line: String?
-        var id: String { shown.id }
-        var name: String { CoreRules.shortName(shown.name) }
-        var address: String { shown.address }
-    }
-    private(set) var addAsk: AddAsk?
-
-    /// A tap on "Add as mine": asks first, naming the device and its address as the core reads
-    /// them now, on the connection up now (one that says no device ID is acted on only as read
-    /// on it). One question at a time: a second tap while one is up does nothing.
-    func askAddAsMine(_ row: LinkRow) async {
-        guard !asking, let add = row.add, let shown = core.shownDevice(device: row.id) else { return }
-        addAsk = AddAsk(shown: shown, add: add, line: row.addLine)
-        takeBackUnlessShown()
-    }
-
     /// Whether an alert is on screen now (the app looks at its windows; tests set their own).
     var alertOnScreen: () -> Bool = { OnScreen.alertShown() }
     /// Runs `then` on the main actor after `delay` (tests run it themselves).
@@ -158,49 +135,78 @@ final class ScreenModel {
             then()
         }
     }
-    /// Said when a question about a device did not come on screen: taken back, nothing done.
-    static let notShown = "Not asked: the question could not be shown. Tap it again"
-
-    /// The question just raised (`addAsk` or `trustAsk`) is taken back, with a line, when it is
+    /// The question just raised (`deviceAsk` or `trustAsk`) is taken back, with a line, when it is
     /// not on screen `DevicesModel.shownWithin` later (iOS may not show an alert): else its
     /// buttons would stay dead.
     private func takeBackUnlessShown() {
-        let (add, trust) = (addAsk, trustAsk)
+        let (ask, trust) = (deviceAsk, trustAsk)
         later(DevicesModel.shownWithin) { [weak self] in
-            guard let self, addAsk == add, trustAsk == trust, add != nil || trust != nil, !alertOnScreen() else { return }
-            addAsk = nil
+            guard let self, deviceAsk == ask, trustAsk == trust, ask != nil || trust != nil, !alertOnScreen() else { return }
+            deviceAsk = nil
             trustAsk = nil
             lastSaid = ""
-            lastProblem = Self.notShown
+            lastProblem = CoreRules.notAsked
         }
     }
 
     /// A question about a device is up (or being raised): another tap asks nothing more.
-    private var asking: Bool { addAsk != nil || trustAsk != nil }
+    private var asking: Bool { deviceAsk != nil || trustAsk != nil }
 
-    /// The question's message, a line each: the address first, on its own line (the device
-    /// cannot write it), then the name it claims, short and isolated, then the core's line.
-    var addAskLines: [String] { addAsk.map(lines(of:)) ?? [] }
+    /// Another device answers in the place of one that was used, and the crossing pressed waits for
+    /// the person's word about it (`target`, wanted `on`): asked where they are, before anything is
+    /// planned on it.
+    struct DeviceAsk: Equatable {
+        let question: DeviceQuestion
+        let target: Target
+        let on: Bool?
+    }
+    private(set) var deviceAsk: DeviceAsk?
+    /// The same where the person has said "Not now" before: not asked again. The status line says
+    /// what is there, with the button beside it.
+    private(set) var deviceOffer: DeviceAsk?
 
-    func lines(of ask: AddAsk) -> [String] {
-        CoreRules.shownLines(ask.shown) + (ask.line.map { ["", $0] } ?? [])
+    /// Asks about device `id`, or offers it where that was answered already.
+    private func ask(_ id: String, target: Target, on: Bool?) {
+        guard !asking, let question = core.question(device: id) else { return }
+        let ask = DeviceAsk(question: question, target: target, on: on)
+        lastSaid = ""
+        if question.asked {
+            lastProblem = question.said
+            deviceOffer = ask
+        } else {
+            deviceAsk = ask
+            takeBackUnlessShown()
+        }
     }
 
-    /// Confirmed, the question `ask` (the alert's button holds it: the alert's own closing may
-    /// clear `addAsk` first): the device asked about is the person's from now on, unless the
-    /// core finds another answering there now; then its line is on the status line.
-    /// Off the main thread: one that says no device ID is asked again who it is.
-    func confirmAddAsMine(_ ask: AddAsk) async {
-        if addAsk == ask { addAsk = nil }
-        let core = self.core
-        let shown = ask.shown
-        let result: Result<Void, CoreError> = await Task.detached {
-            do throws(CoreError) { try core.addAsMine(shown: shown); return .success(()) } catch { return .failure(error) }
-        }.value
-        trusted { (_: RouteCore) throws(CoreError) in try result.get() }
+    /// "Use it": the device asked about is used from now on, and the press goes on.
+    func use(_ ask: DeviceAsk) {
+        (deviceAsk, deviceOffer) = (nil, nil)
+        guard trusted({ (core: RouteCore) throws(CoreError) in try core.useThisOne(shown: ask.question.shown) }) else { return }
+        if case .cell(let row, let col) = ask.target {
+            tap(row: row, col: col, on: ask.on ?? (matrix?.route(row: row, col: col) == nil))
+        }
     }
 
-    func cancelAddAsMine() { addAsk = nil }
+    /// "Not now": nothing changes, and it is not asked again.
+    func notNow(_ ask: DeviceAsk) {
+        deviceAsk = nil
+        core.notNow(shown: ask.question.shown)
+        refresh()
+    }
+
+    /// The question went from the screen with neither.
+    func dropAsk() { deviceAsk = nil }
+
+    /// What is asked about device `id`, on its own page.
+    func question(_ id: String) -> DeviceQuestion? { core.question(device: id) }
+
+    /// "Use it" on the device's own page, which says beside it what is there.
+    func use(_ question: DeviceQuestion) {
+        if trusted({ (core: RouteCore) throws(CoreError) in try core.useThisOne(shown: question.shown) }) {
+            lastProblem = nil
+        }
+    }
 
     /// An act on the person's trust (add, use, forget): done now (the core only holds its
     /// lock), its refusal on the status line.
@@ -212,45 +218,19 @@ final class ScreenModel {
             return true
         } catch {
             lastSaid = ""
-            lastProblem = DevicesModel.words(error)
+            lastProblem = CoreRules.words(error)
             return false
         }
     }
 
-    /// "Forget" or "Use this one" asked about, waiting for the person: the device as the core
-    /// showed it then, given back to it.
+    /// "Forget" asked about, waiting for the person: the device as the core showed it then, given
+    /// back to it.
     struct TrustAsk: Equatable {
-        enum Act: Equatable { case forget, useThisOne, allowChanges }
-        let act: Act
         let shown: Shown
         /// The question, a fixed shape: the name short and isolated.
-        var title: String {
-            switch act {
-            case .forget: "Forget \(CoreRules.shortName(shown.name))?"
-            case .useThisOne: "Use \(CoreRules.shortName(shown.name))?"
-            case .allowChanges: "Allow changes to \(CoreRules.shortName(shown.name))?"
-            }
-        }
-        var message: String {
-            switch act {
-            case .forget: "You can add it again.\nAddress: \(shown.address)"
-            case .useThisOne: "It is kept as your device at this address from now on.\nAddress: \(shown.address)"
-            case .allowChanges:
-                (shown.deviceId.isEmpty ? Self.allowLine : Self.allowFoundLine) + "\n"
-                    + CoreRules.shownLines(shown).joined(separator: "\n")
-            }
-        }
-        var button: String {
-            switch act {
-            case .forget: "Forget"
-            case .useThisOne: "Use this one"
-            case .allowChanges: "Allow changes"
-            }
-        }
-        /// What "Allow changes" means for one that says no device ID.
-        static let allowLine = "It says no device ID, so the app cannot tell it from another at this address. Changes are allowed while this connection lasts."
-        /// The same for one that says a device ID but is not the person's own.
-        static let allowFoundLine = "It is not one of yours. Changes are allowed while this connection lasts; add it as yours to keep it."
+        var title: String { "Forget \(CoreRules.shortName(shown.name))?" }
+        var message: String { "You can add it again.\nAddress: \(shown.address)" }
+        var button: String { "Forget" }
     }
     private(set) var trustAsk: TrustAsk?
 
@@ -264,48 +244,22 @@ final class ScreenModel {
     /// A tap on "Forget": asks first, naming the device as it is saved.
     func askForget(_ id: String) {
         guard !asking, let shown = core.savedDevice(device: id) else { return }
-        trustAsk = TrustAsk(act: .forget, shown: shown)
-        takeBackUnlessShown()
-    }
-
-    /// A tap on "Use this one": asks first, naming the device that answers there now.
-    func askUseThisOne(_ id: String) async {
-        guard !asking, core.otherDevice(device: id) != nil, let shown = core.shownDevice(device: id) else { return }
-        trustAsk = TrustAsk(act: .useThisOne, shown: shown)
-        takeBackUnlessShown()
-    }
-
-    /// Whether changes to device `id` wait for the person's yes (the core's rule: it says no
-    /// device ID, and none was given on this connection).
-    func needsYes(_ id: String) -> Bool { core.needsYes(device: id) }
-
-    /// A tap on "Allow changes": asks first, naming who answers there now.
-    func askAllowChanges(_ id: String) {
-        guard !asking, core.needsYes(device: id), let shown = core.shownDevice(device: id) else { return }
-        trustAsk = TrustAsk(act: .allowChanges, shown: shown)
+        trustAsk = TrustAsk(shown: shown)
         takeBackUnlessShown()
     }
 
     /// Confirmed, the question `ask` (its button holds it): done on the device asked about.
     func confirmTrust(_ ask: TrustAsk) {
         if trustAsk == ask { trustAsk = nil }
-        switch ask.act {
-        case .forget:
-            if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: ask.shown) }) {
-                devicePath.removeAll { $0 == ask.shown.id }
-            }
-        case .useThisOne:
-            trusted { (core: RouteCore) throws(CoreError) in try core.useThisOne(shown: ask.shown) }
-        case .allowChanges:
-            trusted { (core: RouteCore) throws(CoreError) in try core.allowChanges(shown: ask.shown) }
+        if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: ask.shown) }) {
+            devicePath.removeAll { $0 == ask.shown.id }
         }
     }
 
     func cancelTrust() { trustAsk = nil }
 
-    /// The core's lines for device `id`'s row, and the other device answering there.
+    /// The core's lines for device `id`'s row.
     func deviceNote(_ id: String) -> String? { core.deviceNote(device: id) }
-    func otherDevice(_ id: String) -> OtherDevice? { core.otherDevice(device: id) }
     private(set) var listenNote = ""
 
     init(core: RouteCore, listen: ListenModel, changes: CoreChanges? = nil, defaults: UserDefaults = .standard) {
@@ -434,7 +388,7 @@ final class ScreenModel {
         case .location(let key, _, _): "l\u{1}\(key)"
         case .empty(let key, _): "e\u{1}\(key)"
         case .folded(let key, _, _): "f\u{1}\(key)"
-        case .more(let key, _, _, _, _): "m\u{1}\(key)"
+        case .more(let key, _, _, _, _, _): "m\u{1}\(key)"
         case .channel(let key, _, _): "c\u{1}\(key)"
         case .unknown: "?"
         }
@@ -711,12 +665,67 @@ final class ScreenModel {
     /// Reads the lock against what is there now: its button, its marks and its list.
     private func readLock() {
         let (was, now) = (lockState, lock.state(whole))
+        let wasOpen = fieldsOpen
         if was != now { lockState = now }
-        if (was.mode == .locked) != (now.mode == .locked) { lockTurns += 1 }
+        let page = pageLock == nil ? nil : lock.pageState()
+        if page != pageLock { pageLock = page }
+        if wasOpen != fieldsOpen { lockTurns += 1 }
         if was.mode != now.mode { callout = nil }
         if !now.done.isEmpty { lastSaid = now.done }
         let list = lockListShown ? lock.list() : nil
         if list != lockList { lockList = list }
+    }
+
+    /// The lock of the device page that is open: Locked or Edit, never Direct, since nothing there is
+    /// taken or switched. nil: no page is open. The matrix finds its own lock as it left it.
+    private(set) var pageLock: PageLock?
+
+    /// Whether a device's fields can be written in (the core's word; with no page open, as the
+    /// matrix's lock has it).
+    var fieldsOpen: Bool { pageLock?.open ?? (mode != .locked) }
+
+    func pageOpened() {
+        lock.pageOpened()
+        let wasOpen = fieldsOpen
+        pageLock = lock.pageState()
+        if wasOpen != fieldsOpen { lockTurns += 1 }
+    }
+
+    /// The last device's page is left (one under another is none left).
+    func pageLeft() {
+        guard devicePath.isEmpty else { return }
+        lock.pageLeft()
+        pageLock = nil
+        fieldHint = ""
+        readLock()
+    }
+
+    /// The button let go on a device's page.
+    func pressPageLock() {
+        guard let word = pageLock?.word else { return }
+        lock.pagePress(word)
+        fieldHint = ""
+        lastProblem = nil
+        readLock()
+    }
+
+    /// A quiet line where a refusal would stand: how to begin, after a touch on a field that only the
+    /// lock holds back; "" when there is none.
+    private(set) var fieldHint = ""
+    /// Counts those touches: the lock is marked for a moment at each.
+    private(set) var lockPointed = 0
+    static let hintKept: Duration = .seconds(4)
+
+    /// A field was touched that can be written in once it is unlocked: the lock is pointed to.
+    func pointToLock() {
+        guard let hint = pageLock?.hint, !hint.isEmpty else { return }
+        fieldHint = hint
+        lockPointed += 1
+        AccessibilityNotification.Announcement(hint).post()
+        let pointed = lockPointed
+        later(Self.hintKept) { [weak self] in
+            if let self, lockPointed == pointed { fieldHint = "" }
+        }
     }
 
     /// The button's word as a finger came down on it, and when: the press is judged by it.
@@ -828,7 +837,13 @@ final class ScreenModel {
         case .listen(let ear, let source):
             lastSaid = ""
             lastProblem = nil
-            listen.want(ear, source, on: on)
+            deviceOffer = nil
+            // Its sender may be another than the one that was used.
+            if on, let from = owners.rows[row], core.question(device: from) != nil {
+                ask(from, target: target, on: on)
+            } else {
+                listen.want(ear, source, on: on)
+            }
         case .plan:
             act(target, on: on)
         default:
@@ -914,19 +929,11 @@ final class ScreenModel {
             case .success:
                 if problemOf == nil || problemOf == field { lastProblem = nil }
             case .failure(let error):
-                lastProblem = Self.words(error)
+                lastProblem = CoreRules.words(error)
                 problemOf = field
             }
             refresh()
             if case .success = result { done(true) } else { done(false) }
-        }
-    }
-
-    private static func words(_ error: CoreError) -> String {
-        switch error {
-        case .refused(let why): why
-        case .unreachable: "the engine is not reachable"
-        case .notFound: "it is no longer there"
         }
     }
 
@@ -966,6 +973,7 @@ final class ScreenModel {
         let (core, mode) = (self.core, self.mode)
         // The status line is about what was asked last.
         listen.lastProblem = nil
+        deviceOffer = nil
         acting += 1
         // The switch this act asked for, if it is the last asked (`tap` has just noted it).
         let switchNumber = ownSwitchNumber
@@ -989,10 +997,11 @@ final class ScreenModel {
             case .success(let acted):
                 lastSaid = acted.said
                 lastProblem = nil
+                if let id = acted.ask { ask(id, target: target, on: on) }
                 if let open = acted.open { show(open, from: target) }
             case .failure(let error):
                 lastSaid = ""
-                lastProblem = Self.words(error)
+                lastProblem = CoreRules.words(error)
             }
             refresh()
             // The act ended: refused, failed or with nothing changed, its crossing is not left

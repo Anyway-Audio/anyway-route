@@ -205,25 +205,17 @@ protocol RouteCore: AnyObject, Sendable {
     /// Device `device` as it is saved, for the question before "Forget" (while another answers
     /// there, the saved one's name). nil: no such row.
     func savedDevice(device: String) -> Shown?
-    /// "Add as mine": the device the person read about (`shownDevice`) becomes their own, saved
-    /// with which device it is. Refused, nothing done and the core's line, when another device or
-    /// another address is there by now.
-    func addAsMine(shown: Shown) throws(CoreError)
-    /// Whether changes to device `device` wait for the person's yes: it says no device ID, and
-    /// none was given on the connection up now.
-    func needsYes(device: String) -> Bool
-    /// "Allow changes": the person said yes to who answers at device `shown` (`shownDevice`),
-    /// one that says no device ID, for the connection it was read on. Refused when what answers
-    /// is not what was read.
-    func allowChanges(shown: Shown) throws(CoreError)
-    /// "Use this one": the other device that answers where one the person added did
-    /// (`otherDevice`) is saved in its place. Refused when it is a third by now.
+    /// What is to be asked before anything is planned on device `device`: another one answers under
+    /// the name or at the address of one this phone has used. nil: nothing, as for every device that
+    /// is only found. Asked once (`DeviceQuestion.asked`).
+    func question(device: String) -> DeviceQuestion?
+    /// "Use it": the device asked about is used from now on. Refused when it is a third by now.
     func useThisOne(shown: Shown) throws(CoreError)
+    /// "Not now": nothing changes on it, and it is not asked about again.
+    func notNow(shown: Shown)
     /// "Forget": the device the person read about (`savedDevice`) is theirs no more; its pairing
     /// keys go too. Refused for one only found, or when another is saved there.
     func forget(shown: Shown) throws(CoreError)
-    /// When another device answers where one the person added did: both names. nil otherwise.
-    func otherDevice(device: String) -> OtherDevice?
     /// What is to be said on a device's own row (the core's lines); nil: nothing.
     func deviceNote(device: String) -> String?
     /// How the two ears are timed, in a sentence; "" with fewer than two.
@@ -240,8 +232,7 @@ protocol RouteCore: AnyObject, Sendable {
     func devicesNote() -> String?
     /// Mirrors a device **the person chose** (typed its address): theirs from then on, saved
     /// once reached. Never for one the app only heard of: that is `foundNearby`.
-    /// The core's line to show: what is taken for an address that has not answered yet; nil:
-    /// nothing to say.
+    /// Whoever answers there first is the one meant. Why it was not added; nil: it was.
     @discardableResult
     func addAddress(host: String, port: UInt16) -> String?
     /// The app's own Bonjour browse heard a device called `name` at `host`:`port` (an address
@@ -310,12 +301,10 @@ extension RouteCore {
         devices().first { $0.id == device }.map { Shown(id: $0.id, address: $0.id, deviceId: "", name: $0.name) }
     }
     func savedDevice(device: String) -> Shown? { shownDevice(device: device) }
-    func addAsMine(shown: Shown) throws(CoreError) {}
-    func needsYes(device: String) -> Bool { false }
-    func allowChanges(shown: Shown) throws(CoreError) {}
+    func question(device: String) -> DeviceQuestion? { nil }
+    func notNow(shown: Shown) {}
     func useThisOne(shown: Shown) throws(CoreError) { throw .notFound }
     func forget(shown: Shown) throws(CoreError) { throw .notFound }
-    func otherDevice(device: String) -> OtherDevice? { nil }
     func deviceNote(device: String) -> String? { nil }
     func pairReplaces(shown: Shown) -> Shown? { nil }
     func canForget(device: String) -> Bool { trust().first { $0.id == device }?.own ?? false }
@@ -355,9 +344,6 @@ struct DeviceTrust: Sendable, Equatable {
     let own: Bool
     /// The core's words, only when the rule keeps it away; nil for one simply switched off.
     let reason: String?
-    /// "Add as mine" and the line under it, in the core's words; nil for the person's own.
-    var add: String? = nil
-    var addLine: String? = nil
     /// Where the phone reaches it (`address:port`): shown with its name wherever it is offered.
     var address: String? = nil
 }
@@ -373,17 +359,25 @@ struct Shown: Sendable, Equatable, Hashable {
     let deviceId: String
     /// Its name, to show (short and isolated) in the question.
     let name: String
-    /// The connection it was read on (0: none): a yes to one that says no device ID holds for
-    /// that connection only.
+    /// The connection it was read on (0: none): an answer about one that says no device ID is of
+    /// what is on that connection.
     var connection: UInt64 = 0
 }
 
-/// Another device that answers where one the person added did (the core's).
-struct OtherDevice: Sendable, Equatable {
-    /// The one that answers now.
-    let name: String
-    /// The one that did.
-    let was: String
+/// Another device answers in the place of one this phone has used: what is asked, in the core's
+/// words, before anything is planned on it.
+struct DeviceQuestion: Sendable, Equatable {
+    /// What answers now, given back with the answer.
+    let shown: Shown
+    /// "Another device answers as Stage left. Use it?"
+    let ask: String
+    /// The answers' buttons.
+    let yes: String
+    let no: String
+    /// The person has said no already: not asked again, `said` stands there with `yes` beside it.
+    let asked: Bool
+    /// "Another device answers as Stage left."
+    let said: String
 }
 
 /// One device of the link's panel.
@@ -396,18 +390,13 @@ struct LinkRow: Identifiable, Sendable, Equatable {
     let reachable: Bool
     /// Why it is not connected, only when the rule keeps it away (the core's words).
     var reason: String? = nil
-    /// "Add as mine" and its line, for one not the person's own (the core's words).
-    var add: String? = nil
-    var addLine: String? = nil
-    /// Where the phone reaches it (the core's): a name is the device's to claim, this is not.
-    var address: String? = nil
 }
 
 /// The phone's link: the header's sign and word, and the panel it slides out. The shape of the
 /// core's function (shared with the page), so that the real one drops in.
 struct LinkSummary: Sendable, Equatable {
     let state: LinkState
-    /// The header's word: "Live", "Lost", "No answer", "Searching", "No devices".
+    /// The header's word: "Live", "3 of 4 live", "Lost", "No answer", "Searching", "No devices".
     let header: String
     /// What VoiceOver says of the header: "Live, all 4 devices".
     let label: String
@@ -415,6 +404,8 @@ struct LinkSummary: Sendable, Equatable {
     let title: String
     /// Missing ones first.
     let rows: [LinkRow]
+    /// `header` where there is less room: "3 of 4".
+    var short = ""
 
     /// The header's sign, one shape for each meaning so that it reads without colour: a dot when
     /// all is well (or nothing is known yet), a cross where a device is missing.
@@ -454,19 +445,23 @@ struct LinkSummary: Sendable, Equatable {
         let missing = devices.filter { !$0.reachable }.map { d in
             LinkRow(id: d.id, name: d.displayName,
                     words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false,
-                    reason: judged[d.id]?.reason, add: judged[d.id]?.add, addLine: judged[d.id]?.addLine,
-                    address: judged[d.id]?.address)
+                    reason: judged[d.id]?.reason)
         }
         // Connected, and what is shown of them is old: the core's line says so.
         let old = devices.filter { $0.reachable && !$0.live }.map { d in
-            LinkRow(id: d.id, name: d.displayName, words: d.old ?? "No answer", reachable: false,
-                    add: judged[d.id]?.add, addLine: judged[d.id]?.addLine, address: judged[d.id]?.address)
+            LinkRow(id: d.id, name: d.displayName, words: d.old ?? "No answer", reachable: false)
         }
         let reached = devices.filter(\.live).map {
-            LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true,
-                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine, address: judged[$0.id]?.address)
+            LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true)
         }
-        return LinkSummary(state: state, header: silent ? "No answer" : state == .lost ? "Lost" : "Live",
-                           label: label, title: "\(live) of \(total) live", rows: missing + old + reached)
+        // With one missing the word says how many are there: a cross beside "Live" said neither.
+        let count = "\(live) of \(total)"
+        let header = switch state {
+        case .degraded: "\(count) live"
+        case .lost: silent ? "No answer" : "Lost"
+        default: "Live"
+        }
+        return LinkSummary(state: state, header: header, label: label, title: "\(count) live",
+                           rows: missing + old + reached, short: state == .degraded ? count : header)
     }
 }

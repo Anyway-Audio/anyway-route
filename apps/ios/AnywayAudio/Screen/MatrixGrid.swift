@@ -8,6 +8,9 @@ import UIKit.UIGestureRecognizerSubclass
 /// what is on screen; what a finger on one means is asked of the screen's model.
 struct MatrixGrid: View {
     let model: ScreenModel
+    /// A phone turned has little height: the headers take less of it. The view stays the same one, so
+    /// that the place in the matrix does.
+    @Environment(\.verticalSizeClass) private var height
 
     var body: some View {
         // The names are looked up here, once a change of the core's or a fold; a scroll reads
@@ -15,7 +18,8 @@ struct MatrixGrid: View {
         GridScroller(model: model, content: GridContent(rows: model.rows, columns: model.columns,
                                                         matrix: model.matrix, summary: model.data.summary,
                                                         owners: model.owners, pending: model.pending,
-                                                        marks: model.lockState.marks))
+                                                        marks: model.lockState.marks,
+                                                        head: height == .compact ? .low : .upright))
     }
 
     /// One channel crossing for the accessibility tree.
@@ -169,6 +173,18 @@ struct MatrixGrid: View {
     }
 }
 
+/// The scroll rests with a whole row and a whole column under the headers and labels
+/// (`GridGeometry.rest`).
+private struct WholeCells: ScrollTargetBehavior {
+    let geometry: GridGeometry
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        let most = CGPoint(x: context.contentSize.width - context.containerSize.width,
+                           y: context.contentSize.height - context.containerSize.height)
+        target.rect.origin = geometry.rest(target.rect.origin, most: most)
+    }
+}
+
 /// Where the scroll stands: the part of the grid on screen.
 private struct ScrollPort: Equatable {
     var offset = CGPoint.zero
@@ -213,6 +229,7 @@ private struct GridScroller: View {
                    height: max(geometry.size.height, port.size.height), alignment: .topLeading)
         }
         .scrollPosition($position)
+        .scrollTargetBehavior(WholeCells(geometry: geometry))
         .onChange(of: model.shift.count) {
             // Rows or columns came or went above or left of what is in view: it stays put. The
             // shifts of every rebuild since the last frame, added up.
@@ -376,7 +393,7 @@ private struct GridScroller: View {
     }
 
     private var corner: some View {
-        GridCorner()
+        GridCorner(head: content.geometry.head)
             .offset(x: port.offset.x, y: port.offset.y)
     }
 }

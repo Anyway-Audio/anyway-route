@@ -52,6 +52,14 @@ struct ScreenLock: @unchecked Sendable {
     /// A device's field is typed in: Direct does not end by itself just then.
     func pressed() { lock.pressed() }
 
+    /// A device's page is opened, and the last one is left: the matrix's own lock stays as it is.
+    func pageOpened() { lock.pageOpened() }
+    func pageLeft() { lock.pageLeft() }
+    /// The lock on a device's page.
+    func pageState() -> PageLock? { RustScreenData.decode(lock.pageState()) }
+    /// The button pressed there: it said `word` as it went down.
+    func pagePress(_ word: String) { lock.pagePress(word: word) }
+
     /// Once a second, and before a press: whether it has locked by itself.
     func beat() -> Bool { lock.beat() }
 
@@ -87,6 +95,8 @@ struct LockState: Decodable, Equatable, Sendable {
     let bad: String
     /// Said when nothing else is.
     let quiet: String
+    /// How to begin, where there is nothing at all to say.
+    let hint: String
     /// What was found done already, by another's doing: said once.
     let done: String
     /// Edits wait: the button is TAKE, and Cancel is there.
@@ -101,10 +111,19 @@ struct LockState: Decodable, Equatable, Sendable {
     init(mode: Mode) {
         self.mode = mode
         word = mode.rawValue.prefix(1).uppercased() + mode.rawValue.dropFirst()
-        (bad, quiet, done) = ("", "", "")
+        (bad, quiet, hint, done) = ("", "", "", "")
         (planned, off, failed) = (false, false, false)
         marks = []
     }
+}
+
+/// The lock on a device's page: Locked or Edit, never Direct (there is nothing to take there).
+struct PageLock: Decodable, Equatable, Sendable {
+    let word: String
+    /// Its fields can be written in.
+    let open: Bool
+    /// What a touch on a field says while they cannot.
+    let hint: String
 }
 
 /// What waits for TAKE, or how the last one went.

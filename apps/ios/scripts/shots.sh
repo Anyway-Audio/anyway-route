@@ -55,6 +55,11 @@ shot phone-trace -anyway-route-folded "$open" -open-lock locked -open-trace list
 shot phone-tree -anyway-route-folded "$open" -open-lock locked -open-view tree
 shot phone-device -anyway-route-folded "$open" -open-device l -open-lock edit -open-typed Fo
 shot phone-device-duplicate -anyway-route-folded "$open" -open-device l -open-lock edit -open-typed FohBooth -open-submit YES
+# No mockup of these: a press on a device in the place of one that was used, and a device's page
+# opened with Direct on (it says Edit). Turned, and on an iPad: AnywayAudioUITests/ShotsUITests.
+shot asks -anyway-route-folded "$stage_up" -open-lock edit -open-view matrix -fake-other lobby -open-press vox-lobby
+shot device-direct -anyway-route-folded "$open" -open-device l -open-lock direct
+shot device-locked -anyway-route-folded "$open" -open-device l -open-lock locked
 xcrun simctl terminate "$sim" "$app"
 
 # Each mockup beside its shot, both 390 px wide; the box lays the shot over the mockup.

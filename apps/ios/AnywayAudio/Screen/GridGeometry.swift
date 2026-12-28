@@ -9,15 +9,22 @@ import CoreGraphics
 struct GridGeometry: Sendable {
     /// The label column.
     static let labelWidth: CGFloat = 144
-    /// The four header rows: location, device, block, channel.
-    static let locationHeader: CGFloat = 24
-    static let deviceHeader: CGFloat = 136
-    static let blockHeader: CGFloat = 48
-    static let channelHeader: CGFloat = 72
-    static let headerHeight = locationHeader + deviceHeader + blockHeader + channelHeader
+    /// The four header rows: location, device, block, channel. Names stand in two lines where their
+    /// columns leave the room.
+    struct Head: Equatable, Sendable {
+        let location, device, block, channel: CGFloat
+        var height: CGFloat { location + device + block + channel }
+
+        static let upright = Head(location: 36, device: 120, block: 72, channel: 64)
+        /// A phone turned: little height, so that the rows have some.
+        static let low = Head(location: 22, device: 96, block: 40, channel: 40)
+    }
+    let head: Head
     static let cell: CGFloat = 24
     /// A location's row and a device's (page.css's 4 units); the others are a cell high.
     static let headRow: CGFloat = 32
+    /// A device's with a note, which has a line of its own under the name.
+    static let noteRow: CGFloat = 48
     /// How far from a cell's centre, each way, a finger still means it: half of 44 pt.
     static let reach: CGFloat = 22
 
@@ -29,12 +36,14 @@ struct GridGeometry: Sendable {
     let columnCount: Int
     var rowCount: Int { tops.count - 1 }
 
-    init(rows: [DrawnRow], columns: [DrawnColumn]) {
-        var tops = [Self.headerHeight]
+    init(rows: [DrawnRow], columns: [DrawnColumn], head: Head = .upright) {
+        self.head = head
+        var tops = [head.height]
         tops.reserveCapacity(rows.count + 1)
         var channelRows: [Int] = []
         for (i, row) in rows.enumerated() {
             let height = switch row {
+            case .device(_, _, _, let note, _, _) where !note.isEmpty: Self.noteRow
             case .location, .device: Self.headRow
             default: Self.cell
             }
@@ -67,7 +76,7 @@ struct GridGeometry: Sendable {
     /// The channel cell whose centre is nearest `p`; nil outside the cells, or with none within
     /// reach each way.
     func nearest(_ p: CGPoint) -> (row: Int, col: Int)? {
-        guard p.x >= Self.labelWidth, p.x < size.width, p.y >= Self.headerHeight, p.y < size.height,
+        guard p.x >= Self.labelWidth, p.x < size.width, p.y >= head.height, p.y < size.height,
               let col = Self.closest(channelCols, to: p.x, centre: { x($0) + Self.cell / 2 }),
               let row = Self.closest(channelRows, to: p.y, centre: { y($0) + height(row: $0) / 2 })
         else { return nil }
@@ -81,6 +90,21 @@ struct GridGeometry: Sendable {
         guard let best = near.min(by: { abs(centre($0) - at) < abs(centre($1) - at) }),
               abs(centre(best) - at) <= reach else { return nil }
         return best
+    }
+
+    /// Where a scroll that would come to rest at `offset` rests: with a whole row under the headers
+    /// and a whole column beside the labels, so that no name is cut by them. `most`: the furthest it
+    /// can go, where it stays (the last row is then whole at the foot).
+    func rest(_ offset: CGPoint, most: CGPoint) -> CGPoint {
+        func near(_ at: CGFloat, _ most: CGFloat, _ edges: (Int) -> CGFloat, _ count: Int) -> CGFloat {
+            guard at > 0, at < most else { return at }
+            let after = Self.partition(count) { edges($0) < at }
+            let nearest = [after - 1, after].filter { (0..<count).contains($0) }.map(edges)
+                .min { abs($0 - at) < abs($1 - at) } ?? at
+            return min(nearest, most)
+        }
+        return CGPoint(x: near(offset.x, most.x, { CGFloat($0) * Self.cell }, columnCount),
+                       y: near(offset.y, most.y, { tops[$0] - head.height }, rowCount))
     }
 
     /// The first of `0..<count` for which `before` is false.
@@ -97,7 +121,7 @@ struct GridGeometry: Sendable {
     /// past the pinned headers and labels, which cover its top and left.
     func visible(_ viewport: CGRect) -> (rows: Range<Int>, cols: Range<Int>) {
         let left = max(viewport.minX, 0) + Self.labelWidth
-        let top = max(viewport.minY, 0) + Self.headerHeight
+        let top = max(viewport.minY, 0) + head.height
         let firstRow = Self.partition(rowCount) { tops[$0 + 1] <= top }
         let endRow = Self.partition(rowCount) { tops[$0] < viewport.maxY }
         let firstCol = Self.index((left - Self.labelWidth) / Self.cell, .down, columnCount)

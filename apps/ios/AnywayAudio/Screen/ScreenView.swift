@@ -9,6 +9,7 @@ struct ScreenView: View {
     @Bindable var model: ScreenModel
     let devices: DevicesModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var heightClass
     let listen: ListenModel
     /// The screen's height within its safe area: the trace's sheet starts 208 pt down.
     @State private var height: CGFloat = 0
@@ -22,15 +23,23 @@ struct ScreenView: View {
     var body: some View {
         NavigationStack(path: $model.devicePath) {
             VStack(alignment: .leading, spacing: 0) {
-                HeaderView(model: model)
+                // Turned, the phone has little height: the switches stand in the head's one row. The
+                // matrix below is the same view either way: its place in the scroll stays.
+                HeaderView(model: model) {
+                    HStack(spacing: Style.unit * 2) {
+                        paneButtons
+                        endButtons
+                    }
+                    .buttonStyle(.plain)
+                }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerHeight = $0 }
-                switches.padding(.top, Style.unit)
+                if heightClass != .compact { switches.padding(.top, Style.unit) }
                 status
                 pane.accessibilityHidden(model.linkPanelOpen)
             }
             .padding(.horizontal, Style.margin)
             // With the header's 44 pt row, the logo sits 16 pt down, as on the page.
-            .padding(.top, Style.unit)
+            .padding(.top, heightClass == .compact ? 0 : Style.unit)
             // The link's panel lies over the screen: an overlay, so nothing under it moves.
             .overlay(alignment: .topTrailing) {
                 if model.linkPanelOpen {
@@ -86,6 +95,17 @@ struct ScreenView: View {
         } message: { o in
             Text(verbatim: devices.connectLines(o).joined(separator: "\n"))
         }
+        // Another device answers in the place of one that was used: asked at the press, before
+        // anything is planned on it. The button holds the question it was made for (the alert's
+        // closing may clear it first).
+        .alert(
+            Text(verbatim: model.deviceAsk?.question.ask ?? ""),
+            isPresented: Binding(get: { model.deviceAsk != nil }, set: { if !$0 { model.dropAsk() } }),
+            presenting: model.deviceAsk
+        ) { ask in
+            Button(ask.question.yes) { model.use(ask) }
+            Button(ask.question.no, role: .cancel) { model.notNow(ask) }
+        }
         // No question is raised over a sheet or another question: it waits until they have gone.
         .onChange(of: covered, initial: true) { _, c in devices.covered = c }
         .task {
@@ -98,7 +118,7 @@ struct ScreenView: View {
 
     /// A sheet or another question is on screen.
     private var covered: Bool {
-        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.addAsk != nil
+        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.deviceAsk != nil
     }
 
     private var traced: Binding<TraceShown?> {
@@ -184,7 +204,7 @@ struct ScreenView: View {
                 if let note = devices.note {
                     Text(note).foregroundStyle(.secondary)
                 }
-                // After an address was typed: what is taken for it (the core's line).
+                // After an address was typed: why it was not added (the core's line).
                 if let added = devices.addedLine {
                     Text(added).foregroundStyle(.secondary)
                         .onDisappear { devices.menuLeft() }
@@ -199,32 +219,34 @@ struct ScreenView: View {
     }
 
     /// The page's status line: what the last act said, and why one failed (a Connect too). Its
-    /// height never changes with what it says (two lines and one, cut short past them), so a line said never
-    /// slides the grid under a finger aiming at it; the whole of it is read by VoiceOver.
+    /// height never changes with what it says, so a line said never slides the grid under a finger
+    /// aiming at it; what the core says fits in it whole. The whole of it is read by VoiceOver.
     private var status: some View {
         let lock = model.lockState
         let problems = [lock.bad.isEmpty ? nil : lock.bad, model.problem, devices.lastProblem].compactMap { $0 }
-        // What the lock says by itself only when nothing else is said.
-        let said = model.lastSaid.isEmpty ? lock.quiet : model.lastSaid
+        // What the lock says by itself only when nothing else is said, and then how to begin.
+        let quiet = lock.quiet.isEmpty ? lock.hint : lock.quiet
+        let said = model.lastSaid.isEmpty ? quiet : model.lastSaid
+        let red = problems.joined(separator: " ")
+        let low = heightClass == .compact
         return HStack(spacing: Style.unit) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Two lines kept for what was said (a refusal wraps), one for a problem: the room is
-                // the same whatever they say.
-                Text(verbatim: said).foregroundStyle(Style.mute)
-                    .lineLimit(2, reservesSpace: true)
-                Text(verbatim: problems.joined(separator: " · ")).foregroundStyle(Style.attention)
-                    .lineLimit(1, reservesSpace: true)
-            }
-            .pageText()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(([said] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
-            .accessibilityHidden(said.isEmpty && problems.isEmpty)
+            // A refusal has the whole room: a sentence cut off helps nobody.
+            Text(verbatim: red.isEmpty ? said : red)
+                .foregroundStyle(red.isEmpty ? Style.mute : Style.attention)
+                .lineLimit(low ? 1 : 3, reservesSpace: true)
+                .minimumScaleFactor(0.8)
+                .pageText()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(([said] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
+                .accessibilityHidden(said.isEmpty && problems.isEmpty)
+            // The next step of what is said, right here.
+            if let offer = model.deviceOffer { statusButton(offer.question.yes) { model.use(offer) } }
             // Beside the lines, whose height is kept: they come and go and move nothing.
             if lock.planned { statusButton("Cancel") { model.cancelEdits() } }
             if lock.planned || lock.failed { statusButton("List") { model.lockListShown = true } }
         }
-        .padding(.vertical, Style.unit)
+        .padding(.vertical, low ? Style.unit / 2 : Style.unit)
     }
 
     private func statusButton(_ word: String, _ action: @escaping () -> Void) -> some View {

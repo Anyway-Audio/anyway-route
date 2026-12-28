@@ -16,6 +16,22 @@ enum CoreRules {
         AnywayRouteMobile.displayName(name: name)
     }
 
+    /// The app's own sentences: nothing was sent, since the device did not answer; it is not listed
+    /// any more; a question did not come on the screen; a code is no engine's.
+    static let noAnswer = AnywayRouteMobile.appWords().noAnswer
+    static let gone = AnywayRouteMobile.appWords().gone
+    static let notAsked = AnywayRouteMobile.appWords().notAsked
+    static let notOurCode = AnywayRouteMobile.appWords().notOurCode
+
+    /// What is said of an act that was not done.
+    static func words(_ error: CoreError) -> String {
+        switch error {
+        case .refused(let why): why
+        case .unreachable: noAnswer
+        case .notFound: gone
+        }
+    }
+
     /// How every screen opens.
     static func lockDefault() -> Mode {
         Mode(rawValue: AnywayRouteMobile.lockDefault()) ?? Mode.fallback

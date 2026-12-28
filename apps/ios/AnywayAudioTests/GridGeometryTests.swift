@@ -38,11 +38,35 @@ extension GridGeometry {
         .channel(key: "k", device: "s", group: "g"),
     ]
     let g = GridGeometry(rows: rows, columns: GridGeometry.sampleColumns(2))
-    // 144 pt of labels; headers of 24, 136, 48 and 72 pt; rows of 32 (a location, a device) and 24.
-    #expect(g.cellRect(row: 0, col: 0) == CGRect(x: 144, y: 280, width: 24, height: 32))
-    #expect(g.cellRect(row: 1, col: 0) == CGRect(x: 144, y: 312, width: 24, height: 32))
-    #expect(g.cellRect(row: 3, col: 1) == CGRect(x: 168, y: 368, width: 24, height: 24))
-    #expect(g.size == CGSize(width: 192, height: 392))
+    // 144 pt of labels; headers of 36, 120, 72 and 64 pt; rows of 32 (a location, a device) and 24.
+    #expect(g.cellRect(row: 0, col: 0) == CGRect(x: 144, y: 292, width: 24, height: 32))
+    #expect(g.cellRect(row: 1, col: 0) == CGRect(x: 144, y: 324, width: 24, height: 32))
+    #expect(g.cellRect(row: 3, col: 1) == CGRect(x: 168, y: 380, width: 24, height: 24))
+    #expect(g.size == CGSize(width: 192, height: 404))
+}
+
+/// A phone turned: lower headers, and each row where it was under them, so that the place in the
+/// matrix stays through the turn. A device with a note has a second line for it.
+@Test func turnedTheHeadersAreLowerAndTheRowsStay() {
+    let rows: [DrawnRow] = [
+        .device(key: "r:s", device: "s", name: "Amp", note: "no sends", noteTitle: "", fold: nil),
+    ] + GridGeometry.sampleRows(3)
+    let up = GridGeometry(rows: rows, columns: GridGeometry.sampleColumns(2))
+    let low = GridGeometry(rows: rows, columns: GridGeometry.sampleColumns(2), head: .low)
+    #expect(low.head.height < 200 && low.head.height < up.head.height)
+    for row in rows.indices { #expect(up.y(row) - up.head.height == low.y(row) - low.head.height) }
+    #expect(up.height(row: 0) == GridGeometry.noteRow)
+}
+
+/// The scroll rests with whole rows and columns under the headers and labels; at its ends it stays.
+@Test func theScrollRestsOnWholeCells() {
+    let g = GridGeometry.sample(rows: 100, cols: 50)
+    let most = CGPoint(x: 800, y: 1_700)
+    #expect(g.rest(CGPoint(x: 0, y: 0), most: most) == .zero)
+    #expect(g.rest(CGPoint(x: 30, y: 37), most: most) == CGPoint(x: 24, y: 48))
+    #expect(g.rest(CGPoint(x: 800, y: 1_700), most: most) == most)
+    #expect(g.rest(CGPoint(x: 799, y: 1_699), most: most) == most)
+    #expect(g.rest(CGPoint(x: -20, y: -20), most: most) == CGPoint(x: -20, y: -20), "a bounce")
 }
 
 @Test func onlyChannelCrossingsAreTapped() {
@@ -54,10 +78,10 @@ extension GridGeometry {
     let g = GridGeometry(rows: rows, columns: columns)
     // In the location row, near the channel row below: that row. On the column that routes
     // nothing, near the channel column: that column.
-    #expect(g.nearest(CGPoint(x: g.cellRect(row: 1, col: 0).midX + 8, y: 308))! == (1, 1))
+    #expect(g.nearest(CGPoint(x: g.cellRect(row: 1, col: 0).midX + 8, y: 320))! == (1, 1))
     // Nothing within 22 pt.
     let far = GridGeometry(rows: rows, columns: [.empty(key: "e:x", device: "x")])
-    #expect(far.nearest(CGPoint(x: 156, y: 320)) == nil)
+    #expect(far.nearest(CGPoint(x: 156, y: 332)) == nil)
 }
 
 @Test func visibleRangeIsOnlyWhatIsOnScreen() {
@@ -134,7 +158,8 @@ private func sampleModel() -> ScreenModel {
     #expect(content.deviceRuns.first?.name == "This phone")
     #expect(content.deviceRuns.first?.fold == nil)
     #expect(content.deviceRuns.contains { $0.name == "Console" && $0.place == "Rack B" && $0.fold == "c:c" })
-    #expect(content.blockRuns.contains { $0.name == "APP" })
+    #expect(!content.blockRuns.contains { $0.name == "JACK" })
+    #expect(content.blockRuns.contains { $0.name == "Apps" })
 }
 
 /// A device's own send on its own receive is dimmed (shaded as page.css's td.own), keeps its

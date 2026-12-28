@@ -1951,7 +1951,8 @@ fn act_on_a_listen_cell_toggles_the_ear() {
         serde_json::from_str::<serde_json::Value>(&said).unwrap(),
         serde_json::json!({
             "said": "\u{2068}Act test\u{2069} 1 → \u{2068}Listen\u{2069} \u{2068}Left\u{2069} · done",
-            "open": null
+            "open": null,
+            "ask": null
         })
     );
     assert_eq!(core.listen_patch(), patch(source(&id, 1), source(&id, 1)));
@@ -1973,7 +1974,7 @@ fn act_on_a_listen_cell_toggles_the_ear() {
     assert_eq!(
         core.act("direct".into(), gone),
         Err(CoreError::Refused {
-            reason: "no such crossing".into()
+            reason: anyway_route_app::words::NO_SQUARE.into()
         })
     );
     core.stop();

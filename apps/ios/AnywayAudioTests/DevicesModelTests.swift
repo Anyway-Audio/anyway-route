@@ -271,8 +271,9 @@ struct DevicesModelTests {
     /// The line after an address was typed goes when the menu is left.
     @Test func theAddedLineGoesWhenTheMenuIsLeft() {
         let model = made()
+        core.refusesAddress = "not here"
         #expect(model.addAddress(host: "192.0.2.41", port: "65000"))
-        #expect(model.addedLine != nil)
+        #expect(model.addedLine == "not here")
         model.menuLeft()
         #expect(model.addedLine == nil)
     }
@@ -298,11 +299,11 @@ struct DevicesModelTests {
         #expect(model.offered == nil)
     }
 
-    /// A typed address: the core's line on what is taken for it is shown.
-    @Test func aTypedAddressShowsTheCoresLine() {
+    /// A typed address: whoever answers there first is the one meant, and nothing is said of it.
+    @Test func aTypedAddressIsSimplyAdded() {
         let model = made()
         #expect(model.addAddress(host: "192.0.2.41", port: "65000"))
-        #expect(model.addedLine == FakeCore.takenFirst)
+        #expect(model.addedLine == nil)
     }
 
     /// A link with no name: what answers is shown before it is paired.

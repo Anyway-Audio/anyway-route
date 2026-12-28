@@ -1,10 +1,10 @@
-# Anyway Audio for iPhone
+# Anyway Audio for iPhone and iPad
 
 Copyright (C) 2026 Chase Fiore. Licensed under the GNU Affero General Public
 License, version 3 or later: see [LICENSE](../../LICENSE) and the Licence
 section of the [top-level README](../../README.md).
 
-The iPhone app of Anyway Route: see the devices on the network and their
+The iPhone and iPad app of Anyway Route: see the devices on the network and their
 health, patch what each Anyway Route engine receives and sends, and listen to
 any AES67 stream on the phone. Listening is packet-timed: the phone never
 runs PTP.
@@ -26,11 +26,16 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
   all out at once and locks again; **List** says all it does, **Cancel** drops
   it. When iOS closes the app, what was planned is kept, as the page keeps it
   over a reload: the app opens in Edit with it, and nothing of it is done until
-  **Take**. So is what a take left undone, until its list was opened. A device
-  that is not yours yet is refused at the tap: allow changes to it, or add it,
-  first. Held for 0.6 s the lock is **Direct**: each tap switches at once, and it
+  **Take**. So is what a take left undone, until its list was opened. Held for 0.6 s the lock is **Direct**: each tap switches at once, and it
   ends by itself. On a Listen column a tap plays in that ear or stops it at
   once, in Edit too: that is the phone's own.
+- **Every device that is found can be used at once.** Nothing is added or
+  allowed first. The app asks only where another device answers under the name
+  or at the address of one this phone has used, and states another device ID:
+  "Another device answers as Stage left. Use it?", once, at the tap, before
+  anything is planned on it. **Not now** is not asked again; the line says what
+  is there, with **Use it** beside it. Until then nothing is changed on it and
+  nothing of it is played. A device that states no ID is told by its name.
 - **Long press.** A finger held on a crossing names both ends, its state and
   what letting go will do; drag away to do nothing.
 - **The trace.** A sheet over the matrix following one signal from end to
@@ -38,10 +43,17 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
   and exports the log.
 - **Devices.** The menu has **Search the network**, **Scan engine code**,
   **Add by address** and every device by name. A device's page has its facts,
-  inputs, outputs, sends and receives.
-- **Location.** In Edit and Direct, a device's page takes its name, location and
-  channel names. Locations in use are offered as you type; one very nearly
+  inputs, outputs, sends and receives; its groups of channels stand side by
+  side, and what does not fit comes with a swipe over that row.
+- **Location.** A device's page has a lock of its own, **Locked** or **Edit**:
+  there is nothing to take there, and each name is saved when it is done. From
+  Edit or Direct in the matrix it opens in Edit; back in the matrix, the lock is
+  as it was. In Edit it takes the device's name, location and channel names; a
+  touch on one while it is locked points to the lock. Locations in use are offered as you type; one very nearly
   the same as one in use is asked about before it is saved.
+
+- **Turned.** A phone turned shows more columns: the header is one row then. On
+  an iPad the app fills its window, every way up and in a split view.
 
 ## Build
 
@@ -49,6 +61,7 @@ Needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
     ./scripts/gen.sh      # writes AnywayAudio.xcodeproj from project.yml
     ./scripts/test.sh     # unit tests on the iPhone Simulator (SIM=<name> to pick one)
+    ./scripts/uitest.sh   # real touches, and the screens upright and turned (SIM=<an iPad> too)
     ./scripts/shots.sh    # screenshots of the screens beside the mockups, on the same Simulator
 
 The project file is generated and not kept in git; edit `project.yml`.

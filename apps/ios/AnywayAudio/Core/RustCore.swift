@@ -86,7 +86,7 @@ final class RustCore: RouteCore, @unchecked Sendable {
     /// `decode`) and reads as done with nothing to say or open: the act ran, so it is no
     /// refusal, and a retry would undo it.
     static func acted(_ json: String) -> Acted {
-        RustScreenData.decode(json) ?? Acted(said: "", open: nil)
+        RustScreenData.decode(json) ?? Acted(said: "", open: nil, ask: nil)
     }
 
     func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {
@@ -120,7 +120,7 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func trust() -> [DeviceTrust] {
         core.trust().map {
-            DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason, add: $0.add, addLine: $0.addLine, address: $0.address)
+            DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason, address: $0.address)
         }
     }
 
@@ -128,19 +128,17 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func savedDevice(device: String) -> Shown? { core.savedDevice(device: device).map(Shown.init) }
 
-    func addAsMine(shown: Shown) throws(CoreError) { try mapped { try core.addAsMine(shown: shown.rust) } }
+    func question(device: String) -> DeviceQuestion? {
+        core.question(device: device).map {
+            DeviceQuestion(shown: Shown($0.shown), ask: $0.ask, yes: $0.yes, no: $0.no, asked: $0.asked, said: $0.said)
+        }
+    }
 
-    func needsYes(device: String) -> Bool { core.needsYes(device: device) }
-
-    func allowChanges(shown: Shown) throws(CoreError) { try mapped { try core.allowChanges(shown: shown.rust) } }
+    func notNow(shown: Shown) { core.notNow(shown: shown.rust) }
 
     func useThisOne(shown: Shown) throws(CoreError) { try mapped { try core.useThisOne(shown: shown.rust) } }
 
     func forget(shown: Shown) throws(CoreError) { try mapped { try core.forget(shown: shown.rust) } }
-
-    func otherDevice(device: String) -> OtherDevice? {
-        core.otherDevice(device: device).map { OtherDevice(name: $0.name, was: $0.was) }
-    }
 
     func deviceNote(device: String) -> String? { core.deviceNote(device: device) }
 

@@ -164,7 +164,15 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         if case .cell(let row, let col) = target, let c = data.crossing(mode, row: row, col: col) {
             said = "\(c.short) · done"
         }
-        switch data.tap(mode, target) {
+        let tap = data.tap(mode, target)
+        // As the core: what is at either end is asked about before anything is planned on it.
+        if case .cell(let row, let col) = target, mode != .locked {
+            let (owners, there) = (data.owners(), lock.withLock { others })
+            if let id = [owners.cols[col], owners.rows[row]].compactMap({ $0 }).first(where: { there[$0] != nil }) {
+                return Acted(said: "", open: nil, ask: id)
+            }
+        }
+        switch tap {
         case .plan:
             return Acted(said: said, open: nil)
         case .edit:
@@ -236,13 +244,17 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         }
     }
 
-    /// The core's line for an address typed that has not answered yet.
-    static let takenFirst = "Added. The first device to answer at this address is taken for it."
+    /// Why the next address typed is not added (tests); nil: it is.
+    var refusesAddress: String? {
+        get { lock.withLock { addressRefused } }
+        set { lock.withLock { addressRefused = newValue } }
+    }
+    private var addressRefused: String?
 
     @discardableResult
     func addAddress(host: String, port: UInt16) -> String? {
         lock.withLock { calls.append("addAddress \(host) \(port)") }
-        return Self.takenFirst
+        return refusesAddress
     }
 
     func foundNearby(host: String, port: UInt16, name: String) {
@@ -282,8 +294,9 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     /// Which device answers at each row now (its device ID), as the core reads it; a test or
     /// `swapDevice` puts another there.
     private var answering: [String: String] = [:]
-    /// Another device answering where the person's did (`otherDevice`), and each row's lines.
-    private var others: [String: OtherDevice] = [:]
+    /// Another device answering where one that was used did (`question`): its name and that one's,
+    /// and whether the person has said no; and each row's lines.
+    private var others: [String: (name: String, was: String, refused: Bool)] = [:]
     private var notes: [String: String] = [:]
 
     /// Another device answers at `id` now (a new device ID), as after the address was given to
@@ -293,12 +306,39 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
+    /// As the core says it.
+    private static func said(_ name: String, _ was: String) -> String {
+        "\(CoreRules.shortName(name)) answers where \(CoreRules.shortName(was)) was."
+    }
+
+    func question(device: String) -> DeviceQuestion? {
+        guard let other = lock.withLock({ others[device] }) else { return nil }
+        let shown = answers(device, as: other.name)
+        let said = Self.said(other.name, other.was)
+        return DeviceQuestion(shown: shown, ask: said + " Use it?", yes: "Use it", no: "Not now",
+                              asked: other.refused, said: said)
+    }
+
+    /// What answers at `device`: one of the sample's matrix is in no row of the fake's.
+    private func answers(_ device: String, as name: String) -> Shown {
+        shownDevice(device: device)
+            ?? Shown(id: device, address: device, deviceId: "00000000000000000000000000000001", name: name)
+    }
+
+    func notNow(shown: Shown) {
+        lock.withLock {
+            calls.append("notNow \(shown.id)")
+            others[shown.id]?.refused = true
+        }
+        notify()
+    }
+
     /// `other` answers where the person's `id` did (`-fake-other <id>`, tests).
     func otherAnswers(_ id: String, name: String) {
         lock.withLock {
             let was = rows.first { $0.id == id }?.name ?? id
-            others[id] = OtherDevice(name: name, was: was)
-            notes[id] = "Another device answers here now (\(CoreRules.shortName(name))); was \(CoreRules.shortName(was))"
+            others[id] = (name, was, false)
+            notes[id] = Self.said(name, was)
         }
         notify()
     }
@@ -321,41 +361,13 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     /// The core's refusal of an act on `shown` when another is there by now.
     static func changed(_ shown: Shown, now: String) -> CoreError {
-        .refused("nothing was done: \(shown.id) has changed since you read about \(CoreRules.shortName(shown.name)); \(CoreRules.shortName(now)) is there now. Look again")
-    }
-
-    /// As the core: the device read about becomes the person's own, unless another device or
-    /// another address is there by now.
-    func addAsMine(shown: Shown) throws(CoreError) {
-        lock.withLock { calls.append("addAsMine \(shown.id)") }
-        guard let now = shownDevice(device: shown.id) else { throw .notFound }
-        guard (now.address, now.deviceId) == (shown.address, shown.deviceId) else { throw Self.changed(shown, now: now.name) }
-        lock.withLock { judgedRows[shown.id] = DeviceTrust(id: shown.id, own: true, reason: nil) }
-        notify()
-    }
-
-    /// Those that say no device ID and have no yes for their connection (tests set it).
-    var bare: Set<String> {
-        get { lock.withLock { bareIds } }
-        set { lock.withLock { bareIds = newValue } }
-    }
-    private var bareIds: Set<String> = []
-
-    func needsYes(device: String) -> Bool { lock.withLock { bareIds.contains(device) } }
-
-    /// As the core: the yes holds for what was read, as it answers now.
-    func allowChanges(shown: Shown) throws(CoreError) {
-        lock.withLock { calls.append("allowChanges \(shown.id)") }
-        guard let now = shownDevice(device: shown.id) else { throw .notFound }
-        guard (now.address, now.name) == (shown.address, shown.name) else { throw Self.changed(shown, now: now.name) }
-        _ = lock.withLock { bareIds.remove(shown.id) }
-        notify()
+        .refused("Not done: \(CoreRules.shortName(now)) answers there now, not \(CoreRules.shortName(shown.name)). Look again.")
     }
 
     func useThisOne(shown: Shown) throws(CoreError) {
         lock.withLock { calls.append("useThisOne \(shown.id)") }
-        guard lock.withLock({ others[shown.id] }) != nil else { throw .notFound }
-        guard let now = shownDevice(device: shown.id) else { throw .notFound }
+        guard let other = lock.withLock({ others[shown.id] }) else { throw .notFound }
+        let now = answers(shown.id, as: other.name)
         guard now.deviceId == shown.deviceId else { throw Self.changed(shown, now: now.name) }
         lock.withLock {
             if let i = rows.firstIndex(where: { $0.id == shown.id }) {
@@ -384,16 +396,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
-    func otherDevice(device: String) -> OtherDevice? { lock.withLock { others[device] } }
-
     func deviceNote(device: String) -> String? { lock.withLock { notes[device] } }
-
-    /// UI tests (`-fake-not-own <id>`): device `id` is not the person's own and offers "Add as
-    /// mine", in the core's words.
-    func notOwn(_ id: String) {
-        judged[id] = DeviceTrust(id: id, own: false, reason: nil, add: "Add as mine",
-                                 addLine: "Keeps this device, on any network.", address: "192.0.2.5:65000")
-    }
 
     func trust() -> [DeviceTrust] {
         lock.withLock { rows.map { judgedRows[$0.id] ?? DeviceTrust(id: $0.id, own: true, reason: nil) } }
@@ -419,7 +422,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         let (answerAs, gate) = lock.withLock { calls.append("askEngine \(code)"); return (answeringAs, self.gate) }
         gate?.wait()
         guard let c = CoreRules.engineCode(code), let at = c.addresses.first else {
-            throw .refused("not an Anyway engine code")
+            throw .refused(CoreRules.notOurCode)
         }
         return Shown(id: at, address: at, deviceId: "0123456789abcdef0123456789abcdef",
                      name: answerAs ?? (c.name.isEmpty ? "Stage engine" : c.name))
@@ -448,7 +451,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         let there = pairReplaces(shown: shown)
         lock.withLock { calls.append("pair \(shown.id)" + (replaces.map { " in place of \($0.name)" } ?? "")) }
         if let there, there != replaces {
-            throw .refused("nothing was done: \(CoreRules.shortName(there.name)) is saved at \(there.id); pairing puts \(CoreRules.shortName(shown.name)) in its place. Ask again with both names")
+            throw .refused("Not done: \(CoreRules.shortName(there.name)) is saved at this address. Scan the code of \(CoreRules.shortName(shown.name)) again.")
         }
         lock.withLock { saved[shown.id] = nil }
         return addDevice(name: shown.name)

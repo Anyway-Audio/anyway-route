@@ -742,7 +742,7 @@ struct ScreenModelTests {
         let geometry = GridGeometry(rows: f.model.rows, columns: f.model.columns)
         // The first row in view is two below the one that goes (the pinned headers cover the
         // viewport's top).
-        f.model.viewport = CGRect(x: 0, y: geometry.y(i + 3) - GridGeometry.headerHeight, width: 390, height: 600)
+        f.model.viewport = CGRect(x: 0, y: geometry.y(i + 3) - geometry.head.height, width: 390, height: 600)
         let count = f.model.rows.count
         f.core.screenData = TestData(gone: [gone])
         await until { f.model.rows.count < count }
@@ -845,7 +845,7 @@ struct ScreenModelTests {
         let i = try #require(f.model.rows.firstIndex { if case .channel(one, _, _) = $0 { true } else { false } })
         try #require(f.model.rows.count > i + 4)
         let geometry = GridGeometry(rows: f.model.rows, columns: f.model.columns)
-        f.model.viewport = CGRect(x: 0, y: geometry.y(i + 4) - GridGeometry.headerHeight, width: 390, height: 600)
+        f.model.viewport = CGRect(x: 0, y: geometry.y(i + 4) - geometry.head.height, width: 390, height: 600)
         let count = f.model.rows.count
         f.core.screenData = TestData(gone: [one])
         await until { f.model.rows.count == count - 1 }
@@ -1132,7 +1132,7 @@ struct ScreenModelTests {
         #expect(f.model.lastSaid != Self.moved)
     }
 
-    // MARK: Forget and Use this one
+    // MARK: Forget, and another device in the place of one that was used
 
     /// "Forget" asks first, naming the device as it is saved, and forgets the one asked about;
     /// with another saved there by then, nothing is done and the core says why.
@@ -1154,24 +1154,6 @@ struct ScreenModelTests {
         #expect(f.model.problem == nil)
     }
 
-    /// "Add as mine" shows who answers now in the core's words, and one question at a time: a
-    /// second tap while it is up asks nothing more.
-    @Test func theQuestionsShowWhoAnswersNowOneAtATime() async {
-        let f = Fixture()
-        f.core.judged = ["d-amp": DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine", addLine: nil)]
-        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
-        let row = f.model.linkSummary.rows.first { $0.id == "d-amp" }!
-        await f.model.askAddAsMine(row)
-        let ask = f.model.addAsk!
-        #expect(ask.shown == f.core.shownDevice(device: "d-amp"))
-        #expect(Array(f.model.lines(of: ask).prefix(2)) == CoreRules.shownLines(ask.shown))
-        f.core.otherAnswers("d-amp", name: "Monitors")
-        await f.model.askUseThisOne("d-amp")
-        f.model.askForget("d-amp")
-        #expect(f.model.trustAsk == nil, "a second question over the first")
-        #expect(f.model.addAsk == ask)
-    }
-
     /// A question about a device that iOS did not show is taken back 2 s later, with a line: its
     /// buttons do not go dead, and the next tap asks again.
     @Test func aDeviceQuestionNotOnScreenIsTakenBack() {
@@ -1182,39 +1164,10 @@ struct ScreenModelTests {
         f.model.askForget("d-amp")
         #expect(waits == [DevicesModel.shownWithin])
         #expect(f.model.trustAsk == nil)
-        #expect(f.model.problem == ScreenModel.notShown)
+        #expect(f.model.problem == CoreRules.notAsked)
         f.model.alertOnScreen = { true }
         f.model.askForget("d-amp")
-        #expect(f.model.trustAsk?.act == .forget)
-    }
-
-    /// "Allow changes" on one that says a device ID (found, not added) says what is true.
-    @Test func allowChangesOnAFoundDeviceWithAnIdSaysSo() {
-        let f = Fixture()
-        f.core.bare = ["d-amp"]
-        f.model.askAllowChanges("d-amp")
-        let ask = f.model.trustAsk!
-        #expect(!ask.shown.deviceId.isEmpty)
-        #expect(ask.message.hasPrefix(ScreenModel.TrustAsk.allowFoundLine))
-    }
-
-    /// A device that says no device ID: changes there wait for "Allow changes", asked about with
-    /// who answers now; confirmed, the core is given what the person read.
-    @Test func allowChangesAsksWhoAnswersAndGivesItToTheCore() {
-        let f = Fixture()
-        #expect(!f.model.needsYes("d-amp"))
-        f.core.bare = ["d-amp"]
-        #expect(f.model.needsYes("d-amp"))
-        f.model.askAllowChanges("d-amp")
-        let ask = f.model.trustAsk!
-        #expect(ask.act == .allowChanges)
-        #expect(ask.button == "Allow changes")
-        #expect(ask.message.hasSuffix(CoreRules.shownLines(ask.shown).joined(separator: "\n")))
-        f.model.cancelTrust()
-        f.model.confirmTrust(ask)
-        #expect(f.core.calls.contains("allowChanges d-amp"))
-        #expect(!f.model.needsYes("d-amp"))
-        #expect(f.model.problem == nil)
+        #expect(f.model.trustAsk != nil)
     }
 
     /// One kept from an earlier version's list (not said to be the person's) can be forgotten:
@@ -1234,26 +1187,122 @@ struct ScreenModelTests {
         f.core.swapDevice("d-amp")
         f.model.confirmTrust(ask)
         #expect(f.core.devices().contains { $0.id == "d-amp" })
-        #expect(f.model.problem?.hasPrefix("nothing was done:") == true)
+        #expect(f.model.problem?.hasPrefix("Not done:") == true)
     }
 
-    /// Another device answers where the person's did: the row says so in the core's words, and
-    /// "Use this one" (asked first, naming the one that answers now) takes it in its place.
-    @Test func useThisOneAsksNamingTheOneThatAnswersNow() async {
+    /// Another device answers in the place of one that was used: a press on its crossing asks first,
+    /// in the core's words, and plans nothing. "Use it" goes on with the press.
+    @Test func aPressOnAnotherDeviceAsksFirstAndUseItGoesOn() async {
         let f = Fixture()
-        #expect(f.model.otherDevice("d-amp") == nil)
-        await f.model.askUseThisOne("d-amp")
-        #expect(f.model.trustAsk == nil, "nothing to use: none other answers")
-        f.core.otherAnswers("d-amp", name: "Monitors")
-        #expect(f.model.deviceNote("d-amp")?.hasPrefix("Another device answers here now") == true)
-        await f.model.askUseThisOne("d-amp")
-        let ask = f.model.trustAsk!
-        #expect(ask.button == "Use this one")
-        #expect(ask.title == "Use \(CoreRules.shortName("Monitors"))?")
-        f.model.confirmTrust(ask)
-        #expect(f.core.calls.filter { $0.hasPrefix("useThisOne") } == ["useThisOne d-amp"])
-        #expect(f.model.otherDevice("d-amp") == nil)
-        #expect(f.model.problem == nil)
+        let (row, id) = (f.row(8), "lobby")
+        f.model.holdLock()
+        f.core.otherAnswers(id, name: "Monitors")
+        let acts = f.acts.count
+        f.model.tap(row: row, col: f.lobby)
+        await f.idle()
+        let ask = f.model.deviceAsk!
+        #expect(ask.question.ask.hasSuffix("Use it?"))
+        #expect(f.acts.count == acts + 1 && f.model.problem == nil)
+        // The alert's closing may clear the question first: the button holds it.
+        f.model.dropAsk()
+        f.model.use(ask)
+        await f.idle()
+        #expect(f.core.calls.contains("useThisOne \(id)"))
+        #expect(f.acts.count == acts + 2 && f.model.deviceAsk == nil)
+        #expect(f.model.question(id) == nil)
+    }
+
+    /// "Not now" is not asked again: the next press says what is there, whole, with the button that
+    /// takes it beside it; any other press takes the button away.
+    @Test func notNowIsNotAskedAgainAndOffersItBesideTheLine() async {
+        let f = Fixture()
+        let row = f.row(8)
+        f.model.holdLock()
+        f.core.otherAnswers("lobby", name: "Monitors")
+        f.model.tap(row: row, col: f.lobby)
+        await f.idle()
+        f.model.notNow(f.model.deviceAsk!)
+        #expect(f.core.calls.contains("notNow lobby") && f.model.deviceAsk == nil)
+        f.model.tap(row: row, col: f.lobby)
+        await f.idle()
+        #expect(f.model.deviceAsk == nil, "asked twice")
+        #expect(f.model.problem == f.model.question("lobby")?.said)
+        let offer = f.model.deviceOffer!
+        #expect(offer.question.yes == "Use it")
+        f.model.use(offer)
+        await f.idle()
+        #expect(f.model.deviceOffer == nil && f.model.question("lobby") == nil && f.model.problem == nil)
+    }
+
+    /// Listening to a sender that is another by now is asked about too, and stopping never is.
+    @Test func listeningToAnotherDeviceAsksFirst() async {
+        let f = Fixture()
+        f.model.holdLock()
+        let sender = f.model.owners.rows[f.row(1)]!
+        f.core.otherAnswers(sender, name: "Monitors")
+        f.model.tap(row: f.row(1), col: f.left)
+        await f.idle()
+        #expect(f.model.deviceAsk != nil)
+        #expect(!f.core.calls.contains { $0.hasPrefix("setListen") })
+    }
+
+    // MARK: The lock of a device's page
+
+    /// Come with Direct on, a device's page says Edit and can be written in; back in the matrix it is
+    /// Direct again. Locked there, only the page is.
+    @Test func aDevicesPageSaysEditNeverDirect() {
+        let f = Fixture()
+        f.model.holdLock()
+        f.model.openDevice("l")
+        f.model.pageOpened()
+        #expect(f.model.pageLock?.word == "Edit" && f.model.fieldsOpen && f.model.mode == .direct)
+        f.model.pressPageLock()
+        #expect(f.model.pageLock?.word == "Locked" && !f.model.fieldsOpen && f.model.mode == .direct)
+        f.model.pageLeft()
+        #expect(f.model.pageLock != nil, "a page is still open")
+        f.model.devicePath = []
+        f.model.pageLeft()
+        #expect(f.model.pageLock == nil && f.model.mode == .direct && f.model.lockState.word == "Direct")
+    }
+
+    /// A touch on a field while the page is locked points to the lock: a quiet line, no refusal; it
+    /// goes by itself, and as the lock is pressed.
+    @Test func aTouchOnALockedFieldPointsToTheLock() {
+        let f = Fixture()
+        var then: [@MainActor () -> Void] = []
+        f.model.later = { _, act in then.append(act) }
+        f.model.openDevice("l")
+        f.model.pageOpened()
+        let page = DevicePageState(model: f.model, id: "l")
+        #expect(page.waitsForLock && !page.editable)
+        f.model.pointToLock()
+        #expect(f.model.fieldHint == "Press LOCKED to edit" && f.model.problem == nil && f.model.lockPointed == 1)
+        f.model.pointToLock()
+        then[0]()
+        #expect(!f.model.fieldHint.isEmpty, "the second touch keeps it")
+        then[1]()
+        #expect(f.model.fieldHint.isEmpty)
+        f.model.pointToLock()
+        f.model.pressPageLock()
+        #expect(f.model.fieldHint.isEmpty && page.editable && !page.waitsForLock)
+        f.model.pointToLock()
+        #expect(f.model.fieldHint.isEmpty, "nothing to point to")
+    }
+
+    /// What is typed on a page unlocked there is saved as it is left, though the matrix is locked.
+    @Test func whatIsTypedIsSavedAsThePageIsLeft() async {
+        let f = Fixture()
+        f.model.openDevice("l")
+        f.model.pageOpened()
+        f.model.pressPageLock()
+        let page = DevicePageState(model: f.model, id: "l")
+        page.type(.name, "Laptop two")
+        f.model.devicePath = []
+        page.leave()
+        f.model.pageLeft()
+        await f.idle()
+        #expect(f.core.calls.contains("setName l Laptop two"))
+        #expect(f.model.mode == .locked && !f.model.fieldsOpen)
     }
 
     // MARK: Live badge
@@ -1266,13 +1315,13 @@ struct ScreenModelTests {
         #expect(s.label == "Live, all 5 devices")
     }
 
-    /// Some missing: a cross in place of the dot, still "Live"; no count on the header.
+    /// Some missing: a cross in place of the dot, and how many are there.
     @Test func theHeaderSignsSomeMissingWithACross() async {
         let f = Fixture()
         f.core.setReachable(id: "d-amp", false)
         await until { f.model.linkSummary.state == .degraded }
         let s = f.model.linkSummary
-        #expect(s.sign == .cross && s.header == "Live")
+        #expect(s.sign == .cross && s.header == "4 of 5 live" && s.short == "4 of 5")
         #expect(s.label == "Degraded, 4 of 5 devices live. Shows the devices.")
     }
 
@@ -1294,7 +1343,7 @@ struct ScreenModelTests {
         f.core.setOld(id: "d-booth", line)
         await until { f.model.linkSummary.state == .degraded }
         let s = f.model.linkSummary
-        #expect(s.sign == .cross && s.header == "Live")
+        #expect(s.sign == .cross && s.header == "4 of 5 live" && s.short == "4 of 5")
         #expect(s.label == "Degraded, 4 of 5 devices live. Shows the devices.")
         #expect(s.title == "4 of 5 live")
         #expect(s.rows.first?.id == "d-booth" && s.rows.first?.words == line)
@@ -1316,7 +1365,7 @@ struct ScreenModelTests {
         #expect(s.title == "0 of 5 live")
         f.core.setOld(id: "d-amp", "Answers only now and then. Shown as of 14:05.", nowAndThen: true)
         await until { f.model.linkSummary.state == .degraded }
-        #expect(f.model.linkSummary.sign == .cross && f.model.linkSummary.header == "Live")
+        #expect(f.model.linkSummary.sign == .cross && f.model.linkSummary.header == "0 of 5 live")
         #expect(f.model.linkSummary.title == "0 of 5 live")
     }
 
@@ -1337,7 +1386,7 @@ struct ScreenModelTests {
     /// one simply switched off has none.
     @Test func thePanelGivesTheReasonOnlyWhenTheRuleKeepsADeviceAway() async {
         let f = Fixture()
-        let away = "Kept away: not added as yours, and not on a network this phone is on"
+        let away = "It is on another network. Join that network to use it."
         f.core.judged = ["d-amp": DeviceTrust(id: "d-amp", own: false, reason: away)]
         f.core.setReachable(id: "d-amp", false)
         f.core.setReachable(id: "d-booth", false)
@@ -1348,109 +1397,14 @@ struct ScreenModelTests {
         #expect(rows.filter(\.reachable).allSatisfy { $0.reason == nil })
     }
 
-    /// "Add as mine" on a device that is not the person's own: the core is asked for that one
-    /// only, and it then offers it no more; a device not tapped still offers it.
-    @Test func addAsMineAsksTheCoreForTheOneTapped() async {
+    /// A name with a line end, a right-to-left override and a fake address cannot break the question
+    /// it stands in: it is shown short, isolated and with no override.
+    @Test func aHostileNameCannotBreakTheQuestion() {
         let f = Fixture()
-        let (add, line) = ("Add as mine", "Keeps this device, on any network.")
-        f.core.judged = [
-            "d-amp": DeviceTrust(id: "d-amp", own: false, reason: nil, add: add, addLine: line),
-            "d-booth": DeviceTrust(id: "d-booth", own: false, reason: nil, add: add, addLine: line),
-        ]
-        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
-        let row = { (id: String) in f.model.linkSummary.rows.first { $0.id == id } }
-        #expect(row("d-amp")?.add == add && row("d-amp")?.addLine == line)
-        #expect(row("d-stage")?.add == nil, "the person's own")
-        f.model.openLinkPanel()
-        await f.model.askAddAsMine(row("d-amp")!)
-        await f.model.confirmAddAsMine(f.model.addAsk!)
-        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
-        await until { row("d-amp")?.add == nil }
-        #expect(row("d-amp")?.add == nil)
-        #expect(row("d-booth")?.add == add, "not tapped")
-    }
-
-    /// "Add as mine" asks first, naming the device and its address; what is added is the device
-    /// asked about, though the rows change before the person confirms; Cancel adds nothing.
-    @Test func addAsMineConfirmsTheDeviceAskedAbout() async {
-        let f = Fixture()
-        let trust = { (id: String) -> AnywayAudio.DeviceTrust in
-            AnywayAudio.DeviceTrust(id: id, own: false, reason: nil, add: "Add as mine",
-                        addLine: "Keeps this device, on any network.", address: "192.0.2.\(id.count):65000")
-        }
-        f.core.judged = ["d-amp": trust("d-amp"), "d-booth": trust("d-booth")]
-        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
-        f.model.openLinkPanel()
-        let amp = f.model.linkRows.first { $0.id == "d-amp" }!
-        #expect(amp.address == "192.0.2.5:65000")
-        await f.model.askAddAsMine(amp)
-        #expect(f.model.addAsk?.name == CoreRules.shortName(amp.name) && f.model.addAsk?.address == "192.0.2.5:65000")
-        // The rows change before the person answers.
-        f.core.setReachable(id: "d-stage", false)
-        f.core.setReachable(id: "d-booth", false)
-        await until { f.model.linkSummary.title == "3 of 5 live" }
-        await f.model.confirmAddAsMine(f.model.addAsk!)
-        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
-        // Cancel: nothing.
-        let booth = f.model.linkRows.first { $0.id == "d-booth" }!
-        await f.model.askAddAsMine(booth)
-        f.model.cancelAddAsMine()
-        #expect(f.model.addAsk == nil)
-        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
-    }
-
-    /// Confirm adds the device asked about though the alert's own closing cleared the question
-    /// before the button acted (SwiftUI may close it first): the button holds the question.
-    @Test func confirmAddsTheDeviceAskedAboutThoughTheAlertClosedFirst() async {
-        let f = Fixture()
-        f.core.judged = ["d-amp": AnywayAudio.DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine",
-                                                         addLine: nil, address: "192.0.2.5:65000")]
-        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
-        f.model.openLinkPanel()
-        await f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
-        let ask = f.model.addAsk!
-        #expect(ask.shown == f.core.shownDevice(device: "d-amp"), "the device as the core showed it, kept with the question")
-        f.model.cancelAddAsMine()
-        await f.model.confirmAddAsMine(ask)
-        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
-        await until { f.model.linkSummary.rows.first { $0.id == "d-amp" }?.add == nil }
-        #expect(f.model.problem == nil)
-    }
-
-    /// Another machine took the address before the person confirmed: the core adds nothing and
-    /// says why, on the status line.
-    @Test func addAsMineSaysWhyWhenAnotherDeviceAnswersThere() async {
-        let f = Fixture()
-        f.core.judged = ["d-amp": AnywayAudio.DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine",
-                                                         addLine: nil, address: "192.0.2.5:65000")]
-        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
-        f.model.openLinkPanel()
-        await f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
-        let ask = f.model.addAsk!
-        f.core.swapDevice("d-amp")
-        await f.model.confirmAddAsMine(ask)
-        #expect(f.model.problem?.hasPrefix("nothing was done: d-amp has changed since you read about") == true)
-        #expect(f.model.linkSummary.rows.first { $0.id == "d-amp" }?.add != nil, "not added")
-    }
-
-    /// A name with a line end, a right-to-left override and a fake " at <address>" cannot fake
-    /// the address asked about: the address has its own line, first, and the name is shown
-    /// short, isolated and with no override.
-    @Test func aHostileNameCannotFakeTheAddressAskedAbout() async {
-        let f = Fixture()
-        let id = f.core.addDevice(name: "Amp\n\u{202E}x at 192.0.2.1")
-        f.core.judged = [id: AnywayAudio.DeviceTrust(id: id, own: false, reason: nil, add: "Add as mine",
-                                                    addLine: "Keeps this device, on any network.",
-                                                    address: "192.0.2.9:65000")]
-        await until { f.model.linkSummary.rows.contains { $0.id == id && $0.add != nil } }
-        f.model.openLinkPanel()
-        await f.model.askAddAsMine(f.model.linkRows.first { $0.id == id }!)
-        let lines = f.model.addAskLines
-        #expect(lines.first == "Address: 192.0.2.9:65000")
-        let name = f.model.addAsk!.name
-        #expect(!name.contains("\n") && !name.contains("\u{202E}"))
-        #expect(name.hasPrefix("\u{2068}") && name.hasSuffix("\u{2069}"))
-        #expect(lines.allSatisfy { !$0.contains("\n") })
+        f.core.otherAnswers("d-amp", name: "Amp\n\u{202E}x at 192.0.2.1")
+        let ask = f.model.question("d-amp")!.ask
+        #expect(!ask.contains("\n") && !ask.contains("\u{202E}"))
+        #expect(ask.hasPrefix("\u{2068}") && ask.contains("\u{2069} answers"))
     }
 
     /// While the panel is out its rows keep their places: a device going missing does not move
