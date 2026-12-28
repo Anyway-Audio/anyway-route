@@ -14,7 +14,7 @@ struct Stamps;
 
 impl PacketSource for Stamps {
     fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, samples: &mut [f32]) -> i64 {
-        for (n, at) in samples.chunks_exact_mut(2).enumerate() {
+        for (n, at) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             at.fill(ramp(frame + n as i64));
         }
         frame

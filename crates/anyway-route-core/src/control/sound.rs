@@ -2,12 +2,12 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! What a controller sets and reads of how the engine sounds: the delay chosen for a route, a send's
-//! address, a channel of a send with no input, and what shows the computer (Identify). Nothing of it
-//! is done yet.
+//! address, a channel of a send with no input, and what shows the computer (Identify). Identify is not done yet.
 
 use anyway_control_face::{Applied, EndpointId, Latency, Refused as FaceRefused, SendAt};
 
 use super::host::refused;
+use crate::core::AddressTaken;
 use crate::core::Core;
 use crate::patch::DELAY_US;
 
@@ -35,22 +35,27 @@ pub(super) fn set_delay(
 }
 
 /// Whether a send's address may be set ([`set_send_address`]).
-pub(super) const MOVES_SENDS: bool = false;
+pub(super) const MOVES_SENDS: bool = true;
 
 /// The group, the port or both of a send. Its session stays.
 pub(super) fn set_send_address(
-    _core: &mut Core,
-    _now_ms: u64,
-    _unix_ms: u64,
-    _id: u32,
-    _at: SendAt,
+    core: &mut Core,
+    now_ms: u64,
+    unix_ms: u64,
+    id: u32,
+    at: SendAt,
 ) -> Result<Applied, FaceRefused> {
-    Err(FaceRefused::NotImplemented)
+    match core.set_send_address(now_ms, unix_ms, id, at.group, at.port) {
+        Ok(Ok(())) => Ok(Applied::Done),
+        Ok(Err(AddressTaken::Ours)) => Err(FaceRefused::OutOfRange),
+        Ok(Err(AddressTaken::Announced)) => Err(FaceRefused::InTheWay),
+        Err(e) => Err(refused(e)),
+    }
 }
 
 /// Whether a controller may leave a channel of a send without an input: silent, the others keep
 /// their numbers. (A patch file may hold one already: version 7.)
-pub(super) const TAKES_SEND_GAPS: bool = false;
+pub(super) const TAKES_SEND_GAPS: bool = true;
 
 /// What shows this computer when a controller asks for it; `None`: nothing, and there is no such
 /// object.

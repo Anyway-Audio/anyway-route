@@ -1164,18 +1164,6 @@ impl Send {
         let Some(channels) = world.source else {
             return Some((SendFine::NoSource, "no input device".into()));
         };
-        // Version 7's channel with no input: not sent yet, and never another input in its place.
-        if let Some(gap) = s.sources.iter().position(|&n| n == 0) {
-            return Some((
-                SendFine::SourceMissing,
-                entry!(
-                    Warn,
-                    Stream,
-                    "channel {} has no input: this version of Anyway Route cannot send that",
-                    gap + 1
-                ),
-            ));
-        }
         if let Some(&beyond) = s.sources.iter().find(|&&n| usize::from(n) > channels) {
             return Some((
                 SendFine::SourceMissing,
@@ -1909,6 +1897,11 @@ impl SendMachine {
             );
         }
         self.finish(acts)
+    }
+
+    /// The streams announced on the network that it holds, of every origin.
+    pub fn announcements(&self) -> &[Announced] {
+        &self.world.announced
     }
 
     /// S4: an announcement of one stream seen, or seen again; it replaces what is held under

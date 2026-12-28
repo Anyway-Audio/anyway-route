@@ -731,17 +731,16 @@ fn no_input_device_is_said_on_the_send_and_on_the_device() {
     assert_eq!(sim.m.device_states(), &[DeviceState::NoInputDevice]);
 }
 
-/// Never another input in its place: the send waits, and says which channel.
+/// A channel with no input is sent as silence, at its number: never another input in its place.
 #[test]
-fn a_channel_without_an_input_is_not_sent_as_another_input() {
+fn a_channel_without_an_input_is_sent_as_silence_at_its_number() {
     let mut s = send(1, "Desk");
     s.sources = vec![2, 0];
     let mut sim = sim(&[s]);
     let acts = sim.ready(2);
-    assert_eq!(sim.fine(1), SendFine::SourceMissing);
-    assert!(opens(&acts).is_empty());
-    let says = |a: &SendAction| matches!(a, SendAction::Say { id: 1, line } if line.as_str().contains("channel 2 has no input"));
-    assert!(acts.iter().any(says), "{acts:?}");
+    let opened = opens(&acts);
+    assert_eq!(opened.len(), 1, "{acts:?}");
+    assert_eq!(opened[0].feed, Feed::Inputs(vec![2, 0]));
 }
 
 #[test]

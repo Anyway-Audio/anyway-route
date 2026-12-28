@@ -331,7 +331,7 @@ fn a_delay_changed_all_the_time_breaks_nothing() {
         let from = rig.sim.frames();
         for _ in 0..40 {
             let us = 60_000 + rig.sim.random(190) as u32 * 1_000;
-            rig.choose_delay((us % 7_000 != 0).then_some(us));
+            rig.choose_delay((!us.is_multiple_of(7_000)).then_some(us));
             let ms = 50 + rig.sim.random(200) as usize;
             rig.run(ms);
         }

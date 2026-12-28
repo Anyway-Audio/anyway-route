@@ -581,6 +581,66 @@ fn described(stream: &StreamInfo) -> String {
     sdp.replace(&with_ttl, &format!("c=IN IP4 {}\r\n", stream.destination))
 }
 
+/// A feed of the inputs picked, on the channels that have one: the others are silent.
+struct Gapped {
+    feed: Box<dyn SendFeed>,
+    /// Whether each channel has an input.
+    has: Vec<bool>,
+    /// The inputs' samples of a packet.
+    picked: Vec<f32>,
+}
+
+impl Gapped {
+    fn new(feed: Box<dyn SendFeed>, picked: &[u16]) -> Gapped {
+        let has: Vec<bool> = picked.iter().map(|s| *s != 0).collect();
+        // A packet of the longest that is sent (Anyway Stream's 4 ms at 192 kHz is under 1,000 frames).
+        let picked = Vec::with_capacity(1_024 * has.iter().filter(|h| **h).count());
+        Gapped { feed, has, picked }
+    }
+}
+
+impl anyway_stream::send_session::PacketSource for Gapped {
+    fn fill(
+        &mut self,
+        frame: i64,
+        model: &anyway_stream::clock::ClockModel,
+        media: &anyway_stream::clock::MediaClock,
+        samples: &mut [f32],
+    ) -> i64 {
+        let (all, some) = (self.has.len(), self.has.iter().filter(|h| **h).count());
+        let frames = samples.len() / all.max(1);
+        self.picked.resize(frames * some, 0.0);
+        let taken = self.feed.fill(frame, model, media, &mut self.picked);
+        let from = self.picked.chunks_exact(some.max(1));
+        for (out, from) in samples.chunks_exact_mut(all).zip(from) {
+            let mut from = from.iter();
+            for (o, has) in out.iter_mut().zip(&self.has) {
+                *o = if *has {
+                    *from.next().unwrap_or(&0.0)
+                } else {
+                    0.0
+                };
+            }
+        }
+        taken
+    }
+
+    fn format(&self) -> Option<(u32, u16)> {
+        let (rate, _) = self.feed.format()?;
+        Some((rate, u16::try_from(self.has.len()).ok()?))
+    }
+
+    fn left_out(&self) -> bool {
+        self.feed.left_out()
+    }
+}
+
+impl SendFeed for Gapped {
+    fn source_gaps(&self) -> u64 {
+        self.feed.source_gaps()
+    }
+}
+
 impl SessionSends {
     /// The feed of a send from the inputs picked, and its channels.
     fn input_feed(&mut self, picked: &[u16]) -> Result<(Box<dyn SendFeed>, usize), String> {
@@ -591,9 +651,13 @@ impl SessionSends {
             let _ = self.check_source(true);
         }
         let source = self.source.as_mut().ok_or("no input device")?;
-        let pick: Option<Vec<u16>> = picked.iter().map(|s| s.checked_sub(1)).collect();
-        let pick = pick.ok_or("a channel has no input")?;
-        Ok((source.packet_source(&pick)?, pick.len()))
+        // A channel with no input (0) is silence, and the others keep their numbers.
+        let pick: Vec<u16> = picked.iter().filter_map(|s| s.checked_sub(1)).collect();
+        let feed = source.packet_source(&pick)?;
+        match pick.len() == picked.len() {
+            true => Ok((feed, pick.len())),
+            false => Ok((Box::new(Gapped::new(feed, picked)), picked.len())),
+        }
     }
 }
 
@@ -1155,6 +1219,54 @@ mod tests {
         assert!(!sends.is_parked(1));
         let (_, lost) = watch(&mut browser, &key, Duration::from_millis(1_000));
         assert_eq!(lost, 1, "the parked announcement was not withdrawn");
+    }
+
+    /// Each input picked is a level that says which input and which frame it is.
+    struct Stamps(Vec<u16>);
+
+    impl PacketSource for Stamps {
+        fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, s: &mut [f32]) -> i64 {
+            let n = self.0.len();
+            for (f, at) in s.chunks_exact_mut(n).enumerate() {
+                for (c, input) in at.iter_mut().zip(&self.0) {
+                    *c = f32::from(*input + 1) + (frame + f as i64) as f32 * 1e-4;
+                }
+            }
+            frame
+        }
+    }
+
+    impl SendFeed for Stamps {}
+
+    /// A channel taken out is silence, and every other is what it was, sample for sample.
+    #[test]
+    fn a_channel_with_no_input_is_silent_and_the_others_keep_their_numbers() {
+        let model = ClockModel::fixed(0, 0);
+        let media = MediaClock {
+            sample_rate: 48_000,
+            offset: 0,
+        };
+        for picked in [
+            vec![3, 0, 5, 6],
+            vec![0, 2],
+            vec![1, 0, 0, 9],
+            vec![4, 2, 0],
+        ] {
+            let whole: Vec<u16> = picked.iter().map(|s| s.max(&1) - 1).collect();
+            let mut all = Stamps(whole);
+            let inputs = picked.iter().filter_map(|s| s.checked_sub(1)).collect();
+            let mut gapped = Gapped::new(Box::new(Stamps(inputs)), &picked);
+            let n = picked.len();
+            for (frame, frames) in [(0, 48), (48, 48), (96, 192), (288, 1)] {
+                let (mut want, mut got) = (vec![0.0; frames * n], vec![9.0; frames * n]);
+                all.fill(frame, &model, &media, &mut want);
+                assert_eq!(gapped.fill(frame, &model, &media, &mut got), frame);
+                for (k, (w, g)) in want.iter().zip(&got).enumerate() {
+                    let w = if picked[k % n] == 0 { 0.0 } else { *w };
+                    assert_eq!(*g, w, "{picked:?}: sample {k} of frame {frame}");
+                }
+            }
+        }
     }
 
     /// A source whose feeds of input 1 panic at their tenth packet.

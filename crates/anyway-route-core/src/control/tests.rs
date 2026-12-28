@@ -2551,8 +2551,8 @@ fn a_send_renamed_by_its_label_is_saved() {
         get_endpoints(&mut p, &mut dev, t)[0].channel_map,
         OcaMultiMap(vec![(1, input(9)), (2, input(2)), (3, input(4))])
     );
+    // A gap is a channel with no input (tests/sound.rs).
     for bad in [
-        vec![(1, input(1)), (3, input(2))],
         vec![],
         (1..=9).map(|k| (k, input(k))).collect(),
         vec![(1, input(11))],

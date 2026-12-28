@@ -186,10 +186,10 @@ fn two_channels_of_a_send_picked_at_once_both_stand() {
     assert_eq!(sources(&core), [3, 4]);
     change(&mut p, &mut dev, 1, vec![], vec![(2, input(4))]).unwrap();
     assert_eq!(sources(&core), [3]);
-    // No send without a channel, with a gap between them, or on an input that is not there.
+    // No send without a channel, or on an input that is not there. (A gap is a channel with no input:
+    // tests/sound.rs.)
     for (set, clear) in [
         (vec![], vec![(1, input(3))]),
-        (vec![(3, input(1))], vec![]),
         (vec![(2, input(99))], vec![]),
         (vec![(2, out(1))], vec![]),
     ] {
