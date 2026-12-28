@@ -7,6 +7,27 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+- **A stream over two paths no longer plays the wrong device.** This mends the known limit of 0.1.0-beta.9 of that
+  name. While a stream's device was off and another device was heard on the second path alone, that one could play on
+  after the right device had come back. Now the device that announces the stream itself takes its place within 3 s.
+- **The right device is no longer thrown off** when its first network port fails and another device of the same name
+  comes. It plays on by its second port. If the other one did take its place, the right one is back as soon as that
+  one is gone.
+- **A device that you accepted while it played on the second path alone plays on,** also when another one is
+  announced under the name. An alert says at once that both send. Your answer holds until the stream moves to another
+  address, or the engine starts again.
+- **Another device is no longer taken for the right one** because it once played on the second path in its place, or
+  because it announces the stream for the device that sends it.
+- **When only the second path is heard and nothing says whose it is,** the output is silent and the page says why.
+
+Known limits:
+
+- **One device that announces two names at one address,** without taking the first back, cannot be told from one that
+  was renamed: the newest name counts.
+- **A device renamed without announcing it** plays on under the old name: nothing on the network tells.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:
@@ -144,9 +165,6 @@ It was 0.1.0-beta.15. Beside what stands above:
 - **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was the first.
 - **What you answered about another sender stands when you route again.** If that device was off, the answer was
   forgotten, and the same alert came once more when it was back.
-- **The right device is played again when it is back.** If you routed a stream of two paths again while another device
-  alone was heard on its second path, that one played on after the right one had come back on the first, and no alert
-  said so for up to 5 minutes. The one that announces the stream itself now takes its place within 3 s.
 - **`--profile small` takes 30.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
   `scripts/test-memory.sh`). The program's file is 11.4 MB, not 18.8.
 - **With more than 1,024 streams announced on the network** a new one could stay missing until it was announced anew.
