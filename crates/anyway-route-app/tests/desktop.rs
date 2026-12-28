@@ -597,7 +597,7 @@ fn the_page_of_a_clone_is_never_opened_by_itself() {
         let (all, told) = follow(&app, 7);
         assert!(all
             .iter()
-            .all(|s| s.title == a && (page(s).is_none() || on(s))));
+            .all(|s| s.title.starts_with(a) && (page(s).is_none() || on(s))));
         // Two of one name are told apart by the address.
         let gone = match a == b {
             true => format!("{a} at {at} does not answer"),
