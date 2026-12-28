@@ -829,10 +829,18 @@ impl Patch {
     /// This is the one door a patch file's bytes come through; the loader and the fuzz target
     /// both use it, and it never panics on any text.
     pub fn parse_file(text: &str) -> Result<(Patch, Option<u32>), ReadError> {
-        let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
-        if p.version > NEWEST_VERSION {
-            return Err(ReadError::Newer(p.version));
+        #[derive(Deserialize)]
+        struct VersionOnly {
+            version: u32,
         }
+        // The version first: a newer file may have changed the type of any other field, and
+        // would then be taken for a damaged one instead of a newer one the person still owns.
+        let v: VersionOnly =
+            toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
+        if v.version > NEWEST_VERSION {
+            return Err(ReadError::Newer(v.version));
+        }
+        let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
         if p.version < OUTPUTS_VERSION {
             // Not a field of that version: read past.
             p.known_outputs.clear();
@@ -2705,6 +2713,12 @@ mod tests {
             let r = Patch::parse_file(&text);
             assert_eq!(r.is_ok(), may_be_read, "{what}: {:?}", r.err());
         }
+    }
+
+    #[test]
+    fn a_newer_file_whose_fields_changed_type_is_newer_not_damaged() {
+        let text = "version = 99\nname = [\"now a list\"]\noutputs = 5\n";
+        assert_eq!(Patch::parse_file(text), Err(ReadError::Newer(99)));
     }
 
     #[test]
