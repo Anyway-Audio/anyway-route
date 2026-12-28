@@ -818,7 +818,7 @@ impl Drop for Hold {
 }
 
 /// Another device that answers in the place of one that was used, or added
-/// ([`Control::other`]).
+/// ([`Control::question`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stranger {
     who: Option<crate::known::Who>,
@@ -2215,7 +2215,7 @@ impl Control {
 
     /// Whether what answers task `number` at `id` is the device that is to be there: `who` it
     /// says it is, and `name` it. For one of the person's own that is the one that answered
-    /// first; another is noted ([`Control::other`]) and left alone. One found is whatever it is.
+    /// first; another is noted ([`Control::question`]) and left alone. One found is whatever it is.
     fn is_the_one(
         &self,
         id: &str,
@@ -2323,7 +2323,7 @@ impl Control {
         inner.known.as_mut().and_then(|k| k.is(id, who))
     }
 
-    /// The person says that the other device that answers at `id` ([`Control::other`]) is the
+    /// The person says that the other device that answers at `id` ([`Control::question`]) is the
     /// one they mean from now on: the one they read about ([`Control::shown_now`]). NotFound
     /// when no other answers there; refused when it is a third by now.
     pub fn use_this(&self, shown: &Shown) -> Result<(), CoreError> {
