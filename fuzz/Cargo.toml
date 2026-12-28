@@ -82,3 +82,15 @@ path = "fuzz_targets/sentence.rs"
 test = false
 doc = false
 bench = false
+
+# NOT TO BE MERGED: Anyway Control's branch feat/shapes-1.0, until it is released.
+[patch.crates-io]
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
