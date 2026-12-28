@@ -13,6 +13,7 @@
 //! - [`watch`], [`history`], [`awake`], [`words`]: what is told of the engines and when, what
 //!   is kept of it, when nothing was watched, and the words for all of it. For every app: no
 //!   feature, no thread, no toolkit.
+//! - [`alerts`]: whether the app may notify, and what the window says of it.
 //! - [`links`], [`page_life`]: which links lead out of an engine's page, and what is said while
 //!   there is none in the window.
 //! - Feature `desktop`: `desktop::App`, the desktop app's one object.
@@ -20,6 +21,7 @@
 //!   Route's engine playing Listen L and R, packet-timed, never on PTP; `streams`, SAP heard
 //!   on the phone's interface. Without the feature no audio engine is built in.
 
+pub mod alerts;
 pub mod api;
 pub mod awake;
 pub mod control;

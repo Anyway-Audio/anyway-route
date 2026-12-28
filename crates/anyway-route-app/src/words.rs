@@ -625,7 +625,15 @@ pub(crate) mod tests {
     fn a_gap_says_from_when_to_when_and_why() {
         assert_eq!(
             gap(&utc(), NOW - 15 * 3_600, NOW - 60, NOW, GAP_ASLEEP),
-            "Nothing was watched from Thu 24 Dec 23:05 to 14:04. This computer slept, or held the app up."
+            "Anyway did not watch the engines from Thu 24 Dec 23:05 to 14:04. This computer was asleep, or too busy to let the app run."
+        );
+    }
+
+    #[test]
+    fn a_gap_within_one_minute_says_that_minute_once() {
+        assert_eq!(
+            gap(&utc(), NOW, NOW + 31, NOW + 60, GAP_ASLEEP),
+            "Anyway did not watch the engines for a moment at 14:05. This computer was asleep, or too busy to let the app run."
         );
     }
 
@@ -635,12 +643,12 @@ pub(crate) mod tests {
         let (from, to) = (1_793_511_000, 1_793_513_400);
         assert_eq!(
             gap(&new_york(), from, to, to + 60, GAP_ASLEEP),
-            "Nothing was watched from 01:30 (UTC-4) to 01:10 (UTC-5). This computer slept, or held the app up."
+            "Anyway did not watch the engines from 01:30 (UTC-4) to 01:10 (UTC-5). This computer was asleep, or too busy to let the app run."
         );
         // Not when it lies on one side.
         assert_eq!(
             gap(&new_york(), to, to + 3_600, to + 3_600, GAP_ASLEEP),
-            "Nothing was watched from 01:10 to 02:10. This computer slept, or held the app up."
+            "Anyway did not watch the engines from 01:10 to 02:10. This computer was asleep, or too busy to let the app run."
         );
         assert_eq!(utc_offset(330), " (UTC+5:30)");
     }
@@ -686,7 +694,7 @@ pub(crate) mod tests {
         assert_eq!(said(EventKind::Attention, "late\n"), "Desk: late");
         assert_eq!(
             said(EventKind::Gap, GAP_CLOSED),
-            "Nothing was watched from 13:05 to 14:05. The app was closed."
+            "Anyway did not watch the engines from 13:05 to 14:05. The app was closed."
         );
     }
 
@@ -751,8 +759,18 @@ pub(crate) mod tests {
 
     #[test]
     fn engines_in_lists_and_menus() {
-        assert_eq!(menu_line("Desk", true, "ok"), "Desk (this computer): ok");
-        assert_eq!(listed("", false), "(no name)");
+        let here = listed("Desk", true, None);
+        assert_eq!(menu_line(&here, "ok"), "Desk (this computer): ok");
+        assert_eq!(listed("", false, None), "(no name)");
+        let port = port(65_010);
+        assert_eq!(
+            listed("Desk", true, Some(&port)),
+            "Desk (this computer, port 65010)"
+        );
+        assert_eq!(
+            listed("Desk", false, Some("192.0.2.10")),
+            "Desk (192.0.2.10)"
+        );
         assert_eq!(tooltip(&summary(3, 0, 0)), "Anyway: 3 engines, all well");
         assert_eq!(more(9), "9 more…");
         assert_eq!(opening("Desk"), "Opening Desk");
@@ -764,9 +782,6 @@ pub(crate) mod tests {
         assert!(notices_fail(System::Mac).contains("System Settings"));
         assert!(!notices_fail(System::Phone).contains("System Settings"));
         assert_eq!(notices_fail(System::Windows), notices_fail(System::Linux));
-        assert!(alerts_why(System::Mac).is_some_and(|w| w.starts_with("macOS")));
-        assert!(alerts_why(System::Phone).is_some());
-        assert_eq!(alerts_why(System::Linux), None);
         assert_eq!(NOTICES_FAIL, notices_fail(System::HERE));
     }
 
