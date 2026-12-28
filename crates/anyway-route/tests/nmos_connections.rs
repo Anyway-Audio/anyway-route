@@ -10,6 +10,8 @@
 //!   sent twice, from another network namespace over two pairs of virtual interfaces, each
 //!   taken down in turn for 5 s. Nothing may be heard. Then on one leg alone, where the same
 //!   cut must be heard: so the check would have found it.
+//! - A cable out for a moment, on a switch that forgets who wanted what
+//!   (`scripts/test-short-break.sh`, Linux): how soon the stream is heard again.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -420,20 +422,23 @@ fn the_same_activation_again_is_one_short_break() {
     }
 }
 
-/// The peer of the test below: sends a 1 kHz tone twice (SMPTE ST 2022-7), a leg from each of
-/// its two interfaces, and writes the description where it is told. Until it is killed.
+/// The peer of the tests below: sends a 1 kHz tone twice (SMPTE ST 2022-7), a leg from each of
+/// its two interfaces (once, where it has one), and writes the description where it is told.
+/// Until it is killed.
 #[test]
-#[ignore = "run by scripts/test-two-networks.sh, in the peer's namespace"]
+#[ignore = "run by scripts/test-two-networks.sh and test-short-break.sh, in the peer's namespace"]
 fn send_twice() {
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
-    let [one, two]: [Ipv4Addr; 2] =
-        ["ANYWAY_TEST_PEER", "ANYWAY_TEST_PEER_2"].map(|k| var(k).parse().unwrap());
+    let one: Ipv4Addr = var("ANYWAY_TEST_PEER").parse().unwrap();
+    let two = std::env::var("ANYWAY_TEST_PEER_2").map(|two| two.parse().unwrap());
     let mut config = SendConfig::new("anyway two networks", 2);
     config.destination = Some(Ipv4Addr::new(239, 69, 253, 1));
     config.port = 5170;
-    let mut second = SecondaryLeg::new(two);
-    second.destination = Some(Ipv4Addr::new(239, 70, 253, 1));
-    config.secondary = Some(second);
+    if let Ok(two) = two {
+        let mut second = SecondaryLeg::new(two);
+        second.destination = Some(Ipv4Addr::new(239, 70, 253, 1));
+        config.secondary = Some(second);
+    }
     let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
     let mut session = SendSession::open(one, config, None, model).expect("the sender opens");
     let to = var("ANYWAY_TEST_SDP");
@@ -528,6 +533,122 @@ fn a_receivers_two_legs_play_through_either_network_failing() {
     let heard = look(&card.out[from..], level);
     println!("one leg, its network down for 2 s: {heard:?}");
     assert!(heard.silent_ms > 1_000, "{heard:?}");
+}
+
+/// The receiver's cable, at its other end, the switch's port: one `ip` that is told each time, so
+/// that a break of 5 ms is one of 5 ms.
+struct Cable(std::process::Child);
+
+impl Cable {
+    fn set(&mut self, state: &str) {
+        use std::io::Write;
+        let ip = self.0.stdin.as_mut().unwrap();
+        writeln!(ip, "link set cable {state}").unwrap();
+        ip.flush().unwrap();
+    }
+}
+
+impl Drop for Cable {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A cable out for a moment, at random moments, on a switch that forgets what its port wanted and
+/// does not ask (`scripts/test-short-break.sh`, which says what can be set): how soon the tone is
+/// heard again, whole for half a second.
+#[test]
+#[ignore = "run by scripts/test-short-break.sh, which makes the network"]
+fn a_stream_is_heard_again_at_once_after_a_break_of_any_length() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+    let set = |k: &str, or: &str| {
+        let set = std::env::var(k).ok().filter(|v| !v.is_empty());
+        set.unwrap_or_else(|| or.to_string())
+    };
+    let dir = Dir::new("short");
+    let at = dir.0.join("once.sdp");
+    let _peer = Peer(
+        std::process::Command::new("nsenter")
+            .arg(format!("--net={}", var("ANYWAY_TEST_PEER_NETNS")))
+            .arg(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "send_twice", "--nocapture"])
+            .env("ANYWAY_TEST_SDP", &at)
+            .spawn()
+            .unwrap(),
+    );
+    let mut cable = Cable(
+        std::process::Command::new("nsenter")
+            .arg(format!("--net={}", var("ANYWAY_TEST_SWITCH_NETNS")))
+            .args(["ip", "-batch", "-"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let one: Ipv4Addr = var("ANYWAY_TEST_ONE").parse().unwrap();
+    let node = Node::new("short", one, None, None);
+    let mut card = Card::new(&node.sink);
+    card.until("the description", || at.exists());
+    let sdp = std::fs::read_to_string(&at).unwrap();
+    node.activate(false, &file(&sdp)).join().unwrap();
+    card.until("receiving", || node.is(Fine::Receiving));
+    let level = 0.1;
+    card.until_heard(level);
+
+    let times: usize = set("SHORT_BREAK_TIMES", "3").parse().unwrap();
+    let listens: usize = set("SHORT_BREAK_LISTENS", "0").parse().unwrap();
+    let mut seed = 0x9E37_79B9_7F4A_7C15 ^ u64::from(std::process::id());
+    let mut worst = 0;
+    // The switch is asked every 125 s what its ports want: who is not back by then is not coming.
+    const GIVEN_UP_MS: usize = 140_000;
+    for length in set("SHORT_BREAK_MS", "5 50 200 500 999 1500").split_whitespace() {
+        let length: u64 = length.parse().unwrap();
+        let mut took = Vec::new();
+        for _ in 0..times {
+            for (left, right) in [(13, false), (7, true), (17, false)] {
+                seed ^= if right { seed >> left } else { seed << left };
+            }
+            card.run_for(Duration::from_millis(1_500 + seed % 1_500));
+            cable.set("down");
+            card.run_for(Duration::from_millis(length.saturating_sub(4)));
+            std::thread::sleep(Duration::from_millis(length.min(4)));
+            cable.set("up");
+            // From here on by the card's own samples: 10 ms at a time.
+            card.run();
+            card.out.clear();
+            let back = loop {
+                card.run();
+                let ms = card.out.as_chunks::<MS>().0;
+                let whole = ms.iter().rev().take_while(|ms| {
+                    let peak = ms.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+                    (peak / level - 1.0).abs() <= 0.05
+                });
+                let whole = whole.count();
+                if whole >= 500 || ms.len() >= GIVEN_UP_MS {
+                    break ms.len() - whole;
+                }
+            };
+            took.push(back);
+        }
+        println!("raw route {length} {took:?}");
+        took.sort_unstable();
+        println!(
+            "Route: out for {length} ms, {times} times: heard again after {} ms (median), {} ms (worst)",
+            (took[(times - 1) / 2] + took[times / 2]) / 2,
+            took[times - 1]
+        );
+        worst = worst.max(took[times - 1]);
+    }
+    // Where the switch takes nothing at first: at the next try after it does.
+    let most = match listens {
+        0 => 2_000,
+        s => 2_000 * s + 16_000,
+    };
+    assert!(
+        worst < most,
+        "heard again only after {worst} ms: {:?}",
+        node.lines()
+    );
 }
 
 /// The check itself: a tone is whole; one with a packet's millisecond silent, or a quarter of
