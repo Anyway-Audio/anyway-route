@@ -873,3 +873,56 @@ fn an_output_its_device_lacks_is_silent() {
     let short: Vec<&str> = usb.channels.iter().map(|c| c.short.as_str()).collect();
     assert_eq!(short, ["1", "2"]);
 }
+
+/// A device found that sends nothing stands last, under what is so of it, not among the senders that
+/// have no location; one that says where it is stays there.
+#[test]
+fn devices_that_send_nothing_are_in_a_section_of_their_own() {
+    let dante = |name: &str, address: &str| anyway_control_face::wire::FoundDeviceEntry {
+        name: name.into(),
+        address: address.into(),
+        caps: 1 << anyway_control_face::numbers::caps::DANTE_FOUND,
+        ..Default::default()
+    };
+    let mut e = seeing(
+        card(engine("c", "Console"), false),
+        "Stage box : 1",
+        "192.0.2.21",
+    );
+    e.devices_found = vec![
+        dante("Stage right amp", "192.0.2.32"),
+        dante("Stage box", "192.0.2.21"),
+        dante("Stage left amp", "192.0.2.31"),
+    ];
+    let mut o = MatrixOptions {
+        by_location: true,
+        split_kind: true,
+        home: Some("c".into()),
+    };
+    let m = matrix(std::slice::from_ref(&e), &o);
+    let of = |l: &SendLocation| {
+        let names = l.devices.iter().map(|d| d.name.clone());
+        (l.name.clone(), names.collect::<Vec<_>>())
+    };
+    let rows: Vec<_> = m.sends.iter().map(of).collect();
+    assert_eq!(
+        rows,
+        [
+            ("This device".to_string(), vec!["Console".to_string()]),
+            ("No location".into(), vec!["Stage box".into()]),
+            (
+                "Not sending".into(),
+                vec!["Stage left amp".into(), "Stage right amp".into()]
+            ),
+        ]
+    );
+    assert_eq!(m.sends[2].devices[0].note, "no AES67 flow");
+    // A sound device's outputs alone have no label of their kind over them.
+    assert_eq!(m.receives[0].devices[0].blocks[0].name, "");
+    assert_eq!(m.receives[0].devices[0].blocks[0].kind, BlockKind::Jack);
+    // In one list each says it by itself.
+    o.by_location = false;
+    let m = matrix(&[e], &o);
+    assert_eq!(m.sends.len(), 1);
+    assert_eq!(m.receives[0].devices[0].blocks[0].name, "JACK");
+}

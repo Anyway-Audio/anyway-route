@@ -12,6 +12,8 @@ use crate::{Source, ABOUT, EN};
 
 /// The most characters of a sentence, or of one form of it, where `about.json` names no other.
 pub const ROOM: usize = 300;
+/// How the key of a sentence begins that a screen alone shows (the page's panel of Dante devices).
+pub const SCREEN: &str = "dante_";
 /// The most details a message has (`DETAILS_MAX` in the core).
 const DETAILS_MAX: usize = 12;
 
@@ -19,7 +21,8 @@ const DETAILS_MAX: usize = 12;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct About {
-    pub number: u16,
+    /// Of a sentence that the engine sends; one that a screen alone shows has none.
+    pub number: Option<u16>,
     pub note: String,
     /// What stands in every language letter for letter.
     #[serde(default)]
@@ -107,17 +110,33 @@ pub fn source(source: &Source) -> Vec<String> {
             fault(format!("in {ABOUT}, and not in {EN}"));
             continue;
         };
-        if !is_name(key) || !key.starts_with("alert_") {
-            fault("a key is a to z, 0 to 9 and _, and so far begins with alert_".into());
+        let known = key.starts_with("alert_") || key.starts_with(SCREEN);
+        if !is_name(key) || !known {
+            fault(format!(
+                "a key is a to z, 0 to 9 and _, and so far begins with alert_ or {SCREEN}"
+            ));
         }
-        if about.number < 1000 {
-            fault("numbers begin at 1000".into());
-        }
-        if source.about.0[..i]
-            .iter()
-            .any(|(_, a)| a.number == about.number)
-        {
-            fault(format!("another one has the number {}", about.number));
+        match about.number {
+            None if key.starts_with(SCREEN) => {
+                let plain = |p: &Place| p.how == How::Plain && !p.is_list();
+                let plural = Sentence::of(english).is_ok_and(|s| s.count.is_some());
+                if plural || !about.places.iter().all(plain) {
+                    fault("a screen's own sentence has plain places so far, and no plural".into());
+                }
+            }
+            None => fault("the engine sends it, so it needs a number".into()),
+            Some(_) if key.starts_with(SCREEN) => {
+                fault("a screen alone shows it, so it has no number".into());
+            }
+            Some(number) => {
+                if number < 1000 {
+                    fault("numbers begin at 1000".into());
+                }
+                let before = &source.about.0[..i];
+                if before.iter().any(|(_, a)| a.number == about.number) {
+                    fault(format!("another one has the number {number}"));
+                }
+            }
         }
         if about.note.trim().is_empty() {
             fault("a translator needs a note".into());

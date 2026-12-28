@@ -1079,6 +1079,11 @@ table {
   padding: 0 0 4px;
 }
 
+/* No kind of output is named: no room for one. */
+.matrix .h-block:not(:has(.vb)) th {
+  height: calc(3 * var(--u));
+}
+
 .matrix .h-channel th {
   top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(18 * var(--u))) + var(--h2, calc(6 * var(--u))));
   height: calc(11 * var(--u));
@@ -1651,99 +1656,188 @@ button.small,
   cursor: pointer;
 }
 
-/* --- the Dante lines */
+/* --- the Dante devices: a row each; one being set up opens into who does what */
 
-.ln {
+.ln,
+.hop {
   display: grid;
-  grid-template-columns: calc(4 * var(--u)) minmax(0, 3fr) minmax(0, 2fr) minmax(0, 2fr) minmax(calc(10 * var(--u)), 1fr) minmax(0, 6fr) calc(8 * var(--u));
-  column-gap: var(--u);
+  grid-template-columns: calc(25 * var(--u)) minmax(0, 1fr) auto;
+  column-gap: calc(2 * var(--u));
   align-items: baseline;
   border-bottom: 1px solid var(--line);
-  padding: var(--u) 0;
+  padding: 12px 0;
+  line-height: 20px;
 }
 
-.ln.head,
-.once .cap,
-.add label {
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.ln p,
+.ln h4 {
+  margin: 0;
+}
+
+.ln .who,
+.hop.now > :first-child,
+.ln h4 {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+#lines-body button.text,
+.facts button.text {
+  text-align: left;
+  color: inherit;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+#lines-body button.text:not(.who),
+.facts button.text {
+  font: inherit;
+}
+
+#lines-body > .quiet {
+  margin-top: 12px;
+}
+
+#lines-body .small:disabled {
+  border-color: var(--line);
   color: var(--mute);
 }
 
-#lines-body button.text {
-  text-align: left;
-  color: inherit;
-  font: inherit;
-  letter-spacing: 0;
-  text-transform: none;
+#lines-body p > .text {
+  text-decoration: underline;
+}
+
+.facts button.text.now {
+  font-weight: 700;
 }
 
 #lines-body .bad {
   color: var(--red);
 }
 
-.once {
-  border-bottom: 1px solid var(--line);
-  padding: var(--u) 0 calc(2 * var(--u)) calc(4 * var(--u));
+#lines-body .mute,
+.hop {
+  color: var(--mute);
 }
 
-.once ol {
-  margin: var(--u) 0;
-  padding-left: calc(3 * var(--u));
+.hop {
+  grid-column: 1 / -1;
+  border: 0;
+  border-top: 1px solid var(--line);
 }
 
-.once li {
-  padding: 2px 0;
+/* (The row's own line is under it.) */
+.hop:last-child {
+  padding-bottom: 0;
 }
 
-.add {
+.ln > :nth-child(3) + .hop {
+  margin-top: 12px;
+}
+
+.hop .cap {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.hop.now {
+  color: var(--fg);
+  border: solid var(--rule);
+  border-width: 2px 0;
+  padding-bottom: 16px;
+}
+
+.hop.now .cap {
+  font-weight: 700;
+}
+
+.hop.now + .hop {
+  border: 0;
+}
+
+.do {
+  display: grid;
+  grid-template-columns: calc(25 * var(--u)) calc(27 * var(--u)) minmax(0, 1fr);
+  gap: var(--u) calc(2 * var(--u));
+  margin: 12px 0 calc(2 * var(--u));
+}
+
+.do i {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--mute);
+}
+
+.end {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
   gap: calc(2 * var(--u));
-  margin: calc(2 * var(--u)) 0;
+  align-items: baseline;
 }
 
-.add label select {
-  display: block;
-  min-width: calc(10 * var(--u));
+.end select {
   border: 0;
   border-bottom: 1px solid var(--line);
-  padding: calc(var(--u) / 2) 0;
+  padding: 2px 0;
   background: none;
-  font-size: 13px;
   color: var(--fg);
 }
 
-.add label select option {
+.end option {
   background: var(--bg);
 }
 
-.ln .quiet {
-  font-size: inherit;
+/* What a person has to look at, over the columns of its device: no taller than the row is with APP. */
+.matrix th.blk.dante {
+  padding: 0;
 }
 
-.ln > :last-child {
-  text-align: right;
+.matrix th.blk.dante .vb {
+  max-height: none;
+  width: calc(2 * var(--u));
+  margin-left: 4px;
+  line-height: calc(2 * var(--u));
+  padding: 2px 0;
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.matrix th.blk.dante.gone .vb {
+  padding: 0;
+  background: none;
+  color: var(--red);
 }
 
 @media (max-width: 700px) {
-  .ln {
-    grid-template-columns: calc(3 * var(--u)) 1fr auto;
+  .ln,
+  .hop {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .ln.head {
+  .ln > :nth-child(2),
+  .hop > :nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  /* "Not added": the button after it says it. */
+  .ln > span:nth-child(2):nth-last-child(2) {
     display: none;
   }
 
-  .ln > :nth-child(n + 3) {
-    grid-column: 2;
+  .hop > :first-child {
+    font-weight: 700;
   }
 
-  .ln > :last-child {
-    grid-column: 3;
-    grid-row: 1;
+  .do {
+    grid-template-columns: 1fr;
+    row-gap: 0;
+  }
+
+  .do > b {
+    margin-bottom: 12px;
   }
 
   #lines-body button,

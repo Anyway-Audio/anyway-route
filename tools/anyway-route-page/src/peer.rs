@@ -668,6 +668,7 @@ members!(lenient DanteLineEntry {
     "receiverState" => receiver_state: num,
     "heard" => heard: aid,
     "state" => state: num,
+    "flags" => flags: num,
     "text" => text: text,
 });
 members!(lenient DanteCarrierEntry {

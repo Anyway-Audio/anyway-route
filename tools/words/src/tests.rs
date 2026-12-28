@@ -21,8 +21,10 @@ fn ours() -> Files {
             }
         }
     }
-    let table = std::fs::read_to_string(format!("{top}{TABLE}")).unwrap();
-    files.insert(TABLE.into(), table);
+    for made in [TABLE, OF_SCREEN] {
+        let text = std::fs::read_to_string(format!("{top}{made}")).unwrap();
+        files.insert(made.into(), text);
+    }
     files
 }
 
@@ -451,7 +453,9 @@ fn made_up(files: &Files) -> Vec<(String, String)> {
     let all = source.english.0.iter();
     all.map(|(key, english)| {
         let made = english.replace("PTP ", "PTP-Ü & it’s ");
-        (key.clone(), made.replace(" still on ", " immer noch auf "))
+        let made = made.replace(" still on ", " immer noch auf ");
+        let same = made == *english;
+        (key.clone(), if same { format!("Ü {made}") } else { made })
     })
     .collect()
 }
@@ -654,4 +658,29 @@ fn the_languages() {
     assert_eq!(language("es").unwrap().plural, Plural::OneMany);
     assert_eq!(language("fr").unwrap().plural, Plural::ZeroOneMany);
     assert!(language("xx").is_none() && language("").is_none());
+}
+
+/// A sentence that a screen alone shows has no number, and is in no list of what the engine sends.
+#[test]
+fn a_screens_own_sentence_has_no_number() {
+    let files = |key: &str, number: &str, text: &str| -> Files {
+        let about = format!(
+            r#"{{ "{key}": {{ {number}"note": "n", "places": [ {{ "name": "who", "kind": "name", "example": "x" }} ] }} }}"#
+        );
+        let mut en = Object::default();
+        en.set(key, text.to_string());
+        [(EN.into(), en.write()), (ABOUT.into(), about)].into()
+    };
+    let made = make(&files("dante_a", "", "to {who}"));
+    assert_eq!(made.faults, [""; 0]);
+    assert!(made.files[OF_SCREEN].contains("pub const DANTE_A: &str = \"to {who}\";"));
+    assert!(!made.files[TABLE].contains("to {who}"));
+    for (key, number, why) in [
+        ("dante_a", "\"number\": 1000, ", "has no number"),
+        ("alert_a", "", "needs a number"),
+        ("other_a", "", "begins with alert_ or dante_"),
+    ] {
+        let faults = make(&files(key, number, "to {who}")).faults;
+        assert!(faults.iter().any(|f| f.contains(why)), "{faults:?}");
+    }
 }

@@ -149,6 +149,8 @@ pub struct DevicePage {
     pub settable: bool,
     /// "Virtual card, 2 in, 4 out", "Sound device, …", or a dash while its kind is not read.
     pub card: String,
+    /// The delay to its Dante devices; none where it sends to none.
+    pub dante_delay: Option<super::lines::Delay>,
     pub sends: Vec<PageSend>,
     pub receives: Vec<PageReceive>,
     pub send_lines: Vec<PageLine>,
@@ -687,6 +689,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         card,
         inputs,
         outputs,
+        dante_delay: super::lines::delay(d),
         sends,
         receives,
         send_lines,

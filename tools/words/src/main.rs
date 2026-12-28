@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use words::files::Object;
-use words::{exchange, make, same, Files, TABLE};
+use words::{exchange, make, same, Files, OF_SCREEN, TABLE};
 
 const USAGE: &str =
     "scripts/words.sh                        checks words/, and makes what is made from it
@@ -34,8 +34,10 @@ fn read(top: &Path) -> Result<Files, String> {
             }
         }
     }
-    let table = std::fs::read_to_string(top.join(TABLE)).unwrap_or_default();
-    files.insert(TABLE.into(), table);
+    for made in [TABLE, OF_SCREEN] {
+        let text = std::fs::read_to_string(top.join(made)).unwrap_or_default();
+        files.insert(made.into(), text);
+    }
     Ok(files)
 }
 

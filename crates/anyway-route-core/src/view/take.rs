@@ -13,8 +13,9 @@
 //! list before it. The engines need nothing new for a take: [`take_plan`] makes all of one
 //! engine's edits into the fewest of the calls every engine has.
 
+use super::lines::is_line;
 use super::lock::{cross, receive_words, Mode};
-use super::matrix::{col_key, output_fault, Matrix, RowKind};
+use super::matrix::{col_key, output_fault, BlockKind, Matrix, RowKind};
 use super::trace::{input_step, rows_of, send_of, RowAt};
 use super::{
     adaptation, display_name, engines, is_output, name_problem, new_subscription, ports_of,
@@ -266,7 +267,7 @@ pub(super) fn planned(
     let mut on_lines = Vec::new();
     let mut others: Vec<Line> = Vec::new();
     for (output, to) in lines {
-        if super::lines::is_line(*output) {
+        if is_line(*output) {
             on_lines.extend(super::lines::call(d, *output, to.as_ref())?);
         } else {
             others.push((*output, to.clone()));
@@ -278,7 +279,7 @@ pub(super) fn planned(
             false => planned(k, d, &others)?,
         };
         let mut also = also.into_iter();
-        let mut of = |output: u16| match super::lines::is_line(output) {
+        let mut of = |output: u16| match is_line(output) {
             true => Also::default(),
             false => also.next().unwrap_or_default(),
         };
@@ -608,7 +609,9 @@ impl Edit {
             return not(f, &self.receive(), SINCE);
         }
         let to = receive_words(devices, &self.device, self.output);
-        e.out = to[d.name.len()..].trim_start().to_string();
+        // (A Dante line's is the Dante device's name, without the computer's.)
+        let out = to.strip_prefix(&d.name).filter(|_| !is_line(self.output));
+        e.out = out.unwrap_or(&to).trim_start().to_string();
         e.device_name.clone_from(&d.name);
         e.was_words = plays_words(rows.unwrap_or_default(), devices, &e.was);
         (e.from, e.short) = row_words(devices, &e.row);
@@ -705,7 +708,10 @@ impl Edit {
     }
 
     fn receive(&self) -> String {
-        format!("{} {}", self.device_name, self.out)
+        match is_line(self.output) {
+            true => self.out.clone(),
+            false => format!("{} {}", self.device_name, self.out),
+        }
     }
 
     /// "Keys R → Console Out 2", "Main R → Laptop Out 2 · off".
@@ -1677,9 +1683,10 @@ pub fn column_words(m: &Matrix, col: &str) -> Option<(String, String)> {
         for b in &d.blocks {
             if let Some(c) = b.channels.iter().find(|c| c.key == col) {
                 let mut rest = String::new();
-                let kind = match b.name.as_str() {
-                    "JACK" => "Jack",
-                    "APP" => "App",
+                let kind = match (b.kind, b.name.as_str()) {
+                    // (Alone it has no label over its columns.)
+                    (BlockKind::Jack, "" | "JACK") => "Jack",
+                    (BlockKind::App, "APP") => "App",
                     _ => "",
                 };
                 let place = if d.located == super::location::NO_LOCATION {
@@ -1693,7 +1700,12 @@ pub fn column_words(m: &Matrix, col: &str) -> Option<(String, String)> {
                         rest.push_str(t);
                     }
                 }
-                return Some((format!("{} · {}", d.name, c.label), rest));
+                // A Dante line's is called by the device's name already.
+                let what = match b.kind {
+                    BlockKind::Line => c.label.clone(),
+                    _ => format!("{} · {}", d.name, c.label),
+                };
+                return Some((what, rest));
             }
         }
     }

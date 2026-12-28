@@ -222,6 +222,10 @@ pub fn crossing(
 pub(super) fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
+    if let Some((line, channel)) = receiver.and_then(|d| super::lines::line_at(d, output)) {
+        // The Dante device's own name: the computer that sends to it is not where it is heard.
+        return super::lines::output_name(line, channel);
+    }
     let out_name = receiver
         .and_then(|d| super::lines::port(d, output).map(|p| p.name))
         .unwrap_or_else(|| format!("Out {output}"));

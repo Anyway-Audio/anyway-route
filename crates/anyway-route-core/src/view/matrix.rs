@@ -319,8 +319,12 @@ impl Matrix {
 }
 
 /// What a Dante device with no stream says (the page's `DANTE_ONLY_SHORT`), and its title.
-const DANTE_ONLY_SHORT: &str = "Dante only";
-const DANTE_ONLY: &str = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+const DANTE_ONLY_SHORT: &str = "no AES67 flow";
+const DANTE_ONLY: &str =
+    "To hear it here, turn on AES67 and create a multicast flow in Dante Controller";
+/// The section of the devices found that send nothing, and its key.
+const NOT_SENDING: &str = "Not sending";
+const NOT_SENDING_KEY: &str = "silent";
 /// A value not known yet.
 const NONE: &str = "—";
 
@@ -777,6 +781,12 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             });
         }
         // The speakers, the card, and then the others.
+        // A sound device's outputs alone say nothing by a kind of their own: "Out 1" is under its name.
+        if let [b] = &mut blocks[..] {
+            if o.by_location && b.name == ChannelKind::Jack.word() {
+                b.name.clear();
+            }
+        }
         super::sort_with(&mut blocks, |a, b| {
             let rank = |b: &ColBlock| (b.more, !b.key.ends_with(" 257"));
             rank(a).cmp(&rank(b))
@@ -871,7 +881,11 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         ));
     }
 
-    let sends = by_location(
+    let lines: Vec<ReceiveDevice> = list
+        .iter()
+        .flat_map(|p| super::lines::devices(p, o.by_location))
+        .collect();
+    let mut sends: Vec<SendLocation> = by_location(
         built.into_iter().map(|b| (b.location, b.device)).collect(),
         o,
         |d| &d.key,
@@ -884,6 +898,30 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         devices,
     })
     .collect();
+    // A device found that sends nothing, and says no place, is no sender without a location: they are
+    // listed last, by what they have in common.
+    let last = sends.last_mut();
+    if let Some(l) =
+        last.filter(|l| o.by_location && l.key != THIS_DEVICE_KEY && l.location.is_none())
+    {
+        let nothing = |d: &mut SendDevice| d.kind == RowKind::Host && d.groups.is_empty();
+        let mut devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
+        // The Dante devices are listed under Dante, whichever engine finds them (lines::panel).
+        devices.retain(|d| !d.dante || list.iter().all(|x| x.dante.is_none()));
+        let silent = SendLocation {
+            key: NOT_SENDING_KEY.to_string(),
+            location: Location::default(),
+            name: NOT_SENDING.to_string(),
+            devices,
+        };
+        let (none_left, any) = (l.devices.is_empty(), !silent.devices.is_empty());
+        if none_left {
+            sends.pop();
+        }
+        if any {
+            sends.push(silent);
+        }
+    }
     let mut receives: Vec<ReceiveLocation> = by_location(receives, o, |d| &d.key)
         .into_iter()
         .map(|(key, location, name, devices)| ReceiveLocation {
@@ -894,7 +932,6 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         })
         .collect();
     // The Dante lines come after every device, in a section of their own.
-    let lines: Vec<ReceiveDevice> = list.iter().flat_map(|p| super::lines::devices(p)).collect();
     if !lines.is_empty() {
         match receives.last_mut().filter(|_| !o.by_location) {
             Some(all) => all.devices.extend(lines),
