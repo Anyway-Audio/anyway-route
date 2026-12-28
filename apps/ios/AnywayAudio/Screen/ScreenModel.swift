@@ -278,17 +278,9 @@ final class ScreenModel {
         self.lock = lock
         let screen = core.screen()
         if !lock.state(screen).planned { _ = lock.cancel() }
-        // The first start after an installation is in Direct already, and a hold there locks
-        // again: the mode asked for is reached from the one the core has.
-        let now = lock.state(screen).mode
-        switch fake ? defaults.string(forKey: "open-lock").flatMap(Mode.init(rawValue:)) : nil {
-        case .edit:
-            if now == .direct { _ = lock.hold(downAgo: .zero) }
-            _ = lock.press("Locked", downAgo: .zero)
-        case .direct: if now != .direct { _ = lock.hold(downAgo: .zero) }
-        case .locked: if now == .direct { _ = lock.hold(downAgo: .zero) }
-        case nil: break
-        }
+        // Set when the app is first in front (`cameToFront`), not here: a launch can keep the
+        // lock's beat away longer than the core takes for a sleep, which locks again.
+        openLock = fake ? defaults.string(forKey: "open-lock").flatMap(Mode.init(rawValue:)) : nil
         lockState = LockState(mode: .locked)
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
@@ -762,6 +754,36 @@ final class ScreenModel {
         readLock()
         feel(take || mode != was ? .press : .refused)
         if take { carryOut() }
+    }
+
+    /// `-open-lock` (with -fake-core only), until the app is first in front.
+    @ObservationIgnored private var openLock: Mode?
+
+    /// The app is in front (again). The first time, the mode `-open-lock` asked for is set, from
+    /// the one the core has (the first start after an installation can be in Direct already, and
+    /// a hold there locks again).
+    func cameToFront() {
+        if let asked = openLock {
+            openLock = nil
+            let now = mode
+            switch asked {
+            case .edit:
+                if now == .direct { _ = lock.hold(downAgo: .zero) }
+                if now != .edit { _ = lock.press("Locked", downAgo: .zero) }
+            case .direct: if now != .direct { _ = lock.hold(downAgo: .zero) }
+            case .locked: if now == .direct { _ = lock.hold(downAgo: .zero) }
+            }
+            readLock()
+        }
+        lockBeat()
+    }
+
+    /// The app went to the background (home, another app; not a mere .inactive: the notification
+    /// centre, a call's banner, the app switcher): a Direct that was held ends. The core keeps
+    /// one of the first start after an installation that was never touched.
+    func wentToBackground() {
+        lock.away()
+        readLock()
     }
 
     /// The button held (`Style.holdDirect`): Direct, or locked again out of it.

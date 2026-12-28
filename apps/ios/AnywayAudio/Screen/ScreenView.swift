@@ -52,8 +52,10 @@ struct ScreenView: View {
             // A call or the notification centre came over the screen: no finger press goes on.
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { model.touchesLost() }
+                // Home or another app: a Direct that was held ends (only then, not at .inactive).
+                if phase == .background { model.wentToBackground() }
                 // Engines found are not kept: while none answers, look again on coming back.
-                if phase == .active { devices.cameToFront(); model.lockBeat() }
+                if phase == .active { devices.cameToFront(); model.cameToFront() }
             }
             // How long a device is waited for, and when it locks, move with nothing else to draw.
             .task(id: model.mode == .locked) {

@@ -41,6 +41,19 @@ final class LockUITests: XCTestCase {
         XCTAssertTrue(lock(app, says: "Direct").waitForExistence(timeout: 3))
     }
 
+    /// A held Direct ends when the app goes home and comes back.
+    func testAHeldDirectEndsAtHome() {
+        let app = launch()
+        let locked = lock(app, says: "Locked")
+        XCTAssertTrue(locked.waitForExistence(timeout: 10))
+        locked.press(forDuration: 1.5)
+        XCTAssertTrue(lock(app, says: "Direct").waitForExistence(timeout: 3))
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1)
+        app.activate()
+        XCTAssertTrue(lock(app, says: "Locked").waitForExistence(timeout: 5))
+    }
+
     /// In Edit a tap on this phone's ear is planned: the lock counts it.
     func testInEditATapOnThisPhoneWaitsForTake() {
         let app = launch()

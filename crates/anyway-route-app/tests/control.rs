@@ -3796,6 +3796,34 @@ fn the_first_start_of_all_is_in_direct_until_the_lock_is_touched() {
     assert_eq!(phone_elsewhere(&old).lock().mode(), "direct");
 }
 
+/// A slow phone: the lock's first beat comes late, past the time the core takes for a sleep. The
+/// untouched Direct of a first start stays Direct; a Direct that was held is locked, as after a
+/// sleep.
+#[test]
+fn a_late_beat_keeps_the_first_starts_direct_and_locks_a_held_one() {
+    let (first, held) = (Folder::new("latebeatfirst"), Folder::new("latebeatheld"));
+    let (first, held_dir) = (phone_elsewhere(&first), held);
+    let held = phone_elsewhere(&held_dir);
+    for core in [&first, &held] {
+        core.lock().cancel();
+    }
+    // Touched: out of the first start's Direct, and held into Direct again.
+    assert_eq!(held.lock().hold(0), "");
+    assert_eq!(held.lock().hold(0), "");
+    assert_eq!(lock_state(&held)["mode"], "direct");
+    assert!(!first.lock().beat() && !held.lock().beat());
+    // Later than SLEPT_MS (5 s).
+    std::thread::sleep(Duration::from_millis(5_500));
+    assert!(!first.lock().beat());
+    assert_eq!(
+        lock_state(&first)["mode"],
+        "direct",
+        "the first start's own"
+    );
+    assert!(held.lock().beat());
+    assert_eq!(lock_state(&held)["mode"], "locked", "held");
+}
+
 /// The crossing of the first send channel of engine `from` and output `output` of engine `to`.
 fn crossing_from(core: &MobileCore, from: &str, to: &str, output: u16) -> String {
     let m: serde_json::Value = serde_json::from_str(&core.route_view().matrix()).unwrap();

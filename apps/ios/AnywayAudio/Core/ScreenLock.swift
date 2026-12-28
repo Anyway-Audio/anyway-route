@@ -46,6 +46,9 @@ struct ScreenLock: @unchecked Sendable {
 
     func cancel() -> String { lock.cancel() }
 
+    /// The app went to the background: a Direct that was held ends.
+    func away() { lock.away() }
+
     /// The `n`th line of the list pressed, from 0.
     func drop(_ n: Int) -> String { lock.dropEdit(n: UInt32(n)) }
 

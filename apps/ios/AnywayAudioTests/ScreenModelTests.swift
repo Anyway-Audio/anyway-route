@@ -184,6 +184,9 @@ struct ScreenModelTests {
             $0.set("direct", forKey: "open-lock")
         }
         #expect(f.model.pane == .tree)
+        // The lock asked for is set when the app is first in front.
+        #expect(f.model.mode == .locked)
+        f.model.cameToFront()
         #expect(f.model.mode == .direct)
         #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
     }
@@ -195,6 +198,7 @@ struct ScreenModelTests {
             $0.set("direct", forKey: "open-lock")
         }
         #expect(f.model.pane == .matrix)
+        f.model.cameToFront()
         #expect(f.model.mode == .locked)
     }
 
@@ -251,6 +255,21 @@ struct ScreenModelTests {
         #expect(f.model.mode == .direct)
         #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
         #expect(f.again().mode == .locked)
+    }
+
+    /// A held Direct ends when the app goes to the background; a mere .inactive (the notification
+    /// centre, a call's banner) changes nothing.
+    @Test func aHeldDirectEndsInTheBackgroundOnly() async {
+        let f = Fixture()
+        f.model.holdLock()
+        #expect(f.model.mode == .direct)
+        f.model.touchesLost()
+        f.model.cameToFront()
+        #expect(f.model.mode == .direct)
+        f.model.wentToBackground()
+        #expect(f.model.mode == .locked)
+        f.model.cameToFront()
+        #expect(f.model.mode == .locked)
     }
 
     /// A press on the lock goes to Edit: a tap is planned, marked and listed, and changes nothing;
