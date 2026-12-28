@@ -558,7 +558,9 @@ impl W {
             let c = lock(&self.core);
             let known = c.patch().get(self.id).and_then(|s| s.identity.clone());
             let known = known.is_some_and(|k| {
-                k.contains(&format!("from={};", host(u.from))) && !k.contains("disputed")
+                let from = host(u.from);
+                let its = [format!("from={from};"), format!("session={from}/")];
+                its.iter().any(|i| k.contains(i)) && !k.contains("disputed")
             });
             known && (self.from[0].is_none() || !u.sends(0))
         };
@@ -635,6 +637,9 @@ impl W {
             let u = &self.units[i];
             let told = |(s, _): &(StreamInfo, u64)| u.origin == u.from && *s == info(&u.sdp());
             let given = u.name == 0 && u.twice && self.held.get(&u.key()).is_some_and(told);
+            // (By another one of the device, too.)
+            let by = |(s, _): &(StreamInfo, u64)| s.name == "Pulpit" && s.origin == u.at(1);
+            let given = given || self.ports && u.twice && self.held.values().any(by);
             let given = given && !known.contains("from=");
             strange(i) && !known.contains(&from) && !given
         };
@@ -2069,7 +2074,9 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 w.yes = None;
             }
             let off = state.fine == Fine::Disabled;
-            let away = w.yes.is_some_and(|(i, _)| w.plays != Some(i)) && !off;
+            let from = |i: usize| w.units[i].from;
+            let away = |(i, _)| w.plays.map(from) != Some(from(i));
+            let away = w.yes.is_some_and(away) && !off;
             thrown = if away { thrown + 1 } else { 0 };
             if thrown > 30 {
                 let what = "THROWN OFF: a person accepted it, it sends on, and it does not play";
