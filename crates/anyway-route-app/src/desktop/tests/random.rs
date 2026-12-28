@@ -102,6 +102,11 @@ struct World {
     first_back: Option<u64>,
     /// The person's own: by address, who is saved there.
     saved: BTreeMap<u8, Option<(u8, String)>>,
+    /// By address: who has it for its key, as the core gives them.
+    first: BTreeMap<u8, (u8, String)>,
+    /// By connection: the key of who answers there; and by address, of the one saved.
+    keys: BTreeMap<u64, String>,
+    saved_as: BTreeMap<u8, String>,
     typed: BTreeSet<u8>,
     /// The engine the person means; None: whoever answers at the address, or nobody.
     meant: Option<usize>,
@@ -158,6 +163,9 @@ impl World {
             woke: 0,
             first_back: None,
             saved: BTreeMap::new(),
+            first: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            saved_as: BTreeMap::new(),
             typed: BTreeSet::new(),
             meant: None,
             meant_as: (0, String::new()),
@@ -395,8 +403,10 @@ impl World {
         // As the app shows it, which may have happened to it since.
         let (name, at, _) = e.seen.clone().unwrap();
         let who = (e.aid, name.clone());
+        let key = e.conn.and_then(|conn| self.keys.get(&conn).cloned());
         self.say(format!("chooses {name} #{n}"));
         self.saved.insert(at, Some(who));
+        self.saved_as.extend(key.map(|key| (at, key)));
         (self.meant, self.meant_as) = (Some(n), (at, name));
         let had = self.rows();
         self.bench.inside.choose_id(id);
@@ -432,7 +442,9 @@ impl World {
         for w in &row.rows {
             let taken = |r: &Row| r.up() && r.rows.iter().any(|x| x.id == w.id);
             if !rows.values().any(taken) {
-                self.saved.remove(&w.id[8..10].parse().unwrap());
+                let at = w.id[8..10].parse().unwrap();
+                self.saved.remove(&at);
+                self.saved_as.remove(&at);
             }
         }
         for e in self.engines.iter_mut().filter(|e| e.row == id) {
@@ -465,28 +477,34 @@ impl World {
             let Some(conn) = e.conn else { continue };
             let mut w = up_at(e, conn);
             self.up.insert(conn);
-            if let Some(who) = self.saved.get(&e.at) {
-                w.own = true;
-                let same = match who {
-                    Some((aid, _)) => *aid == e.aid,
-                    // Whoever answers first at an address the person added is meant.
-                    None => true,
-                };
-                if !same {
-                    // Another: a row of its own, beside the one that is gone.
-                    out.push(self.silent(e.at));
-                    w.own = false;
-                    w.id = format!("{}#{}", addr(e.at), e.aid);
-                } else {
-                    let who = Some((e.aid, e.name.clone()));
-                    self.saved.insert(e.at, who);
-                }
+            // Another than had the address first has a key, and a row, of its own.
+            let (at, who) = (e.at, (e.aid, e.name.clone()));
+            let same = |was: &(u8, String)| was.0 == who.0 && (who.0 != 0 || was.1 == who.1);
+            let blank = matches!(self.saved.get(&at), Some(None));
+            let key = match self.keys.get(&conn) {
+                Some(key) => key.clone(),
+                None if blank || self.first.get(&at).is_none_or(same) => addr(at),
+                None if who.0 == 0 => format!("{}#n{}", addr(at), who.1),
+                None => format!("{}#{}", addr(at), who.0),
+            };
+            self.keys.insert(conn, key.clone());
+            let saved = self.saved_as.get(&at) == Some(&key);
+            let chosen = self.saved.get(&at).cloned().flatten();
+            w.own = blank || saved || chosen.as_ref().is_some_and(same);
+            if key == addr(at) {
+                self.first.insert(at, who.clone());
             }
+            if w.own {
+                self.saved.insert(at, Some(who));
+                self.saved_as.insert(at, key.clone());
+            }
+            w.id = key;
             out.push(w);
         }
         for at in self.saved.keys() {
-            if !out.iter().any(|w| w.id == addr(*at)) {
-                out.push(self.silent(*at));
+            let silent = self.silent(*at);
+            if !out.iter().any(|w| w.id == silent.id) {
+                out.push(silent);
             }
         }
         // In no order.
@@ -499,7 +517,9 @@ impl World {
     fn silent(&self, at: u8) -> Watched {
         let who = self.saved.get(&at).cloned().flatten();
         let (aid, name) = who.unwrap_or_default();
-        down(at, aid, &name)
+        let mut w = down(at, aid, &name);
+        w.id = self.saved_as.get(&at).cloned().unwrap_or(w.id);
+        w
     }
 
     fn step(&mut self) {

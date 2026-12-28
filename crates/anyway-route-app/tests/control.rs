@@ -2849,7 +2849,8 @@ fn an_engine_added_while_connected_is_known_again() {
     assert_eq!(there("Charlie"), Some(new));
     core.forget(core.saved_device(id).unwrap()).unwrap();
     let left: Vec<String> = core.devices().into_iter().map(|d| d.name).collect();
-    assert_eq!(left, ["Charlie"]);
+    // Bravo was only found: it leaves by itself.
+    assert_eq!(left, ["Bravo", "Charlie"]);
 }
 
 /// Listening goes on when the person adds, by its name, the very engine it plays from by the
@@ -4991,6 +4992,7 @@ fn a_device_that_says_its_id_late_is_itself_again() {
     assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
     a.gone();
     let b = Face::serve_with(&dir, "a2.toml", "Alpha", Mode::Normal, port, false);
+    until("Alpha is gone", || not_found(&core, &id));
     assert_ne!(there(&core, "Alpha"), id);
     lock(&b.core).set_identity(identity);
     until("Alpha is itself again", || {
