@@ -782,6 +782,53 @@ fn what_the_start_used_up_silences_nothing_after_it() {
 }
 
 #[test]
+fn while_the_disk_hangs_the_lines_of_what_was_left_out_do_not_pile_up() {
+    let (d, t) = (Dir::new("pile"), Hands::new());
+    let log = d.open(&t);
+    log.flush(SOON);
+    let held = lock(&t.held);
+    t.go(COMPARE_MS);
+    log.say("one");
+    // Many minutes, each with many kinds of line said more than a minute allows of one kind.
+    let word = |k: u32| {
+        format!(
+            "kind{}",
+            "abcdefghijklmnopqrstuvwxyz"
+                .repeat(2)
+                .chars()
+                .cycle()
+                .skip(k as usize)
+                .take(6)
+                .collect::<String>()
+        )
+    };
+    for _minute in 0..400 {
+        t.go(61_000);
+        for k in 0..60u32 {
+            let w = word(k);
+            for _ in 0..100 {
+                log.say(line_of!(
+                    Warn,
+                    Engine,
+                    "words {} stand here",
+                    Built(w.clone())
+                ));
+            }
+        }
+    }
+    let q = lock(&log.0.queue);
+    assert!(
+        q.bytes <= log.0.most_bytes / 4 * 5 + APART + 512,
+        "{} bytes waiting, limit {}",
+        q.bytes,
+        log.0.most_bytes
+    );
+    drop(q);
+    drop(held);
+    log.flush(SOON);
+}
+
+#[test]
 fn what_was_left_out_is_counted_at_the_end_too() {
     let (d, t) = (Dir::new("count-at-end"), Hands::new());
     let log = d.open(&t);
