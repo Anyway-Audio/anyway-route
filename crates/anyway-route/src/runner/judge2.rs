@@ -1791,3 +1791,21 @@ fn a_stream_chosen_back_in_a_full_mixer_is_silent_where_one_was_heard() {
         assert!(j.found.is_empty(), "{:?}", j.found);
     }
 }
+
+/// On the virtual card, which fades around what breaks off: a stream that has stopped was played on an output that
+/// another plays now. It does not silence that one as the other is switched off elsewhere.
+#[test]
+fn a_stream_that_stopped_silences_no_output_that_it_lost() {
+    W.set(None);
+    let mut j = J::new([4, 3], 9, [64, 480], true, 960, 5);
+    j.edit(&[(0, Some((1, 0))), (1, Some((1, 0)))], false, false);
+    j.run(1_500);
+    w(|w| w.s[1].sends = false);
+    j.run(500);
+    j.edit(&[(1, Some((2, 0))), (2, Some((2, 0)))], false, false);
+    j.run(1_500);
+    j.edit(&[(2, None)], false, false);
+    let quiet = silent(&mut j, 500);
+    assert_eq!(quiet[1], 0, "ms silent");
+    assert!(j.found.is_empty(), "{:?}", j.found);
+}

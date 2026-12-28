@@ -332,6 +332,16 @@ impl Guard {
         }
     }
 
+    /// What a feed has taken from those before it they have lost for good, also once it has gone: until the
+    /// one that goes on in its place has begun, no other is heard there.
+    fn keep_taken(&mut self, gone: &Watched) {
+        for feed in self.feeds.iter_mut().filter(|f| f.id.0 < gone.id.0) {
+            for (own, taken) in feed.outputs.iter_mut().zip(&gone.outputs) {
+                *own &= !taken;
+            }
+        }
+    }
+
     fn take_commands(&mut self) {
         self.send_returned();
         while self.returning.len() < self.returning.capacity() {
@@ -349,6 +359,9 @@ impl Guard {
                 Ok(Command::Unwatch(id)) => {
                     if let Some(index) = self.feeds.iter().position(|f| f.id == id) {
                         let feed = self.feeds.swap_remove(index);
+                        if feed.began || feed.stats.start() == FeedStart::Began {
+                            self.keep_taken(&feed);
+                        }
                         self.give_back(feed);
                     }
                 }
