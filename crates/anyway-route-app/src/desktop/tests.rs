@@ -594,11 +594,7 @@ fn what_is_taken_in_the_place_of_another_leaves_no_ghost_of_it() {
     b.see(std::slice::from_ref(&desk));
     let mut w = down(10, 7, "Desk");
     let (aid, name) = (Some([8; 16]), "Lobby".to_string());
-    w.other = Some(control::Other {
-        aid,
-        name,
-        first: false,
-    });
+    w.other = Some(control::Other { aid, name });
     b.see(&[w]);
     b.inside.taken_at("192.0.2.10:65000");
     let mut lobby = up(10, 8, "Lobby", 2, 2);
@@ -683,30 +679,6 @@ fn a_blank_row_that_is_chosen_waits_for_whoever_answers() {
     b.inside.choose_id(&s.engines[0].id);
     b.see(&[up(10, 7, "Desk", 1, 1)]);
     assert_eq!(on(&b).as_deref(), Some("192.0.2.10:65000"));
-}
-
-/// One saved that never answered, and the first who does: not "another".
-#[test]
-fn the_first_to_answer_is_not_called_another() {
-    let mut b = bench("first");
-    let s = b.see(&[down(10, 0, "")]);
-    b.inside.choose_id(&s.engines[0].id);
-    let heading = |b: &mut Bench, first| {
-        let mut w = down(10, 0, "");
-        let (aid, name) = (Some([7; 16]), "Desk".to_string());
-        w.other = Some(control::Other { aid, name, first });
-        let s = b.see(&[w]);
-        assert!(offer(&s).is_some());
-        match s.view {
-            View::Say { heading, .. } => heading,
-            View::Page { .. } => panic!("a page"),
-        }
-    };
-    assert_eq!(heading(&mut b, true), "Desk answers at 192.0.2.10:65000");
-    assert_eq!(
-        heading(&mut b, false),
-        "Another device answers at 192.0.2.10:65000"
-    );
 }
 
 /// Those the person was shown are let go of: not one that answers by now, nor one lost since.
@@ -819,11 +791,7 @@ fn one_saved_at_another_address_too_stays_when_its_place_is_taken() {
     assert_eq!(on(&b).as_deref(), Some("192.0.2.10:65000"));
     let mut w = down(10, 7, "Desk");
     let (aid, name) = (Some([8; 16]), "Lobby".to_string());
-    w.other = Some(control::Other {
-        aid,
-        name,
-        first: false,
-    });
+    w.other = Some(control::Other { aid, name });
     b.see(&[w, down(12, 7, "Desk")]);
     b.inside.taken_at("192.0.2.10:65000");
     let s = b.see(&[own(up(10, 8, "Lobby", 3, 3)), down(12, 7, "Desk")]);

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyway_route_core::view::lock::Mode;
-use anyway_route_core::view::take::Take;
+use anyway_route_core::view::take::{Fields, Take};
 use anyway_route_core::view::{display_name, Device, Plan};
 use serde_json::{json, Value};
 
@@ -43,6 +43,8 @@ pub struct Lock {
     /// none does.
     live: AtomicBool,
     silent: Mutex<Silent>,
+    /// The lock of the device's page that is open, if one is.
+    fields: Mutex<Option<Fields>>,
     kept: Option<Edits>,
 }
 
@@ -130,6 +132,39 @@ impl Lock {
         }
     }
 
+    fn fields<T>(&self, f: impl FnOnce(&mut Fields, u64) -> T) -> Option<T> {
+        let mut fields = self.fields.lock().unwrap_or_else(PoisonError::into_inner);
+        fields.as_mut().map(|x| f(x, awake::steady_ms()))
+    }
+
+    /// A device's page is opened: from Edit or Direct one can write there at once. The matrix's
+    /// own lock stays as it is, and is that again when the page is left.
+    pub fn page_opened(&self) {
+        let mode = self.take().mode();
+        let mut fields = self.fields.lock().unwrap_or_else(PoisonError::into_inner);
+        fields.get_or_insert_with(|| Fields::of(mode, awake::steady_ms()));
+    }
+
+    /// The last device's page is left.
+    pub fn page_left(&self) {
+        *self.fields.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The lock on a device's page: the button's `word` ("Locked" or "Edit", never "Direct": there
+    /// is nothing to take there), whether its fields are `open`, and the `hint` for a field that is
+    /// touched while they are not. Closed while no page is.
+    pub fn page_state(&self) -> String {
+        let of = |f: &Fields| json!({ "word": f.word(), "open": f.open(), "hint": f.hint() });
+        let closed = Fields::of(Mode::Locked, 0);
+        let state = self.fields(|f, _| of(f));
+        state.unwrap_or_else(|| of(&closed)).to_string()
+    }
+
+    /// The button pressed on a device's page: it said `word` as it went down.
+    pub fn page_press(&self, word: &str) {
+        self.fields(|f, now| f.press(word, now));
+    }
+
     fn live(&self) -> bool {
         self.live.load(Ordering::Relaxed)
     }
@@ -140,7 +175,8 @@ impl Lock {
     }
 
     /// The lock against `view`, for a draw: `mode`, the button's `word`, `bad` (to be said in red
-    /// before anything else), `quiet` (said when nothing else is), `done` (what was found done
+    /// before anything else), `quiet` (said when nothing else is), `hint` (how to begin, where
+    /// there is nothing at all to say), `done` (what was found done
     /// already elsewhere: said once), `planned` (edits wait: the button is TAKE, and Cancel is
     /// there), `off` (TAKE takes no press), `failed` (part of the last take was not taken: the
     /// list says which), and `marks`, each marked crossing's `row`, `col`, `kind` ("coming",
@@ -170,6 +206,7 @@ impl Lock {
             "word": s.word,
             "bad": shown(&s.bad),
             "quiet": shown(&s.quiet),
+            "hint": s.hint,
             "done": shown(&s.done),
             "planned": s.planned,
             "off": s.off,
@@ -198,33 +235,39 @@ impl Lock {
     /// A press on the crossing of `row` and `col` in Edit: planned, dropped or planned anew. What
     /// it did, in words. Nothing changes at any device.
     pub fn edit(&self, view: &RouteView, row: &str, col: &str) -> String {
-        self.edit_unless(view, row, col, |_| None)
-            .unwrap_or_default()
+        match self.edit_unless(view, row, col, false) {
+            Ok(said) => said,
+            Err(why) => why.unwrap_or_default(),
+        }
     }
 
-    /// [`Lock::edit`], where `refused` says why nothing may be changed on a device now, if so:
-    /// said at the press, not after TAKE. An edit that is there can still be dropped.
+    /// [`Lock::edit`]: Ok(what it did), or Err(why nothing was planned, said at the press and not
+    /// after TAKE). `ask`: something is to be asked of the person before anything is planned
+    /// there: then only an edit that is there is dropped, and else it is Err(None).
     pub(crate) fn edit_unless(
         &self,
         view: &RouteView,
         row: &str,
         col: &str,
-        refused: impl Fn(&str) -> Option<String>,
-    ) -> Result<String, CoreError> {
+        ask: bool,
+    ) -> Result<String, Option<String>> {
         // A column's key: "o", the device and the output.
         let device = col.split('\u{1}').nth(1).unwrap_or_default();
-        let why = refused(device);
         let devices = asked_for(&view.asked, device);
         let mut take = self.take();
         take.pressed(awake::steady_ms());
         let mut then = take.clone();
         let said = then.edit(&view.matrix, &devices, row, col);
         let dropped = then.list().steps.len() < take.list().steps.len();
-        if let Some(why) = why.filter(|_| !dropped && take.mode() == Mode::Edit) {
-            return Err(CoreError::refused(why));
+        if ask && !dropped && take.mode() == Mode::Edit {
+            return Err(None);
         }
+        let done = dropped || then.saved() != take.saved();
         *take = then;
-        Ok(shown(&said))
+        match done {
+            true => Ok(shown(&said)),
+            false => Err(Some(shown(&said))),
+        }
     }
 
     /// What was not taken, planned again: TAKE n. What to know of it, in words, or "".
@@ -251,6 +294,7 @@ impl Lock {
     /// A press in Direct, or a change to a device's field: it does not end by itself just then.
     pub fn pressed(&self) {
         self.take().pressed(awake::steady_ms());
+        self.fields(Fields::pressed);
     }
 
     /// The app is not on show any more: Direct ends.
@@ -261,7 +305,8 @@ impl Lock {
     /// Once a second while it is not locked, and before a press is heard: after a sleep, or five minutes with no press,
     /// what is unlocked with nothing planned is locked. Whether it was.
     pub fn beat(&self) -> bool {
-        self.take().beat(awake::steady_ms(), awake::wall_ms())
+        let page = self.fields(Fields::beat).unwrap_or_default();
+        self.take().beat(awake::steady_ms(), awake::wall_ms()) || page
     }
 
     /// What waits for TAKE, or how the last one went: `title`, `sub` (under it), `again` ("Plan 2
@@ -508,21 +553,49 @@ mod tests {
         assert_eq!(value(&lock.state(&view))["word"], "Take 1");
     }
 
-    /// Nothing may be changed on the device any more (its connection is another, and the person's yes
-    /// was for the one before): what is planned there can still be dropped, and not planned again.
+    /// Another device answers there by now, and the person is to be asked: what is planned there
+    /// can still be dropped, and nothing is planned before the answer.
     #[test]
-    fn an_edit_is_dropped_though_its_device_waits_for_a_yes() {
+    fn an_edit_is_dropped_though_its_device_is_asked_about() {
         let (lock, view) = (Lock::new(), RouteView::sample());
         let (row, col) = cell(&view);
-        let press = |yes: bool| {
-            let no = |id: &str| (id == "c" && !yes).then(|| "say yes first".to_string());
-            lock.edit_unless(&view, &row, &col, no)
-        };
+        let press = |ask: bool| lock.edit_unless(&view, &row, &col, ask);
         lock.press("Locked", 0);
-        assert_eq!(press(true), Ok("Play L → Console In 7".into()));
-        assert_eq!(press(false), Ok("Play L → Console In 7 · dropped".into()));
-        assert_eq!(press(false), Err(CoreError::refused("say yes first")));
+        assert_eq!(press(false), Ok("Play L → Console In 7".into()));
+        assert_eq!(press(true), Ok("Play L → Console In 7 · dropped".into()));
+        assert_eq!(press(true), Err(None));
         assert_eq!(value(&lock.state(&view))["word"], "Edit");
+    }
+
+    /// Somebody comes to a device's page with Direct on: it says Edit there, and Direct again in the
+    /// matrix. Locked and unlocked there, the matrix is not.
+    #[test]
+    fn a_devices_page_says_edit_and_leaves_the_matrix_as_it_was() {
+        let lock = Lock::new();
+        let page = || {
+            let s = value(&lock.page_state());
+            (s["word"].as_str().unwrap().to_string(), s["open"] == true)
+        };
+        lock.hold(600);
+        lock.page_opened();
+        assert_eq!(page(), ("Edit".into(), true));
+        assert_eq!(lock.mode(), "direct");
+        lock.page_press("Edit");
+        assert_eq!(page(), ("Locked".into(), false));
+        assert_eq!(value(&lock.page_state())["hint"], "Press LOCKED to edit");
+        lock.page_left();
+        assert_eq!(lock.mode(), "direct");
+        lock.hold(600);
+        lock.page_opened();
+        lock.page_press("Locked");
+        // A second page on top of it is the same lock.
+        lock.page_opened();
+        assert_eq!(page(), ("Edit".into(), true));
+        lock.page_left();
+        assert_eq!(
+            (page(), lock.mode()),
+            (("Locked".into(), false), "locked".into())
+        );
     }
 
     /// A device whose own change is under way is still not planned on: what it receives is not

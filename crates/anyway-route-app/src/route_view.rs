@@ -236,6 +236,7 @@ impl RouteView {
             let state = page.facts.iter_mut().filter(|f| f.label == "State");
             state.for_each(|f| (f.value, f.problem) = (line.clone(), false));
         }
+        page.facts = device_page::told(std::mem::take(&mut page.facts));
         Some(to_json(&page))
     }
 
@@ -470,7 +471,7 @@ mod tests {
             .unwrap()
             .iter()
             .flat_map(|l| l["devices"].as_array().unwrap())
-            .filter(|d| d["name"] == "Not seen")
+            .filter(|d| d["name"] == "Not found")
             .flat_map(|d| d["groups"].as_array().unwrap())
             .find(|g| g["name"] == "Lobby feed")
             .expect("the heard stream's group");

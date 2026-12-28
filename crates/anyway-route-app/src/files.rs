@@ -38,6 +38,10 @@ impl Kept {
         }
     }
 
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     /// From now on nothing is written.
     pub fn only_read(&self) {
         self.only_read.store(true, Ordering::SeqCst);

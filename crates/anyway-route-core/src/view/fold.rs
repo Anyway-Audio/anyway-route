@@ -299,7 +299,7 @@ pub struct Listed {
 }
 
 /// The matrix's devices, each once, in the order the matrix draws them: the Send rows' devices
-/// from the top (locations in order, within each as drawn; not "Not seen"), then the devices
+/// from the top (locations in order, within each as drawn; not "Not found"), then the devices
 /// that only receive, in the Receive columns' order (not the phone's own ears, "This phone").
 /// The focus picker and "From here" list them.
 pub fn devices(m: &Matrix) -> Vec<Listed> {

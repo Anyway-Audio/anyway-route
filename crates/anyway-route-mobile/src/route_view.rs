@@ -127,8 +127,8 @@ impl Lock {
     }
 
     /// The lock against `view`, for a draw: `mode`, the button's `word`, `bad` (to be said in red
-    /// before anything else), `quiet` (said when nothing else is), `done` (what was found done
-    /// already elsewhere: said once), `planned` (edits wait: the button is TAKE, and Cancel is
+    /// before anything else), `quiet` (said when nothing else is), `hint` (how to begin,
+    /// where there is nothing at all to say), `done` (what was found done already elsewhere: said once), `planned` (edits wait: the button is TAKE, and Cancel is
     /// there), `off` (TAKE takes no press), `failed` (part of the last take was not taken: the
     /// list says which), and `marks`, each marked crossing's `row`, `col`, `kind` ("coming",
     /// "going", "refused") and `words`. Asked for at each change of the devices, and once a
@@ -178,6 +178,29 @@ impl Lock {
     /// A press in Direct, or a change to a device's field: it does not end by itself just then.
     pub fn pressed(&self) {
         self.0.pressed()
+    }
+
+    /// A device's page is opened: from Edit or Direct one can write there at once. The matrix's
+    /// own lock stays as it is, and is that again when the page is left.
+    pub fn page_opened(&self) {
+        self.0.page_opened()
+    }
+
+    /// The last device's page is left.
+    pub fn page_left(&self) {
+        self.0.page_left()
+    }
+
+    /// The lock on a device's page: the button's `word` ("Locked" or "Edit", never "Direct": there
+    /// is nothing to take there), whether its fields are `open`, and the `hint` for a field that is
+    /// touched while they are not. Closed while no page is.
+    pub fn page_state(&self) -> String {
+        self.0.page_state()
+    }
+
+    /// The button pressed on a device's page: it said `word` as it went down.
+    pub fn page_press(&self, word: String) {
+        self.0.page_press(&word)
     }
 
     /// The app is not on show any more: Direct ends. (`MobileCore::set_background` says so to the

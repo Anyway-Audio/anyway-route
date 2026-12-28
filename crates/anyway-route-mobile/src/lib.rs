@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use anyway_route_app::phone;
 pub use anyway_route_app::phone::{
-    CoreConfig, OtherDevice, ShownDevice, SilentDevice, SilentDevices,
+    AppWords, CoreConfig, DeviceQuestion, ShownDevice, SilentDevice, SilentDevices,
 };
 /// Where the core says more: the docs below point there.
 #[doc(no_inline)]
@@ -29,7 +29,7 @@ pub use pairing::EngineCode;
 pub use route_view::{lock_default, Lock, RouteView};
 
 /// A device as the person reads about it before they act on it: what they say yes to. Each act
-/// (`add_as_mine`, `use_this_one`, `forget`, `pair`) takes the one it was asked with, and is
+/// (`use_this_one`, `not_now`, `forget`, `pair`) takes the one it was asked with, and is
 /// refused with a line, nothing done, when another device or another address is there by then.
 /// From `shown_device` (or `ask_engine`), and given back as it is.
 #[uniffi::remote(Record)]
@@ -42,8 +42,8 @@ pub struct ShownDevice {
     pub device_id: String,
     /// Its name, to show in the question.
     pub name: String,
-    /// The connection it was read on (0: none): a yes to one that says no device ID holds for
-    /// that connection only.
+    /// The connection it was read on (0: none): an answer about one that says no device ID is of
+    /// what is on that connection.
     pub connection: u64,
 }
 
@@ -74,14 +74,39 @@ pub struct SilentDevices {
     pub noted_since: u64,
 }
 
-/// Another device that answers where one the person added did
-/// ([`MobileCore::other_device`]).
+/// Another device answers under the name or at the address of one this phone has used
+/// ([`MobileCore::question`]): what is asked, before anything is planned on it.
 #[uniffi::remote(Record)]
-pub struct OtherDevice {
-    /// The name of the one that answers now.
-    pub name: String,
-    /// The name of the one that did.
-    pub was: String,
+pub struct DeviceQuestion {
+    /// What answers now: given back to `use_this_one` or `not_now`.
+    pub shown: ShownDevice,
+    /// "Another device answers as Stage left. Use it?"
+    pub ask: String,
+    /// The two answers' buttons.
+    pub yes: String,
+    pub no: String,
+    /// The person has said no already: they are not asked again, `said` stands there with the
+    /// button `yes` beside it.
+    pub asked: bool,
+    /// "Another device answers as Stage left."
+    pub said: String,
+}
+
+/// What an app says of itself where the core gives no sentence with it.
+#[uniffi::remote(Record)]
+pub struct AppWords {
+    /// `CoreError::Unreachable`.
+    pub no_answer: String,
+    /// `CoreError::NotFound`.
+    pub gone: String,
+    /// A question did not come on the screen: nothing was done.
+    pub not_asked: String,
+}
+
+/// The app's sentences.
+#[uniffi::export]
+pub fn app_words() -> AppWords {
+    phone::app_words()
 }
 
 /// What the core is started with.
@@ -220,7 +245,8 @@ impl MobileCore {
     /// `host` an IPv4 or IPv6 address or a name, which is looked up again at each connection.
     /// It is theirs from then on: saved at once, whether or not it answers, as they typed it,
     /// and connected to on any network, until `forget`. Never for a device the app only heard
-    /// of or searched for: that is `found_nearby`.
+    /// of or searched for: that is `found_nearby`. Whoever answers there first is the one meant.
+    /// Why it was not added; None: it was.
     pub fn add_address(&self, host: String, port: u16) -> Option<String> {
         self.0.add_address(host, port)
     }
@@ -244,11 +270,13 @@ impl MobileCore {
         self.0.device_note(device)
     }
 
-    /// When another device answers where one the person added did (its address was given to
-    /// another, or it has a new device ID after a reset): the names of both. The row stays the
-    /// old one's, off, and nothing is sent to the other until `use_this_one`. None otherwise.
-    pub fn other_device(&self, device: String) -> Option<OtherDevice> {
-        self.0.other_device(device)
+    /// What is to be asked before anything is planned on device `device`: another one answers there
+    /// by the name, or at the address, of one this phone has used, and states another device ID
+    /// (one with no ID is told by its name). None: nothing, as for every device that is only found.
+    /// Until it is answered with `use_this_one` nothing is changed there and nothing of it plays.
+    /// Asked once: after `not_now` it is `asked`, until the ID there is another again.
+    pub fn question(&self, device: String) -> Option<DeviceQuestion> {
+        self.0.question(device)
     }
 
     /// Device `device` (its row's id) as it is now, to ask the person about before an act: its
@@ -258,40 +286,23 @@ impl MobileCore {
     }
 
     /// Device `device` as it is saved, to ask the person about before `forget`: while another
-    /// device answers there (`other_device`), it is the saved one's name that the question must
+    /// device answers there (`question`), it is the saved one's name that the question must
     /// show. None when there is no such row.
     pub fn saved_device(&self, device: String) -> Option<ShownDevice> {
         self.0.saved_device(device)
     }
 
-    /// "Add as mine": the device found on the network becomes the person's own, saved with which
-    /// device it is and kept on any network. Refused, with a line and nothing done, when it is
-    /// another by now than the one they read about.
-    ///
-    /// For one that says no device ID, `shown` must have been read on the connection up now:
-    /// an address is not a device. The yes holds for that connection (`allow_changes`).
-    pub fn add_as_mine(&self, shown: ShownDevice) -> Result<(), CoreError> {
-        self.0.add_as_mine(shown)
-    }
-
-    /// The person said yes to changes on device `shown` (from `shown_device`), one that says
-    /// no device ID: for the connection it was read on, until that ends, the network changes,
-    /// or another name or an ID appears there. Refused when what answers is not what was read.
-    pub fn allow_changes(&self, shown: ShownDevice) -> Result<(), CoreError> {
-        self.0.allow_changes(shown)
-    }
-
-    /// Whether changes to device `device` wait for the person's yes (`allow_changes`): it
-    /// says no device ID, and none was given on the connection up now.
-    pub fn needs_yes(&self, device: String) -> bool {
-        self.0.needs_yes(device)
-    }
-
-    /// "Use this one": the other device that answers where one the person added did
-    /// (`other_device`) is the one they mean from now on: it is saved in the other's place.
-    /// NotFound when no other answers there; refused when it is a third by now.
+    /// "Use it": the device the person was asked about (`question`) is used from now on, in the
+    /// other's place where that had been added. NotFound when nothing is asked there any more;
+    /// refused when it is a third by now.
     pub fn use_this_one(&self, shown: ShownDevice) -> Result<(), CoreError> {
         self.0.use_this_one(shown)
+    }
+
+    /// "Not now": nothing is changed on the device the person was asked about, and they are not
+    /// asked about it again.
+    pub fn not_now(&self, shown: ShownDevice) {
+        self.0.not_now(shown)
     }
 
     /// Lets go of a device the person added or paired with, or of one kept from an earlier
@@ -478,7 +489,8 @@ impl MobileCore {
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
     /// patches an engine (Direct), plans for TAKE (Edit), toggles an ear, or hands back the view to
     /// open. Refused where the lock is not in `mode` any more, unless it is a look.
-    /// `{"said": "… · done" | "", "open": Open | null}`. Waits for an engine: call it off the
+    /// `{"said": "… · done" | "", "open": Open | null, "ask": id | null}`: with `ask` nothing was
+    /// done, and what is to be asked first is that device's `question`. Waits for an engine: call it off the
     /// main thread.
     pub fn act(&self, mode: String, target_json: String) -> Result<String, CoreError> {
         self.0.act(mode, target_json)

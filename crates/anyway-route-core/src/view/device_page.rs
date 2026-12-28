@@ -38,12 +38,47 @@ pub struct Fact {
     pub problem: bool,
 }
 
-/// The device's ports of one kind: "Jack" (a sound device's) or "App" (a virtual card's).
+/// The device's ports of one kind: "Jack" (a sound device's) or "Apps" (a virtual card's).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortGroup {
     pub kind: String,
     pub ports: Vec<Port>,
+    /// The same as a person reads them (feature `phone`), in the ports' order.
+    #[cfg(feature = "phone")]
+    pub shown: Vec<PortShown>,
+}
+
+/// A port under its group's name (feature `phone`): `n` from 1 in each group, never the engine's own
+/// number for it, and `name` only where it says more than the number under that name does: a name
+/// that a person gave, but not "Out 1", nor "Speakers 1" under Speakers.
+#[cfg(feature = "phone")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortShown {
+    pub index: u16,
+    pub n: u16,
+    pub name: String,
+}
+
+/// `ports` of the group that begins at `first`, whose device is called `name`; `word`: what an unnamed
+/// one of the engine's own is called ("In", "Out").
+#[cfg(feature = "phone")]
+fn port_shown(ports: &[Port], first: u16, name: &str, word: &str) -> Vec<PortShown> {
+    let digits = |p: &Port| !p.name.is_empty() && p.name.bytes().all(|b| b.is_ascii_digit());
+    let numbered = ports.iter().any(digits);
+    let shown = |p: &Port| {
+        let n = p.index.saturating_sub(first) + 1;
+        let of = p.name.strip_suffix(&n.to_string()).map(str::trim_end);
+        let name = name.strip_suffix(crate::health::SPARE_NAME).unwrap_or(name);
+        let plain = !numbered && of.is_some_and(|of| of == word || of == name);
+        PortShown {
+            index: p.index,
+            n,
+            name: if plain { String::new() } else { p.name.clone() },
+        }
+    };
+    ports.iter().map(shown).collect()
 }
 
 /// A send or a receive in one line (the app's form): its name, its words, its mark, and what a
@@ -305,14 +340,6 @@ const NOT_PLAYED: u16 = 32;
 const FIRST_DOWN: u16 = 128;
 const SECOND_DOWN: u16 = 256;
 
-/// The kind's word in the app's lines and groups.
-fn kind_word(k: ChannelKind) -> &'static str {
-    match k {
-        ChannelKind::Jack => "Jack",
-        ChannelKind::App => "App",
-    }
-}
-
 fn fact(label: &str, value: impl Into<String>) -> Fact {
     Fact {
         label: label.into(),
@@ -322,12 +349,43 @@ fn fact(label: &str, value: impl Into<String>) -> Fact {
     }
 }
 
-fn groups(kind: Option<ChannelKind>, ports: &[Port]) -> Vec<PortGroup> {
+/// `facts` that say something (feature `phone`): a value that is not known has no line of its own.
+#[cfg(feature = "phone")]
+pub fn told(facts: Vec<Fact>) -> Vec<Fact> {
+    facts.into_iter().filter(|f| f.value != NONE).collect()
+}
+
+/// The outputs `indices` of `d` in a line, each sound device's by its own numbers (feature `phone`):
+/// "Apps 1-2, Speakers 1".
+#[cfg(feature = "phone")]
+fn outputs_line(d: &Device, word: &str, indices: &[u16]) -> String {
+    let mut groups: Vec<(&str, Vec<u16>)> = Vec::new();
+    for &i in indices {
+        let (name, n) = match d.output_group(i) {
+            Some(g) if g.kind != 0 => (g.name.as_str(), i.saturating_sub(g.first) + 1),
+            _ => (word, i),
+        };
+        match groups.iter_mut().find(|g| g.0 == name) {
+            Some(g) => g.1.push(n),
+            None => groups.push((name, vec![n])),
+        }
+    }
+    let said: Vec<String> = groups
+        .iter()
+        .map(|(name, of)| format!("{name} {}", channel_ranges(of)))
+        .collect();
+    said.join(", ")
+}
+
+fn groups(kind: Option<ChannelKind>, ports: &[Port], word: &str) -> Vec<PortGroup> {
+    let _ = word;
     if ports.is_empty() {
         return Vec::new();
     }
     vec![PortGroup {
-        kind: kind.map(kind_word).unwrap_or("").to_string(),
+        kind: kind.map(ChannelKind::word).unwrap_or("").to_string(),
+        #[cfg(feature = "phone")]
+        shown: port_shown(ports, 1, "", word),
         ports: ports.to_vec(),
     }]
 }
@@ -338,17 +396,28 @@ fn output_groups(d: &Device, ports: &[Port]) -> Vec<PortGroup> {
         let mine = |p: &&Port| d.output_group(p.index).is_some_and(|x| x.first == g.first);
         let kind = match (g.kind, g.now.as_str()) {
             _ if super::matrix::first_of(g) != g.first => super::matrix::output_fault(g),
-            (0, _) => channel_kind(d).map(kind_word).unwrap_or("").to_string(),
+            (0, _) => channel_kind(d)
+                .map(ChannelKind::word)
+                .unwrap_or("")
+                .to_string(),
             (_, "") => g.name.clone(),
             (_, now) => format!("{}: now {now}", g.name),
         };
+        let ports: Vec<Port> = ports.iter().filter(mine).cloned().collect();
         PortGroup {
             kind,
-            ports: ports.iter().filter(mine).cloned().collect(),
+            #[cfg(feature = "phone")]
+            shown: port_shown(
+                &ports,
+                g.first,
+                &g.name,
+                if g.kind == 0 { "Out" } else { &g.name },
+            ),
+            ports,
         }
     };
     if d.output_groups.is_empty() {
-        return groups(channel_kind(d), ports);
+        return groups(channel_kind(d), ports, "Out");
     }
     let all = d.output_groups.iter().map(of);
     all.filter(|g| !g.ports.is_empty()).collect()
@@ -543,8 +612,12 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         let line_words = if indices.is_empty() {
             status.words.clone()
         } else {
-            let k = kind.map_or("Out", kind_word);
-            format!("{} → {k} {}", status.words, channel_ranges(&indices))
+            let k = kind.map_or("Out", ChannelKind::word);
+            #[cfg(feature = "phone")]
+            let to = outputs_line(d, k, &indices);
+            #[cfg(not(feature = "phone"))]
+            let to = format!("{k} {}", channel_ranges(&indices));
+            format!("{} → {to}", status.words)
         };
         receive_lines.push(PageLine {
             name: name.clone(),
@@ -582,7 +655,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         .iter()
         .zip(&sends)
         .map(|(s, p)| {
-            let k = kind.map_or("In", kind_word);
+            let k = kind.map_or("In", ChannelKind::word);
             PageLine {
                 name: s.name.clone(),
                 words: format!(
@@ -681,7 +754,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         },
         fault,
         facts,
-        input_groups: groups(kind, &inputs),
+        input_groups: groups(kind, &inputs, "In"),
         output_groups: output_groups(d, &outputs),
         settable: kind == Some(ChannelKind::App),
         card,

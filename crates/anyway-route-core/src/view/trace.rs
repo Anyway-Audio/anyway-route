@@ -302,8 +302,12 @@ pub(super) fn send_step(devices: &[Device], row: &RowAt) -> Step {
                 (true, Some(f)) => (send_text(f), "", Mark::Problem),
             }
         }
-        None if row.missing => ("not seen on the network".to_string(), "", Mark::Problem),
-        None => ("seen on the network".to_string(), "", Mark::Ok),
+        None if row.missing => (
+            crate::words::screen::PAGE_NOT_FOUND.to_string(),
+            "",
+            Mark::Problem,
+        ),
+        None => ("found on the network".to_string(), "", Mark::Ok),
     };
     // "Sending", as a receive's "Playing" (the tree draws it so; the trace's line lowers it).
     step.words = super::device_page::capital(&words);

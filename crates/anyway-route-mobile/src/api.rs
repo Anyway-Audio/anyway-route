@@ -250,16 +250,11 @@ pub struct DeviceTrust {
     /// The person added or paired with it (or a saved list says it is theirs): connected to on
     /// any network.
     pub own: bool,
-    /// Why it is not connected, only when the rule keeps it away (`view::KEPT_AWAY`): None for
-    /// one reached, for the person's own, and for one the rule takes that simply does not answer.
+    /// Why it is not connected, only when it is on no network the phone is on: None for one
+    /// reached, for the person's own, and for one that simply does not answer.
     pub reason: Option<String>,
-    /// The button that makes it the person's (`view::ADD_AS_MINE`), and the line under it
-    /// (`view::ADD_AS_MINE_LINE`); None for the person's own. It calls
-    /// [`crate::MobileCore::add_as_mine`].
-    pub add: Option<String>,
-    pub add_line: Option<String>,
-    /// Where the phone reaches it (`address:port`), shown with its name wherever it is offered
-    /// to be the person's: a name is the device's own to claim, its address is not.
+    /// Where the phone reaches it (`address:port`): a name is the device's own to claim, its
+    /// address is not.
     pub address: String,
 }
 
@@ -270,7 +265,7 @@ pub fn display_name(name: String) -> String {
     anyway_route_app::view::display_name(&name)
 }
 
-/// A name shown where it asks for trust ("Add as mine"): as `display_name` shows it, at most
+/// A name shown where it stands in a question: as `display_name` shows it, at most
 /// 40 characters, isolated so that it cannot reorder what is around it.
 #[uniffi::export]
 pub fn short_name(name: String) -> String {

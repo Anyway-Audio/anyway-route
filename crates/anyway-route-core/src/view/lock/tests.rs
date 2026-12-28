@@ -343,7 +343,7 @@ fn a_route_not_playing_adds_its_reason_to_the_label() {
     let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 1)).unwrap();
     assert_eq!(
         c.label,
-        "Console mix 1 → Amp rack Main L: on, no sound arriving (the stream is not seen on the network)"
+        "Console mix 1 → Amp rack Main L: on, no sound arriving (the stream is not found on the network)"
     );
 }
 

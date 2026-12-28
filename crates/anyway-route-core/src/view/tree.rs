@@ -56,7 +56,7 @@ pub struct Leaf {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeafRun {
-    /// "Jack" or "App".
+    /// "Jack" or "Apps".
     pub kind: String,
     pub labels: Vec<String>,
     /// The first bad output's words, else "after a problem", else "".

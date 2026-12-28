@@ -403,6 +403,7 @@ impl App {
             found_most: FOUND_MOST,
             anyway_first: true,
             web_page: true,
+            facts: false,
         };
         let loopback = config.loopback;
         let control = Control::with(runtime.handle().clone(), Arc::new(poker), settings).remember(
@@ -1063,7 +1064,6 @@ impl Inside {
             let reach = self.control.reach();
             reach.loopback || !reach.own.is_empty()
         };
-        self.meant();
         self.look_at(steady, wall, network, self.control.engines(), &nics)
     }
 
@@ -1171,21 +1171,6 @@ impl Inside {
         }
         self.disk.events(events);
         any
-    }
-
-    /// Whoever answers first at an address typed since the start is the one meant.
-    fn meant(&self) {
-        if self.typed.is_empty() {
-            return;
-        }
-        for w in self.control.engines() {
-            let first = w.other.as_ref().is_some_and(|o| o.first);
-            if first && self.typed.contains(&w.id) {
-                if let Some(shown) = self.control.shown_now(&w.id) {
-                    let _ = self.control.use_this(&shown);
-                }
-            }
-        }
     }
 
     /// The engines as [`Control`] has them now, each with the engine it is (see the module), and
@@ -1744,14 +1729,8 @@ impl Inside {
         if let Some((w, other)) = row.and_then(Row::other) {
             let id = known_by(other.aid, &w.id, &other.name);
             let offer = Some((id, words::use_it(&other.name)));
-            // Where none was before, there is no other: it is only said who it is.
-            return match other.first {
-                true => say(words::answers_here(&other.name, &w.id), Vec::new(), offer),
-                false => {
-                    let who = words::other_who(&other.name, Some(&shown));
-                    say(words::other_here(&w.id), vec![who], offer)
-                }
-            };
+            let who = words::other_who(&other.name, Some(&shown));
+            return say(words::other_here(&w.id), vec![who], offer);
         }
         let (heading, mut lines) = match row.and_then(|r| r.lost_at) {
             Some(at) => (

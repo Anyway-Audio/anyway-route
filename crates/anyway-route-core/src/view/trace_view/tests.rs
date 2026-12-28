@@ -168,7 +168,7 @@ fn from_a_send_each_receive_is_a_numbered_section() {
     let start = &v.sections[0].steps;
     assert_eq!(of(&start[0]), input_key("c", 1));
     assert_eq!(of(&start[1]), row_key("Console mix", &dest_of(&ds, "c"), 1));
-    assert_eq!(laptop[1].kind, "App");
+    assert_eq!(laptop[1].kind, "Apps");
     // An app's channel is said by its block's word, a jack's in or out (as the mockups).
     assert_eq!(words(&laptop[1].what), "Laptop app 1 · Rec 1");
     assert_eq!(words(&v.sections[0].steps[0].what), "Console in 1 · Main L");

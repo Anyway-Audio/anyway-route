@@ -486,8 +486,8 @@ impl World {
                 w.own = true;
                 let same = match who {
                     Some((aid, _)) => *aid == e.aid,
-                    // Whoever answers first at an address typed since the start is meant.
-                    None => e.aid == 0 || self.typed.contains(&e.at),
+                    // Whoever answers first at an address the person added is meant.
+                    None => true,
                 };
                 if !same {
                     // Another: kept, and offered.
@@ -497,7 +497,6 @@ impl World {
                     w.other = Some(control::Other {
                         aid,
                         name: e.name.clone(),
-                        first: who.is_none(),
                     });
                 } else {
                     let who = Some((e.aid, e.name.clone()));

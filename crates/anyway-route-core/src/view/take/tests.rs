@@ -112,6 +112,53 @@ fn marks(t: &Take, m: &Matrix) -> Vec<(String, String)> {
     s.marks.iter().map(shown).collect()
 }
 
+/// "Press LOCKED to edit" is said when that is so, and when nothing else is said.
+#[test]
+fn how_to_begin_is_said_only_where_a_press_on_locked_begins_something() {
+    let (m, mut ds) = mockup_system();
+    let hint = |t: &mut Take, ds: &[Device], live| {
+        t.check(&m, ds, 1000, live);
+        t.state(&m, 1000, live).hint
+    };
+    let begins = "Press LOCKED to edit";
+    let mut t = Take::default();
+    assert_eq!(t.state(&m, 0, true).hint, "", "before anything is read");
+    assert_eq!(hint(&mut t, &ds, true), begins);
+    assert!(
+        begins.contains(&t.word().to_uppercase()),
+        "the button's own word"
+    );
+    assert_eq!(hint(&mut t, &ds, false), "", "the engine is gone");
+    // Being read again is for a moment: the line does not come and go with it.
+    ds.iter_mut().for_each(|d| d.endpoints_stale = true);
+    assert_eq!(hint(&mut t, &ds, true), begins);
+    ds.iter_mut().for_each(|d| d.endpoints_stale = false);
+    t.press("Locked", 1, 1, true);
+    assert_eq!(hint(&mut t, &ds, true), "", "Edit");
+    t.edit(&m, &ds, &row_of(&m, "Laptop play", 2), &col_key("c", 2));
+    assert_eq!(hint(&mut t, &ds, true), "", "an edit waits");
+    assert!(t.press("Take 1", 100, 100, true));
+    carry(&mut t, &mut ds, &[]);
+    assert_eq!(hint(&mut t, &ds, true), "", "what was taken is said");
+    let mut t = Take::default();
+    t.hold(1, 1);
+    assert_eq!(hint(&mut t, &ds, true), "", "Direct");
+    // Nobody here takes an edit: pinned, locked by another controller, only to be looked at, away.
+    let of = |f: &dyn Fn(&mut Device)| {
+        let mut ds = ds.clone();
+        ds.iter_mut().for_each(f);
+        hint(&mut Take::default(), &ds, true)
+    };
+    let access = |role, locked| Some(crate::view::Access { role, locked });
+    assert_eq!(of(&|d| d.access = access(2, false)), begins);
+    assert_eq!(of(&|d| d.access = access(1, false)), "");
+    assert_eq!(of(&|d| d.access = access(3, true)), "");
+    assert_eq!(of(&|d| d.reachable = false), "");
+    assert_eq!(of(&|d| d.endpoints = None), "");
+    let pin = 1 << anyway_control_face::numbers::st::LOCKED;
+    assert_eq!(of(&|d| d.info.get_or_insert_default().state |= pin), "");
+}
+
 #[test]
 fn the_button_goes_from_locked_to_edit_to_take_to_locked() {
     let (m, mut ds) = mockup_system();
@@ -358,7 +405,7 @@ fn a_device_that_goes_is_waited_for_then_leaves_the_count() {
     p.retain(|p| p.id != to_output(1, 1).1);
     t.check(&m, &ds, 50_000, true);
     t.check(&m, &ds, 50_000 + LOST_MS, true);
-    assert_eq!(t.state(&m, 60_000, true).bad, "Laptop Rec 1 not seen");
+    assert_eq!(t.state(&m, 60_000, true).bad, "Laptop Rec 1 not found");
 }
 
 /// Send `i` of device `id`, named `name` with input `input` on its channel `ch`.
@@ -407,7 +454,7 @@ fn a_stream_of_no_engine_that_goes_is_waited_for_and_from_elsewhere_is_another()
     u.check(&without, &gone, 1000, true);
     assert!(u.state(&without, 1000, true).off);
     u.check(&without, &gone, 1000 + LOST_MS, true);
-    assert_eq!(u.state(&without, 11_000, true).bad, "Mic 1 not seen");
+    assert_eq!(u.state(&without, 11_000, true).bad, "Mic 1 not found");
     at(&mut ds, "s").streams_seen[0] = seen("Mic", "239.9.9.9:5004", 1, "192.0.2.78");
     let m = redraw(&ds);
     t.check(&m, &ds, 1000, true);
@@ -1552,7 +1599,7 @@ fn short_names_fit_and_no_two_are_alike() {
 fn a_touched_column_says_its_device_output_kind_and_place() {
     let (m, _) = mockup_system();
     let w = column_words(&m, &col_key("l", 2)).unwrap();
-    assert_eq!(w, ("Laptop · Rec 2".into(), " · App · FOH Booth".into()));
+    assert_eq!(w, ("Laptop · Rec 2".into(), " · Apps · FOH Booth".into()));
     assert_eq!(column_words(&m, "x"), None);
 }
 
@@ -1953,4 +2000,26 @@ fn an_output_that_fails_refuses_its_own_line_only() {
         assert_eq!(now(&ds, "b", 513), [("Stagebox A".to_string(), 1)]);
         assert_eq!(now(&ds, "b", 514), [("Stagebox A".to_string(), 2)]);
     }
+}
+
+/// On a device's page the lock is Locked or Edit, whatever the matrix's is, and changes nothing of it.
+#[cfg(feature = "phone")]
+#[test]
+fn a_devices_page_is_locked_or_edit_and_never_direct() {
+    for (mode, word) in [
+        (Mode::Locked, "Locked"),
+        (Mode::Edit, "Edit"),
+        (Mode::Direct, "Edit"),
+    ] {
+        assert_eq!(Fields::of(mode, 0).word(), word);
+    }
+    let mut f = Fields::of(Mode::Locked, 0);
+    assert_eq!((f.open(), f.hint()), (false, "Press LOCKED to edit"));
+    f.press("Edit", 10);
+    assert!(!f.open(), "it said another word by then");
+    f.press("Locked", 20);
+    assert_eq!((f.open(), f.word(), f.hint()), (true, "Edit", ""));
+    f.pressed(1_000);
+    assert!(!f.beat(1_000 + DIRECT_MS - 1));
+    assert!(f.beat(1_000 + DIRECT_MS) && !f.open());
 }

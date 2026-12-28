@@ -625,17 +625,17 @@ fn a_device_page_says_its_card_ports_by_kind_and_its_streams_in_words() {
             .iter()
             .map(|g| g.kind.as_str())
             .collect::<Vec<_>>(),
-        ["App"]
+        ["Apps"]
     );
-    assert_eq!(p.send_lines[0].words, "2 ch · App 1-2 · Sending");
+    assert_eq!(p.send_lines[0].words, "2 ch · Apps 1-2 · Sending");
     assert_eq!(
         p.receive_lines
             .iter()
             .map(|r| (r.name.as_str(), r.words.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("Console mix", "Playing → App 1-2"),
-            ("Stage 1-8", "Playing → App 3-4")
+            ("Console mix", "Playing → Apps 1-2"),
+            ("Stage 1-8", "Playing → Apps 3-4")
         ]
     );
     assert_eq!(
@@ -1010,11 +1010,52 @@ fn a_computers_other_outputs_are_groups_on_its_page() {
     let groups = page.output_groups.iter();
     let groups: Vec<(&str, usize)> = groups.map(|g| (g.kind.as_str(), g.ports.len())).collect();
     let want = [
-        ("App", 2),
+        ("Apps", 2),
         ("Speakers: now Laptop", 2),
         ("USB", 2),
         ("TV", 2),
     ];
     assert_eq!(groups, want);
     assert_eq!(page.card, "Virtual card, 0 in, 2 out");
+}
+
+/// A computer with several sound devices: a person reads 1 and 2 in each, never the engine's own
+/// numbers, and a name only where it says more than the number under the group's name.
+#[cfg(feature = "phone")]
+#[test]
+fn each_group_of_outputs_is_numbered_from_one() {
+    let p = page(with_outputs("b", 1));
+    let shown = |g: &PortGroup| -> Vec<(u16, String)> {
+        g.shown.iter().map(|p| (p.n, p.name.clone())).collect()
+    };
+    let bare = vec![(1, String::new()), (2, String::new())];
+    assert_eq!(shown(&p.output_groups[0]), bare, "Out 1, Out 2");
+    assert_eq!(shown(&p.output_groups[1]), bare, "Speakers 1, Speakers 2");
+    // Whose names were given by a person: they stay.
+    let given = p.output_groups.iter().find(|g| g.ports[0].name == "Lobby");
+    assert_eq!(shown(given.unwrap())[0], (1, "Lobby".to_string()));
+    assert_eq!(p.output_groups[1].shown[0].index, 257, "what a save names");
+    assert_eq!(p.receive_lines[0].words, "Playing → Speakers 1, USB 2");
+    // Names of its own on the card, and one that a person called by a number.
+    let named = page(with_ports(engine("c", "Desk"), ports3()));
+    let inputs = shown(&named.input_groups[0]);
+    assert_eq!(
+        inputs,
+        [(1, "Mic".into()), (2, String::new()), (3, String::new())]
+    );
+    let two = vec![out_named(1, "2"), out(2)];
+    let two = page(with_ports(engine("c", "Desk"), two));
+    assert_eq!(
+        shown(&two.output_groups[0]),
+        [(1, "2".into()), (2, "Out 2".into())]
+    );
+}
+
+/// What is not known has no line of its own on the phone.
+#[cfg(feature = "phone")]
+#[test]
+fn a_fact_not_known_is_left_out() {
+    let facts = told(page(engine("c", "Desk")).facts);
+    assert!(facts.iter().all(|f| f.value != NONE), "{facts:?}");
+    assert!(facts.iter().any(|f| f.label == "Address"));
 }

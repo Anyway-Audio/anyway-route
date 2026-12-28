@@ -189,7 +189,7 @@ pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
     use crate::resolve::Fine;
     match fine {
         Fine::Disabled => "turned off",
-        Fine::Missing => "the stream is not seen on the network",
+        Fine::Missing => crate::words::screen::PAGE_STREAM_NOT_FOUND,
         Fine::Found => "the stream is found, not playing yet",
         Fine::Receiving => "playing",
         Fine::Conflict => "two sources on the network carry its name",
@@ -1108,7 +1108,7 @@ fn unsafe_in_a_name(c: char) -> bool {
 /// The most characters of a name shown by [`short_name`].
 pub const SHORT_NAME: usize = 40;
 
-/// A name shown where it asks for trust (the phone's "Add as mine"): [`display_name`], at most
+/// A name in a question or a refusal: [`display_name`], at most
 /// [`SHORT_NAME`] characters (then "…"), isolated (U+2068 … U+2069) so that it cannot
 /// reorder what is around it.
 pub fn short_name(name: &str) -> String {
@@ -1650,21 +1650,6 @@ pub fn found_not_shown_line(passed_over: usize, most: usize) -> Option<String> {
         )
     })
 }
-
-/// Why a device the phone knows is not connected, when it is the rule that keeps it away (not
-/// the person's own, and not on a network the phone is on), for the phone's list of devices.
-pub const KEPT_AWAY: &str = "Kept away: not added as yours, and not on a network this phone is on";
-
-/// The button on a device that is not the person's own (found by Bonjour, in an engine's list
-/// or by a search), and the line under it: a tap makes it theirs.
-pub const ADD_AS_MINE: &str = "Add as mine";
-pub const ADD_AS_MINE_LINE: &str = "Keeps this device, on any network.";
-
-/// Why "Add as mine" added nothing: another device answers at the address asked about now (a
-/// machine took it over before the person confirmed), or the device is no longer listed.
-pub const ADD_CHANGED: &str =
-    "Not added: another device answers at this address now. Look at it again before adding it.";
-pub const ADD_GONE: &str = "Not added: this device is no longer listed.";
 
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {

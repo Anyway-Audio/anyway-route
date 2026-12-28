@@ -15,7 +15,7 @@ use super::matrix::LISTEN_DEVICE;
 use super::matrix::{Matrix, RowKind};
 use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
-use super::trace::{cols_of, input_step, rows_of, TraceFrom};
+use super::trace::{cols_of, input_step, rows_of, RowAt, TraceFrom};
 use super::{
     display_name, drawn, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
@@ -163,6 +163,23 @@ pub(super) fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Opt
     })
 }
 
+/// The devices of the crossing of `row` and `col` (feature `phone`): the engine that sends it (none
+/// where no engine does) and the one that receives it (none for the phone's own ear). What is asked
+/// about a device is asked before its crossing is planned.
+#[cfg(feature = "phone")]
+pub fn between(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Vec<String> {
+    let Some(c) = cross(m, devices, row, col) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for id in [c.device, c.from] {
+        if !id.is_empty() && id != LISTEN_DEVICE && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// A crossing in words: the callout's three lines, the `aria-label` and title, and the status
 /// line's words. `then` is read from [`tap`], so the words cannot disagree with what a tap does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -178,8 +195,8 @@ pub struct Crossing {
     /// "{channel} → {receiver} {output}": the channel's input by its name, "{send} {n}" when it has
     /// none.
     pub short: String,
-    /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
-    /// still routable: a loopback).
+    /// The row's engine is the column's: a device's own send on its own receive (drawn shaded,
+    /// still routable: a loopback). Not on a Dante line it carries: that is another device.
     pub own: bool,
 }
 
@@ -232,8 +249,13 @@ pub fn crossing(
         then,
         label,
         short,
-        own: owner_of(&r) == Some(device.as_str()),
+        own: is_own(&r, &device, output),
     })
+}
+
+/// [`Crossing::own`] of a row on `output` of `device`.
+fn is_own(r: &RowAt, device: &str, output: u16) -> bool {
+    r.kind == RowKind::Engine && r.device == device && !super::lines::is_line(output)
 }
 
 /// A receive in words: "{receiver} {output}".
@@ -294,11 +316,12 @@ pub fn labels(
     for (i, (key, _, _)) in all_cols.iter().enumerate() {
         col_at.or_insert(key.as_str(), i);
     }
-    let to: Vec<Option<(&str, String)>> = cols
+    let to: Vec<Option<(&str, u16, String)>> = cols
         .iter()
         .map(|c| {
             let (_, device, output) = &all_cols[*col_at.get(c.as_str())?];
-            Some((device.as_str(), receive_words(devices, device, *output)))
+            let to = receive_words(devices, device, *output);
+            Some((device.as_str(), *output, to))
         })
         .collect();
     rows.iter()
@@ -309,10 +332,10 @@ pub fn labels(
             cols.iter()
                 .zip(&to)
                 .map(|(col, to)| {
-                    let (r, from, (device, to)) = (r?, from.as_ref()?, to.as_ref()?);
+                    let (r, from, (device, output, to)) = (r?, from.as_ref()?, to.as_ref()?);
                     let route = routes.and_then(|cs| cs.get(col));
-                    let own = owner_of(r) == Some(*device);
-                    Some((label_words(&format!("{from} → {to}"), route), own))
+                    let label = label_words(&format!("{from} → {to}"), route);
+                    Some((label, is_own(r, device, *output)))
                 })
                 .collect()
         })
@@ -344,9 +367,15 @@ pub fn owners(m: &Matrix, devices: &[Device]) -> Owners {
             .iter()
             .filter_map(|r| Some((r.key.clone(), owner_of(r)?.to_string())))
             .collect(),
+        // A Dante line is another device than the engine that carries it.
         cols: cols_of(m, devices)
             .into_iter()
-            .map(|(key, device, _)| (key, device))
+            .map(
+                |(key, device, output)| match super::lines::is_line(output) {
+                    true => (key.clone(), key),
+                    false => (key, device),
+                },
+            )
             .collect(),
     }
 }

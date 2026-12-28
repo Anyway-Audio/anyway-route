@@ -14,7 +14,7 @@
 //! engine's edits into the fewest of the calls every engine has.
 
 use super::lock::{cross, receive_words, Mode};
-use super::matrix::{col_key, output_fault, Matrix, RowKind};
+use super::matrix::{col_key, output_fault, BlockKind, Matrix, RowKind};
 use super::trace::{input_step, rows_of, send_of, RowAt};
 use super::{
     adaptation, display_name, engines, is_output, name_problem, new_subscription, ports_of,
@@ -547,7 +547,7 @@ impl Edit {
         first: bool,
     ) -> Result<Edit, Not> {
         const ANOTHER: &str = " is another device now";
-        const NOT_SEEN: &str = " not seen";
+        const NOT_FOUND: &str = " not found";
         let mut e = self.clone();
         let d = read(devices, &self.device, &self.device_name)?;
         e.who = who_at(d, self.output);
@@ -555,7 +555,7 @@ impl Edit {
             return not(Fit::Changed, &self.device_name, ANOTHER);
         }
         if super::lines::port(d, self.output).is_none() {
-            return not(Fit::Gone, &self.receive(), NOT_SEEN);
+            return not(Fit::Gone, &self.receive(), NOT_FOUND);
         }
         // Another line has its number.
         if !first && e.who != self.who {
@@ -580,7 +580,7 @@ impl Edit {
             }
         } else if self.on && rows.is_some() {
             match row {
-                None => return not(Fit::Gone, &self.short, NOT_SEEN),
+                None => return not(Fit::Gone, &self.short, NOT_FOUND),
                 Some(r) if r.device != self.row.device => {
                     return not(Fit::Changed, &self.short, SINCE);
                 }
@@ -729,6 +729,8 @@ pub struct State {
     pub bad: String,
     /// What is said when nothing else is.
     pub quiet: String,
+    /// Locked, with nothing at all to say, and something here can be edited: how to begin.
+    pub hint: &'static str,
     /// Part of the last take was not taken: the list says which.
     pub failed: bool,
     /// What the last check found done already, by another's doing: said once.
@@ -753,6 +755,71 @@ struct Taken {
     now: Option<(Vec<Plays>, String)>,
 }
 
+/// The lock of a device's own page (feature `phone`). There is nothing to take there, and nothing
+/// that switches: a name is saved when it is done. So it is Locked or Edit, never Direct or TAKE;
+/// those are the matrix's, which finds its own lock as it left it, whatever was pressed here. It
+/// opens as the matrix is: from Edit or Direct one can write at once.
+#[cfg(feature = "phone")]
+#[derive(Clone, Copy, Debug)]
+pub struct Fields {
+    open: bool,
+    /// The last press or letter typed.
+    pressed_at: u64,
+}
+
+#[cfg(feature = "phone")]
+impl Fields {
+    /// The page is opened from a matrix in `mode`.
+    pub fn of(mode: Mode, now: u64) -> Fields {
+        Fields {
+            open: mode.editable(),
+            pressed_at: now,
+        }
+    }
+
+    /// Whether the fields can be written in.
+    pub fn open(&self) -> bool {
+        self.open
+    }
+
+    /// The button's word.
+    pub fn word(&self) -> &'static str {
+        match self.open {
+            true => "Edit",
+            false => "Locked",
+        }
+    }
+
+    /// What is said when a field is touched that cannot be written in for the lock alone: the line
+    /// that the matrix's page says on its own; "" while it is open.
+    pub fn hint(&self) -> &'static str {
+        match self.open {
+            true => "",
+            false => crate::words::screen::PAGE_PRESS_LOCKED,
+        }
+    }
+
+    /// The button pressed: it said `said` as it went down.
+    pub fn press(&mut self, said: &str, now: u64) {
+        if said == self.word() {
+            self.open = !self.open;
+        }
+        self.pressed_at = now;
+    }
+
+    /// A letter typed.
+    pub fn pressed(&mut self, now: u64) {
+        self.pressed_at = now;
+    }
+
+    /// Every second or so: five minutes with no press lock it. Whether they did.
+    pub fn beat(&mut self, now: u64) -> bool {
+        let ends = self.open && now.saturating_sub(self.pressed_at) >= DIRECT_MS;
+        self.open &= !ends;
+        ends
+    }
+}
+
 /// The lock of one screen: its mode, the edits that wait, and how the last take went.
 #[derive(Clone, Debug)]
 pub struct Take {
@@ -771,6 +838,8 @@ pub struct Take {
     last: Vec<Taken>,
     ended: Option<String>,
     done: String,
+    /// Whether any device takes edits, as of the last check.
+    editable: bool,
 }
 
 impl Default for Take {
@@ -786,6 +855,7 @@ impl Default for Take {
             last: Vec::new(),
             ended: None,
             done: String::new(),
+            editable: false,
         }
     }
 }
@@ -946,6 +1016,7 @@ impl Take {
     /// Every edit against what the devices say now. `live`: the page's own link.
     pub fn check(&mut self, m: &Matrix, devices: &[Device], now: u64, live: bool) {
         self.done.clear();
+        self.editable = live && devices.iter().any(can_edit);
         if self.edits.is_empty() && self.last.is_empty() {
             return;
         }
@@ -1339,8 +1410,14 @@ impl Take {
             Mode::Edit => "Edits wait for TAKE".into(),
             Mode::Direct => "Each press switches at once".into(),
         };
+        let begins = self.mode == Mode::Locked && quiet.is_empty() && self.editable;
         State {
             mode: self.mode,
+            hint: if begins {
+                crate::words::screen::PAGE_PRESS_LOCKED
+            } else {
+                ""
+            },
             word: self.word(),
             planned,
             off: !why_not.is_empty(),
@@ -1605,6 +1682,13 @@ fn fit(k: &Known, e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
     }
 }
 
+/// Whether an edit of `d` is taken at all: it answers, its patch is not pinned, no other controller
+/// has it locked, and this one may do more than look. (That it is being read again is for a moment.)
+fn can_edit(d: &Device) -> bool {
+    let access = d.access.is_none_or(|a| !a.locked && a.role >= 2);
+    d.reachable && d.endpoints.is_some() && !super::pinned(d) && access
+}
+
 /// What each device is called over its columns in the phone's short header: `names` with the
 /// width each has (px), measured by `px`. The first that fits, and that no other device could be
 /// read as: the whole name; its first words; cut at the end; later words; cut in the middle. A
@@ -1671,15 +1755,14 @@ pub fn short_names(names: &[(String, f64)], px: &dyn Fn(char) -> f64) -> Vec<Str
     (0..names.len()).map(one).collect()
 }
 
-/// The column touched last, in words: its device and output, then its kind and its place.
+/// The column touched last, in words: its device and output, then its tag and its place.
 pub fn column_words(m: &Matrix, col: &str) -> Option<(String, String)> {
     for d in m.receives.iter().flat_map(|l| &l.devices) {
         for b in &d.blocks {
             if let Some(c) = b.channels.iter().find(|c| c.key == col) {
                 let mut rest = String::new();
-                let kind = match b.name.as_str() {
-                    "JACK" => "Jack",
-                    "APP" => "App",
+                let kind = match b.kind {
+                    BlockKind::App => b.name.as_str(),
                     _ => "",
                 };
                 let place = if d.located == super::location::NO_LOCATION {

@@ -49,6 +49,7 @@ pub mod stream_cache;
 pub mod streams;
 pub mod take;
 mod talk;
+pub mod used;
 pub mod watch;
 pub mod words;
 

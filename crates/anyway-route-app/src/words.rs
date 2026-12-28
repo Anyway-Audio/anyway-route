@@ -5,7 +5,8 @@
 //! same. Few plain words, nothing that is not known: a connection that is gone says nothing of
 //! the engine's sound.
 
-use anyway_route_core::view::isolated;
+use anyway_route_core::view::{display_name, isolated, short_name};
+use anyway_route_core::words::{fill, screen};
 
 use crate::history::{Event, EventKind};
 
@@ -469,11 +470,6 @@ pub fn answered(who: &str, at: &str) -> String {
     format!("{} answered at {at}.", name(who))
 }
 
-/// Somebody answers where none was known.
-pub fn answers_here(who: &str, at: &str) -> String {
-    format!("{} answers at {at}", name(who))
-}
-
 /// What answers at an address typed is another kind of device.
 pub fn no_engine(who: &str, at: &str) -> String {
     format!("{} is no Anyway engine", name_at(who, at))
@@ -503,6 +499,77 @@ pub fn other_who(name: &str, was: Option<&String>) -> String {
         Some(was) => format!("It is {}; it was {was}.", isolated(&self::name(name))),
         None => format!("It is {}.", isolated(&self::name(name))),
     }
+}
+
+/// The buttons under [`another_ask`].
+pub const USE_IT: &str = screen::APP_USE_IT;
+pub const NOT_NOW: &str = screen::APP_NOT_NOW;
+/// Why a device cannot be forgotten: nobody saved it.
+pub const ONLY_FOUND: &str = screen::APP_ONLY_FOUND;
+/// Of a device of another make.
+pub const NO_ROUTES: &str = screen::APP_NO_ROUTES;
+/// On a device that the network the phone is on does not lead to.
+pub const OTHER_NETWORK: &str = screen::APP_OTHER_NETWORK;
+/// Nothing was sent: the device did not answer.
+pub const DID_NOT_ANSWER: &str = screen::APP_NO_ANSWER;
+/// The device is not listed any more.
+pub const GONE: &str = screen::APP_GONE;
+/// A question did not come on the screen.
+pub const NOT_ASKED: &str = screen::APP_NOT_ASKED;
+
+/// `device`, or `at` for one that gives no name, in one of the sentences that name it and `was`.
+fn of_another([same, place, unnamed]: [&str; 3], device: &str, was: &str) -> String {
+    let sentence = match was {
+        _ if was.trim().is_empty() => unnamed,
+        _ if display_name(was) == display_name(device) => same,
+        _ => place,
+    };
+    let (device, was) = (short_name(device), short_name(was));
+    fill(sentence, &[("device", &device), ("was", &was)])
+}
+
+/// The question before anything is planned on a device that answers in the place of one that was
+/// used: `device` where `was` was.
+pub fn another_ask(device: &str, was: &str) -> String {
+    let of = [
+        screen::APP_SAME_NAME_ASK,
+        screen::APP_IN_PLACE_ASK,
+        screen::APP_UNNAMED_ASK,
+    ];
+    of_another(of, device, was)
+}
+
+/// The same said.
+pub fn another_there(device: &str, was: &str) -> String {
+    let of = [
+        screen::APP_SAME_NAME,
+        screen::APP_IN_PLACE,
+        screen::APP_UNNAMED,
+    ];
+    of_another(of, device, was)
+}
+
+/// An act on `was`, the device a person read about, where `now` is by now: nothing was done.
+pub fn another_by_now(now: &str, was: &str) -> String {
+    let (now, was) = (short_name(now), short_name(was));
+    fill(screen::APP_OTHER_NOW, &[("device", &now), ("was", &was)])
+}
+
+/// Pairing with `device` where `was` is saved, without the person's word.
+pub fn saved_there(was: &str, device: &str) -> String {
+    let (device, was) = (short_name(device), short_name(was));
+    fill(
+        screen::APP_SAVED_THERE,
+        &[("device", &device), ("was", &was)],
+    )
+}
+
+/// An act on `device`, which states no ID and has connected again since it was read.
+pub fn connected_anew(device: &str) -> String {
+    fill(
+        screen::APP_CONNECTED_ANEW,
+        &[("device", &short_name(device))],
+    )
 }
 
 /// The disk took nothing: `why`, in the system's words.

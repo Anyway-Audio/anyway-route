@@ -1,0 +1,15 @@
+[package]
+name = "words"
+description = "Checks the sentences and languages in words/ and makes the core's table from them (scripts/words.sh)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+# Not the core: a table that does not build (half a merge, say) must not keep this from making it
+# again. It takes the core's reader by its path instead.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

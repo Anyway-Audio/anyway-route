@@ -185,6 +185,15 @@ pub struct Note {
 }
 
 impl Note {
+    /// `text`, made now, is to be in `file`.
+    pub(crate) fn of(file: &Arc<Kept>, text: String) -> Note {
+        Note {
+            number: file.number(),
+            file: Arc::clone(file),
+            text,
+        }
+    }
+
     pub fn write(self) {
         self.file.keep(self.number, self.text);
     }
