@@ -57,7 +57,7 @@ use crate::hear::HearOffer;
 use delay::Delay;
 pub use lines::channel_set;
 use local::{Local, Session};
-use play::{Driven, Hush, Output, Play};
+use play::{Driven, Hush, Output, Play, Tone};
 
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
 ///
@@ -467,6 +467,8 @@ pub struct Runner {
     outputs: Option<Outputs>,
     /// What the Dante lines receive and hear.
     lines: lines::LineSide,
+    /// A tone that a controller's Identify has sound on the card's outputs that nothing is routed to.
+    tone: Option<Tone>,
 }
 
 /// The own send that a stream is, if it is one and has no second path.
@@ -2039,6 +2041,7 @@ impl Runner {
             chosen: BTreeSet::new(),
             delays: BTreeMap::new(),
             hears: Vec::new(),
+            tone: None,
             leaving: Vec::new(),
             ptp: BTreeMap::new(),
             serve: None,
@@ -2641,6 +2644,42 @@ impl Runner {
 
     fn hear_for(&self, stream: &StreamInfo, two: bool) -> Option<HearOffer> {
         pick_hear(&self.hears, stream, two)
+    }
+
+    /// Identify's tone: sounds on `outputs` of the engine's card (from 0, those nothing is routed to), or, with
+    /// None, not at all. Asked at every pass; the tone is kept up, and ended with the card.
+    pub fn set_identify(&mut self, outputs: Option<Vec<usize>>) {
+        let now_ns = local_now_ns();
+        let Some((sink, _)) = self.cards.both(0) else {
+            self.tone = None;
+            return;
+        };
+        let same = |tone: &Tone, outputs: &Vec<usize>| tone.outputs == *outputs;
+        match (outputs.filter(|o| !o.is_empty()), self.tone.take()) {
+            (Some(outputs), Some(mut tone)) if same(&tone, &outputs) => {
+                tone.keep(now_ns);
+                self.tone = Some(tone);
+            }
+            (Some(outputs), old) => {
+                if let Some(old) = old {
+                    old.end(sink);
+                }
+                self.tone = Tone::add(sink, &outputs, now_ns);
+            }
+            (None, Some(old)) => old.end(sink),
+            (None, None) => {}
+        }
+    }
+
+    fn end_tone(&mut self) {
+        if let (Some(tone), Some((sink, _))) = (self.tone.take(), self.cards.both(0)) {
+            tone.end(sink);
+        }
+    }
+
+    /// Whether Identify's tone sounds.
+    pub fn identifying(&self) -> bool {
+        self.tone.is_some()
     }
 
     pub fn set_delays(&mut self, delays: BTreeMap<u32, u32>) {
@@ -3336,6 +3375,7 @@ impl Runner {
     /// Removes every feed from the engine's card, waiting for their fades (at most FADE_WAIT).
     /// Those on other devices play on.
     fn stop_card(&mut self) {
+        self.end_tone();
         self.cards.end_hush(0);
         let (now_ns, Some((sink, table))) = (local_now_ns(), self.cards.both(0)) else {
             return;
@@ -3464,6 +3504,7 @@ impl Runner {
     /// Removes every feed, waits for their fades until the sink has retired them (at most
     /// FADE_WAIT), stops the sessions.
     pub fn stop_all(&mut self) {
+        self.end_tone();
         let now_ns = local_now_ns();
         let left = self.leaving.iter_mut().map(|(_, h)| h);
         for held in self.held.values_mut().chain(left) {
@@ -4035,6 +4076,60 @@ pub(crate) mod tests {
             feeder.join().unwrap();
         }
         assert_eq!(second.slot.users(), 0, "stopped: the ring is given back");
+    }
+
+    /// Identify: a quiet tone on the outputs it is given, and nothing on the others, then nothing at all.
+    #[test]
+    fn identify_sounds_a_quiet_tone_on_the_outputs_given_and_then_stops() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(4, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let mut card = Card::new(&sink, 4);
+        runner.set_identify(Some(vec![1, 3]));
+        assert!(runner.identifying());
+        let began = Instant::now();
+        let mut heard = Vec::new();
+        while heard.len() < 100 * BLOCK * 4 && began.elapsed() < DEADLINE {
+            runner.set_identify(Some(vec![1, 3]));
+            heard.extend_from_slice(card.run_blocks(1));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for sounding in [1, 3] {
+            let level = peak(&Card::channel(&heard, sounding, 4));
+            assert!(
+                (0.02..0.04).contains(&level),
+                "output {sounding} at {level}"
+            );
+        }
+        for silent in [0, 2] {
+            let all = Card::channel(&heard, silent, 4);
+            assert!(
+                all.iter().all(|s| *s == 0.0),
+                "output {silent} is not silent"
+            );
+        }
+        // Not asked any more: it ends, and what follows its fade is silence.
+        runner.set_identify(None);
+        assert!(!runner.identifying());
+        card.run_blocks(10);
+        let after = card.run_blocks(20).to_vec();
+        assert_eq!(peak(&after), 0.0);
+        runner.stop_all();
+    }
+
+    /// The tone is a pulse: half a second on, half a second off, ramped, and at no point louder than -30 dBFS.
+    #[test]
+    fn the_tone_is_a_ramped_pulse_at_minus_thirty() {
+        let frames = 3 * RATE;
+        let all: Vec<f32> = (0..frames).map(play::Tone::sample).collect();
+        let on = &all[..RATE as usize / 2];
+        let off = &all[RATE as usize / 2..RATE as usize];
+        assert!(peak(off) == 0.0);
+        let top = peak(on);
+        assert!((top - 0.03).abs() < 0.001, "{top}");
+        // A ramp: the first 10 ms rise, with no step.
+        assert!(on[0].abs() < 1e-6 && peak(&on[..48]) < 0.0045);
+        assert!(all.windows(2).all(|w| (w[1] - w[0]).abs() < 0.004));
     }
 
     /// A stream that merely has the name of an own send, or two paths, is received.

@@ -251,6 +251,8 @@ pub(super) async fn start_server(
     slot: &NotifySlot,
     dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
+    // Identify shows the name on a screen where the engine serves its page (lane C).
+    lock(core).set_shows_screen(listening.web.is_some());
     let face = control::build(core.clone(), Arc::new(move || clock.now()))
         .with_levels(Box::new(LevelReader::new(listening.levels.clone())))
         .with_refused(|said| {
