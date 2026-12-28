@@ -41,6 +41,13 @@ final class LinkPanelUITests: XCTestCase {
         XCTAssertGreaterThan(window.frame.width, window.frame.height, "it turned")
         XCTAssertTrue(lock.isHittable, "the lock is on the screen, and as it was")
         let matrix = app.buttons["Matrix"]
-        XCTAssertTrue(matrix.isHittable && matrix.frame.minY < upright, "the switches stand in the head")
+        XCTAssertTrue(matrix.isHittable)
+        // A phone turned has a compact height: the switches go up into the head. An iPad keeps
+        // its regular height turned, and its head as it was.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertLessThan(matrix.frame.minY, upright, "the switches stand in the head")
+        } else {
+            XCTAssertLessThanOrEqual(matrix.frame.minY, upright, "the switches are where they were, or higher")
+        }
     }
 }
