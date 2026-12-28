@@ -145,8 +145,17 @@ fn say(text: impl Into<String>) -> Line {
     line(vec![plain(text)], None, false)
 }
 
-pub(super) fn kind_word(k: Option<ChannelKind>) -> &'static str {
+fn kind_word(k: Option<ChannelKind>) -> &'static str {
     k.unwrap_or(ChannelKind::Jack).word()
+}
+
+/// An output's kind and its name on its device. A Dante line's is the Dante device's, not the
+/// computer's that sends to it: "1" alone would read as an output of that computer.
+pub(super) fn output_words(s: &Step) -> (&'static str, String) {
+    match super::lines::is_line(s.index) {
+        true => ("Dante", format!("{} {}", s.device_name, s.label)),
+        false => (kind_word(s.channel_kind), s.label.clone()),
+    }
 }
 
 /// A channel of a step in words, as its block is named: an app's "app 1", a jack's "in 1" or
@@ -475,14 +484,11 @@ impl View<'_> {
             Mark::NotMeasured => level(output_key(&s.device, s.index)),
             m => line(vec![plain(s.words.clone())], None, m == Mark::Problem),
         };
+        let (kind, name) = output_words(s);
         StepView {
-            kind: match super::lines::is_line(s.index) {
-                true => "Dante",
-                false => kind_word(s.channel_kind),
-            }
-            .into(),
+            kind: kind.into(),
             what: vec![plain(match super::lines::is_line(s.index) {
-                true => format!("{} {}", s.device_name, s.label),
+                true => name,
                 false => format!("{} {}", s.device_name, channel_of(s, "out")),
             })],
             lines: vec![line],

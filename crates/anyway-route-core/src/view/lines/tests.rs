@@ -377,6 +377,14 @@ fn a_trace_ends_at_the_receiver_and_says_that_it_is_not_reported() {
         (on.label.as_str(), on.words.as_str()),
         ("sent on Anyway Out 1", "Sent")
     );
+    // In the tree by the Dante device's name: "1" would read as an output of the computer.
+    let t = crate::view::tree::tree(&drawn(&d), &[d], &Default::default());
+    let mut runs = t.locations.iter().flat_map(|l| &l.roots);
+    let run = &runs.find(|r| !r.branches.is_empty()).unwrap().branches[0].runs[0];
+    assert_eq!(
+        (run.kind.as_str(), &run.labels[0][..]),
+        ("Dante", "Stage left amp 1")
+    );
 }
 
 /// The panel's first line, as a person reads it: a fault with a "!" before it.

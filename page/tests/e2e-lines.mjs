@@ -248,7 +248,7 @@ export async function clearPictures(browser, t) {
     await until("a line can be made", () => booth.danteLines && !booth.danteLines.wait && (booth.devicesFound ?? []).some((d) => d.name === "Stage left amp"), 60000);
     const url = `http://${HERE}:${web}/?${engines.slice(1).map((e) => `engine=${encodeURIComponent(e.ws)}`).join("&")}`;
     const open = async (phone) => {
-      await viewport(browser, phone, phone ? 390 : 1280, phone ? 844 : 1000);
+      await viewport(browser, phone, phone ? 390 : 1280, phone ? 1400 : 1500);
       await browser.navigate("about:blank");
       await browser.navigate(url);
       await until("the page", () => browser.evaluate(`document.querySelectorAll('#matrix th.device:not(.lost)').length >= 4 && !document.getElementById('lines').hidden && !document.querySelector('#matrix').textContent.includes('—')`), 30000);
@@ -283,6 +283,7 @@ export async function clearPictures(browser, t) {
       if (browser.dark) await browser.dark(dark);
       await open(phone);
       await sleep(2500);
+      await browser.evaluate(`document.querySelector('.matrix-wrap').scrollTop = 0`);
       await shot(name);
     }
     await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.maxHeight = '360px'; g.scrollTop = 1e4; })()`);
