@@ -6,7 +6,7 @@
 //! subscriptions and sends as endpoints), AnywayDevice (role `Anyway Device`: fine states,
 //! device states, the clock, the history, the session's access) and AnywayEngine (role
 //! `Anyway Engine`: streams seen, devices found, the page's URL, alerts, health, the clock's
-//! history, events). Their numbers are the device core's register (anyway-control-face's
+//! history, events); and AnywayRoutes ([`routes`]) is the engine's own. The others' numbers are the device core's register (anyway-control-face's
 //! NUMBERS.md and numbers.json). The engine is the face's host ([`host`]): every edit is one
 //! change the face checks and the core applies and saves before it is answered. See
 //! docs/aes70.md.
@@ -14,6 +14,7 @@
 mod dante;
 pub mod host;
 mod levels;
+pub mod routes;
 
 use std::io;
 use std::net::SocketAddr;
@@ -159,6 +160,15 @@ pub fn build(core: Shared, clock: Clock) -> Face {
     device.set_authorizer(NoQuiet);
     let cell = cell(core, clock);
     let objects = anyway_control_face::build(&mut device, cell.clone(), FaceOptions::default())
+        .expect("a new device has free object numbers");
+    let root = device.root();
+    device
+        .add_at(
+            root,
+            routes::OBJECT,
+            routes::ROLE,
+            routes::AnywayRoutes::new(cell.clone()),
+        )
         .expect("a new device has free object numbers");
     Face {
         device,

@@ -30,6 +30,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { crossings } from "./e2e-crossing.mjs";
 import { hands } from "./e2e-hands.mjs";
 import { clearPictures, danteCables, danteLines, dantePictures, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes } from "./e2e-take.mjs";
@@ -143,11 +144,12 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1" } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1", again = false } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
-  if (!sound) writeFileSync(join(temp, label, "patch.toml"), BARE_PATCH(label));
+  // `again`: started before, it goes on with the patch it kept.
+  if (!sound && !again) writeFileSync(join(temp, label, "patch.toml"), BARE_PATCH(label));
   const device = sound ? DEVICE : "anyway-e2e-no-such-device";
   web = web ?? (await freePort());
   const args = [
@@ -3740,7 +3742,7 @@ const lines = (browser, scene) => scene(browser, { ok, until, startEngine, check
 /** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
 const take = (browser, scene = takes) =>
   scene(browser, {
-    ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
+    ok, until, startEngine, checker, freePort, PAGE, SHOTS, glue, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
     touch: Boolean(browser.touchDown),
     startSecond: () => (CHROME ? startChrome("second") : browser.second()),
   });
@@ -3749,7 +3751,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), cables: (b) => lines(b, danteCables), dantepictures: (b) => lines(b, dantePictures), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
+    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), cables: (b) => lines(b, danteCables), dantepictures: (b) => lines(b, dantePictures), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3782,6 +3784,9 @@ try {
   await played(take, browser);
   await played(function hand(b) {
     return take(b, hands);
+  }, browser);
+  await played(function crossingsAtOnce(b) {
+    return take(b, crossings);
   }, browser);
   browser.close();
 } catch (e) {

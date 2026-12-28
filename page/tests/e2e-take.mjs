@@ -756,8 +756,8 @@ export async function takes(browser, t) {
   await said(cc, ["Stage 1", "off", "off", "off", "Stage 1", "Mix 2"], "planned anew, it is taken");
 
   // --- another's change in the instant of the take: the page's call is held on its way, made of
-  // what the engine said before. The engine refuses it, or it overwrites theirs (a map is set
-  // whole): either way what is shown must be what is set.
+  // what the engine said before. On the same output the later holds; on another both do (only what
+  // differs of a map is sent). What is shown must be what is set.
   const names = ["Console", "Stagebox A", "Front fill amp"];
   const shown = async (p, called = names) => {
     const on = await p.on();
@@ -792,7 +792,7 @@ export async function takes(browser, t) {
     await until("the take over", async () => /taken \d\d:\d\d$/.test((await page.lock()).line), 30000);
     await sleep(1500);
     const [is, seen, res, list] = [every(), await shown(page), await page.lock(), await page.list()];
-    ok(held > 0 && same(is, seen) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
+    ok(held > 0 && same(is, seen) && same(is.slice(4), alone ? ["Mix 1", "off"] : ["Mix 2", "Mix 2"]) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
     await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
   }
 

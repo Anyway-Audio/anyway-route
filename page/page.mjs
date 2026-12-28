@@ -17,6 +17,8 @@ export const ROUTE_MODEL = "Anyway Route engine";
 export const DEVICE_ROLE = "Anyway Device";
 export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
+/** The engine's object that changes a channel map by what differs (AnywayRoutes, docs/aes70.md). */
+export const ROUTES_ROLE = "Anyway Routes";
 
 /** The device manager: AES70's fixed object 1 (the device's name, its operational state). */
 export const DEVICE_MANAGER = 1;
@@ -331,11 +333,12 @@ export function stringBytes(text) {
   return out;
 }
 
-/** Inputs one after the other: `[letter, value]`, `a` an ID of 32 hex digits, `h` a u16, `Q` a u64, `s` a string. */
+/** Inputs one after the other: `[letter, value]`, `a` an ID of 32 hex digits, `b` a u8, `h` a u16, `Q` a u64, `s` a string. */
 export function inputBytes(...parts) {
   const all = parts.map(([kind, v]) => {
     if (kind === "s") return stringBytes(v);
     if (kind === "a") return Uint8Array.from({ length: 16 }, (_, i) => parseInt(v.slice(2 * i, 2 * i + 2), 16));
+    if (kind === "b") return Uint8Array.of(v);
     const n = new Uint8Array(kind === "Q" ? 8 : 2);
     if (kind === "Q") new DataView(n.buffer).setBigUint64(0, BigInt(v));
     else new DataView(n.buffer).setUint16(0, v);
@@ -1059,6 +1062,41 @@ export function orphanPlan(peer, ids) {
   return { ops: still.map((id) => ({ method: "DeleteEndpoint", args: [id] })) };
 }
 
+/** One entry of a channel map, as a text to compare. */
+const entryKey = ([ch, p]) => `${ch} ${p.Direction} ${p.Index}`;
+
+/**
+ * A plan's calls, made from `endpoints`, for an engine with AnywayRoutes: what is to differ is sent,
+ * not a map whole, so that a change somebody else makes in the same instant stands. A subscription
+ * is removed only as far as it was seen: one that has something else by then stays. And the set a
+ * new subscription gets is drawn, as two pages that take the first free one would make the
+ * second's a second path of the first's.
+ */
+export function joinedOps(ops, endpoints, random = Math.random) {
+  const used = new Set(endpoints.map((e) => e.RedundantSetID));
+  const drawn = new Map();
+  const less = (a, b) => {
+    const has = new Set(b.map(entryKey));
+    return a.filter((e) => !has.has(entryKey(e)));
+  };
+  return ops.map((op) => {
+    const [id, map] = op.args;
+    if (op.method === "AddEndpoint" && id.RedundantSetID && !used.has(id.RedundantSetID)) {
+      let set = drawn.get(id.RedundantSetID);
+      while (!set || used.has(set)) set = 1 + Math.floor(random() * 65535);
+      drawn.set(id.RedundantSetID, set);
+      return { ...op, args: [{ ...id, RedundantSetID: set }, map] };
+    }
+    const maps = op.method === "SetEndpointChannelMap";
+    const was = maps || op.method === "DeleteEndpoint" ? endpoints.find((e) => e.IDInternal === id) : null;
+    if (!was || (!maps && was.Direction !== 1)) return op;
+    // A second path has no map of its own: its removal is the path's.
+    if (!maps && !was.ChannelMap.length && endpoints.some((e) => e !== was && was.RedundantSetID && e.RedundantSetID === was.RedundantSetID)) return op;
+    const next = maps ? [...map, ...(op.kept ?? [])] : [];
+    return { method: "ChangeEndpointChannelMap", args: [id, less(next, was.ChannelMap), less(was.ChannelMap, next)] };
+  });
+}
+
 /**
  * Whether `endpoints` show what a plan's calls did: each removed one gone, each added one
  * there (a new ID naming its stream), each changed one changed. `before`: the IDs when the
@@ -1085,6 +1123,10 @@ export function planShown(endpoints, ops, before) {
       case "SetEndpointChannelMap":
         // With the routes the engine keeps, missing, beside what was given.
         return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey([...value, ...(op.kept ?? [])]);
+      case "ChangeEndpointChannelMap": {
+        const has = new Set((byId.get(id)?.ChannelMap ?? []).map(entryKey));
+        return value.every((e) => has.has(entryKey(e))) && !op.args[2].some((e) => has.has(entryKey(e)));
+      }
       case "SetEndpointUserLabel":
         return byId.has(id) && (byId.get(id).UserLabel ?? "") === value;
       default:
@@ -2059,6 +2101,7 @@ export class Peer {
     this.streams = null;
     this.device = null;
     this.engineObject = null;
+    this.routes = null;
     this.ports = null;
     this.outputGroups = null;
     this.endpoints = null;
@@ -2376,6 +2419,7 @@ export class Peer {
     this.identity = e.identity();
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
+    this.routes = this.device === null ? null : this.findRole(ROUTES_ROLE);
     // An Anyway device has AnywayDevice; any other AES70 device is listed by name and closed.
     this.isAnyway = this.device !== null;
     // Every AES70 device is asked where it is: one not ours is placed by the location it
@@ -2898,8 +2942,27 @@ export class Peer {
     return this.callEngine(ENGINE_CALLS[m], ENGINE_CALLS[m].inputs ?? inputs.length, inputBytes(...inputs), () => this.readMember("danteLines"), "danteLines");
   }
 
+  /** AnywayRoutes ChangeEndpointChannelMap (method 3.1): the entries to put in endpoint `id`'s map, and those to take out. */
+  changeMap(id, set, clear) {
+    const entries = (l) => [["h", l.length], ...l.flatMap(([ch, p]) => [["h", ch], ["b", p.Direction], ["h", p.Index]])];
+    const bytes = inputBytes(["h", id >>> 16], ["h", id & 0xffff], ...entries(set), ...entries(clear));
+    return new Promise((resolve, reject) => {
+      const r = this.engine.callRaw(this.routes, 3, 1, 3, bytes, this.now());
+      this.answers.set(r, {
+        resolve: (c) => {
+          // Every list of the endpoints that comes from here on was made after this change.
+          this.endpointsThen = this.endpoints;
+          resolve(c);
+        },
+        reject,
+      });
+      this.kick();
+    });
+  }
+
   /** One call of a plan: the transport object's, but for a Dante line's channel. */
   callOp({ method, args }) {
+    if (method === "ChangeEndpointChannelMap") return this.changeMap(...args);
     if (method !== "SetDanteRoute") return this.call(method, args);
     const [uid, channel, s] = args;
     // Only its copy would change, and nobody hears that.
@@ -3003,6 +3066,8 @@ export class Peer {
 
 /** How long nothing is heard of a device that was asked before a plan is given up (Network.heard; and 0.1 s). */
 const ANSWER_MS = 1400;
+/** What a call says that was given up, or whose connection went. */
+const LOST = /^(no answer|the connection is closed|the page closed)/;
 /** How long a plan waits, after its calls, for the endpoints they changed to be raised. */
 const SETTLE_MS = 1500;
 // How long a device has to say its role (GetDeviceRole) before it is taken to have none.
@@ -3280,17 +3345,41 @@ export class Network {
         throw new Error(NOT_SENT);
       }
       if (!peer.reachable) throw new Error(away);
-      const plan = makePlan(peer.snapshot());
-      if (plan.error) throw new Error(plan.error);
-      const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
-      for (const op of plan.ops) {
-        sent = true;
-        await peer.callOp(op);
+      let ops, before;
+      // What a Dante channel was given is not given again: the same source twice is a person's yes.
+      const given = new Set();
+      for (let again = 0; ; again++) {
+        const plan = makePlan(peer.snapshot());
+        if (plan.error) throw new Error(plan.error);
+        before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
+        ops = peer.routes === null || !Array.isArray(peer.endpoints) ? plan.ops : joinedOps(plan.ops, peer.endpoints);
+        let now;
+        try {
+          for (now of ops) {
+            const what = now.method === "SetDanteRoute" && JSON.stringify(now.args);
+            if (given.has(what)) continue;
+            sent = true;
+            await peer.callOp(now);
+            if (what) given.add(what);
+          }
+          break;
+        } catch (err) {
+          // Somebody removed the subscription in the same instant: planned again without it, as the
+          // engine shows it now.
+          const id = now.args[0];
+          const gone = (eps) => Array.isArray(eps) && !eps.some((e) => e.IDInternal === id);
+          if (again === 3 || peer.routes === null || !before.has(id) || LOST.test(err?.message)) throw err;
+          if (!(await peer.untilEndpoints(gone, this.settleMs)) || !peer.reachable) throw err;
+        }
       }
       // The next plan is made from endpoints that show all this one did, whenever their change
       // comes (before the last answer or after it). If they do not in time, none is made.
-      if (plan.ops.length) {
-        const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
+      if (ops.length) {
+        // A list that came after the last change of a map was answered has them all, whatever
+        // somebody changed since.
+        const rest = ops.filter((op) => op.method !== "ChangeEndpointChannelMap");
+        const newer = (eps) => rest.length < ops.length && eps !== peer.endpointsThen;
+        const shown = await peer.untilEndpoints((eps) => planShown(eps, newer(eps) ? rest : ops, before), this.settleMs);
         if (!shown) {
           peer.settleMissed += 1;
           peer.error = STILL_WAITING;
@@ -3301,7 +3390,7 @@ export class Network {
       let why = err;
       // Given up, or its connection went: what was on its way may have been carried out, or still
       // be. The device says so when it is read again; nothing more is sent on that connection.
-      if (/^(no answer|the connection is closed|the page closed)/.test(err?.message)) {
+      if (LOST.test(err?.message)) {
         if (/^no/.test(err.message)) peer.connectAgain();
         why = new Error("No answer: maybe made. Look before you press again.");
       }

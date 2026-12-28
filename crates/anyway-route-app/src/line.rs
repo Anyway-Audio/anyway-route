@@ -19,7 +19,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use crate::awake::steady_ms;
+use crate::control::single;
 use crate::talk::{Given, Talk};
 
 /// As many bytes in one piece are of a large answer: keep-alives and notices are smaller.
@@ -63,15 +64,17 @@ fn note(pdu: &[u8], given: &mut Given) {
         let is = (changed.property.level, changed.property.index) == (3, 10);
         (emitter == objects::STREAMS && is).then_some(changed.value)
     }
-    /// AddEndpoint, DeleteEndpoint, ApplyEndpointCommand, SetEndpointChannelMap: a pick's.
+    /// AddEndpoint, DeleteEndpoint, ApplyEndpointCommand, SetEndpointChannelMap, and the one of
+    /// single entries: a pick's.
     fn changes(m: &Command) -> bool {
-        m.method.level == 3 && matches!(m.method.index, 25 | 26 | 27 | 30)
+        let whole = m.method.level == 3 && matches!(m.method.index, 25 | 26 | 27 | 30);
+        m.target == objects::STREAMS && whole
+            || m.target == single::OBJECT && m.method == single::CHANGE
     }
     match decode_pdu(pdu).map(|d| d.pdu) {
         Ok(Pdu::Responses(all)) => all.iter().for_each(|r| given.answer(r.handle)),
         Ok(Pdu::Commands { messages, .. }) => {
-            let is = |m: &&Command| m.target == objects::STREAMS && changes(m);
-            let first = messages.iter().find(is);
+            let first = messages.iter().find(|m| changes(m));
             first.into_iter().for_each(|m| given.change(m.handle));
         }
         Ok(Pdu::Notifications1(all)) => {
@@ -180,6 +183,8 @@ pub(crate) struct Link {
     silences: Arc<AtomicU64>,
     /// Told when something was asked or answered.
     stirred: Arc<Notify>,
+    /// The engine changes single entries of a channel map (`Anyway Routes`).
+    joins: Arc<AtomicBool>,
 }
 
 /// A question under way.
@@ -269,6 +274,7 @@ impl Link {
             line,
             silences: Arc::default(),
             stirred: Arc::default(),
+            joins: Arc::default(),
         })
     }
 
@@ -310,6 +316,15 @@ impl Link {
     pub(crate) fn hears(&self) -> Hears {
         held(&self.line.said).1.write();
         Hears(self.clone())
+    }
+
+    /// Whether the engine has the object `Anyway Routes`, as it said when it was connected to.
+    pub(crate) fn joins(&self) -> bool {
+        self.joins.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_joins(&self, joins: bool) {
+        self.joins.store(joins, Ordering::Relaxed);
     }
 
     /// How long an answer may take now: the way there and back, as it was last, and the time the

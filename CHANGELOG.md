@@ -141,6 +141,16 @@ listed at its end.
 - **No device takes another's place on the phone for what it says of itself.** One found that
   claims the device ID of one the person added is listed beside it, and a line says so; so are
   two of the person's own that answer at once with one ID (cards cloned from one image).
+### Fixed
+
+- **Two people who change one stream's outputs at the same instant both get what they pressed.** Before, one of the
+  two changes was lost, and both were told that it was made. The same goes for a TAKE beside somebody's single press,
+  and for two channels of one send. If both change the same output, the later press holds, and both see it.
+- This takes the new version on the engine, and the new page or phone app. An older one works as before: it still sends
+  all outputs of a stream at once, and can undo what somebody else changed a moment earlier.
+- **For AES70 controllers:** a new object, `Anyway Routes`, changes single entries of a channel map
+  ([docs/aes70.md](docs/aes70.md#anywayroutes-role-anyway-routes)). SetEndpointChannelMap is as it was.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:

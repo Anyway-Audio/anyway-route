@@ -17,8 +17,10 @@
 //! queues them), reads the engine's endpoints, plans from that answer, makes the calls, and reads
 //! the endpoints again before it ends. So what somebody else has set by then is seen, and is not
 //! undone from an old picture; between that answer and the change there is one way there and back,
-//! in which it still could be: where the engine says so in time, the person is told
-//! ([`words::SOMEBODY`]). The wait for the writes before it is [`TURN_WAIT`] at most; from
+//! in which it still could be. An engine with the object `Anyway Routes` is sent only the entries
+//! that differ ([`single`]), so what somebody else does to another output of the same stream
+//! stands. One without it gets whole maps, as before: where it says in time that somebody was
+//! there, the person is told ([`words::SOMEBODY`]). The wait for the writes before it is [`TURN_WAIT`] at most; from
 //! its turn on, the engine has [`WRITE_WAIT`] for each answer, and longer for a large one that is
 //! coming in (`answered`), so a slow way is not taken for one that is gone. A write whose
 //! engine gives no answer fails with every write that waits behind it: they would be made long
@@ -51,7 +53,7 @@ use anyway_control_client::generated::events::oca_root::PROPERTY_CHANGED;
 use anyway_control_client::generated::OcaMediaTransportApplicationProxy;
 use anyway_control_client::model::{
     OcaIODirection, OcaMediaStreamEndpointCommand, OcaMediaStreamEndpointState, OcaMultiMap,
-    OcaPortID,
+    OcaPortID, OcaStatus,
 };
 use anyway_control_client::ocp1::{from_bytes, Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
@@ -75,6 +77,8 @@ use crate::line::Link;
 pub use crate::talk::Old;
 use crate::used::{Is, Used};
 use crate::words;
+
+pub(crate) mod single;
 
 /// The keep-alive interval: a device silent for three of them is lost.
 pub const KEEP_ALIVE_MS: u32 = 10_000;
@@ -2626,11 +2630,13 @@ impl Control {
 
     /// Reads engine `id`'s endpoints, plans with `plan` and carries it out (see the module).
     /// `plan` is given the devices as the phone held them before that read, which is what the
-    /// person saw, and as they are now.
+    /// person saw, and as they are now. Where the engine has the object `Anyway Routes`, only
+    /// what is to differ is sent ([`single`]), and it is planned again, at most
+    /// [`single::AGAIN_MOST`] times, when somebody removed the subscription in that instant.
     pub fn write(
         &self,
         id: &str,
-        plan: impl FnOnce(&[Device], &[Device]) -> Result<model::Plan, CoreError>,
+        plan: impl Fn(&[Device], &[Device]) -> Result<model::Plan, CoreError>,
     ) -> Result<(), CoreError> {
         self.not_dante(id)?;
         let (client, writing) = self.engine(id)?;
@@ -2642,64 +2648,75 @@ impl Control {
         let write = async {
             let hears = client.hears();
             let seen = this.mirrors();
-            let read = this.read_now(&id, &client).await?;
-            let mut heard = Some(hears.mark());
-            let mut somebody = false;
-            let calls = plan(&seen, &this.mirrors())?.map_err(CoreError::refused)?;
-            if calls.is_empty() {
-                return Ok(());
-            }
-            this.write_begins(&id, |d| d.endpoints_stale = true);
+            let joins = client.joins();
+            let mut read = this.read_now(&id, &client).await?;
             // Whatever ends the write, the mirror is not left stale: where its endpoints could
             // not be read back, the guard reads them again.
             let mut settle = Settle {
                 control: this.clone(),
                 id: id.clone(),
                 client: client.clone(),
-                armed: true,
+                armed: false,
             };
             let app: OcaMediaTransportApplicationProxy<Link> = client.object(objects::STREAMS);
-            let mut outcome = Ok(());
-            let touched = Touched::by(&calls, &read);
-            for call in calls {
-                let _ = late.replace(Err(CoreError::refused(UNANSWERED)));
-                let made = match call {
-                    model::Call::SetMap { id, map, .. } => {
-                        let set = app.set_endpoint_channel_map(id, OcaMultiMap(map));
-                        change(&client, UNANSWERED, set).await
-                    }
-                    model::Call::Add { endpoint } => {
-                        let add = app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running);
-                        change(&client, UNANSWERED, add).await.map(|_| ())
-                    }
-                    model::Call::Delete { id } => {
-                        change(&client, UNANSWERED, app.delete_endpoint(id)).await
-                    }
-                    model::Call::Start { id } => {
-                        let start =
-                            app.apply_endpoint_command(id, OcaMediaStreamEndpointCommand::Start);
-                        change(&client, UNANSWERED, start).await
-                    }
-                    model::Call::DanteRoute {
-                        uid,
-                        channel,
-                        source,
-                    } => {
-                        let set = set_dante_route(&client, uid, channel, source);
-                        change(&client, UNANSWERED, set).await
-                    }
+            // What a Dante channel was given is not given again.
+            let mut given = Vec::new();
+            let mut again = 0;
+            let (mut outcome, somebody) = 'planned: loop {
+                let mut heard = Some(hears.mark());
+                let mut somebody = false;
+                let calls = plan(&seen, &this.mirrors())?.map_err(CoreError::refused)?;
+                if calls.is_empty() && !settle.armed {
+                    return Ok(());
+                }
+                this.write_begins(&id, |d| d.endpoints_stale = true);
+                settle.armed = true;
+                let mut touched = Touched::by(&calls, &read);
+                let steps = if joins {
+                    // Another entry of the same map is somebody else's own affair.
+                    touched.ids.clear();
+                    single::steps(calls, &read, anyway_route_core::ident::random_u64)
+                } else {
+                    calls.into_iter().map(single::Step::Whole).collect()
                 };
-                // What the engine said before it answered the first change was not of the phone's
-                // doing, if it is other than what was read.
-                if let Some(from) = heard.take() {
-                    let lists = hears.since(from);
-                    somebody = lists.iter().any(|list| touched.changed_in(list, &read));
+                for step in steps {
+                    if given.contains(&step) {
+                        continue;
+                    }
+                    let _ = late.replace(Err(CoreError::refused(UNANSWERED)));
+                    let made = make(&client, &app, step.clone()).await;
+                    // What the engine said before it answered the first change was not of the
+                    // phone's doing, if it is other than what was read.
+                    if let Some(from) = heard.take() {
+                        let lists = hears.since(from);
+                        somebody = lists.iter().any(|list| touched.changed_in(list, &read));
+                    }
+                    if let single::Step::Whole(model::Call::DanteRoute { .. }) = step {
+                        given.push(step.clone());
+                    }
+                    let Err(refused) = made else { continue };
+                    let gone = matches!(refused, NotMade::Refused(OcaStatus::ParameterOutOfRange));
+                    if let (true, true, Some(of)) =
+                        (joins && gone, again < single::AGAIN_MOST, step.of())
+                    {
+                        // The next plan is of what the engine holds without it.
+                        read = match this.read_now(&id, &client).await {
+                            Ok(read) => read,
+                            // What was made before this step may stand.
+                            Err(CoreError::Unreachable) => {
+                                break 'planned (Err(CoreError::refused(UNANSWERED)), somebody)
+                            }
+                            Err(other) => return Err(other),
+                        };
+                        if !read.iter().any(|e| e.id_internal == of) {
+                            again += 1;
+                            continue 'planned;
+                        }
+                    }
+                    break 'planned (Err(refused.said()), somebody);
                 }
-                if made.is_err() {
-                    outcome = made;
-                    break;
-                }
-            }
+                break (Ok(()), somebody);
+            };
             if somebody && outcome.is_ok() {
                 outcome = Err(CoreError::refused(words::SOMEBODY));
             }
@@ -3029,14 +3046,81 @@ async fn answers(link: &Link) -> Result<(), CoreError> {
     )
 }
 
-/// Makes `call`, which changes something on the engine at `link`. Without an answer in time
-/// ([`answered`]) the connection is ended at once, so that the change is not made later by
-/// itself, and `unanswered` is said: it may have been made already.
+/// Why a change was not made, or may not have been.
+enum NotMade {
+    /// The engine refused it.
+    Refused(OcaStatus),
+    Other(CoreError),
+}
+
+impl NotMade {
+    fn said(self) -> CoreError {
+        match self {
+            NotMade::Refused(status) => refusal(Error::Status(status)),
+            NotMade::Other(e) => e,
+        }
+    }
+}
+
+/// Makes one step of a pick.
+async fn make(
+    link: &Link,
+    app: &OcaMediaTransportApplicationProxy<Link>,
+    step: single::Step,
+) -> Result<(), NotMade> {
+    use OcaMediaStreamEndpointCommand::Start;
+    let call = match step {
+        single::Step::Change { id, set, clear } => {
+            return changed(link, UNANSWERED, single::change_map(link, id, set, clear)).await
+        }
+        single::Step::Whole(call) => call,
+    };
+    match call {
+        model::Call::SetMap { id, map, .. } => {
+            let set = app.set_endpoint_channel_map(id, OcaMultiMap(map));
+            changed(link, UNANSWERED, set).await
+        }
+        model::Call::Add { endpoint } => {
+            let add = app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running);
+            changed(link, UNANSWERED, add).await.map(|_| ())
+        }
+        model::Call::Delete { id } => changed(link, UNANSWERED, app.delete_endpoint(id)).await,
+        model::Call::Start { id } => {
+            changed(link, UNANSWERED, app.apply_endpoint_command(id, Start)).await
+        }
+        model::Call::DanteRoute {
+            uid,
+            channel,
+            source,
+        } => {
+            changed(
+                link,
+                UNANSWERED,
+                set_dante_route(link, uid, channel, source),
+            )
+            .await
+        }
+    }
+}
+
+/// [`changed`], with the refusal in words.
 async fn change<T>(
     link: &Link,
     unanswered: &str,
     call: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, CoreError> {
+    let made = changed(link, unanswered, call).await;
+    made.map_err(NotMade::said)
+}
+
+/// Makes `call`, which changes something on the engine at `link`. Without an answer in time
+/// ([`answered`]) the connection is ended at once, so that the change is not made later by
+/// itself, and `unanswered` is said: it may have been made already.
+async fn changed<T>(
+    link: &Link,
+    unanswered: &str,
+    call: impl Future<Output = Result<T, Error>>,
+) -> Result<T, NotMade> {
     /// Ends the connection, unless the call had its answer (dropped before it, too).
     struct Open<'a>(Option<&'a Link>);
     impl Drop for Open<'_> {
@@ -3049,11 +3133,14 @@ async fn change<T>(
     let mut open = Open(Some(link));
     match answered(link, call).await {
         Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded) => {
-            Err(CoreError::refused(unanswered))
+            Err(NotMade::Other(CoreError::refused(unanswered)))
         }
         answer => {
             open.0 = None;
-            answer.map_err(refusal)
+            answer.map_err(|e| match e {
+                Error::Status(status) => NotMade::Refused(status),
+                other => NotMade::Other(refusal(other)),
+            })
         }
     }
 }
@@ -3305,6 +3392,12 @@ async fn session(control: &Control, task: (&str, u64), at: SocketAddr, client: &
     let Ok(engine) = has_role(client, objects::ENGINE, roles::ENGINE).await else {
         return false;
     };
+    if engine {
+        let Ok(joins) = has_role(client, single::OBJECT, single::ROLE).await else {
+            return false;
+        };
+        client.set_joins(joins);
+    }
     // Who it is, before anything else is asked of it or kept.
     let Ok((who, name)) = who_answers(client).await else {
         return false;

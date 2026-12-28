@@ -5,6 +5,7 @@ export const ROUTE_MODEL = "Anyway Route engine";
 export const DEVICE_ROLE = "Anyway Device";
 export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
+export const ROUTES_ROLE = "Anyway Routes";
 export const DEVICE_MANAGER = 1;
 export const LEVEL_LISTS = Object.freeze({
   sends: "Meters/Send Levels",
@@ -198,6 +199,7 @@ export function inputBytes(...parts) {
   const all = parts.map(([kind, v]) => {
     if (kind === "s") return stringBytes(v);
     if (kind === "a") return Uint8Array.from({ length: 16 }, (_, i) => parseInt(v.slice(2 * i, 2 * i + 2), 16));
+    if (kind === "b") return Uint8Array.of(v);
     const n = new Uint8Array(kind === "Q" ? 8 : 2);
     if (kind === "Q") new DataView(n.buffer).setBigUint64(0, BigInt(v));
     else new DataView(n.buffer).setUint16(0, v);
@@ -682,6 +684,30 @@ export function orphanPlan(peer, ids) {
   if (still.length === 0) return { error: "none of them plays on no output any more" };
   return { ops: still.map((id) => ({ method: "DeleteEndpoint", args: [id] })) };
 }
+const entryKey = ([ch, p]) => `${ch} ${p.Direction} ${p.Index}`;
+export function joinedOps(ops, endpoints, random = Math.random) {
+  const used = new Set(endpoints.map((e) => e.RedundantSetID));
+  const drawn = new Map();
+  const less = (a, b) => {
+    const has = new Set(b.map(entryKey));
+    return a.filter((e) => !has.has(entryKey(e)));
+  };
+  return ops.map((op) => {
+    const [id, map] = op.args;
+    if (op.method === "AddEndpoint" && id.RedundantSetID && !used.has(id.RedundantSetID)) {
+      let set = drawn.get(id.RedundantSetID);
+      while (!set || used.has(set)) set = 1 + Math.floor(random() * 65535);
+      drawn.set(id.RedundantSetID, set);
+      return { ...op, args: [{ ...id, RedundantSetID: set }, map] };
+    }
+    const maps = op.method === "SetEndpointChannelMap";
+    const was = maps || op.method === "DeleteEndpoint" ? endpoints.find((e) => e.IDInternal === id) : null;
+    if (!was || (!maps && was.Direction !== 1)) return op;
+    if (!maps && !was.ChannelMap.length && endpoints.some((e) => e !== was && was.RedundantSetID && e.RedundantSetID === was.RedundantSetID)) return op;
+    const next = maps ? [...map, ...(op.kept ?? [])] : [];
+    return { method: "ChangeEndpointChannelMap", args: [id, less(next, was.ChannelMap), less(was.ChannelMap, next)] };
+  });
+}
 export function planShown(endpoints, ops, before) {
   if (!Array.isArray(endpoints)) return false;
   const byId = new Map(endpoints.map((e) => [e.IDInternal, e]));
@@ -701,6 +727,10 @@ export function planShown(endpoints, ops, before) {
         return byId.has(id) && named(byId.get(id)) === named({ AdaptationData: value });
       case "SetEndpointChannelMap":
         return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey([...value, ...(op.kept ?? [])]);
+      case "ChangeEndpointChannelMap": {
+        const has = new Set((byId.get(id)?.ChannelMap ?? []).map(entryKey));
+        return value.every((e) => has.has(entryKey(e))) && !op.args[2].some((e) => has.has(entryKey(e)));
+      }
       case "SetEndpointUserLabel":
         return byId.has(id) && (byId.get(id).UserLabel ?? "") === value;
       default:
@@ -1072,7 +1102,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "2f46ac7ee5a34751";
+export const PAGE_ID = "55c9ca7b4610ecdd";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -1333,6 +1363,7 @@ export class Peer {
     this.streams = null;
     this.device = null;
     this.engineObject = null;
+    this.routes = null;
     this.ports = null;
     this.outputGroups = null;
     this.endpoints = null;
@@ -1598,6 +1629,7 @@ export class Peer {
     this.identity = e.identity();
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
+    this.routes = this.device === null ? null : this.findRole(ROUTES_ROLE);
     this.isAnyway = this.device !== null;
     this.readRole();
     if (!this.isAnyway) return;
@@ -2017,7 +2049,23 @@ export class Peer {
   changeLines(m, ...inputs) {
     return this.callEngine(ENGINE_CALLS[m], ENGINE_CALLS[m].inputs ?? inputs.length, inputBytes(...inputs), () => this.readMember("danteLines"), "danteLines");
   }
+  changeMap(id, set, clear) {
+    const entries = (l) => [["h", l.length], ...l.flatMap(([ch, p]) => [["h", ch], ["b", p.Direction], ["h", p.Index]])];
+    const bytes = inputBytes(["h", id >>> 16], ["h", id & 0xffff], ...entries(set), ...entries(clear));
+    return new Promise((resolve, reject) => {
+      const r = this.engine.callRaw(this.routes, 3, 1, 3, bytes, this.now());
+      this.answers.set(r, {
+        resolve: (c) => {
+          this.endpointsThen = this.endpoints;
+          resolve(c);
+        },
+        reject,
+      });
+      this.kick();
+    });
+  }
   callOp({ method, args }) {
+    if (method === "ChangeEndpointChannelMap") return this.changeMap(...args);
     if (method !== "SetDanteRoute") return this.call(method, args);
     const [uid, channel, s] = args;
     if (this.danteLines?.lines.find((l) => l.uid === uid)?.state === LINE_STANDS_BY) return Promise.reject(new Error("another computer sends to it: change it there"));
@@ -2102,6 +2150,7 @@ export class Peer {
   }
 }
 const ANSWER_MS = 1400;
+const LOST = /^(no answer|the connection is closed|the page closed)/;
 const SETTLE_MS = 1500;
 const ROLE_MS = 5000;
 const STILL_WAITING = "still waiting for the engine to say what it did; tap again";
@@ -2301,15 +2350,34 @@ export class Network {
         throw new Error(NOT_SENT);
       }
       if (!peer.reachable) throw new Error(away);
-      const plan = makePlan(peer.snapshot());
-      if (plan.error) throw new Error(plan.error);
-      const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
-      for (const op of plan.ops) {
-        sent = true;
-        await peer.callOp(op);
+      let ops, before;
+      const given = new Set();
+      for (let again = 0; ; again++) {
+        const plan = makePlan(peer.snapshot());
+        if (plan.error) throw new Error(plan.error);
+        before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
+        ops = peer.routes === null || !Array.isArray(peer.endpoints) ? plan.ops : joinedOps(plan.ops, peer.endpoints);
+        let now;
+        try {
+          for (now of ops) {
+            const what = now.method === "SetDanteRoute" && JSON.stringify(now.args);
+            if (given.has(what)) continue;
+            sent = true;
+            await peer.callOp(now);
+            if (what) given.add(what);
+          }
+          break;
+        } catch (err) {
+          const id = now.args[0];
+          const gone = (eps) => Array.isArray(eps) && !eps.some((e) => e.IDInternal === id);
+          if (again === 3 || peer.routes === null || !before.has(id) || LOST.test(err?.message)) throw err;
+          if (!(await peer.untilEndpoints(gone, this.settleMs)) || !peer.reachable) throw err;
+        }
       }
-      if (plan.ops.length) {
-        const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
+      if (ops.length) {
+        const rest = ops.filter((op) => op.method !== "ChangeEndpointChannelMap");
+        const newer = (eps) => rest.length < ops.length && eps !== peer.endpointsThen;
+        const shown = await peer.untilEndpoints((eps) => planShown(eps, newer(eps) ? rest : ops, before), this.settleMs);
         if (!shown) {
           peer.settleMissed += 1;
           peer.error = STILL_WAITING;
@@ -2318,7 +2386,7 @@ export class Network {
     } catch (err) {
       if (!sent) throw err;
       let why = err;
-      if (/^(no answer|the connection is closed|the page closed)/.test(err?.message)) {
+      if (LOST.test(err?.message)) {
         if (/^no/.test(err.message)) peer.connectAgain();
         why = new Error("No answer: maybe made. Look before you press again.");
       }

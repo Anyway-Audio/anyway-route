@@ -831,6 +831,8 @@ struct Way {
     narrow: Arc<std::sync::atomic::AtomicUsize>,
     /// How long everything takes, in ms, each way.
     takes: Arc<std::sync::atomic::AtomicU64>,
+    /// The engine is one from before `Anyway Routes`: a question for that object reaches none.
+    older: Arc<AtomicBool>,
     /// How the phone's connections ended, in turn.
     ended: Arc<Mutex<Vec<Ended>>>,
 }
@@ -851,12 +853,14 @@ impl Way {
             more: Arc::default(),
             narrow: Arc::default(),
             takes: Arc::default(),
+            older: Arc::default(),
             ended: Arc::default(),
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
         let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
         let (disk, changed) = (way.disk.clone(), way.changed.clone());
+        let older = way.older.clone();
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -918,7 +922,7 @@ impl Way {
                 });
                 let (of, at_change) = (passes.clone(), at_change.clone());
                 let (hangs, came, disk) = (hangs.clone(), came.clone(), disk.clone());
-                let changed = changed.clone();
+                let (changed, older) = (changed.clone(), older.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut waiting: Vec<Vec<u8>> = Vec::new();
@@ -937,7 +941,14 @@ impl Way {
                         };
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
-                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                        while let Ok(Some(mut pdu)) = framer.next_pdu() {
+                            if older.load(Ordering::Relaxed) {
+                                let there =
+                                    pdu.windows(4).position(|w| w == 64001u32.to_be_bytes());
+                                if let Some(at) = there {
+                                    pdu[at + 3] += 1;
+                                }
+                            }
                             // The type of a message is its 8th byte: 4, a keep-alive.
                             let alive = pdu.get(7) == Some(&4);
                             {
@@ -1020,7 +1031,15 @@ impl Way {
     /// An engine of its own and a phone that has read it over this way.
     fn mirrored(dir: &Folder) -> (Face, Way, Arc<MobileCore>, String) {
         let face = Face::serve(dir, "l.toml", "Slow", Mode::Normal);
+        let (way, core, id) = Way::another(dir, &face, false);
+        (face, way, core, id)
+    }
+
+    /// A phone with its files in `dir` that has read `face` over a way of its own, which says it
+    /// is an engine without `Anyway Routes` when `older`.
+    fn another(dir: &Folder, face: &Face, older: bool) -> (Way, Arc<MobileCore>, String) {
         let way = Way::to(face.port);
+        way.older.store(older, Ordering::Relaxed);
         let core = phone(dir);
         add_live(&core, "127.0.0.1", way.port);
         let id = format!("127.0.0.1:{}", way.port);
@@ -1028,7 +1047,7 @@ impl Way {
             core.device(id.clone())
                 .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
         });
-        (face, way, core, id)
+        (way, core, id)
     }
 }
 
@@ -1046,7 +1065,8 @@ fn changes(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>) -> bool {
             lists.lock().unwrap().insert(m.handle);
         }
     }
-    let here = |target| target == 1 || target == objects::STREAMS;
+    // The last: single entries of a map (`Anyway Routes`).
+    let here = |target| target == 1 || target == objects::STREAMS || target == 64001;
     messages.iter().any(|m| here(m.target) && m.param_count > 0)
 }
 
@@ -1434,39 +1454,97 @@ fn an_engine_is_asked_now_and_then_whether_it_answers() {
 }
 
 /// The phone presses in the moment in which somebody else changes the engine: what the engine
-/// says of that comes between its answer to the phone's read and that to its change.
+/// says of that comes between its answer to the phone's read and that to its change. An engine
+/// that takes whole maps only: the other's change to the same stream may be undone, so it is
+/// said. One that takes single entries: both are made, and nobody is told to look, unless it is
+/// the very output that was pressed.
 #[test]
 fn a_change_of_somebody_else_at_the_same_moment_is_said() {
-    let dir = Folder::new("somebody");
-    let (face, way, core, id) = Way::mirrored(&dir);
-    want(&core, &id, 1, true).unwrap();
-    want(&core, &id, 2, true).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    way.there_and_back(2_000);
-    let press = {
-        let (core, id) = (core.clone(), id.clone());
-        std::thread::spawn(move || want(&core, &id, 2, false))
-    };
-    // Read at 1 s, changed at 3 s.
-    std::thread::sleep(Duration::from_secs(2));
-    {
-        let mut c = lock(&face.core);
-        let id = c.patch().subscriptions[0].id;
-        let left = vec![MapEntry {
-            output: 2,
-            channel: 1,
-        }];
-        c.set_map(5_000, 6_000, id, left).unwrap();
+    for (older, same) in [(true, false), (false, false), (false, true)] {
+        let dir = Folder::new(&format!("somebody-{older}-{same}"));
+        let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+        let (way, core, id) = Way::another(&dir, &face, older);
+        want(&core, &id, 1, true).unwrap();
+        want(&core, &id, 2, true).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        way.there_and_back(2_000);
+        let press = {
+            let (core, id) = (core.clone(), id.clone());
+            std::thread::spawn(move || want(&core, &id, 2, false))
+        };
+        // Read at 1 s, changed at 3 s.
+        std::thread::sleep(Duration::from_secs(2));
+        {
+            let mut c = lock(&face.core);
+            let id = c.patch().subscriptions[0].id;
+            let left = match same {
+                true => [(1, 1), (2, 2)].to_vec(),
+                false => vec![(2, 1)],
+            };
+            let left = left.into_iter();
+            let left = left.map(|(output, channel)| MapEntry { output, channel });
+            c.set_map(5_000, 6_000, id, left.collect()).unwrap();
+        }
+        let said = press.join().unwrap();
+        if older || same {
+            let reason = "Somebody changed this at the same moment. Look.".into();
+            assert_eq!(said, Err(CoreError::Refused { reason }), "{older} {same}");
+        } else {
+            assert_eq!(said, Ok(()));
+            assert!(played_on(&face, 1).is_empty() && played_on(&face, 2).is_empty());
+        }
+        // The next one, with nobody else there, is as any.
+        assert_eq!(want(&core, &id, 1, false), Ok(()));
+        assert!(played_on(&face, 1).is_empty());
     }
-    assert_eq!(
-        press.join().unwrap(),
-        Err(CoreError::Refused {
-            reason: "Somebody changed this at the same moment. Look.".into()
-        })
-    );
-    // The next one, with nobody else there, is as any.
-    assert_eq!(want(&core, &id, 1, false), Ok(()));
-    assert!(played_on(&face, 1).is_empty());
+}
+
+/// Two phones press in one instant, each on another output of one stream, ten times each way:
+/// both on, both off, and one on as the other takes the subscription's last route away. Each gets
+/// what it pressed, and both are told so.
+#[test]
+fn two_phones_that_press_at_once_both_get_what_they_pressed() {
+    let (dir, other) = (Folder::new("two-a"), Folder::new("two-b"));
+    let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+    let phones = [&dir, &other].map(|d| Way::another(d, &face, false));
+    let far = |ms| phones.iter().for_each(|p| p.0.there_and_back(ms));
+    // What each wants of its output, given what is there before.
+    let kinds = [
+        ([false, false], [true, true]),
+        ([true, true], [false, false]),
+        ([true, false], [false, true]),
+    ];
+    let mut kept = [0; 3];
+    for _ in 0..10 {
+        for (kind, (before, after)) in kinds.iter().enumerate() {
+            far(0);
+            for output in [1u16, 2] {
+                let on = before[usize::from(output) - 1];
+                want(&phones[0].1, &phones[0].2, output, on).unwrap();
+            }
+            // Both have seen it, so that both begin at the same.
+            until("both show it", || {
+                phones.iter().all(|(_, core, id)| {
+                    (0..2).all(|i| shown_on(core, id, i + 1).is_some() == before[i])
+                })
+            });
+            far(200);
+            let at_once = std::sync::Barrier::new(2);
+            let said = std::thread::scope(|s| {
+                let press = |i: usize| {
+                    let ((_, core, id), at_once) = (&phones[i], &at_once);
+                    s.spawn(move || {
+                        at_once.wait();
+                        want(core, id, i as u16 + 1, after[i])
+                    })
+                };
+                [press(0), press(1)].map(|p| p.join().unwrap())
+            });
+            let holds = [1, 2].map(|output| !played_on(&face, output).is_empty());
+            kept[kind] += usize::from(said == [Ok(()), Ok(())] && holds == *after);
+        }
+    }
+    assert_eq!(kept, [10; 3], "both on, both off, one on as the last goes");
 }
 
 /// Somebody else changes something the pick has nothing to do with at that moment: another send,
