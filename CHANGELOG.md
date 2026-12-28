@@ -24,11 +24,17 @@ listed at its end.
   channels says which is missing.
 - Where there is no memory for both (`--profile small`, full), the old one stops first, as before.
 - Known limit: a sound device has room for 64 at a time, the old ones that go on counted with the new ones.
-  When it is full, what is heard goes on too, until a stream that is there has waited 0.25 s for room. Then one
-  old one makes room for it: the one heard where the new one is to play (silent for 50 ms there, measured on a
-  simulated card), or else the one heard on the fewest outputs, which are silent until what you chose for them
-  comes. An output that you switch off may be heard for as long. What you chose and hear never makes room: where
-  there is nothing else, the change waits.
+  When it is full, what is heard goes on too, until a stream that is there has waited for room; it is heard
+  within half a second. One old one makes room for it: the one heard where the new one is to play (silent for
+  50 ms there, measured on a simulated card), or else the one heard on the fewest outputs, which are silent until
+  what you chose for them comes. What you chose and hear never makes room: where there is nothing else, the
+  change waits.
+- However many outputs you switch off at once in a full device, none that is to play falls silent for it as long
+  as a stream that you chose is still awaited there: the last one was silent after 109 ms at most (32 at once,
+  measured on a simulated card). Where all 64 are heard, one old one makes room, for all that you switch off
+  together, and the last was silent after 359 ms.
+- A stream that had left entirely and is chosen back in a full device can fall silent for a moment where it was
+  still heard: on the outputs of one old one, for 50 ms as measured.
 - After a restart of the engine nothing is known of the old one: the output is silent until the new one
   comes.
 - Over AES70 and NMOS the same holds for a stream chosen by a controller. The phone's Listen too.

@@ -17,9 +17,14 @@
 //! - A feed that is not the newest of its subscription stays for as long as it is heard on an output that
 //!   anybody is to play, and on no other ([`Play::trim`]). In a full mixer one at a time gives way to what
 //!   waits for its place and can begin (`Runner::gives_way`).
+//! - An output that is switched off while its feed is heard on others takes a new feed for those, and so a
+//!   place. Without one for each, a single feed of silence takes all such outputs over ([`Hush`]).
 //! - The newest that has lost an output of its map is added anew ([`Play::drive`]).
 
 use std::sync::Weak;
+
+use anyway_stream::clock::ClockModel;
+use anyway_stream::ring::{ring_of, RingWriter};
 
 use super::*;
 
@@ -31,9 +36,14 @@ pub(super) const MOST_ASKED: usize = 2;
 /// 5 ms and a block of the device's, and known to be over when the mixer has let go of the feed.
 const FADES_NS: i64 = 250_000_000;
 
+/// How far ahead of now a [`Hush`] has its silence: longer than a pass of the engine and what a feed looks
+/// ahead for a hole; and from how long ago, which is longer than the resampler's reach.
+const HUSH_NS: (i64, i64) = (60_000_000, 250_000_000);
+const HUSH_RATE: u32 = 48_000;
+
 /// How long what waits for room in a full mixer lets that come by itself, before an old feed gives way: a feed
 /// that was added begins after 200 ms at most if its stream is there, and what it takes the outputs from goes.
-const ROOM_NS: i64 = 250_000_000;
+pub(super) const ROOM_NS: i64 = 250_000_000;
 
 /// One output of a sound device.
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,6 +57,8 @@ pub(super) struct Output {
     /// That of the feed that was added to go on there in the place of one that is heard; 0: none. It begins in
     /// the block in which that one fades, so it stands for it until it has begun, or is taken back.
     goes_on: u64,
+    /// It is switched off, and the device's [`Hush`] is about to silence it.
+    hushes: bool,
 }
 
 impl Output {
@@ -57,7 +69,7 @@ impl Output {
 
     /// The device has gone, and every feed with it.
     pub fn lost(&mut self) {
-        (self.began, self.goes_on) = (0, 0);
+        (self.began, self.goes_on, self.hushes) = (0, 0, false);
     }
 }
 
@@ -196,6 +208,24 @@ impl Feed {
         self.outputs().any(lost)
     }
 
+    /// Whether what it plays, where no later one is heard, is `map`.
+    fn plays_now(&self, table: &[Output], map: &[Option<u16>]) -> bool {
+        let lost = |o: usize| table.get(o).is_some_and(|t| t.heard() > self.number);
+        let own = self.map.iter().enumerate();
+        let own: Vec<_> = own.map(|(o, c)| c.filter(|_| !lost(o))).collect();
+        same_map(&own, map)
+    }
+
+    /// Those that it is heard on, but nobody is to play, if somebody is to play others of them.
+    fn is_off_on(&self, table: &[Output]) -> Vec<usize> {
+        let heard = self.heard_on(table);
+        let (on, off): (Vec<_>, Vec<_>) = heard.partition(|o| table[*o].wanted.is_some());
+        if on.is_empty() {
+            return Vec::new();
+        }
+        off
+    }
+
     /// What it has played since this was last asked.
     fn frames(&mut self) -> u64 {
         let now = self.stats.delivery().audio_frames;
@@ -208,6 +238,104 @@ impl Feed {
             resyncs: self.stats.read().2,
             underrun_frames: self.stats.underrun_frames(),
         };
+    }
+}
+
+/// A feed of silence, which takes outputs that are switched off from what is heard there: for good, as any
+/// feed does that has begun. So it is removed then, and has needed one place for a moment, however many they are.
+pub(super) struct Hush {
+    feed: Feed,
+    writer: RingWriter,
+    /// It is not to begin, as an output of it is to be played again; and whether the mixer took the question.
+    asked: Option<bool>,
+}
+
+/// The local time taken for PTP's.
+struct LocalTime;
+impl ClockSource for LocalTime {
+    fn clock(&self) -> Option<ClockModel> {
+        Some(ClockModel::fixed(0, 0))
+    }
+    fn try_clock(&self) -> Option<Option<ClockModel>> {
+        Some(self.clock())
+    }
+}
+
+impl Hush {
+    const MEDIA: MediaClock = MediaClock {
+        sample_rate: HUSH_RATE,
+        offset: 0,
+    };
+
+    /// Has `outputs` silenced, if the mixer has a place and there is memory.
+    pub fn add(
+        sink: &mut dyn Sink,
+        table: &mut [Output],
+        outputs: &BTreeSet<usize>,
+        now_ns: i64,
+    ) -> Option<Hush> {
+        let frames = (HUSH_NS.0 + HUSH_NS.1) * i64::from(HUSH_RATE) / 1_000_000_000;
+        let (mut writer, reader) = ring_of(1, frames as usize, ChannelSet::ALL).ok()?;
+        Hush::fill(&mut writer, now_ns);
+        let source = Source {
+            session: 0,
+            reader,
+            clock: Arc::new(LocalTime),
+            media: Hush::MEDIA,
+            offset: LinkOffset::fixed(HUSH_RATE, 0),
+            channels: 1,
+            has: None,
+            running_late: Arc::default(),
+        };
+        let map: Vec<_> = (0..sink.channels())
+            .map(|o| outputs.contains(&o).then_some(0))
+            .collect();
+        let feed = source.add(sink, &map).ok()?;
+        for o in feed.outputs() {
+            table[o].hushes = true;
+        }
+        Some(Hush {
+            feed,
+            writer,
+            asked: None,
+        })
+    }
+
+    /// Silence up to a while from now.
+    fn fill(writer: &mut RingWriter, now_ns: i64) {
+        let at = |ns: i64| Hush::MEDIA.timestamp(Hush::MEDIA.frame(ns));
+        let (from, to) = (at(now_ns - HUSH_NS.0), at(now_ns + HUSH_NS.1));
+        let held = writer
+            .head()
+            .filter(|head| head.wrapping_sub(from) as i32 > 0);
+        let from = held.unwrap_or(from);
+        let frames = (to.wrapping_sub(from) as i32).max(0) as usize;
+        if frames > 0 {
+            writer.put(from, &vec![0.0; frames]);
+        }
+    }
+
+    /// Whether it is still to begin. Once it has, its outputs are silent, and its place is given back.
+    pub fn waits(&mut self, sink: &mut dyn Sink, table: &mut [Output], now_ns: i64) -> bool {
+        match self.feed.stats.start() {
+            FeedStart::Waiting => {
+                Hush::fill(&mut self.writer, now_ns);
+                let again = self.feed.outputs().any(|o| table[o].wanted.is_some());
+                if again && self.asked != Some(true) {
+                    self.asked = Some(sink.remove_unheard(self.feed.id));
+                }
+                return true;
+            }
+            FeedStart::Began => self.feed.has_begun(table),
+            _ => {}
+        }
+        self.end(sink, table);
+        false
+    }
+
+    pub fn end(&self, sink: &mut dyn Sink, table: &mut [Output]) {
+        sink.remove(self.feed.id);
+        table.iter_mut().for_each(|o| o.hushes = false);
     }
 }
 
@@ -233,9 +361,9 @@ pub(super) struct Play {
     pub feed: Option<Feed>,
     /// Those that are heard on some output yet, and at most [`MOST_ASKED`] asked back.
     pub earlier: Vec<Earlier>,
-    /// One of those that plays on where it is switched off, as the mixer has no room for one that plays on
-    /// its other outputs only: its number, and since when.
-    split: Option<(u64, i64)>,
+    /// Since when one of those is to leave an output to a stream that finds no memory beside it, and the mixer
+    /// has no room for one that plays on its other outputs only.
+    split: Option<i64>,
     /// Asked back and then removed, as nobody was to play their outputs, before the mixer has answered:
     /// one may have taken them from what was heard there, which has lost them then.
     removed: Vec<Feed>,
@@ -417,7 +545,8 @@ impl Play {
                 self.fade(sink, earlier.feed, now_ns);
                 continue;
             }
-            if stay.len() < heard.len() {
+            let hushes = |o: &usize| stay.contains(o) || table[*o].hushes;
+            if !heard.iter().all(hushes) {
                 let keeps = feed.map.iter().enumerate();
                 let keeps: Vec<_> = keeps
                     .map(|(o, c)| c.filter(|c| stay.contains(&o) && sessions.has(feed, *c)))
@@ -427,7 +556,7 @@ impl Play {
                     self.fade(sink, earlier.feed, now_ns);
                     continue;
                 }
-                // Without room it is tried again.
+                // Without room it is tried again, or silence takes its place there ([`Hush`]).
                 match feed.source.add(sink, &keeps) {
                     Ok(mut kept) => {
                         kept.heard = true;
@@ -436,9 +565,8 @@ impl Play {
                         let old = std::mem::replace(feed, kept);
                         self.fade(sink, old, now_ns);
                     }
-                    Err(AddError::Full) if self.split.is_none() => {
-                        let same = split.filter(|(number, _)| *number == feed.number);
-                        self.split = same.or(Some((feed.number, now_ns)));
+                    Err(AddError::Full) if heard.iter().any(|o| table[*o].no_room) => {
+                        self.split = split.or(Some(now_ns));
                     }
                     Err(_) => {}
                 }
@@ -454,11 +582,29 @@ impl Play {
         self.pending && self.full.is_some_and(long)
     }
 
-    /// The feed that is heard where it is switched off, if that has waited as long for the room it takes to
-    /// play on without that output.
-    pub fn split_waits(&self, now_ns: i64) -> Option<u64> {
-        let long = |(_, since): &(u64, i64)| now_ns.saturating_sub(*since) >= ROOM_NS;
-        self.split.filter(long).map(|(number, _)| number)
+    /// The outputs that nobody is to play, of each feed that is heard on others too: those take a place more.
+    pub fn off(&self, table: &[Output]) -> Vec<Vec<usize>> {
+        let heard = self.feeds().filter(|f| f.heard);
+        let off = heard.map(|f| f.is_off_on(table));
+        off.filter(|off| !off.is_empty()).collect()
+    }
+
+    /// Whether a feed that is to leave an output has waited as long for the room it takes.
+    pub fn split_waits(&self, now_ns: i64) -> bool {
+        let long = |since: i64| now_ns.saturating_sub(since) >= ROOM_NS;
+        self.split.is_some_and(long)
+    }
+
+    /// Whether the newest waits in the mixer for the stream of session `number`.
+    pub fn waits_for(&self, number: u64) -> bool {
+        let waits = |f: &Feed| !f.heard && f.source.session == number;
+        self.feed.as_ref().is_some_and(waits)
+    }
+
+    /// The newest, which waits, gives its place back until there is room.
+    pub fn gives_back_place(&mut self, sink: &mut dyn Sink) {
+        self.take_back(sink);
+        self.pending = !self.silent;
     }
 
     /// How many places its feeds hold in the mixer, but for those that are asked back.
@@ -486,7 +632,6 @@ impl Play {
             return false;
         };
         self.count();
-        self.split = self.split.filter(|(split, _)| *split != number);
         let feed = self.earlier.remove(at).feed;
         feed.gives_back(table);
         self.fade(sink, feed, now_ns);
@@ -527,10 +672,16 @@ impl Play {
     ) -> Result<Driven, AddError> {
         let own = |f: &Feed| f.source.session == source.session;
         let same = |f: &Feed| own(f) && same_map(&f.map, map);
-        let lost = self.feed.as_ref().is_some_and(|f| f.has_lost(table));
-        if !lost && self.feed.as_ref().is_some_and(same) {
+        // Where only outputs that it has lost are not to be played any more, it need not be added anew: that
+        // gives the memory of their channels back, once there is room to spare.
+        let full = sink.feeds() + 1 >= MAX_FEEDS;
+        let enough = |f: &Feed, table: &[Output]| {
+            same(f) && !f.has_lost(table) || full && own(f) && f.plays_now(table, map)
+        };
+        if self.feed.as_ref().is_some_and(|f| enough(f, table)) {
             return Ok(Driven::Same);
         }
+        let lost = self.feed.as_ref().is_some_and(|f| f.has_lost(table));
         self.asked |= lost;
         // An output that nobody is to play is silent whoever comes first: that takes no room.
         let stays = |f: &Feed| {
@@ -569,7 +720,7 @@ impl Play {
             ..Sessions::default()
         };
         self.trim(sink, table, map, &sessions, now_ns);
-        let back = |e: &Earlier| e.asked.is_none() && same(&e.feed) && !e.feed.has_lost(table);
+        let back = |e: &Earlier| e.asked.is_none() && enough(&e.feed, table);
         if let Some(at) = self.earlier.iter().position(back) {
             // What is heard is asked for again: only what was to come after it is taken back.
             let feed = self.earlier.swap_remove(at).feed;
@@ -664,10 +815,10 @@ impl Play {
     /// The device has gone, and every feed with it.
     pub fn lost(&mut self) {
         self.count();
+        self.split = None;
         self.feed = None;
         self.earlier.clear();
         self.removed.clear();
-        self.split = None;
         self.fading.clear();
         self.refused = None;
         self.idle();
