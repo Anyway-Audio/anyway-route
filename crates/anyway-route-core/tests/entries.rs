@@ -167,6 +167,8 @@ struct W {
     yes: Option<(usize, Ipv4Addr, usize)>,
     /// The same, also after the entry was set or turned on again.
     said_yes: Option<(usize, Ipv4Addr, usize)>,
+    /// The same, however short it had played there: with alert 24 up it plays on.
+    pressed: Option<(usize, Ipv4Addr, usize)>,
     alone: Option<u64>,
     told_beside: bool,
     /// Ports go down in this network.
@@ -226,6 +228,7 @@ impl W {
             given: false,
             yes: None,
             said_yes: None,
+            pressed: None,
             alone: None,
             told_beside: false,
             ports: false,
@@ -566,8 +569,9 @@ impl W {
             known && (self.from[0].is_none() || !u.sends(0))
         };
         let accepted = |i: usize| {
-            self.said_yes == Some((i, self.units[i].at(1), self.units[i].group))
-                && (self.told_beside || self.alerts().contains("24"))
+            let there = Some((i, self.units[i].at(1), self.units[i].group));
+            self.said_yes == there && self.told_beside
+                || [self.said_yes, self.pressed].contains(&there) && self.alerts().contains("24")
         };
         let wrong = |i: usize, r: &U| {
             let u = &self.units[i];
@@ -591,6 +595,8 @@ impl W {
         let again = yes.is_some() && yes == self.said_yes;
         self.told_beside = again && self.told_beside || self.alerts().contains("24");
         (self.yes, self.said_yes) = (yes, yes);
+        let alone = self.plays.filter(|_| self.from[0].is_none());
+        self.pressed = alone.map(|i| (i, self.units[i].at(1), self.units[i].group));
     }
     /// What alert 24 asks now.
     fn asked(&self) -> Option<String> {
@@ -1691,10 +1697,17 @@ fn ports_down(g: &mut Rng, now: u64) -> Vec<(u64, u8)> {
 }
 
 /// One step of that. `new`: an address nobody has had.
-fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
+/// `twins`: units 0 and 1 are one device, whose two streams never go to one group.
+fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64, twins: bool) {
     let it = w.plays.unwrap_or(0);
     let others = |i: &usize| *i != it && w.units[*i].group == w.units[it].group;
-    let other = (0..4).find(others).unwrap_or((it + 1) % 4);
+    let own = |i: &usize| twins && *i < 2 && it < 2;
+    let other = (0..4).find(|i| others(i) && !own(i));
+    let other = other.unwrap_or(if own(&((it + 1) % 4)) {
+        2
+    } else {
+        (it + 1) % 4
+    });
     w.note(format!("PORTS step {step}: plays {it}, other {other}"));
     let id = EndpointId(w.id);
     match step {
@@ -1754,6 +1767,14 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
             (v.down, v.session, v.next) = ([false; 2], *session, next);
             if v.origin != v.from || g.one_in(2) {
                 (v.origin, v.from) = (new, new);
+            }
+            if twins && other < 2 {
+                let (origin, from) = (v.origin, v.from);
+                let t = &mut w.units[1 - other];
+                (t.origin, t.from) = (origin, from);
+                if t.group == place {
+                    (t.group, t.next) = ((place + 1) % 3, next);
+                }
             }
         }
         5 => match g.below(3) {
@@ -1832,7 +1853,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
         if let Some((_, step)) = plan.first().copied().filter(|(t, _)| *t <= w.now) {
             plan.remove(0);
             let new = addr();
-            port_step(&mut w, &mut more, step, new, &mut session);
+            port_step(&mut w, &mut more, step, new, &mut session, twins);
         }
         if w.now + 420_000 < end && g.one_in(130) {
             let i = g.below(4) as usize;

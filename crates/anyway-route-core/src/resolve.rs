@@ -877,6 +877,8 @@ struct Sub {
     /// Rule 21: the second path's sender of the unit it is known by, and where its two paths are
     /// sent to, also while another plays in its place.
     its_second: Option<([Option<Address>; 2], Ipv4Addr)>,
+    /// Rule 21: the second path's sender known was heard with the first's, or is at its address.
+    paired: bool,
     /// Rule 22: whom a person accepted while it played on the second path alone.
     accepted: Option<Ipv4Addr>,
     /// Rule 8: its packets are not as described: joined, and shown as a format mismatch.
@@ -1048,6 +1050,7 @@ impl Sub {
             rival: None,
             not_rival: None,
             its_second: None,
+            paired: false,
             accepted: None,
             misread: false,
             ever: false,
@@ -3099,6 +3102,7 @@ impl Sub {
         let its = unit.last.is_some_and(|l| Some(l.from.0) == unit.from);
         let at = self.known.map(|k| k.map(|(at, _)| at));
         self.its_second = self.known[1].filter(|_| its).map(|(_, a)| (at, a));
+        self.paired = true;
         self.certain = [true; 2];
     }
 
@@ -3135,7 +3139,14 @@ impl Sub {
     fn its_seconds(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
         let unit = self.unit.as_ref();
         let unit = unit.filter(|u| !u.disputed && u.by.is_some());
+        // (One that announces for others sends no stream of theirs.)
+        let filters = [&self.stored, &self.second].map(|s| s.as_ref().and_then(|s| s.source));
+        let sends = |o: &Ipv4Addr| {
+            let other = |a: Option<Ipv4Addr>| a.is_some_and(|a| a != *o);
+            !unit.is_some_and(|u| other(u.from)) && !filters.into_iter().any(other)
+        };
         let origin = unit.and_then(|u| u.session).map(|(origin, _)| origin);
+        let origin = origin.filter(sends);
         let of = [
             self.its_second.map(|(_, a)| a),
             unit.and_then(|u| u.from),
@@ -3307,7 +3318,9 @@ fn group(
     // it is the unit it is known by, that one's.
     let unit = sub.unit.as_ref();
     let unit = unit.filter(|u| {
-        let plays = |(a, _): (Ipv4Addr, _)| u.from == Some(a) || sub.device_at.contains(&a);
+        let second = sub.its_second_here().filter(|_| path == 1);
+        let its = |a| [u.from, second].contains(&Some(a)) || sub.device_at.contains(&a);
+        let plays = |(a, _): (Ipv4Addr, _)| its(a);
         !sub.device_other && confirmed.is_some_and(plays)
     });
     let ofs = [confirmed.map(|(_, of)| of), unit.and_then(|u| u.session)];
@@ -3956,6 +3969,12 @@ impl Sub {
                 self.known[p] = Some((at, a));
                 self.certain[p] = false;
             }
+            if p == 1 && self.known[1] == Some((at, a)) {
+                // One heard alone, or with another than the first path's known, is not that one's.
+                let first = self.known[0].map(|(_, a)| a);
+                let with = first.is_some() && from[0] == first;
+                self.paired = with || first == Some(a) || self.paired && known && !both;
+            }
             if certain {
                 self.certain[p] = true;
                 self.strange = None;
@@ -4010,7 +4029,14 @@ fn weigh_unit(
 ) {
     let from = sub.joined.as_ref().and_then(|j| j.from[0]);
     let person = sub.unit.as_ref().is_some_and(|u| u.by == Some(By::Person));
-    let its = person && from.is_some() && from == sub.known_unit();
+    // On the second path alone it may be there by its second port's address.
+    let second = sub.joined.as_ref().and_then(|j| j.from[1]);
+    let second = second.filter(|_| from.is_none());
+    let its_own = [
+        sub.known_unit(),
+        sub.its_second_here().filter(|_| second.is_some()),
+    ];
+    let its = person && from.or(second).is_some_and(|a| its_own.contains(&Some(a)));
     // Rule 22: at its address, after a silence, maybe another one.
     let stands_in = from.is_some_and(|a| sub.is_stand_in(a, devices, sources));
     if its && !stands_in && sub.state.fine == Fine::Receiving {
@@ -4105,7 +4131,7 @@ fn weigh_unit(
     }
     let last = sub.known[0].filter(|_| from.is_some()).map(|(at, a)| Last {
         at,
-        from: (a, sub.known[1].map(|(_, b)| b)),
+        from: (a, sub.known[1].filter(|_| sub.paired).map(|(_, b)| b)),
     });
     if let (true, None, Some(b)) = (multicast, from, j.from[1]) {
         // Only the second path plays: its unit is the one known when the two were heard together,
@@ -4276,7 +4302,7 @@ fn weigh_unit(
     sub.accept_next = false;
     remember_unit(sub, kept, acts);
     let its = from.is_some() && from == sub.known_unit();
-    if let Some(second) = sub.known[1].filter(|_| its && sub.certain[1]) {
+    if let Some(second) = sub.known[1].filter(|_| its && sub.certain[1] && sub.paired) {
         sub.its_second = Some(([Some(first), Some(second.0)], second.1));
     }
 }
