@@ -198,3 +198,70 @@ fn two_channels_of_a_send_picked_at_once_both_stand() {
     }
     assert_eq!(sources(&core), [3]);
 }
+
+/// A Take over AES70: answered with what it did, and the same again for its number; a set this
+/// engine does not keep is not one it knows.
+#[test]
+fn a_take_over_aes70_is_answered_and_the_same_again() {
+    use anyway_control_face::numbers::{routes::TAKE, take_result};
+    let (d, _core, mut dev, _, mut p, _) = one("routes-take", &[(1, 1)]);
+    let root = dev.root().ono();
+    let tree = dev.tree();
+    let ono = *tree
+        .children(root)
+        .iter()
+        .find(|&&o| tree.role(o) == Some(ROLE))
+        .unwrap();
+    let line = |output, name: &str| TakeLineEntry {
+        output,
+        to: SourceKey {
+            name: name.into(),
+            channel: 1,
+            ..SourceKey::default()
+        },
+        asked: true,
+        expects: SourceKey {
+            name: "Desk".into(),
+            channel: 1,
+            ..SourceKey::default()
+        },
+    };
+    let take = TakeEntry {
+        format: FORMAT,
+        number: [3; 8],
+        lines: vec![line(1, "Desk"), line(2, "Desk")],
+        ..TakeEntry::default()
+    };
+    let (a,): (TakeAnswerEntry,) = p.call(&mut dev, ono, TAKE, &(take.clone(),)).unwrap();
+    // Output 2 played nothing: nothing is changed, and it is named.
+    assert!(!a.applied);
+    let said: Vec<_> = a.results.iter().map(|r| (r.output, r.result)).collect();
+    assert_eq!(
+        said,
+        [(1, take_result::NOT_DONE), (2, take_result::CHANGED_SINCE)]
+    );
+    let take = TakeEntry {
+        number: [4; 8],
+        lines: vec![line(2, "Desk")]
+            .into_iter()
+            .map(|mut l| {
+                l.expects = SourceKey::default();
+                l
+            })
+            .collect(),
+        ..take
+    };
+    let (a,): (TakeAnswerEntry,) = p.call(&mut dev, ono, TAKE, &(take.clone(),)).unwrap();
+    assert!(a.applied, "{a:?}");
+    assert_eq!(map_of(&saved(&d), 1), [(1, 1), (2, 1)]);
+    let (again,): (TakeAnswerEntry,) = p.call(&mut dev, ono, TAKE, &(take,)).unwrap();
+    assert_eq!(again, a);
+    let of_set = TakeEntry {
+        format: FORMAT,
+        number: [5; 8],
+        set: [9; 16],
+        ..TakeEntry::default()
+    };
+    let got = p.call::<_, (TakeAnswerEntry,)>(&mut dev, ono, TAKE, &(of_set,));
+    assert_eq!(got.unwrap_err(), OcaStatus::ParameterOutOfRange);
+}

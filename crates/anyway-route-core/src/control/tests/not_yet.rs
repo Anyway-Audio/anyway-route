@@ -18,12 +18,6 @@ fn what_is_not_built_yet_says_so_and_changes_nothing() {
     let e = engine_ono(&h);
     let r = objects::ROUTES;
 
-    let take = TakeEntry {
-        format: FORMAT,
-        number: [1; 8],
-        set: [2; 16],
-        ..TakeEntry::default()
-    };
     let set = SetEntry {
         format: FORMAT,
         id: [1; 16],
@@ -32,7 +26,6 @@ fn what_is_not_built_yet_says_so_and_changes_nothing() {
         ..SetEntry::default()
     };
     let not = Err::<(), _>(OcaStatus::NotImplemented);
-    assert_eq!(p.call(&mut dev, r, rt::TAKE, &(take,)), not);
     assert_eq!(p.call(&mut dev, r, rt::GET_SETS, &()), not);
     assert_eq!(p.call(&mut dev, r, rt::GET_SET, &([1u8; 16],)), not);
     assert_eq!(p.call(&mut dev, r, rt::PUT_SET, &(set,)), not);

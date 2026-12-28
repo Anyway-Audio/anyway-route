@@ -758,8 +758,9 @@ fn undone(patch: &Patch, undo: &Undo, back: &[(u16, On)]) -> Result<Patch, Patch
     for s in &mut copy.subscriptions {
         s.map.retain(|m| back.iter().all(|(o, _)| *o != m.output));
     }
-    // Where each is now, by the ID it had.
+    // Where each is now, by the ID it had; and those made again.
     let mut now: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut remade = Vec::new();
     for (output, on) in back {
         let Some((id, channel, _)) = *on else {
             continue;
@@ -784,10 +785,7 @@ fn undone(patch: &Patch, undo: &Undo, back: &[(u16, On)]) -> Result<Patch, Patch
                 for (endpoint, p) in (new..=last).zip(&mut s.paths) {
                     p.endpoint = endpoint;
                 }
-                let taken = |x: &Subscription| x.redundant_set == s.redundant_set;
-                if s.redundant_set != 0 && copy.subscriptions.iter().any(taken) {
-                    s.redundant_set = copy.free_set();
-                }
+                remade.push(new);
                 copy.last_id = last;
                 copy.subscriptions.push(s);
                 new
@@ -821,5 +819,16 @@ fn undone(patch: &Patch, undo: &Undo, back: &[(u16, On)]) -> Result<Patch, Patch
     };
     copy.subscriptions
         .retain(|s| !s.map.is_empty() || idle(s.id));
+    // One made again keeps its redundant set, unless another has it by now.
+    for id in remade {
+        let set = copy.get(id).map_or(0, |s| s.redundant_set);
+        let clash = |x: &Subscription| x.id != id && x.redundant_set == set;
+        if set != 0 && copy.subscriptions.iter().any(clash) {
+            let free = copy.free_set();
+            if let Some(s) = copy.get_mut(id) {
+                s.redundant_set = free;
+            }
+        }
+    }
     Ok(copy)
 }

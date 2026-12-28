@@ -635,8 +635,16 @@ fn a_take_is_the_same_as_its_lines_one_after_another() {
         assert_eq!(bare(&saved(&da)), bare(a.patch()), "round {round}");
         for l in lines.iter().filter(|l| !l.to.is_nothing()) {
             let s = a.patch().playing(l.output).unwrap().0;
-            let origin = s.stream_key().origin.map(|(at, _)| at.to_string());
-            assert!(origin.is_none_or(|o| o == l.to.origin), "round {round}");
+            // What it plays: the stream it is joined on, else the one it was made for.
+            let joined = a.joined(s.id).map(|(j, _)| j.origin);
+            let origin = joined.or(s.stream_key().origin.map(|(at, _)| at));
+            let origin = origin.map(|at| at.to_string());
+            assert!(
+                origin.is_none_or(|o| o == l.to.origin),
+                "round {round}: output {} from {start:?} with {lines:?} to {:?}",
+                l.output,
+                a.patch().subscriptions
+            );
         }
     }
 }
