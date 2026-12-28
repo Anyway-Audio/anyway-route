@@ -8,16 +8,16 @@ each identical text once.
 
 - anyhow 1.0.105: MIT OR Apache-2.0 (https://github.com/dtolnay/anyhow)
 - anyway-conformance 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
-- anyway-control-client 0.1.0-beta.13: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
-- anyway-control-device 0.1.0-beta.13: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
-- anyway-control-discovery 0.1.0-beta.13: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
-- anyway-control-face 0.1.0-beta.13: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
-- anyway-control-model 0.1.0-beta.13: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
-- anyway-control-net 0.1.0-beta.13: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
-- anyway-control-nmos 0.1.0-beta.13: AGPL-3.0-or-later AND Apache-2.0 (https://github.com/Anyway-Audio/anyway-control)
-- anyway-control-ocp1 0.1.0-beta.13: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
-- anyway-dns 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
-- anyway-http 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
+- anyway-control-client 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
+- anyway-control-device 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
+- anyway-control-discovery 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
+- anyway-control-face 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
+- anyway-control-model 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
+- anyway-control-net 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
+- anyway-control-nmos 0.1.0-beta.14: AGPL-3.0-or-later AND Apache-2.0 (https://github.com/Anyway-Audio/anyway-control)
+- anyway-control-ocp1 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
+- anyway-dns 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
+- anyway-http 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
 - anyway-link-core 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
 - anyway-ptp-servo 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
 - anyway-stream 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-stream)
@@ -337,7 +337,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: anyway-conformance 0.1.0-beta.15 (LICENSE), anyway-control-client 0.1.0-beta.13 (LICENSE), anyway-control-device 0.1.0-beta.13 (LICENSE), anyway-control-discovery 0.1.0-beta.13 (LICENSE), anyway-control-face 0.1.0-beta.13 (LICENSE), anyway-control-model 0.1.0-beta.13 (LICENSE), anyway-control-net 0.1.0-beta.13 (LICENSE), anyway-control-nmos 0.1.0-beta.13 (LICENSE), anyway-control-ocp1 0.1.0-beta.13 (LICENSE), anyway-dns 0.1.0-beta.15 (LICENSE), anyway-http 0.1.0-beta.15 (LICENSE), anyway-link-core 0.1.0-beta.15 (LICENSE), anyway-ptp-servo 0.1.0-beta.15 (LICENSE), anyway-stream 0.1.0-beta.15 (LICENSE), anyway-stream-audio 0.1.0-beta.15 (LICENSE), anyway-stream-proto 0.1.0-beta.15 (LICENSE)
+Used by: anyway-conformance 0.1.0-beta.15 (LICENSE), anyway-control-client 0.1.0-beta.14 (LICENSE), anyway-control-device 0.1.0-beta.14 (LICENSE), anyway-control-discovery 0.1.0-beta.14 (LICENSE), anyway-control-face 0.1.0-beta.14 (LICENSE), anyway-control-model 0.1.0-beta.14 (LICENSE), anyway-control-net 0.1.0-beta.14 (LICENSE), anyway-control-nmos 0.1.0-beta.14 (LICENSE), anyway-control-ocp1 0.1.0-beta.14 (LICENSE), anyway-dns 0.1.0-beta.16 (LICENSE), anyway-http 0.1.0-beta.16 (LICENSE), anyway-link-core 0.1.0-beta.15 (LICENSE), anyway-ptp-servo 0.1.0-beta.15 (LICENSE), anyway-stream 0.1.0-beta.15 (LICENSE), anyway-stream-audio 0.1.0-beta.15 (LICENSE), anyway-stream-proto 0.1.0-beta.15 (LICENSE)
 ========================================================================
 
                     GNU AFFERO GENERAL PUBLIC LICENSE
@@ -1003,7 +1003,7 @@ For more information on this, and how to apply and follow the GNU AGPL, see
 <https://www.gnu.org/licenses/>.
 
 ========================================================================
-Used by: anyway-control-nmos 0.1.0-beta.13 (schemas/control-feature-sets-monitoring/LICENSE)
+Used by: anyway-control-nmos 0.1.0-beta.14 (schemas/control-feature-sets-monitoring/LICENSE)
 ========================================================================
 
                                  Apache License
@@ -1209,7 +1209,7 @@ Used by: anyway-control-nmos 0.1.0-beta.13 (schemas/control-feature-sets-monitor
    limitations under the License.
 
 ========================================================================
-Used by: anyway-control-nmos 0.1.0-beta.13 (schemas/control-feature-sets-monitoring/NOTICE)
+Used by: anyway-control-nmos 0.1.0-beta.14 (schemas/control-feature-sets-monitoring/NOTICE)
 ========================================================================
 
 THIS AMWA SPECIFICATION IS BEING OFFERED WITHOUT ANY WARRANTY WHATSOEVER,
@@ -1224,7 +1224,7 @@ Readers are advised that any IPR contribution forms associated with this
 project are available from the [AMWA](http://amwa.tv/)
 
 ========================================================================
-Used by: anyway-control-nmos 0.1.0-beta.13 (schemas/is-04-v1.0.3/LICENSE)
+Used by: anyway-control-nmos 0.1.0-beta.14 (schemas/is-04-v1.0.3/LICENSE)
 ========================================================================
 
 (c) AMWA 2016
@@ -1252,7 +1252,7 @@ Creative Commons license: "CC Attribution-ShareAlike 4.0 International (CC BY-SA
 See http://creativecommons.org/licenses/by-sa/4.0/.
 
 ========================================================================
-Used by: anyway-control-nmos 0.1.0-beta.13 (schemas/is-04-v1.3.3/LICENSE)
+Used by: anyway-control-nmos 0.1.0-beta.14 (schemas/is-04-v1.3.3/LICENSE)
 ========================================================================
 
                                  Apache License
