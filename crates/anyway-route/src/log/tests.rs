@@ -583,10 +583,15 @@ fn an_entry_is_in_the_file_though_the_program_is_killed_at_once() {
             .map_while(Result::ok)
             .any(|l| l.contains("said"));
         assert!(said);
-        std::thread::sleep(Duration::from_millis(20));
+        // Some ms on a quiet computer; the program does nothing more for it.
+        let there = || d.said().iter().filter(|l| *l == "the last line").count();
+        let asked = Instant::now();
+        while there() < n && asked.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         child.kill().unwrap();
         child.wait().unwrap();
-        let there = d.said().iter().filter(|l| *l == "the last line").count();
+        let there = there();
         // The mark counts the starts of ten minutes, and later ones leave out their ordinary lines.
         assert_eq!(there, n);
         // There if it was written before the kill.

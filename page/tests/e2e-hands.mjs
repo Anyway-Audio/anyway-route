@@ -390,9 +390,9 @@ export async function hands(browser, t) {
     await plan([["Stage 1", col(C, 1)]]);
     await lose(false, "w.close()");
     await page.press();
-    await until("the result", async () => /Off as before/.test((await page.list())?.text ?? ""), 30000).catch(() => {});
+    await until("the result", async () => /Stays off/.test((await page.list())?.text ?? ""), 30000).catch(() => {});
     list = await page.list();
-    ok(list?.text.includes(`${WARNS} Off as before`) && !list.text.includes(".."), `unsure: the list says it, and what plays (${js(list)})`);
+    ok(list?.text.includes(`${WARNS} Stays off`) && !list.text.includes(".."), `unsure: the list says it, and what plays (${js(list)})`);
     // On a phone the whole warning is in sight.
     const seen = () => ev(`(() => { const s = document.getElementById('status'), r = s.getBoundingClientRect(), x = document.createRange(), w = document.createTreeWalker(s, NodeFilter.SHOW_TEXT); let out = ''; for (let n; (n = w.nextNode()); ) for (let i = 0; i < n.length; i++) { x.setStart(n, i); x.setEnd(n, i + 1); if (x.getBoundingClientRect().right <= r.right + 0.5) out += n.data[i]; } return out; })()`);
     for (const width of [390, 360]) {

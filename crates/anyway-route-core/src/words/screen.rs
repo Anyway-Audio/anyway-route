@@ -53,7 +53,8 @@ pub const DANTE_KEEP_ON: &str = "The matrix sends to Dante through {computer}: k
 pub const DANTE_DELAY: &str = "Delay to Dante";
 pub const DANTE_DELAY_ASK: &str = "Change the delay to {ms} ms for every Dante device here? They are silent for a moment.";
 pub const DANTE_REMOVE_ASK: &str = "Remove {device}? It goes silent. To add it again you need Dante Controller again.";
-pub const DANTE_REMOVE_SPARE_ASK: &str = "Remove {device} from this computer? The other computer goes on sending to it.";
+pub const DANTE_REMOVE_SPARE_ASK: &str = "Remove {device} from the copy on {computer}? What is sent stays as it is.";
+pub const DANTE_REMOVED_ON: &str = "Removed on {other}. {computer} has a copy yet: remove that too.";
 pub const DANTE_CARRY_HERE: &str = "Send from this computer";
 pub const DANTE_CARRY_ON: &str = "Send from {computer}";
 pub const DANTE_NO_DEVICE: &str = "No Dante device found";
@@ -127,7 +128,8 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("dante_delay", "Delay to Dante"),
         ("dante_delay_ask", "Change the delay to {ms} ms for every Dante vessel here? They fall silent for a moment."),
         ("dante_remove_ask", "Throw {device} overboard? It goes silent. To bring it back ye need Dante Controller again."),
-        ("dante_remove_spare_ask", "Throw {device} off this ship? The other ship goes on sendin’ to it."),
+        ("dante_remove_spare_ask", "Throw {device} out o’ the copy on {computer}? What be fired stays as it is."),
+        ("dante_removed_on", "Thrown overboard on {other}. {computer} has a copy yet: throw that over too."),
         ("dante_carry_here", "Send from this computer"),
         ("dante_carry_on", "Send from {computer}"),
         ("dante_no_device", "No Dante vessel on the horizon"),

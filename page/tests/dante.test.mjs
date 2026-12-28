@@ -26,7 +26,10 @@ import {
   hostDetail,
   isDanteFound,
   peerSnapshot,
+  LINE_STANDS_BY,
   LINE_WORD,
+  Network,
+  Peer,
   lineWords,
   noteLine,
   decodeAnswer,
@@ -270,4 +273,33 @@ test("a route is no word that a line is set up, and a replacement is to be set u
   } finally {
     lineWords.clear();
   }
+});
+
+test("a Dante device is removed from the copies first, and a copy alone", async () => {
+  const uid = "ab".repeat(16);
+  const peer = (key, aid, state, more = {}) => ({ key, reachable: true, deviceInfo: { aid }, danteLines: { lines: [{ uid, state }] }, ...more });
+  const removed = async (peers, from) => {
+    const told = [];
+    const all = new Map(peers.map((p) => [p.key, p]));
+    await Network.prototype.removeLine.call({ peers: all, peer: (k) => all.get(k), changeLines: async (...call) => told.push(call) }, from, uid);
+    assert.ok(told.every((c) => c[1] === "removeDanteLine" && c[2][0] === "a" && c[2][1] === uid));
+    return told.map((c) => c[0]);
+  };
+  const rack = peer("rack", "06", 1);
+  const booth = peer("booth", "05", LINE_STANDS_BY);
+  assert.deepEqual(await removed([rack, booth, peer("no lines", "07", 0, { danteLines: null })], "rack"), ["booth", "rack"]);
+  assert.deepEqual(await removed([rack, booth], "booth"), ["booth"], "what is sent stays");
+  assert.deepEqual(await removed([rack, { ...booth, reachable: false }], "rack"), ["rack"]);
+  assert.deepEqual(await removed([rack, { ...rack, key: "rack again" }], "rack"), ["rack"], "one engine, under two addresses");
+});
+
+test("a computer that stands by takes no route for a Dante device: only its copy would change", async () => {
+  assert.equal(numbers.dante_line.not_our_turn, LINE_STANDS_BY);
+  const uid = "ab".repeat(16);
+  const press = (state) => {
+    const peer = { danteLines: { lines: [{ uid, state }] }, callEngine: async () => "called", readMember() {} };
+    return Peer.prototype.callOp.call(peer, { method: "SetDanteRoute", args: [uid, 1, { stream: "FOH mix", origin: "192.0.2.20", session: "7", channel: 1 }] });
+  };
+  await assert.rejects(press(LINE_STANDS_BY), /^Error: another computer sends to it: change it there$/);
+  assert.equal(await press(1), "called");
 });

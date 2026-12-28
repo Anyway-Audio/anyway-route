@@ -1072,7 +1072,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "27bd619b3b6687d7";
+export const PAGE_ID = "d56a09d06b50d54b";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -1164,6 +1164,7 @@ export function staleNote(was, now) {
   if (was.engine !== "" && was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
   return "The engine serves a newer copy of this page. Reload the page.";
 }
+export const LINE_STANDS_BY = 5;
 export const lineWords = new Map();
 export const LINE_WORD = Object.freeze({ setUp: 8, toDo: 0x8000, inUse: 0x4000 });
 const lineWordKey = (l) => `${l.uid} ${l.receiver?.deviceId}`;
@@ -2019,6 +2020,7 @@ export class Peer {
   callOp({ method, args }) {
     if (method !== "SetDanteRoute") return this.call(method, args);
     const [uid, channel, s] = args;
+    if (this.danteLines?.lines.find((l) => l.uid === uid)?.state === LINE_STANDS_BY) return Promise.reject(new Error("another computer sends to it: change it there"));
     const source = [["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.channel]];
     const bytes = inputBytes(["a", uid], ["h", channel], ...source);
     return this.callEngine(ENGINE_CALLS.setDanteRoute, 3, bytes, () => this.readMember("danteLines"), "danteLines");
@@ -2447,6 +2449,15 @@ export class Network {
     } finally {
       this.onChange();
     }
+  }
+  async removeLine(key, uid) {
+    const its = (p) => p?.danteLines?.lines.find((l) => l.uid === uid);
+    const id = (p) => p?.deviceInfo?.aid;
+    const from = this.peer(key);
+    if (its(from)?.state !== LINE_STANDS_BY) {
+      for (const p of [...this.peers.values()]) if (p !== from && p.reachable && its(p) && id(p) !== id(from)) await this.changeLines(p.key, "removeDanteLine", ["a", uid]);
+    }
+    await this.changeLines(key, "removeDanteLine", ["a", uid]);
   }
   async carryLines(c) {
     const to = [["h", 1], ["a", c.deviceId]];
@@ -4741,7 +4752,7 @@ function start() {
         b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
         says.append(b);
       }
-      const gone = button(remove, `remove ${r.uid}`, can, () => ask(r.removeAsk, () => change(r.receiver, "removed", r.engine, "removeDanteLine", ["a", r.uid])), "text");
+      const gone = button(remove, `remove ${r.uid}`, can, () => ask(r.removeAsk, () => act(r.receiver, network.removeLine(r.engine, r.uid).then(() => "removed"))), "text");
       gone.setAttribute("aria-label", `${remove} ${r.receiver}`);
       const cells = [name, says, gone];
       if (open) {

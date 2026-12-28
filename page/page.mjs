@@ -1798,6 +1798,9 @@ export function staleNote(was, now) {
   return "The engine serves a newer copy of this page. Reload the page.";
 }
 
+/** The state of a line of an engine that stands by while another one sends (the register's `dante_line`). */
+export const LINE_STANDS_BY = 5;
+
 /**
  * What this browser knows of the Dante lines' receivers in Dante Controller, by line and receiver, as a
  * flag for the core (its view::lines): a person said that it is set up; it is to be; or it was in use when
@@ -2899,6 +2902,8 @@ export class Peer {
   callOp({ method, args }) {
     if (method !== "SetDanteRoute") return this.call(method, args);
     const [uid, channel, s] = args;
+    // Only its copy would change, and nobody hears that.
+    if (this.danteLines?.lines.find((l) => l.uid === uid)?.state === LINE_STANDS_BY) return Promise.reject(new Error("another computer sends to it: change it there"));
     const source = [["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.channel]];
     const bytes = inputBytes(["a", uid], ["h", channel], ...source);
     return this.callEngine(ENGINE_CALLS.setDanteRoute, 3, bytes, () => this.readMember("danteLines"), "danteLines");
@@ -3462,6 +3467,22 @@ export class Network {
     } finally {
       this.onChange();
     }
+  }
+
+  /**
+   * Removes line `uid`, which engine `key` has: first on the other computers that the page reaches and that
+   * have a copy of it, one of which would else send to it from then on, or keep it on the page. A copy is
+   * removed alone.
+   */
+  async removeLine(key, uid) {
+    const its = (p) => p?.danteLines?.lines.find((l) => l.uid === uid);
+    const id = (p) => p?.deviceInfo?.aid;
+    const from = this.peer(key);
+    if (its(from)?.state !== LINE_STANDS_BY) {
+      // (One engine may be there under two addresses.)
+      for (const p of [...this.peers.values()]) if (p !== from && p.reachable && its(p) && id(p) !== id(from)) await this.changeLines(p.key, "removeDanteLine", ["a", uid]);
+    }
+    await this.changeLines(key, "removeDanteLine", ["a", uid]);
   }
 
   /**
@@ -6212,7 +6233,7 @@ function start() {
         b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
         says.append(b);
       }
-      const gone = button(remove, `remove ${r.uid}`, can, () => ask(r.removeAsk, () => change(r.receiver, "removed", r.engine, "removeDanteLine", ["a", r.uid])), "text");
+      const gone = button(remove, `remove ${r.uid}`, can, () => ask(r.removeAsk, () => act(r.receiver, network.removeLine(r.engine, r.uid).then(() => "removed"))), "text");
       gone.setAttribute("aria-label", `${remove} ${r.receiver}`);
       const cells = [name, says, gone];
       if (open) {

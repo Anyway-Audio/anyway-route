@@ -195,7 +195,9 @@ fn no_state_of_a_line_is_ever_drawn_as_playing() {
                 let s = m.route(&row(1), &col(1, 1)).unwrap();
                 assert_ne!(s.kind, StatusKind::Playing);
                 assert!(!s.words.to_lowercase().contains("playing"));
-                let fault = state > 2 || state == 2 && !text.is_empty();
+                // Of a copy that stands by nobody hears anything.
+                let heard = line_state != dante_line::NOT_OUR_TURN;
+                let fault = heard && (state > 2 || state == 2 && !text.is_empty());
                 assert_eq!(s.kind.is_problem(), fault, "{line_state} {state} {text}");
                 if fault {
                     assert_eq!(s.reason, text);
@@ -601,6 +603,35 @@ fn a_source_that_is_gone_says_what_to_do() {
     );
 }
 
+/// The device whose sound it is has lost power: its stream stands for some five minutes more, as announced,
+/// and what to look at is said all the while, by the name that the page still has.
+#[test]
+fn a_source_whose_device_went_a_moment_ago_says_which_one_to_check() {
+    let mut d = booth();
+    let none = "Stage box : 1: no audio arrives";
+    put(&mut d, 1, 1, dante_source::SILENT, none);
+    put(&mut d, 2, 2, dante_source::SILENT, none);
+    let mut desk = with(
+        engine("192.0.2.21:80", "Desk"),
+        vec![send(9, "Stage box : 1", &[1])],
+    );
+    desk.send_states = vec![send_state(9, 1, "Stage box : 1", AT)];
+    let does = |all: &[Device]| -> Vec<String> {
+        let p = panel(all, "booth:1");
+        p.rows[0].says.iter().map(|x| x.text.clone()).collect()
+    };
+    // It is there, and sends: the engine's own reason.
+    assert_eq!(does(&[d.clone(), desk.clone()])[1], none);
+    desk.reachable = false;
+    assert_eq!(
+        does(&[d, desk])[..2],
+        [
+            "Booth sends it silence: Stage box : 1 does not arrive",
+            "Check Desk and its network, or choose another sound in the matrix."
+        ]
+    );
+}
+
 #[test]
 fn a_dante_device_that_is_gone_or_replaced_is_said() {
     let mut d = booth();
@@ -761,8 +792,8 @@ fn the_lines_can_be_carried_here_when_their_computer_is_gone() {
     let of = |all: &[Device]| panel(all, "rack:1");
     let p = of(&[rack(BOOTH, dante_carrier::NOT_HERE)]);
     assert_eq!(
-        (p.carry.engine.as_str(), p.carry.name.as_str()),
-        ("rack:1", "Rack")
+        (p.carry.engine.as_str(), p.carry.press.as_str()),
+        ("rack:1", "Send from this computer")
     );
     assert_eq!(p.carry.device_id, "06".repeat(16));
     assert!(p.carry.stop.is_empty() && p.note.is_empty());
@@ -849,6 +880,128 @@ fn a_computer_that_comes_back_is_not_offered_its_old_copy() {
     }
 }
 
+/// The computer that carried the lines is back and stands by: the matrix has one column for each Dante
+/// device, the one of the computer that sends, whichever of them the page is of. Two of one name could not
+/// be told apart, and a press in the other changed nothing that is heard.
+#[test]
+fn a_device_that_two_computers_have_is_one_column() {
+    let names = |all: &[Device]| -> Vec<(String, String)> {
+        let o = MatrixOptions {
+            by_location: true,
+            split_kind: true,
+            home: Some(all[0].id.clone()),
+        };
+        let m = matrix(all, &o);
+        let its = m.receives.iter().filter(|l| l.key == SECTION_KEY);
+        let its = its.flat_map(|l| &l.devices);
+        its.map(|d| {
+            (
+                d.name.clone(),
+                d.key.split('\u{1}').next().unwrap().to_string(),
+            )
+        })
+        .collect()
+    };
+    let one = |id: &str| {
+        [("Stage left amp", id), ("Lobby", id)].map(|(n, id)| (n.to_string(), id.to_string()))
+    };
+    let (mut b, r) = both();
+    stands_by(&mut b);
+    b.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
+    for all in [[b.clone(), r.clone()], [r.clone(), b.clone()]] {
+        assert_eq!(names(&all), one("rack:1"));
+        // Nor is a route of the other's drawn, which nobody hears.
+        let o = MatrixOptions {
+            home: Some("booth:1".into()),
+            ..MatrixOptions::default()
+        };
+        assert!(matrix(&all, &o).routes.is_empty());
+    }
+    // It has one that the sender has not: nobody sends that.
+    let mut more = b.clone();
+    let l = &mut more.dante.as_mut().unwrap().lines;
+    l.push(DanteLineEntry {
+        state: dante_line::NOT_OUR_TURN,
+        ..line(7, "Truck")
+    });
+    assert_eq!(names(&[more, r.clone()]), one("rack:1"));
+    // The page still has the last word of the one that is off, which said that it sends.
+    let (mut off, _) = both();
+    off.reachable = false;
+    assert_eq!(names(&[r.clone(), off.clone()]), one("rack:1"));
+    // The page does not reach the one that sends: that one's all the same, as only it can be changed.
+    let mut far = r.clone();
+    far.reachable = false;
+    assert_eq!(names(&[b.clone(), far]), one("rack:1"));
+    // Two that both send are a fault, and both are there; so are those of two systems.
+    let (b2, _) = both();
+    assert_eq!(names(&[b2, r.clone()]).len(), 4);
+    b.dante.as_mut().unwrap().system = [2; 16];
+    assert_eq!(names(&[b, r]).len(), 4);
+}
+
+/// The one that sends is not on the page at all: what this one has is never said to be sent. (A press
+/// there would change only its copy: the page refuses it, page.mjs.)
+#[test]
+fn a_copy_that_stands_by_is_never_said_to_be_sent() {
+    let (mut b, _) = both();
+    stands_by(&mut b);
+    for state in [dante_source::UNKNOWN, dante_source::SENT] {
+        let line = first(&mut b);
+        line.channels[0].source = source(1);
+        line.channels[0].state = state;
+        let st = drawn(&b).routes[&row(1)][&col(1, 1)].clone();
+        assert_eq!(
+            (st.kind, st.words.as_str(), st.reason.as_str()),
+            (
+                StatusKind::Unknown,
+                "Not sent from here",
+                "Another computer sends to it"
+            )
+        );
+    }
+}
+
+/// Removed on the computer that sends, while another one had a copy and was off: that is said, and nobody is
+/// told to switch on a computer that is on; nor is the device offered to be sent again.
+#[test]
+fn a_device_removed_where_it_was_sent_from_is_a_left_over_copy() {
+    let (mut b, mut r) = both();
+    // Booth has given them up to Rack, and keeps a copy.
+    let l = b.dante.as_mut().unwrap();
+    l.chain = r.dante.as_ref().unwrap().chain.clone();
+    l.chain[0].state = dante_carrier::NOT_HERE;
+    for line in &mut l.lines {
+        line.state = dante_line::NOT_OUR_TURN;
+        line.text =
+            "Rack sends to the Dante devices, and nothing is heard from it: switch it on".into();
+    }
+    r.dante.as_mut().unwrap().lines.clear();
+    for home in ["booth:1", "rack:1"] {
+        let p = panel(&[b.clone(), r.clone()], home);
+        assert_eq!((p.engine.as_str(), p.rows.len()), ("booth:1", 2), "{home}");
+        let row = &p.rows[0];
+        assert_eq!(row.says.len(), 1);
+        assert_eq!(
+            (row.says[0].text.as_str(), row.says[0].bad),
+            (
+                "Removed on Rack. Booth has a copy yet: remove that too.",
+                false
+            )
+        );
+        assert_eq!(p.carry, Carry::default(), "{home}");
+        assert_eq!(
+            row.remove_ask,
+            "Remove Stage left amp from the copy on Booth? What is sent stays as it is."
+        );
+    }
+    // Rack is not reached: nothing is known of what it has.
+    r.reachable = false;
+    let p = panel(&[b, r], "booth:1");
+    assert!(p.rows[0].says[0].text.contains("switch it on"));
+    assert_eq!(p.carry.engine, "booth:1");
+}
+
 /// The page was open when the computer that carried the lines died: its last answer stood in the way,
 /// and the button that the alert names was not there.
 #[test]
@@ -864,7 +1017,7 @@ fn a_page_that_was_open_offers_the_way_back() {
     assert_eq!((p.engine.as_str(), p.rows.len()), ("rack:1", 2));
     assert_eq!((p.carry.engine.as_str(), p.note.as_str()), ("rack:1", ""));
     assert!(p.carry.stop.is_empty());
-    assert_eq!(p.carry.question, "Rack sends to the Dante devices from now on. Nothing changes in Dante Controller. It sends what its copy has, and nothing that was changed since: Anyway Out 1 (Stage left amp): Stage box : 1 1, nothing; Anyway Out 2 (Lobby): nothing, nothing. Booth had this when it was last seen, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 2, not Stage box : 1 1; Anyway Out 3 (Truck). When Booth is back, press the button here again, so that it stops.");
+    assert_eq!(p.carry.question, "Rack sends to the Dante devices from now on. Nothing changes in Dante Controller. It sends what its copy has, and nothing that was changed since: Anyway Out 1 (Stage left amp): Stage box : 1 1, nothing; Anyway Out 2 (Lobby): nothing, nothing. Booth had this otherwise, and it is not sent: Anyway Out 1 channel 1: Stage box : 1 2, not Stage box : 1 1; Anyway Out 3 (Truck). When Booth is back, press the button here again, so that it stops.");
     // Heard all the same: only the page does not reach it.
     let r = rack(BOOTH, dante_carrier::SENDS);
     let p = panel(&[b.clone(), r], "rack:1");
