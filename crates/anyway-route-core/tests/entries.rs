@@ -1616,10 +1616,10 @@ fn another_name_on_the_second_path_alone_silences_whom_nothing_tells() {
         .into_iter()
         .enumerate()
     {
-        for again in [false, true] {
-            let what = format!("known {known}, renamed {renamed}, again {again}");
-            let mut w = W::new(&format!("name{n}{again}"));
-            let d = w.unit(0, 0, 11, 11, true);
+        for (again, origin) in [(false, 11), (true, 11), (false, 200), (true, 200)] {
+            let what = format!("known {known}, renamed {renamed}, again {again}, by {origin}");
+            let mut w = W::new(&format!("name{n}{again}{origin}"));
+            let d = w.unit(0, 0, origin, 11, true);
             let v = w.unit(1, 0, 13, 13, false);
             for i in [d, v] {
                 (w.units[i].twice, w.units[i].own2) = (true, true);
@@ -1631,6 +1631,17 @@ fn another_name_on_the_second_path_alone_silences_whom_nothing_tells() {
             let u = w.units[d].clone();
             w.enter(Click, &u, true);
             w.run(60_000);
+            if known && origin != 11 {
+                // Its announcer is another host: a person says that it is the one.
+                let stream = StreamRef {
+                    name: "Pulpit".into(),
+                    identity: None,
+                    sdp: None,
+                };
+                let id = EndpointId(w.id);
+                w.change(Change::SetSource { id, stream });
+                w.run(10_000);
+            }
             w.units[d].down = [true, false];
             w.run(5_000);
             if again {

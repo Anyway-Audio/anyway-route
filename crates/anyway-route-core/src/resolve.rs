@@ -3327,8 +3327,11 @@ fn group(
     let unit = unit.filter(|u| {
         let second = sub.its_second_here().filter(|_| path == 1);
         let its = |a| [u.from, second].contains(&Some(a)) || sub.device_at.contains(&a);
-        let plays = |(a, _): (Ipv4Addr, _)| its(a);
-        !sub.device_other && confirmed.is_some_and(plays)
+        // (On the second path it may play by what is known of it alone, not confirmed there.)
+        let there = sub.joined.as_ref().filter(|j| path == 1 && !j.listening);
+        let plays = confirmed.map(|(a, _)| a);
+        let plays = plays.or_else(|| there.and_then(|j| j.from[1]));
+        !sub.device_other && plays.is_some_and(its)
     });
     let ofs = [confirmed.map(|(_, of)| of), unit.and_then(|u| u.session)];
     let under = sub.under.iter().filter(|_| confirmed.is_some());
