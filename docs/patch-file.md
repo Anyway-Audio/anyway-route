@@ -59,6 +59,23 @@ Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; L
 `%APPDATA%\Anyway Route\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
+**Three kinds of file that nothing writes yet.** Their formats are set, and each is read back from the
+bytes in `crates/anyway-route-core/tests/golden/kept/` by the tests; what uses them comes later.
+
+- `sets/<set ID>.set`, a set of routes: the bytes of `AnywaySet` as AES70 carries it, whose first byte
+  is its format (1), then their CRC-32 in four bytes, the highest first, in every format. The one
+  before it is `<set ID>.set.previous`.
+- `place`: which computer this is. TOML: `format` (1), `device_id` (32 hexadecimal digits), `number`
+  (how often the place was taken, 0 to 9007199254740991), `seen` (the highest number another computer
+  was seen with in this place; left out: none) and `silent` (true: it plays and sends nothing until a
+  person says otherwise). Its last line is the patch file's checksum line, and must be there and match.
+  A damaged one is not the same as none. `device-id` stays as it is.
+- `<name>.anyway`, a whole system, made and read by the page or an app, never kept by an engine. JSON:
+  `format` (1), `made` (UTC milliseconds since 1970), `by`, `devices` (each `id`, `name`, `location`,
+  `version`, `number`, `patch` and `labels`, the two files as text), `lines` (the Dante lines' document),
+  `sets` (each set's file in base64) and `missing` (names of devices not reached). It holds every name,
+  address and route, and no password.
+
 **The log.** `anyway-route run` keeps one log for as long as it runs, named after the patch file:
 `patch.engine.log` beside `patch.toml`, or in `--log-dir`; with `--read-only` or `--pinned`, only in
 `--log-dir`. A line an entry:

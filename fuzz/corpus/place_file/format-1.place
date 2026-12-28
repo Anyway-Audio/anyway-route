@@ -1,0 +1,6 @@
+format = 1
+device_id = "abababababababababababababababab"
+number = 3
+seen = 4
+silent = true
+# crc32 c0f22187: written by Anyway Route over the lines above; remove this line if you edit the file by hand

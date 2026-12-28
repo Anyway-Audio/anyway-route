@@ -29,6 +29,7 @@ pub mod metrics;
 pub mod network;
 pub mod nmos;
 pub mod patch;
+pub mod place;
 pub mod profile;
 pub mod reach;
 pub mod read;
@@ -37,8 +38,10 @@ pub mod running;
 #[cfg(test)]
 mod seeds;
 pub mod send_state;
+pub mod sets;
 pub mod speakers;
 pub mod store;
+pub mod system;
 pub mod unit;
 pub mod view;
 pub mod words;

@@ -216,15 +216,14 @@ pub(super) fn listing_for(
 }
 
 /// The device core's TXT keys of this engine: its device ID and capability bits as
-/// GetDeviceInfo gives them, its state bits, and its firmware version (`major.minor.build`).
+/// GetDeviceInfo gives them, its state bits, its firmware version (`major.minor.build`) and the number of its place.
 pub(super) fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
     let identity = core.identity();
-    dnssd::AnywayKeys::new(
-        identity.aid,
-        identity.caps,
-        core.state_bits(),
-        control::firmware(),
-    )
+    let (caps, state) = (identity.caps, core.state_bits());
+    let mut keys = dnssd::AnywayKeys::new(identity.aid, caps, state, control::firmware());
+    // Not written while it is 0: a computer whose place nobody took announces what it did before.
+    keys.place = core.place().number;
+    keys
 }
 
 /// How often the interface the engine serves on is read again for the control network object

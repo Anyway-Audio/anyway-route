@@ -104,3 +104,12 @@ pub fn found_engine(record: &DeviceRecord) -> FoundEngine {
         addresses: crate::dante::ipv4(record.ways().iter().flat_map(|w| w.addresses())),
     }
 }
+
+/// The number of a device's place, from its `place=`; 0: it announces none, or no number.
+#[cfg_attr(not(test), allow(dead_code))] // Its caller comes with the place of a computer.
+pub fn found_place(record: &DeviceRecord) -> u64 {
+    let ways = record.ways().iter();
+    let numbers = ways.filter_map(|w| w.txt().anyway()).map(|k| k.place);
+    // Its two ways are updated one after the other: the newer number is the higher.
+    numbers.max().unwrap_or(0)
+}

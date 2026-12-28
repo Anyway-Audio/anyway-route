@@ -799,7 +799,7 @@ impl Store {
 
 /// Writes `bytes` to `path` through `<path>.tmp` (synced, then renamed), so the file is whole or
 /// absent; a temporary left by a failure is removed.
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let tmp = with_suffix(path, ".tmp");
     let written = (|| {
