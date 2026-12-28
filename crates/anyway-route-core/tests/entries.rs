@@ -164,9 +164,9 @@ struct W {
     given: bool,
     /// Whom a person accepted while it played on the second path alone, and who has not left the
     /// place since; and since when only the second path of what plays is sent on.
-    yes: Option<(usize, Ipv4Addr)>,
+    yes: Option<(usize, Ipv4Addr, usize)>,
     /// The same, also after the entry was set or turned on again.
-    said_yes: Option<(usize, Ipv4Addr)>,
+    said_yes: Option<(usize, Ipv4Addr, usize)>,
     alone: Option<u64>,
     told_beside: bool,
     /// Ports go down in this network.
@@ -530,7 +530,8 @@ impl W {
         {
             return;
         }
-        if own.iter().any(|(o, _)| *o == host(u.from)) {
+        let second = self.from[0].is_none() && u.own2;
+        if !second && own.iter().any(|(o, _)| *o == host(u.from)) {
             self.confirmed.insert(u.from);
         }
     }
@@ -565,7 +566,7 @@ impl W {
             known && (self.from[0].is_none() || !u.sends(0))
         };
         let accepted = |i: usize| {
-            self.said_yes == Some((i, self.units[i].at(1)))
+            self.said_yes == Some((i, self.units[i].at(1), self.units[i].group))
                 && (self.told_beside || self.alerts().contains("24"))
         };
         let wrong = |i: usize, r: &U| {
@@ -575,19 +576,20 @@ impl W {
         right.is_some_and(|r| self.plays.is_some_and(|i| wrong(i, r)))
     }
     /// Who has played on the second path alone for long enough to be known to do so, and from where.
-    fn alone_now(&self) -> Option<(usize, Ipv4Addr)> {
+    fn alone_now(&self) -> Option<(usize, Ipv4Addr, usize)> {
         let long = self.alone.is_some_and(|t| self.now - t >= 2_000);
         let i = self.plays.filter(|_| long)?;
         let u = &self.units[i];
         // (Not one that the engine has just left.)
         let still = self.from[1] == Some(u.at(1)) && self.from[0].is_none_or(|a| a == host(u.from));
-        still.then_some((i, u.at(1)))
+        still.then_some((i, u.at(1), u.group))
     }
     /// A person routes it again: whom that accepts there, and whether alert 24 was up, which it
     /// answers.
     fn says_yes(&mut self) {
         let yes = self.alone_now();
-        self.told_beside = yes.is_some() && self.alerts().contains("24");
+        let again = yes.is_some() && yes == self.said_yes;
+        self.told_beside = again && self.told_beside || self.alerts().contains("24");
         (self.yes, self.said_yes) = (yes, yes);
     }
     /// What alert 24 asks now.
@@ -2061,9 +2063,9 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                 .values()
                 .any(|(s, _)| !named(s) && place(s).is_some_and(here));
             // Whom a person accepted there plays for as long as it sends there, and nowhere else.
-            let gone = |(i, from): (usize, Ipv4Addr)| {
+            let gone = |(i, from, place): (usize, Ipv4Addr, usize)| {
                 let u = &w.units[i];
-                u.at(1) != from
+                (u.at(1), u.group) != (from, place)
                     || u.sends(0)
                     || !second_here(u)
                     || !here(u.group)
@@ -2075,7 +2077,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
             }
             let off = state.fine == Fine::Disabled;
             let from = |i: usize| w.units[i].from;
-            let away = |(i, _)| w.plays.map(from) != Some(from(i));
+            let away = |(i, ..)| w.plays.map(from) != Some(from(i));
             let away = w.yes.is_some_and(away) && !off;
             thrown = if away { thrown + 1 } else { 0 };
             if thrown > 30 {
