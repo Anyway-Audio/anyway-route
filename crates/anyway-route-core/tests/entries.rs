@@ -1296,6 +1296,65 @@ fn a_first_sender_has_no_alert_once_its_name_is_announced() {
     assert_eq!((w.plays, w.alerts().as_str()), (Some(a), ""));
 }
 
+/// Another device alone on the second path, played by a person's word and given by no announcement:
+/// the one announced as itself on the first path takes its place back as soon as it sends.
+/// (The random networks' seed 361002232.) One that its own announcement gives plays on.
+#[test]
+fn the_one_announced_as_itself_takes_its_place_back_from_the_second_path() {
+    for given in [false, true] {
+        let mut w = W::new(&format!("second-alone-{given}"));
+        // The other device sends two streams, both announced by a computer for it.
+        let other = w.unit(0, 0, 12, 11, true);
+        w.units[other].twice = true;
+        let shares = w.unit(1, 1, 12, 11, true);
+        let its = w.unit(0, 1, 15, 15, true);
+        for (i, next) in [(other, 3_700), (shares, 1_600), (its, 3_000)] {
+            (w.units[i].next, w.units[i].period) = (next, 30_000);
+        }
+        let u = w.units[other].clone();
+        // The second path is where that device sends its own.
+        w.enter(NameFirst, &u, true);
+        w.run(16_600);
+        // Another name is announced at its address before its own: in dispute.
+        w.restart();
+        for (i, next) in [(other, 300), (shares, 400), (its, 600)] {
+            w.units[i].next = w.now + next;
+        }
+        w.run(60_000);
+        assert_eq!(w.plays, Some(its), "{given}: {}", w.log.join("\n"));
+        w.units[its].on = false;
+        w.units[shares].on = false;
+        let k = w.units[shares].key();
+        w.forget(&k);
+        w.run(10_000);
+        w.change(Change::SetSource {
+            id: EndpointId(w.id),
+            stream: StreamRef {
+                name: "Pulpit".into(),
+                identity: None,
+                sdp: None,
+            },
+        });
+        w.run(60_000);
+        assert_eq!(w.plays, Some(other), "{given}: {}", w.log.join("\n"));
+        if given {
+            // It announces the name itself.
+            (w.units[other].origin, w.units[other].next) = (11, w.now + 100);
+            w.run(2_000);
+        } else {
+            // Renamed, and that is never announced.
+            (w.units[other].name, w.units[other].told) = (2, false);
+        }
+        (w.units[its].on, w.units[its].next) = (true, w.now + 10_000);
+        w.run(3_000);
+        let right = if given { other } else { its };
+        assert_eq!(w.plays, Some(right), "{given}: {}", w.log.join("\n"));
+        w.run(60_000);
+        assert_eq!(w.plays, Some(right), "{given}: {}", w.log.join("\n"));
+        assert_eq!(w.alerts(), "", "{given}: {}", w.log.join("\n"));
+    }
+}
+
 /// What a person accepted once is not asked again: with nothing announced, whoever was known
 /// before, over gaps and engine starts, with no wait.
 #[test]
