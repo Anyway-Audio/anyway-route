@@ -15,7 +15,7 @@ import { APP, engines, env, failed, finish, heard, ok, question, run, script, sh
 
 const PORT = 4444 + Math.floor(Math.random() * 2000);
 const call = async (method, path, body) => {
-  const r = await fetch(`http://127.0.0.1:${PORT}${path}`, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+  const r = await fetch(`http://127.0.0.1:${PORT}${path}`, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000) });
   const { value } = await r.json();
   if (!r.ok) throw new Error(`${path}: ${value.error}: ${value.message}`);
   return value;
