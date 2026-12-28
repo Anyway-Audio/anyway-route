@@ -2150,7 +2150,7 @@ impl Runner {
         if by_address && domain != self.domain {
             let own = self.domain;
             return Err(format!(
-                "PTP in domain {domain} is not received: with --ptp-unicast-master the engine has the clock of domain {own} alone"
+                "PTP in domain {domain} is not received: with --ptp-unicast-leader the engine has the clock of domain {own} alone"
             ));
         }
         let started = self.start_role(domain);
@@ -2341,7 +2341,7 @@ impl Runner {
         self.ptp_policy = policy;
     }
 
-    /// PTP by address, for a network that passes no multicast (`--ptp-unicast-master`,
+    /// PTP by address, for a network that passes no multicast (`--ptp-unicast-leader`,
     /// `--ptp-unicast-serve`): the clock of the engine's domain follows the clocks at these addresses,
     /// and serves nobody, or serves by address too while it leads. Off by default. Set before the engine
     /// starts, after `set_domain`.

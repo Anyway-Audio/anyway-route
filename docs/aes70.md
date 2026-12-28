@@ -1237,7 +1237,7 @@ engine's own clock lead.
   another grandmaster does. Until secure control (F4) every session may administer.
 
 **PTP by address** (off by default), for a network that passes no multicast, as behind a router.
-`anyway-route run --ptp-unicast-master <address>` (up to 8 times, for a choice of clocks) has the clock
+`anyway-route run --ptp-unicast-leader <address>` (up to 8 times, for a choice of clocks) has the clock
 of the engine's domain (`--domain`) ask the clocks at these addresses for their time (IEEE 1588-2019
 16.1, 17.4), and follow the best. They must serve by address, and UDP 319 and 320 must be open both
 ways. The engine then neither hears nor sends PTP multicast in that domain and serves nobody, whatever

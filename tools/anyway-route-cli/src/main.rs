@@ -299,7 +299,7 @@ struct Run {
     /// neither hears nor sends PTP multicast there and gives no time to others, whatever its clock
     /// role; no other PTP program may run on this machine. Not saved: only for this run
     #[arg(long, value_name = "ADDR", conflicts_with = "ptp_unicast_serve")]
-    ptp_unicast_master: Vec<IpAddr>,
+    ptp_unicast_leader: Vec<IpAddr>,
     /// PTP by address: while the engine's clock leads, machines on its own subnet that ask by address
     /// get its time (up to 64), beside its multicast. Not saved: only for this run
     #[arg(long, conflicts_with = "no_serve")]
@@ -777,16 +777,16 @@ impl Run {
 
     /// Whether a clock may serve: not with --no-serve, nor with --ptp never.
     fn may_serve(&self) -> bool {
-        !self.no_serve && self.ptp == PtpArg::Auto && self.ptp_unicast_master.is_empty()
+        !self.no_serve && self.ptp == PtpArg::Auto && self.ptp_unicast_leader.is_empty()
     }
 
-    /// PTP by address (--ptp-unicast-master, --ptp-unicast-serve, --ptp-unicast-client); why not, for
+    /// PTP by address (--ptp-unicast-leader, --ptp-unicast-serve, --ptp-unicast-client); why not, for
     /// an address that is not one machine's, or too many.
     fn ptp_unicast(&self) -> Result<UnicastConfig, String> {
         let why = |option: &str, e: UnicastAddressError| format!("{option}: {e}");
         let mut by_address = UnicastConfig::default();
-        by_address.masters = UnicastTable::new(&self.ptp_unicast_master)
-            .map_err(|e| why("--ptp-unicast-master", e))?;
+        by_address.masters = UnicastTable::new(&self.ptp_unicast_leader)
+            .map_err(|e| why("--ptp-unicast-leader", e))?;
         by_address.clients = UnicastClients::new(&self.ptp_unicast_client)
             .map_err(|e| why("--ptp-unicast-client", e))?;
         by_address.serve = self.ptp_unicast_serve;
@@ -795,8 +795,8 @@ impl Run {
 
     /// The line said at start for it.
     fn ptp_unicast_note(&self) -> Option<String> {
-        let (masters, serves) = (&self.ptp_unicast_master, self.ptp_unicast_serve);
-        if masters.is_empty() && !serves {
+        let (leaders, serves) = (&self.ptp_unicast_leader, self.ptp_unicast_serve);
+        if leaders.is_empty() && !serves {
             return None;
         }
         if self.ptp == PtpArg::Never {
@@ -805,10 +805,10 @@ impl Run {
             );
         }
         let domain = self.domain;
-        let all: Vec<String> = masters.iter().map(IpAddr::to_string).collect();
+        let all: Vec<String> = leaders.iter().map(IpAddr::to_string).collect();
         Some(match serves {
             true => format!("ptp: while the clock of domain {domain} leads, it serves by address too (--ptp-unicast-serve)"),
-            false => format!("ptp: the clock of domain {domain} follows by address, {}, and gives no time to others (--ptp-unicast-master)", all.join(", ")),
+            false => format!("ptp: the clock of domain {domain} follows by address, {}, and gives no time to others (--ptp-unicast-leader)", all.join(", ")),
         })
     }
 
@@ -4193,8 +4193,8 @@ mod tests {
         let off = run_of(&[]).unwrap();
         assert_eq!(off.ptp_unicast(), Ok(UnicastConfig::default()));
         assert!(off.may_serve() && off.ptp_unicast_note().is_none());
-        let master = "--ptp-unicast-master";
-        let two = run_of(&[master, "192.0.2.1", master, "198.51.100.7"]).unwrap();
+        let leader = "--ptp-unicast-leader";
+        let two = run_of(&[leader, "192.0.2.1", leader, "198.51.100.7"]).unwrap();
         let all: Vec<IpAddr> = two
             .ptp_unicast()
             .unwrap()
@@ -4215,20 +4215,20 @@ mod tests {
         assert!(by_address.serve && serves.may_serve());
         assert!(by_address.clients.contains("198.51.100.8".parse().unwrap()));
         for bad in [
-            &[serve, master, "192.0.2.1"][..],
+            &[serve, leader, "192.0.2.1"][..],
             &[serve, "--no-serve"],
             &["--ptp-unicast-client", "192.0.2.1"],
-            &[master, "clock.example"],
+            &[leader, "clock.example"],
         ] {
             assert!(run_of(bad).is_none(), "{bad:?}");
         }
         // Not one machine's address, and too many.
-        assert!(run_of(&[master, "224.0.1.129"])
+        assert!(run_of(&[leader, "224.0.1.129"])
             .unwrap()
             .ptp_unicast()
             .is_err());
         let nine: Vec<String> = (1..=9).map(|n| format!("192.0.2.{n}")).collect();
-        let nine: Vec<&str> = nine.iter().flat_map(|a| [master, a]).collect();
+        let nine: Vec<&str> = nine.iter().flat_map(|a| [leader, a]).collect();
         assert!(run_of(&nine).unwrap().ptp_unicast().is_err());
         let never = run_of(&[serve, "--ptp", "never"]).unwrap();
         assert!(never.ptp_unicast_note().unwrap().contains("no effect"));

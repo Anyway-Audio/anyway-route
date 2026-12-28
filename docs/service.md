@@ -91,7 +91,7 @@ journalctl -u anyway-route -f
 
 Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--name`,
 `--metrics 9100`, ...). On a network that passes no PTP multicast, as behind a router, for example,
-`ANYWAY_ROUTE_ARGS=--interface eth0 --ptp-unicast-master 192.0.2.7` follows the clock at that address
+`ANYWAY_ROUTE_ARGS=--interface eth0 --ptp-unicast-leader 192.0.2.7` follows the clock at that address
 ([aes70.md](aes70.md), "PTP by address"). What the unit does, and why:
 
 | Setting | Why |
