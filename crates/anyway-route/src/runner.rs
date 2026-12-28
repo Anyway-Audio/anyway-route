@@ -3988,6 +3988,51 @@ pub(crate) mod tests {
         }
     }
 
+    /// Beside a stream that plays its groups are joined once, for one pass, and what is learned of the cable then
+    /// is kept for every later time: all sockets on a group leave it together when the cable is back. One
+    /// that takes the cable for never away stays, and the system tells the switch nothing
+    /// (`scripts/test-short-break.sh`: up to 30 s of silence).
+    #[test]
+    fn what_is_known_of_the_cable_is_kept_from_one_look_to_the_next() {
+        let Some(interface) = interface() else { return };
+        let of = |n| StreamInfo {
+            destination: Ipv4Addr::new(239, 69, 250, n),
+            ..unsent(interface, "anyway-route cable known", 77, 5177)
+        };
+        let (s, other) = (of(100), of(101));
+        let paths = [Some((interface, &s)), None];
+        let mut ear = Ear::default();
+        let start = net::local_now_ns();
+        let ms = |n: i64| start + n * 1_000_000;
+        let (mut opened, mut passes) = (0, 0);
+        for pass in 0..300 {
+            let was = ear.is_open();
+            ear.learn(paths, ms(pass * 10));
+            opened += usize::from(ear.is_open() && !was);
+            passes += usize::from(ear.is_open());
+        }
+        assert_eq!((opened, passes), (1, 1), "in 3 s");
+        let known = |ear: &Ear| ear.known[0].map(|(_, _, m)| m).unwrap();
+        let mut fresh = Membership::joined(s.destination, interface);
+        fresh.heard(i64::MIN);
+        let kept = known(&ear);
+        assert_ne!(kept, fresh, "it has looked at the cable");
+        // Silent for a second: listened to, with what was known, and as a member.
+        ear.open(paths, ms(3_000));
+        let (socket, membership) = ear.sockets[0].as_ref().unwrap();
+        assert_ne!(*membership, fresh);
+        let again = socket.join_multicast_v4(&s.destination, &interface);
+        assert!(again.is_err(), "it is a member already");
+        ear.read(ms(3_100));
+        ear.close();
+        assert_ne!(known(&ear), kept, "the last look counts");
+        // Of another group nothing is known.
+        ear.open([Some((interface, &other)), None], ms(3_200));
+        let mut fresh = Membership::joined(other.destination, interface);
+        fresh.heard(i64::MIN);
+        assert_eq!(ear.sockets[0].as_ref().unwrap().1, fresh);
+    }
+
     /// Packets that are not as described for a part of each second are one misread stream, not one
     /// that comes and goes; it is over 3 s after the last, or when nothing comes.
     #[test]
@@ -6031,6 +6076,77 @@ pub(crate) mod tests {
             sends.store(NOBODY, Ordering::Relaxed);
             let _ = sending.join();
         }
+    }
+
+    /// A unicast stream chosen in place of another at its address and port. Not announced yet, so not joined:
+    /// the first plays on. Joined, and nothing comes: silence, which is said to be that, with nothing said to
+    /// be still heard; and the first is heard again at once when it is chosen again.
+    #[test]
+    fn a_unicast_stream_that_never_comes_is_silence_and_the_one_before_can_be_had_again() {
+        let of = |name: &str| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            channels: 2,
+            ..unsent(Ipv4Addr::LOCALHOST, name, 90, 5203)
+        };
+        let (a, b) = (of("anyway-route port held"), of("anyway-route port empty"));
+        let action = |s: &StreamInfo, to: u32| {
+            let mut j = join(s);
+            if let Action::Join { id, from, .. } = &mut j {
+                (*id, *from) = (to, [None; 2]);
+            }
+            j
+        };
+        let map = Some(vec![Some(0), None]);
+        let sends = Arc::new(AtomicUsize::new(0));
+        let sending = unicast_senders(5203, sends.clone());
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::LOCALHOST, opener(&sink));
+        let mut card = Card::new(&sink, 2);
+        runner.set_wanted(vec![Some(1), None], BTreeSet::new());
+        runner.apply(&action(&a, 1), map.clone()).unwrap();
+        until_playing(&mut runner, &mut card);
+        let mut run = |runner: &mut Runner, blocks: usize| {
+            let from = card.out.len();
+            let mut last = None;
+            for _ in 0..blocks {
+                card.run_blocks(1);
+                last = runner.reports(net::local_now_ns()).pop();
+                runner.collect();
+            }
+            (Card::channel(&card.out[from..], 0, 2), last)
+        };
+        run(&mut runner, 40);
+        // Another subscription is to play there, whose stream nobody announces.
+        runner.set_wanted(vec![Some(2), None], BTreeSet::from([1]));
+        runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+        let (heard, _) = run(&mut runner, 250);
+        whole(&heard, "until the other is announced");
+        assert_eq!(runner.still_heard(net::local_now_ns()).len(), 1);
+        // It is announced, and the first one's device stops: nothing comes.
+        sends.store(NOBODY, Ordering::Relaxed);
+        let _ = sending.join();
+        runner.apply(&action(&b, 2), map.clone()).unwrap();
+        run(&mut runner, 20);
+        let (heard, report) = run(&mut runner, 250);
+        assert_eq!(peak(&heard), 0.0);
+        let (id, report) = report.unwrap();
+        assert!(id == 2 && report.joined && !report.playing, "{report:?}");
+        assert_eq!(report.packet_age_ms, None);
+        assert!(runner.still_heard(net::local_now_ns()).is_empty());
+        // The first one is chosen again, and sends.
+        let sends = Arc::new(AtomicUsize::new(0));
+        let sending = unicast_senders(5203, sends.clone());
+        runner.set_wanted(vec![Some(1), None], BTreeSet::from([2]));
+        runner.apply(&Action::Leave { id: 2 }, None).unwrap();
+        runner.apply(&action(&a, 1), map).unwrap();
+        let (heard, _) = run(&mut runner, 100);
+        let silent = heard.iter().take_while(|s| s.abs() < 0.01).count() / 48;
+        println!("measured, chosen again: {silent} ms silent");
+        assert!(silent < 400, "{silent} ms silent");
+        assert!((heard[heard.len() - 1] - 0.125).abs() < 0.01);
+        runner.stop_all();
+        sends.store(NOBODY, Ordering::Relaxed);
+        let _ = sending.join();
     }
 
     /// A pair of unicast paths, whose second could not be joined at first: the session on both finds the old

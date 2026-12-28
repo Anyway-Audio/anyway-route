@@ -17,6 +17,8 @@
 #   scripts/test-short-break.sh                  a few breaks of each length
 #   SHORT_BREAK_TIMES=50 scripts/test-short-break.sh
 #   SHORT_BREAK_MS="5 999"                  only these lengths
+#   SHORT_BREAK_FIRST=12                    only the first break after a start, of each length, as
+#                                           nothing was known of the cable before: so many starts, 6 at once
 #   SHORT_BREAK_WATCH="tcpdump -lni cable igmp"  run at the switch meanwhile
 #   SHORT_BREAK_LISTENS=15                  the switch takes nothing for 2 x 15 s
 #                                           after the link is up (spanning tree)
@@ -92,4 +94,20 @@ cd "$(dirname "$0")/.."
 binary=${ANYWAY_TEST_BIN:-$(cargo test -p anyway-route --test nmos_connections --no-run --message-format=json |
     sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)}
 [ -x "$binary" ] || { echo "the test binary was not built" >&2; exit 1; }
+if [ -n "${SHORT_BREAK_FIRST:-}" ]; then
+    first=$SHORT_BREAK_FIRST
+    export SHORT_BREAK_FIRST= SHORT_BREAK_TIMES=1 ANYWAY_TEST_BIN="$binary"
+    bad=0
+    while [ "$first" -gt 0 ]; do
+        runs=
+        for _ in 1 2 3 4 5 6; do
+            [ "$first" -gt 0 ] || break
+            first=$((first - 1))
+            sh "$0" &
+            runs="$runs $!"
+        done
+        for run in $runs; do wait "$run" || bad=1; done
+    done
+    exit $bad
+fi
 exec unshare -Urnm sh "$0" --inside "$binary"

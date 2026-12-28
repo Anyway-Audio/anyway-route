@@ -844,4 +844,196 @@ mod tests {
             }
         }
     }
+
+    /// Outputs that change streams at random, many at once, while feeds come and go in every order: one
+    /// whose stream goes on is never quieter than the quieter of the two, whatever the streams do that it
+    /// has lost; and one whose stream stops is faded out.
+    #[test]
+    fn outputs_that_change_at_random_dip_for_no_stream_they_have_lost() {
+        const OUTPUTS: usize = 4;
+        const LEVELS: [f32; 4] = [0.3, 0.4, 0.5, 0.6];
+        struct Fed {
+            id: FeedId,
+            stats: Arc<PlayerStats>,
+            stream: usize,
+            map: Vec<bool>,
+            /// It has lost some of them.
+            lost: bool,
+        }
+        let runs = std::env::var("GUARD_RUNS").map_or(20, |n| n.parse().unwrap());
+        let (mut changes, mut stops) = (0, 0);
+        for seed in 1..=runs {
+            let block = [128, 256, 480, 1_024][seed as usize % 4];
+            let mut sim = Sim::new(TestSink::guarded(OUTPUTS, RATE), OUTPUTS, block, seed);
+            LEVELS.iter().for_each(|l| {
+                sim.stream(&[*l]);
+            });
+            let mut feeds: Vec<Fed> = Vec::new();
+            // What each output is to play.
+            let mut plays: [Option<usize>; OUTPUTS] = [None; OUTPUTS];
+            (0..300 * 48 / block).for_each(|_| sim.block());
+            for _ in 0..40 {
+                // What each output is heard to play now.
+                let heard = |n: usize| {
+                    let is = |s: &usize| (sim.plays(n) - LEVELS[*s]).abs() < 1e-3;
+                    plays[n].filter(|s| sim.streams[*s].sends && is(s))
+                };
+                let was: Vec<Option<usize>> = (0..OUTPUTS).map(heard).collect();
+                // One stream for some outputs, which may have it already on others.
+                let stream = sim.random(4) as usize;
+                if !sim.streams[stream].sends {
+                    sim.streams[stream].sends = true;
+                    (0..200 * 48 / block).for_each(|_| sim.block());
+                }
+                let some = 1 + sim.random((1 << OUTPUTS) - 1);
+                let off = sim.random(4) == 0;
+                for (n, plays) in plays
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(n, _)| some >> n & 1 == 1)
+                {
+                    match off {
+                        true if n % 2 == 0 => *plays = None,
+                        _ => *plays = Some(stream),
+                    }
+                }
+                let from = sim.frames();
+                // Each stream whose outputs are others now has a new feed, and its old one goes at once, or once
+                // the new one has begun, or a little later.
+                let mut late = Vec::new();
+                for s in 0..4 {
+                    let map: Vec<bool> = plays.iter().map(|p| *p == Some(s)).collect();
+                    let old = feeds.iter().position(|f| f.stream == s);
+                    if old.map_or(!map.contains(&true), |o| {
+                        !feeds[o].lost && feeds[o].map == map
+                    }) {
+                        continue;
+                    }
+                    // One that is silent may stay as it is, with outputs that it has lost.
+                    if let Some(o) = old.filter(|_| map.contains(&true) && !sim.streams[s].sends) {
+                        feeds[o].lost = true;
+                        continue;
+                    }
+                    let old = old.map(|o| feeds.remove(o));
+                    if map.contains(&true) {
+                        let reader = sim.streams[s].reader.clone();
+                        let offset = LinkOffset::automatic(RATE, 480);
+                        let channels = map.iter().map(|m| m.then_some(0)).collect();
+                        let (clock, media) = (sim.clock(), sim.media());
+                        let config =
+                            FeedConfig::new(reader, clock, media, offset, OUTPUTS, channels);
+                        let (id, stats) = sim.sink.clone().add(config).unwrap();
+                        feeds.push(Fed {
+                            id,
+                            stats,
+                            stream: s,
+                            map,
+                            lost: false,
+                        });
+                    }
+                    let Some(old) = old else { continue };
+                    let gives =
+                        (0..OUTPUTS).any(|n| old.map[n] && plays[n].is_some_and(|p| p != s));
+                    match sim.random(2) {
+                        // (Not where another stream is to follow: it has yet to begin.)
+                        0 if !gives => sim.sink.clone().remove(old.id),
+                        _ => late.push((old, sim.random(3))),
+                    }
+                }
+                let mut blocks = 0;
+                let begun = |sim: &Sim, feeds: &[Fed]| {
+                    let mut heard = feeds.iter().filter(|f| sim.streams[f.stream].sends);
+                    heard.all(|f| f.stats.start() == FeedStart::Began)
+                };
+                while !late.is_empty() || !begun(&sim, &feeds) {
+                    sim.block();
+                    blocks += 1;
+                    assert!(blocks < 48_000 / block, "seed {seed}: not begun");
+                    if begun(&sim, &feeds) {
+                        late.retain_mut(|(old, after)| {
+                            let goes = *after == 0;
+                            if goes {
+                                sim.sink.clone().remove(old.id);
+                            }
+                            *after = after.saturating_sub(1);
+                            !goes
+                        });
+                    }
+                }
+                changes += 1;
+                // Streams stop, whether anybody hears them or not, for a moment or for good.
+                for s in 0..4 {
+                    if sim.random(4) == 0 {
+                        sim.streams[s].sends = false;
+                    }
+                }
+                // (What is held back is of the change before, for 5 ms.)
+                let more = 15 + sim.random(120) as usize;
+                (0..more * 48 / block + 1).for_each(|_| sim.block());
+                for n in 0..OUTPUTS {
+                    let (Some(before), Some(now)) = (was[n], plays[n]) else {
+                        continue;
+                    };
+                    if !sim.streams[before].sends || !sim.streams[now].sends {
+                        continue;
+                    }
+                    let least = LEVELS[before].min(LEVELS[now]) - 0.001;
+                    let low = sim.below_ms(n, from, least);
+                    assert_eq!(
+                        low, 0.0,
+                        "seed {seed}, blocks of {block}: output {n}, {before} to {now}"
+                    );
+                }
+            }
+            // All streams stop: each output fades, whoever has gone before.
+            let from = sim.frames();
+            let sent: Vec<bool> = sim.streams.iter().map(|s| s.sends).collect();
+            sim.streams.iter_mut().for_each(|s| s.sends = false);
+            (0..200 * 48 / block).for_each(|_| sim.block());
+            for (n, out) in sim.out.iter().enumerate() {
+                let (step, _) = largest_step(&out[from..]);
+                assert!(
+                    step <= 0.6 / 240.0 + 1e-4,
+                    "seed {seed}: output {n} has a step of {step}"
+                );
+                assert_eq!(*out.last().unwrap(), 0.0);
+                stops += usize::from(plays[n].is_some_and(|p| sent[p]));
+            }
+        }
+        assert!(changes >= 40 * runs as usize && stops > runs as usize);
+    }
+
+    /// One that never began has taken nothing: what it was to replace is heard on, and is faded when it
+    /// breaks off. So it is when its stream sends, and it was taken out before it was heard.
+    #[test]
+    fn what_a_feed_that_never_began_was_to_take_is_still_faded() {
+        for block in [128, 480, 1_024] {
+            for sends in [false, true] {
+                let (mut sim, _) = two(block, 1);
+                sim.streams[1].sends = sends;
+                (0..100 * 48 / block).for_each(|_| sim.block());
+                let reader = sim.streams[1].reader.clone();
+                let offset = LinkOffset::automatic(RATE, 480);
+                let (clock, media) = (sim.clock(), sim.media());
+                let config = FeedConfig::new(reader, clock, media, offset, 1, vec![Some(0)]);
+                let (id, stats) = sim.sink.clone().add(config).unwrap();
+                if !sends {
+                    (0..200 * 48 / block).for_each(|_| sim.block());
+                }
+                sim.sink.clone().remove(id);
+                (0..100 * 48 / block).for_each(|_| sim.block());
+                assert_eq!(stats.start(), FeedStart::Never);
+                assert!((sim.plays(0) - 0.5).abs() < 1e-5, "it is heard on");
+                let from = sim.frames();
+                sim.streams[0].sends = false;
+                (0..300 * 48 / block).for_each(|_| sim.block());
+                let (step, _) = largest_step(&sim.out[0][from..]);
+                assert!(
+                    step <= 0.5 / 240.0 + 1e-4,
+                    "blocks of {block}: a step of {step}"
+                );
+                assert_eq!(sim.plays(0), 0.0);
+            }
+        }
+    }
 }
