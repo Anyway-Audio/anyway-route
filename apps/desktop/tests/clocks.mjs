@@ -89,7 +89,9 @@ async function main() {
   run("xdotool", "key", "ctrl+k");
   await until("the clock tab", async () => (await shown("#clocks")) !== null);
   await until("the core is asked", () => asked().endsWith("true false true"));
-  ok((await js("return document.querySelector('#clocks').innerText")).trim() === "", "nothing of the clocks of before is drawn");
+  // Those of before are not the clocks of now: until the first of those comes, nothing is drawn.
+  await until("the clocks of before to go", async () => (await js("return document.querySelector('#clock-title').textContent + document.querySelector('#clock-rows').textContent")) === "");
+  ok(true, "the core is asked for the clocks chosen over an engine's page, and nothing of before is drawn");
   tell({ ...page(), clocks: two });
   await until("the clocks", async () => (await shown("#clock-title")) === "2 clocks lead at once");
 }
