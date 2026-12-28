@@ -1118,10 +1118,9 @@ impl Inner {
             let mut said: Vec<String> = Vec::new();
             said.extend(why);
             if let Some(was) = self.moved.get(&d.id).filter(|_| d.reachable) {
-                let name = d.shown_name();
                 said.push(match was {
-                    Some(was) => words::by_another_name(&name, was),
-                    None => words::at_another_address(&name, &self.last_place(&d.id)),
+                    Some(was) => words::by_another_name(&d.shown_name(), was),
+                    None => words::at_another_address(&self.last_place(&d.id)),
                 });
             }
             if let Some(id) = device_id(d) {
@@ -2219,6 +2218,7 @@ impl Control {
 
     /// By device: the last connection on which what answers for it may be another with its ID.
     /// What was planned before is for the person to plan again.
+    #[cfg(any(test, feature = "listen"))]
     pub(crate) fn moves(&self) -> BTreeMap<String, u64> {
         lock(&self.inner).moves.clone()
     }

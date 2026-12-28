@@ -408,10 +408,15 @@ fn the_best_is_said_of_those_that_say_how_good_they_are() {
     let desk = leads("Desk", "00-00-5E-FF-FE-00-53-0A", 6);
     let amp = leads("Amp", "00-00-5E-FF-FE-00-53-0B", 135);
     let p = page(&[desk.clone(), amp.clone()]);
-    assert_eq!(p.clocks[0].said.last().unwrap(), "Best clock here.");
+    let last = |p: &ClockPage, name: &str| {
+        let mut all = p.clocks.iter();
+        let its = all.find(|c| c.name == name).unwrap();
+        its.said.last().unwrap().clone()
+    };
+    assert_eq!(last(&p, "Desk"), "Best clock here.");
     let source = "Does not say where it takes its time from.";
-    assert_eq!(p.clocks[1].said, [source]);
+    assert_eq!(last(&p, "Amp"), source);
     let p = page(&[desk, amp, engine("Old", "Old")]);
     let best = "Best of those that say how good they are.";
-    assert_eq!(p.clocks[0].said.last().unwrap(), best);
+    assert_eq!(last(&p, "Desk"), best);
 }

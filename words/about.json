@@ -514,14 +514,13 @@
     ]
   },
   "app_elsewhere_now": {
-    "note": "On a device’s row: nothing tells whether it is the same device or a copy of it. TAKE stays as it is.",
+    "note": "On a device’s row: nothing tells whether it is the same device or a copy of it. What was planned for TAKE there waits until it is planned again.",
     "places": [
-      { "name": "address", "kind": "literal", "example": "192.0.2.10:65000" },
-      { "name": "device", "kind": "name", "example": "Desk" }
+      { "name": "address", "kind": "literal", "example": "192.0.2.10:65000" }
     ]
   },
   "app_renamed_now": {
-    "note": "On a device’s row: another name and the same ID at the same address; nothing tells whether it is the same device. TAKE stays as it is.",
+    "note": "On a device’s row: another name and the same ID at the same address; nothing tells whether it is the same device. What was planned for TAKE there waits until it is planned again.",
     "places": [
       { "name": "device", "kind": "name", "example": "Lobby" },
       { "name": "was", "kind": "name", "example": "Desk" }

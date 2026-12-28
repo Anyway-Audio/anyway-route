@@ -76,8 +76,8 @@ pub const PAGE_NOT_FOUND: &str = "Not found";
 pub const PAGE_STREAM_NOT_FOUND: &str = "the stream is not found on the network";
 pub const APP_OTHER_NOW: &str = "Not done: {device} answers there now, not {was}. Look again.";
 pub const APP_CONNECTED_ANEW: &str = "Not done: {device} has connected again since. Look again.";
-pub const APP_ELSEWHERE_NOW: &str = "A device with the same ID is now at another address: {address}. If it is {device}, plan again what waits for TAKE.";
-pub const APP_RENAMED_NOW: &str = "{device} answers here now, with the ID of {was}. If it is the same device, plan again what waits for TAKE.";
+pub const APP_ELSEWHERE_NOW: &str = "A device with the same ID is now at another address: {address}. If it is the same, plan again.";
+pub const APP_RENAMED_NOW: &str = "{device} answers here now, with the ID of {was}. If it is the same device, plan again.";
 pub const APP_ONLY_FOUND: &str = "It was found on the network and is not saved. It leaves the list by itself.";
 pub const APP_NO_ROUTES: &str = "This device takes no routes. Only Anyway Route engines do.";
 pub const APP_OTHER_NETWORK: &str = "It is on another network. Join that network to use it.";
@@ -229,8 +229,8 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_stream_not_found", "the stream be nowhere on the horizon"),
         ("app_other_now", "Belayed: {device} answers there now, not {was}. Look again."),
         ("app_connected_anew", "Belayed: {device} has come alongside anew. Look again."),
-        ("app_elsewhere_now", "A ship with the same ID now lies at another berth: {address}. If she be {device}, plan again what waits for TAKE."),
-        ("app_renamed_now", "{device} answers here now, wearin’ the ID of {was}. If she be the same ship, plan again what waits for TAKE."),
+        ("app_elsewhere_now", "A ship with the same ID now lies at another berth: {address}. If she be the same, plan again."),
+        ("app_renamed_now", "{device} answers here now, wearin’ the ID of {was}. If she be the same ship, plan again."),
         ("app_only_found", "She was spied on the horizon and is in no log. She leaves the list by herself."),
         ("app_no_routes", "This ship takes no orders. Only Anyway Route engines do."),
         ("app_other_network", "She sails another sea. Go there to use her."),

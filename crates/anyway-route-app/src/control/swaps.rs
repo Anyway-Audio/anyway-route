@@ -626,7 +626,7 @@ fn one_with_the_same_id_elsewhere_is_said() {
     control.found_nearby("192.0.2.42", 65000, "Desk".into());
     assert_eq!(connects(&control, B, "Desk", Some([1; 16])), A);
     let said = "A device with the same ID is now at another address: 192.0.2.42:65000. \
-                If it is \u{2068}Desk\u{2069}, plan again what waits for TAKE.";
+                If it is the same, plan again.";
     assert_eq!(control.note_of(A).as_deref(), Some(said));
     let first = moves(&control).unwrap();
     // It connects again there: nothing new.

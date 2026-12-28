@@ -597,11 +597,10 @@ pub fn another_by_now(now: &str, was: &str) -> String {
     fill(screen::APP_OTHER_NOW, &[("device", &now), ("was", &was)])
 }
 
-/// Of the row of `device`: what says its ID answers at `address`, where it was not before, and
-/// nothing tells whether it is the same one or a copy.
-pub fn at_another_address(device: &str, address: &str) -> String {
-    let places = [("address", address), ("device", &short_name(device))];
-    fill(screen::APP_ELSEWHERE_NOW, &places)
+/// On a device's row: what says its ID answers at `address`, where it was not before, and nothing
+/// tells whether it is the same one or a copy.
+pub fn at_another_address(address: &str) -> String {
+    fill(screen::APP_ELSEWHERE_NOW, &[("address", address)])
 }
 
 /// The same where `device` answers at the address of `was`, with its ID and another name.
@@ -890,8 +889,10 @@ pub(crate) mod tests {
             places.extend([
                 ("identity", "00-00-5E-FF-FE-00-53-01"),
                 ("within", "100 ns"),
+                ("address", "192.168.100.100:65000"),
+                ("all", "64"),
             ]);
-            places.extend([("class", "135"), ("domain", "127")]);
+            places.push(("domain", "127"));
             let said = fill(text, &places);
             assert!(!said.contains('{'), "{key}: {said}");
             assert!(said.chars().count() <= 120, "{key}: {said}");
