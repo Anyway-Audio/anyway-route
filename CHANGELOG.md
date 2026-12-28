@@ -105,6 +105,9 @@ Known limits:
 - **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was the first.
 - **What you answered about another sender stands when you route again.** If that device was off, the answer was
   forgotten, and the same alert came once more when it was back.
+- **The right device is played again when it is back.** If you routed a stream of two paths again while another device
+  alone was heard on its second path, that one played on after the right one had come back on the first, and no alert
+  said so for up to 5 minutes. The one that announces the stream itself now takes its place within 3 s.
 - **`--profile small` takes 30.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
   `scripts/test-memory.sh`). The program's file is 11.4 MB, not 18.8.
 - **With more than 1,024 streams announced on the network** a new one could stay missing until it was announced anew.

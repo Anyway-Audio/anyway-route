@@ -118,7 +118,9 @@
 //!   join listens first (`Action::Join::listen`): the runner reports who sends in windows of
 //!   [`LISTEN_MS`], and the table in `who` decides, here alone. A second path that is closed or down
 //!   while the first plays is looked at once a second, and joined over the session that runs once
-//!   its sender is known. A session that falls silent stays with its senders for as long as the
+//!   its sender is known. While the second plays alone, by a sender that no announcement gives (also
+//!   one a person routed), the sender of the only announcement of the name on the first path is
+//!   played as soon as it sends something else there. A session that falls silent stays with its senders for as long as the
 //!   table would take them again, and is listened beside. A sender that an announcement of its
 //!   name gives, or that a person routed,
 //!   is kept in the patch ([`Unit::by`]); one that has only played for long is not. An entry is
@@ -3608,7 +3610,18 @@ fn settle(
                         let same = who::second(two, [&heard[0], &heard[1]], Some(a), frames);
                         over = same == Some(b);
                         let unsure = sub.confirmed[1].is_none() || sub.doubt.is_some();
-                        let yields = who == Who::Play(a) && unsure && who::is_told(one, a);
+                        // One that no announcement gives, also by a person's word, gives way as on one
+                        // path: to the sender of the only announcement of the name there, when it is
+                        // heard to send something else.
+                        let ungiven = !one.bare
+                            && j.from[0].is_none()
+                            && one.senders == [a]
+                            && heard[1].iter().any(|h| h.from == b)
+                            && !two.own.as_ref().is_some_and(|own| own.contains(&b))
+                            && !two.device.contains(&b)
+                            && two.filter != Some(b);
+                        let yields =
+                            who == Who::Play(a) && (ungiven || unsure && who::is_told(one, a));
                         if (over || yields) && j.from != [Some(a), same] {
                             next = Some([Some(a), same]);
                             moved = (who == Who::Moved(a)).then_some(a);
