@@ -9,15 +9,22 @@
 //! The app's own lock keeps in a file what a reload of the page keeps ([`Take::saved`]): the system
 //! closes an app when it likes, and what was planned is there at the next start. Nothing of it is
 //! carried out by itself.
+//!
+//! At the very first start after an installation the app's lock stands on Direct, so that whoever
+//! opens it sees at once what a press does (the owner, 2026-12-28), and does so at each start, with
+//! no time limit, until the lock is pressed or held for the first time. From then on it opens Locked.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use anyway_route_core::view::lock::Mode;
-use anyway_route_core::view::take::{Fields, Take};
-use anyway_route_core::view::{display_name, Device, Plan};
+use anyway_route_core::view::listen::{Ear, ListenSource};
+use anyway_route_core::view::lock::{self, Mode, Target};
+use anyway_route_core::view::matrix::{col_key, LISTEN_DEVICE};
+use anyway_route_core::view::take::{Fields, Take, LOST_MS};
+use anyway_route_core::view::{self, display_name, Device, Plan};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::api::CoreError;
@@ -27,6 +34,12 @@ use crate::{awake, words, RouteView};
 /// The file in the core's state directory.
 #[cfg(feature = "listen")]
 pub(crate) const FILE: &str = "planned.txt";
+
+/// Beside it, there from the first start on: [`UNTOUCHED`] until the lock is touched.
+#[cfg(feature = "listen")]
+pub(crate) const FIRST_FILE: &str = "lock.txt";
+#[cfg(feature = "listen")]
+const UNTOUCHED: &str = "untouched";
 
 /// The most of the file read: far more than a plan of every output of a large system.
 #[cfg(feature = "listen")]
@@ -45,7 +58,67 @@ pub struct Lock {
     silent: Mutex<Silent>,
     /// The lock of the device's page that is open, if one is.
     fields: Mutex<Option<Fields>>,
+    /// Locked after `take`, never before it.
+    ears: Mutex<Ears>,
     kept: Option<Edits>,
+    first: Option<First>,
+}
+
+/// An app whose lock nobody had touched when it started.
+struct First {
+    /// Nobody has yet.
+    untouched: AtomicBool,
+    file: Arc<Kept>,
+}
+
+/// What is planned for the phone's own ears. The rules know how many wait
+/// ([`Take::set_ears`]); what they are is kept here, and with the rest over a restart.
+#[derive(Default)]
+struct Ears {
+    planned: BTreeMap<Ear, EarEdit>,
+    /// Until when TAKE waits for a stream not seen yet: for a while after a restart that kept one.
+    wait_until: u64,
+    /// It waits now, as of the last [`Lock::state`].
+    waits: bool,
+    /// Of the TAKE pressed: for the app to carry out ([`Lock::ears_taken`]).
+    taken: Vec<EarEdit>,
+}
+
+impl Ears {
+    /// What a restart keeps, after [`Take::saved`]: records which that passes over.
+    fn saved(&self) -> String {
+        let each = self.planned.values().filter_map(|e| {
+            let e = serde_json::to_string(e).ok()?;
+            Some(format!("{EAR}{e}{END}"))
+        });
+        each.collect()
+    }
+
+    fn restored(saved: &str) -> Ears {
+        let each = saved.split(END).filter_map(|one| one.strip_prefix(EAR));
+        let each = each.filter_map(|e| serde_json::from_str::<EarEdit>(e).ok());
+        Ears {
+            planned: each.map(|e| (e.ear, e)).collect(),
+            wait_until: awake::steady_ms() + LOST_MS,
+            ..Ears::default()
+        }
+    }
+}
+
+/// How the record of an ear begins in the file, and what ends a record ([`Take::saved`]'s). JSON
+/// holds neither character.
+const EAR: &str = "ear\u{6}";
+const END: char = '\u{7}';
+
+/// One ear, to play `source` (`on`) or to stop playing it.
+#[derive(Serialize, Deserialize)]
+struct EarEdit {
+    ear: Ear,
+    source: ListenSource,
+    on: bool,
+    row: String,
+    /// The crossing in words.
+    said: String,
 }
 
 /// The devices that gave no answer to a take, for [`Lock::heard`].
@@ -115,12 +188,96 @@ impl Lock {
     fn take(&self) -> Held<'_> {
         Held {
             take: self.take.lock().unwrap_or_else(PoisonError::into_inner),
+            ears: &self.ears,
             kept: self.kept.as_ref(),
         }
     }
 
+    fn ears(&self) -> MutexGuard<'_, Ears> {
+        self.ears.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A press in Edit on the crossing of `row` and `col` where that is one of the phone's ears:
+    /// planned, or dropped where it was planned. What it did, in words, or as
+    /// [`Lock::edit_unless`] (`ask`: about the one that sends it); none for any other crossing.
+    fn edit_ear(
+        &self,
+        view: &RouteView,
+        row: &str,
+        col: &str,
+        ask: bool,
+    ) -> Option<Result<String, Option<String>>> {
+        let target = Target::Cell {
+            row: row.to_string(),
+            col: col.to_string(),
+        };
+        // What the press would do in Direct: which ear, and what it is to play.
+        let is = lock::tap(&view.matrix, &view.devices, Mode::Direct, &target);
+        let lock::Tap::Listen { ear, source } = is else {
+            return None;
+        };
+        let words = lock::crossing(&view.matrix, &view.devices, Mode::Edit, row, col);
+        let mut take = self.take();
+        if take.mode() != Mode::Edit {
+            return Some(Ok(String::new()));
+        }
+        take.pressed(awake::steady_ms());
+        let mut ears = self.ears();
+        let on = view.matrix.route(row, col).is_none();
+        let drops = ears.planned.get(&ear).is_some_and(|e| e.row == row);
+        // To stop listening nothing is asked.
+        if ask && on && !drops {
+            return Some(Err(None));
+        }
+        let was = ears.planned.remove(&ear);
+        let said = match was.filter(|e| e.row == row) {
+            Some(e) => format!("{} · dropped", e.said),
+            None => {
+                let off = if on { "" } else { " · off" };
+                let said = format!("{}{off}", words.map(|w| w.short).unwrap_or_default());
+                let e = EarEdit {
+                    ear,
+                    source,
+                    on,
+                    row: row.to_string(),
+                    said: said.clone(),
+                };
+                ears.planned.insert(ear, e);
+                said
+            }
+        };
+        take.set_ears(ears.planned.len());
+        Some(Ok(said))
+    }
+
+    /// What the TAKE pressed last has for the phone's ears, given once: a list of `ear`, `source`,
+    /// `on` and the `row` it was planned on. The app's to carry out, for it has the audio session: each ear is set as it says
+    /// ([`crate::MobileCore::set_listen`]).
+    pub fn ears_taken(&self) -> String {
+        let taken = std::mem::take(&mut self.ears().taken);
+        let each = taken
+            .iter()
+            .map(|e| json!({ "ear": e.ear, "source": e.source, "on": e.on, "row": e.row }));
+        Value::Array(each.collect()).to_string()
+    }
+
     fn silent(&self) -> MutexGuard<'_, Silent> {
         self.silent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether it stands on Direct since the installation.
+    fn untouched(&self) -> bool {
+        let first = self.first.as_ref();
+        first.is_some_and(|f| f.untouched.load(Ordering::SeqCst))
+    }
+
+    /// The button did something: from now on the app opens Locked.
+    fn touched(&self) {
+        if let Some(f) = &self.first {
+            if f.untouched.swap(false, Ordering::SeqCst) {
+                f.file.keep(f.file.number(), String::new());
+            }
+        }
     }
 
     /// While it is locked nobody need give the [`Lock::beat`]: the time since the last one is no
@@ -186,6 +343,9 @@ impl Lock {
         let (now, live) = (awake::steady_ms(), view.live);
         self.live.store(live, Ordering::Relaxed);
         let mut take = self.take();
+        if self.untouched() {
+            take.pressed(now);
+        }
         let again = std::mem::take(&mut self.silent().again);
         if !again.is_empty() {
             // Looked at once as if it were away, as a device is that the page connects to anew:
@@ -201,15 +361,45 @@ impl Lock {
         let marks = s.marks.iter().map(
             |[row, col, kind, words]| json!({ "row": row, "col": col, "kind": kind, "words": shown(words) }),
         );
+        let mut ears = self.ears();
+        let mut unread = ears.planned.values().filter(|e| {
+            let col = col_key(LISTEN_DEVICE, e.ear.output());
+            let is = lock::crossing(&view.matrix, &view.devices, Mode::Edit, &e.row, &col);
+            e.on && is.is_none() && now < ears.wait_until
+        });
+        let unread = unread.next().map(|e| {
+            let name = view::stream_name(&e.source.stream).unwrap_or_default();
+            format!("{} is being read", display_name(&name))
+        });
+        ears.waits = unread.is_some();
+        let of_ears = ears.planned.values().flat_map(|e| {
+            let col = col_key(LISTEN_DEVICE, e.ear.output());
+            // What it plays now stops, as an output's does.
+            let now = view
+                .matrix
+                .routes
+                .iter()
+                .filter(|(_, on)| on.contains_key(&col));
+            let ends = now
+                .map(|(row, _)| row)
+                .filter(|row| !(e.on && **row == e.row));
+            let ends = ends.map(|row| (row.clone(), "going", "planned off"));
+            let begins = e.on.then(|| (e.row.clone(), "coming", "planned on"));
+            let all = ends.chain(begins).map(|(row, kind, words)| {
+                json!({ "row": row, "col": col, "kind": kind, "words": words })
+            });
+            all.collect::<Vec<Value>>()
+        });
+        let marks = marks.chain(of_ears);
         json!({
             "mode": mode_word(s.mode),
             "word": s.word,
-            "bad": shown(&s.bad),
+            "bad": unread.clone().unwrap_or_else(|| shown(&s.bad)),
             "quiet": shown(&s.quiet),
             "hint": s.hint,
             "done": shown(&s.done),
             "planned": s.planned,
-            "off": s.off,
+            "off": s.off || unread.is_some(),
             "failed": s.failed,
             "marks": marks.collect::<Vec<Value>>(),
         })
@@ -221,15 +411,31 @@ impl Lock {
     pub fn press(&self, word: &str, down_ago_ms: u64) -> bool {
         let live = self.live();
         self.wake();
-        self.take()
-            .press(word, at(down_ago_ms), awake::steady_ms(), live)
+        let mut take = self.take();
+        if self.ears().waits {
+            return false;
+        }
+        let is = take.press(word, at(down_ago_ms), awake::steady_ms(), live);
+        if is {
+            let mut ears = self.ears();
+            ears.taken = std::mem::take(&mut ears.planned).into_values().collect();
+        }
+        if take.mode() != Mode::Direct {
+            self.touched();
+        }
+        is
     }
 
-    /// The button held for 0.6 s, pressed `down_ago_ms` ago: Direct, or locked again out of it.
+    /// The button held (how long is the screen's to say), pressed `down_ago_ms` ago: Direct, or locked again out of it.
     /// Why not, in words; "" when it did.
     pub fn hold(&self, down_ago_ms: u64) -> String {
         self.wake();
-        shown(&self.take().hold(at(down_ago_ms), awake::steady_ms()))
+        let mut take = self.take();
+        let said = take.hold(at(down_ago_ms), awake::steady_ms());
+        if take.mode() != Mode::Direct {
+            self.touched();
+        }
+        shown(&said)
     }
 
     /// A press on the crossing of `row` and `col` in Edit: planned, dropped or planned anew. What
@@ -251,6 +457,9 @@ impl Lock {
         col: &str,
         ask: bool,
     ) -> Result<String, Option<String>> {
+        if let Some(said) = self.edit_ear(view, row, col, ask) {
+            return said;
+        }
         // A column's key: "o", the device and the output.
         let device = col.split('\u{1}').nth(1).unwrap_or_default();
         let devices = asked_for(&view.asked, device);
@@ -278,12 +487,29 @@ impl Lock {
 
     /// CANCEL: every edit dropped, and locked. What it did, in words.
     pub fn cancel(&self) -> String {
-        self.take().cancel()
+        if self.untouched() {
+            return String::new();
+        }
+        let mut take = self.take();
+        *self.ears() = Ears::default();
+        take.cancel()
     }
 
     /// The `n`th line of the list pressed, from 0: that edit dropped. What it did, in words.
     pub fn drop_edit(&self, n: usize) -> String {
-        shown(&self.take().drop_edit(n))
+        let mut take = self.take();
+        let mut ears = self.ears();
+        // The ears are listed after the engines' ([`Lock::list`]).
+        let edits = take.waiting() - ears.planned.len();
+        let ear = n
+            .checked_sub(edits)
+            .and_then(|i| ears.planned.keys().nth(i));
+        if let Some(ear) = ear.copied() {
+            let e = ears.planned.remove(&ear);
+            take.set_ears(ears.planned.len());
+            return e.map_or(String::new(), |e| format!("{} · dropped", e.said));
+        }
+        shown(&take.drop_edit(n))
     }
 
     /// The list is open: what was wrong is seen.
@@ -299,14 +525,17 @@ impl Lock {
 
     /// The app is not on show any more: Direct ends.
     pub fn away(&self) {
-        self.take().away();
+        if !self.untouched() {
+            self.take().away();
+        }
     }
 
     /// Once a second while it is not locked, and before a press is heard: after a sleep, or five minutes with no press,
     /// what is unlocked with nothing planned is locked. Whether it was.
     pub fn beat(&self) -> bool {
         let page = self.fields(Fields::beat).unwrap_or_default();
-        self.take().beat(awake::steady_ms(), awake::wall_ms()) || page
+        let own = !self.untouched() && self.take().beat(awake::steady_ms(), awake::wall_ms());
+        own || page
     }
 
     /// What waits for TAKE, or how the last one went: `title`, `sub` (under it), `again` ("Plan 2
@@ -314,7 +543,10 @@ impl Lock {
     /// "going", "refused", "playing", "none"), `red` before `after`, `also` ("also starts: Out
     /// 2") and `cancel` (what a press on its mark does, or "").
     pub fn list(&self) -> String {
-        let l = self.take().list();
+        let take = self.take();
+        let ears = self.ears();
+        let l = take.list();
+        let edits = take.waiting() - ears.planned.len();
         let steps = l.steps.iter().map(|s| {
             json!({
                 "heading": shown(&s.heading),
@@ -327,11 +559,25 @@ impl Lock {
                 "cancel": shown(&s.cancel),
             })
         });
+        let mut steps: Vec<Value> = steps.collect();
+        let of_ears = ears.planned.values().map(|e| {
+            json!({
+                "heading": "This phone",
+                "out": "",
+                "what": e.said,
+                "mark": if e.on { "coming" } else { "going" },
+                "red": "",
+                "after": "",
+                "also": "",
+                "cancel": format!("Drop: {}", e.said),
+            })
+        });
+        steps.splice(edits..edits, of_ears);
         json!({
             "title": l.title,
             "sub": l.sub,
             "again": l.again,
-            "steps": steps.collect::<Vec<Value>>(),
+            "steps": steps,
         })
         .to_string()
     }
@@ -386,12 +632,36 @@ impl Lock {
 /// The app's own lock ([`crate::MobileCore`]).
 #[cfg(feature = "listen")]
 impl Lock {
-    /// The app's own, kept in `path`: locked, or with what the last start left planned. `write`:
-    /// see [`Kept::by`].
+    /// The app's own, kept in the folder `dir`: locked, or with what the last start left planned; on
+    /// Direct at the first start of all (`first`) and until it is touched. `write`: see
+    /// [`Kept::by`].
     pub(crate) fn kept_in(
-        path: std::path::PathBuf,
+        dir: &std::path::Path,
+        first: bool,
         write: impl Fn(Arc<Kept>, u64, String) + Send + Sync + 'static,
     ) -> Arc<Lock> {
+        let write = Arc::new(write);
+        let to = |file: &Arc<Kept>| {
+            let (of, write) = (Arc::downgrade(file), write.clone());
+            file.by(move |number, text| {
+                if let Some(file) = of.upgrade() {
+                    write(file, number, text);
+                }
+            });
+        };
+        let path = dir.join(FIRST_FILE);
+        let untouched = first || std::fs::read(&path).is_ok_and(|b| b == UNTOUCHED.as_bytes());
+        let first = untouched.then(|| {
+            let file = Arc::new(Kept::new(path));
+            // Not to be written: the next start finds the folder without it, and is no first one.
+            file.write(file.number(), UNTOUCHED);
+            to(&file);
+            First {
+                untouched: AtomicBool::new(true),
+                file,
+            }
+        });
+        let path = dir.join(FILE);
         let mut bytes = Vec::new();
         // Not there, or not to be read: nothing is planned.
         if let Ok(f) = std::fs::File::open(&path) {
@@ -399,14 +669,17 @@ impl Lock {
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let file = Arc::new(Kept::new(path));
-        let of = Arc::downgrade(&file);
-        file.by(move |number, text| {
-            if let Some(file) = of.upgrade() {
-                write(file, number, text);
-            }
-        });
+        to(&file);
+        let mut take = Take::restored(&text, &clock_now());
+        let ears = Ears::restored(&text);
+        take.set_ears(ears.planned.len());
+        if first.is_some() {
+            take.hold(0, awake::steady_ms());
+        }
         Arc::new(Lock {
-            take: Mutex::new(Take::restored(&text, &clock_now())),
+            take: Mutex::new(take),
+            ears: Mutex::new(ears),
+            first,
             kept: Some(Edits {
                 file,
                 last: Mutex::new((0, text)),
@@ -422,6 +695,9 @@ impl Lock {
             if last.0 > 0 {
                 kept.file.write(last.0, &last.1);
             }
+        }
+        if let Some(f) = self.first.as_ref().filter(|_| !self.untouched()) {
+            f.file.write(f.file.number(), "");
         }
     }
 
@@ -443,6 +719,7 @@ impl Lock {
 /// The lock's rules, held. Let go, what a restart keeps of them is on its way to the file.
 struct Held<'a> {
     take: MutexGuard<'a, Take>,
+    ears: &'a Mutex<Ears>,
     kept: Option<&'a Edits>,
 }
 
@@ -463,7 +740,9 @@ impl std::ops::DerefMut for Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         let Some(kept) = self.kept else { return };
-        let text = self.take.saved();
+        let ears = self.ears.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = self.take.saved() + &ears.saved();
+        drop(ears);
         let mut last = kept.last.lock().unwrap_or_else(PoisonError::into_inner);
         if last.1 != text {
             *last = (kept.file.number(), text);
@@ -551,6 +830,31 @@ mod tests {
         assert_eq!(value(&lock.list())["again"], "Plan 1 again");
         lock.again(&view);
         assert_eq!(value(&lock.state(&view))["word"], "Take 1");
+    }
+
+    /// The phone's ears wait for TAKE by themselves too, with no engine there to answer; a double
+    /// press does not unlock again.
+    #[test]
+    fn an_ear_alone_is_taken_dropped_and_cancelled() {
+        let (lock, view) = (Lock::new(), RouteView::sample());
+        let row = cell(&view).0;
+        let col = col_key(LISTEN_DEVICE, 2);
+        let word = || value(&lock.state(&view))["word"].clone();
+        lock.press("Locked", 0);
+        let said = lock.edit(&view, &row, &col);
+        assert!(!said.is_empty() && word() == "Take 1", "{said}");
+        assert_eq!(lock.drop_edit(0), format!("{said} · dropped"));
+        assert_eq!(word(), "Edit");
+        lock.edit(&view, &row, &col);
+        assert_eq!(lock.cancel(), "1 cancelled");
+        assert_eq!((lock.mode(), word()), ("locked".into(), "Locked".into()));
+        lock.press("Locked", 0);
+        lock.edit(&view, &row, &col);
+        lock.live.store(false, Ordering::Relaxed);
+        assert!(lock.press("Take 1", 0));
+        assert!(!lock.press("Locked", 0) && lock.mode() == "locked");
+        assert_eq!(lock.devices(), Vec::<String>::new());
+        assert_eq!(value(&lock.ears_taken())[0]["ear"], "right");
     }
 
     /// Another device answers there by now, and the person is to be asked: what is planned there

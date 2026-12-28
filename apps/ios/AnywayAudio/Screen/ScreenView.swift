@@ -224,15 +224,19 @@ struct ScreenView: View {
     private var status: some View {
         let lock = model.lockState
         let problems = [lock.bad.isEmpty ? nil : lock.bad, model.problem, devices.lastProblem].compactMap { $0 }
-        // What the lock says by itself only when nothing else is said, and then how to begin.
+        // What the lock says by itself only when nothing else is said, and then how to begin; but in
+        // Direct always, over the rest: that each press switches at once is never out of sight.
         let quiet = lock.quiet.isEmpty ? lock.hint : lock.quiet
-        let said = model.lastSaid.isEmpty ? quiet : model.lastSaid
         let red = problems.joined(separator: " ")
         let low = heightClass == .compact
+        let told = red.isEmpty ? model.lastSaid : red
+        // Turned, there is one line: a refusal has it whole, and the lock itself blinks.
+        let direct = lock.mode == .direct && !told.isEmpty && !(low && !red.isEmpty)
+        let over = direct ? quiet + (low ? " " : "\n") : ""
+        let said = told.isEmpty ? quiet : over + model.lastSaid
         return HStack(spacing: Style.unit) {
             // A refusal has the whole room: a sentence cut off helps nobody.
-            Text(verbatim: red.isEmpty ? said : red)
-                .foregroundStyle(red.isEmpty ? Style.mute : Style.attention)
+            Text("\(Text(verbatim: red.isEmpty ? said : over).foregroundStyle(Style.mute))\(Text(verbatim: red).foregroundStyle(Style.attention))")
                 .lineLimit(low ? 1 : 3, reservesSpace: true)
                 .minimumScaleFactor(0.8)
                 .pageText()

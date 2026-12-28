@@ -367,11 +367,8 @@ fn a_listen_crossing_toggles_the_phones_patch_in_either_mode_only_unlocked() {
         tap(&m, &ds, Mode::Direct, &cell),
         Tap::Listen { ear: Ear::Right, source } if source.channel == 3
     ));
-    // The phone's own ears change nothing at any device: in Edit too they are picked at once.
-    assert_eq!(
-        tap(&m, &ds, Mode::Edit, &cell),
-        tap(&m, &ds, Mode::Direct, &cell)
-    );
+    // In Edit the phone's own ears wait for TAKE as every crossing does.
+    assert_eq!(tap(&m, &ds, Mode::Edit, &cell), Tap::Edit);
     assert!(matches!(
         tap(&m, &ds, Mode::Locked, &cell),
         Tap::Open {

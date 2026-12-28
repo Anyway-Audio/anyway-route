@@ -237,7 +237,9 @@ fn phone_with(dir: &Folder, audio: anyway_route_app::listen::OpenAudio) -> Arc<M
         },
     );
     // Each press switches at once, as most tests here press.
-    assert_eq!(core.lock().hold(0), "");
+    if core.lock().mode() != "direct" {
+        assert_eq!(core.lock().hold(0), "");
+    }
     core
 }
 
@@ -821,6 +823,8 @@ struct Way {
     disk: Arc<std::sync::atomic::AtomicU64>,
     /// Cut at the phone's next change: what it asks before it passes, and it does not.
     at_change: Arc<AtomicBool>,
+    /// How many of the phone's changes have come ([`changes`]).
+    changed: Arc<std::sync::atomic::AtomicUsize>,
     /// This many more endpoints in every answer that lists an engine's: a large one.
     more: Arc<std::sync::atomic::AtomicUsize>,
     /// The most bytes the engine's answers come through with in 100 ms; 0: no limit.
@@ -843,6 +847,7 @@ impl Way {
             came: Arc::default(),
             disk: Arc::default(),
             at_change: Arc::default(),
+            changed: Arc::default(),
             more: Arc::default(),
             narrow: Arc::default(),
             takes: Arc::default(),
@@ -851,7 +856,7 @@ impl Way {
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
         let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
-        let disk = way.disk.clone();
+        let (disk, changed) = (way.disk.clone(), way.changed.clone());
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -913,6 +918,7 @@ impl Way {
                 });
                 let (of, at_change) = (passes.clone(), at_change.clone());
                 let (hangs, came, disk) = (hangs.clone(), came.clone(), disk.clone());
+                let changed = changed.clone();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut waiting: Vec<Vec<u8>> = Vec::new();
@@ -944,6 +950,7 @@ impl Way {
                                 continue;
                             }
                             if changes(&pdu, &lists) {
+                                changed.fetch_add(1, Ordering::Relaxed);
                                 if at_change.swap(false, Ordering::Relaxed) {
                                     *of.0.lock().unwrap() = Some(0);
                                 }
@@ -979,6 +986,11 @@ impl Way {
     /// How many of the phone's commands have come.
     fn commands(&self) -> usize {
         self.came.lock().unwrap().0.len()
+    }
+
+    /// How many of the phone's changes have come.
+    fn changed(&self) -> usize {
+        self.changed.load(Ordering::Relaxed)
     }
 
     /// Cut when the phone's next change comes: the engine does not get it.
@@ -3743,6 +3755,47 @@ fn press_take(core: &MobileCore, word: &str) {
     assert!(press_lock(core));
 }
 
+/// The very first start after an installation stands on Direct, and says what that is, until the
+/// lock is touched: over a time in the background, and at a later start. Then it opens Locked, as
+/// an app that was there before this rule does.
+#[test]
+fn the_first_start_of_all_is_in_direct_until_the_lock_is_touched() {
+    let dir = Folder::new("firststart");
+    let start = || {
+        let core = phone_elsewhere(&dir);
+        // What the screen does with a lock that has nothing planned, as it opens.
+        core.lock().cancel();
+        core
+    };
+    for n in 0..2 {
+        let core = start();
+        core.set_background(true);
+        core.set_background(false);
+        assert!(!core.lock().beat());
+        let s = lock_state(&core);
+        assert_eq!(s["mode"], "direct", "start {n}");
+        assert_eq!(s["quiet"], "Each press switches at once", "start {n}");
+    }
+    let core = start();
+    assert!(!press_lock(&core));
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    // Direct by holding is what it was: it ends in the background, and at the next start.
+    core.lock().hold(0);
+    core.set_background(true);
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    core.lock().hold(0);
+    drop(core);
+    assert_eq!(lock_state(&start())["mode"], "locked");
+
+    // An update: the folder of the app before is there, with nothing in it.
+    let old = Folder::new("firstupdate");
+    std::fs::create_dir_all(old.0.join("phone")).unwrap();
+    assert_eq!(phone_elsewhere(&old).lock().mode(), "locked");
+    // Deleted and installed anew.
+    std::fs::remove_dir_all(old.0.join("phone")).unwrap();
+    assert_eq!(phone_elsewhere(&old).lock().mode(), "direct");
+}
+
 /// The crossing of the first send channel of engine `from` and output `output` of engine `to`.
 fn crossing_from(core: &MobileCore, from: &str, to: &str, output: u16) -> String {
     let m: serde_json::Value = serde_json::from_str(&core.route_view().matrix()).unwrap();
@@ -4254,7 +4307,7 @@ fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
     let destination = format!("{}:{}", sender.stream.destination, sender.stream.port);
     let row = row_key("Ear only", &destination, 1);
     let cell = serde_json::json!({ "type": "cell", "row": row, "col": col_key(&id, 1) });
-    core.lock().hold(0);
+    // Its first start: in Direct.
     core.act("direct".into(), cell.to_string()).unwrap();
     let patch = lock(&face.core).patch().clone();
     assert_eq!(patch.subscriptions.len(), 1);
@@ -4294,6 +4347,246 @@ fn two_listen_taps_overlapping_leave_both_ears_set() {
     assert_eq!(core.listen_patch(), left_right(&stream));
     core.stop();
     stop.store(true, Ordering::Relaxed);
+}
+
+/// The owner, 2026-12-28: "Tapping lock does switch it to say edit, but work like direct." In Edit
+/// no press of the matrix reaches a device before TAKE: not one on an engine's output, and not one
+/// on "This phone", which asks an engine for a send to it. Watched on the wire.
+#[test]
+fn in_edit_nothing_reaches_a_device_before_take() {
+    let dir = Folder::new("editwire");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    // Only found, a moment ago: nobody has added it.
+    core.found_nearby("127.0.0.1".into(), way.port, "Desk".into());
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(id.clone())
+                .is_some_and(|d| !d.outputs.is_empty() && !d.sends.is_empty())
+    });
+    let (destination, name) = stream.split_once('|').unwrap();
+    let cell = |col: String, channel: u16| {
+        let row = row_key(name, destination, channel);
+        serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string()
+    };
+    let ear = |ear: Ear, channel: u16| cell(col_key(LISTEN_DEVICE, ear.output()), channel);
+    into_edit(&core);
+    let before = way.changed();
+    let presses = [
+        // An engine's output: planned, dropped, planned.
+        (cell(col_key(&id, 1), 1), None, "Take 1"),
+        (cell(col_key(&id, 1), 1), None, "Edit"),
+        (cell(col_key(&id, 1), 1), Some(true), "Take 1"),
+        // The phone's ears: the same.
+        (ear(Ear::Left, 1), None, "Take 2"),
+        (ear(Ear::Right, 2), Some(true), "Take 3"),
+        (ear(Ear::Right, 2), None, "Take 2"),
+        // Another source for the same ear is planned in the place of the first.
+        (ear(Ear::Left, 2), None, "Take 2"),
+    ];
+    for (n, (cell, on, word)) in presses.into_iter().enumerate() {
+        let said = match on {
+            Some(on) => core.act_to("edit".into(), cell, on),
+            None => core.act("edit".into(), cell),
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            way.changed(),
+            before,
+            "press {n} reached the engine: {said:?}"
+        );
+        assert_eq!(core.listen_patch(), ListenPatch::default(), "press {n}");
+        assert_eq!(lock_state(&core)["word"], word, "press {n}: {said:?}");
+    }
+    // Direct is not to be had while they wait, and the time does not lock them away.
+    assert_eq!(core.lock().hold(0), "2 wait: TAKE or CANCEL first");
+    assert!(!core.lock().beat());
+    let list = lock_list(&core);
+    assert_eq!(list["title"], "2 planned");
+    assert_eq!(list["steps"][1]["heading"], "This phone");
+    let marks = lock_state(&core)["marks"].as_array().unwrap().len();
+    assert_eq!((marks, way.changed()), (2, before));
+
+    // No send to the phone is there before TAKE, and one is after.
+    let stop = Arc::new(AtomicBool::new(false));
+    let _opened = run_sends(face.core.clone(), stop.clone());
+    let to_phone = || {
+        let sends = core.device(id.clone()).map_or(Vec::new(), |d| d.sends);
+        sends.iter().any(|s| s.send_name.contains("(phone"))
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!to_phone() && way.changed() == before);
+    // TAKE: both at once. The app sets the ears, for it has the audio session.
+    press_take(&core, "Take 2");
+    core.take();
+    assert!(way.changed() > before);
+    assert_eq!(played_on(&face, 1), ["Stage"]);
+    assert!(!to_phone());
+    take_ears(&core).unwrap();
+    until("the send to the phone is seen", to_phone);
+    assert_eq!(core.listen_patch().left.map(|s| s.channel), Some(2));
+    assert_eq!(core.listen_patch().right, None);
+    assert_eq!(core.lock().ears_taken(), "[]", "given once");
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    core.stop();
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// What the app does with the ears of a TAKE, once it has the audio session.
+fn take_ears(core: &MobileCore) -> Result<(), CoreError> {
+    let ears: serde_json::Value = serde_json::from_str(&core.lock().ears_taken()).unwrap();
+    let ears = ears.as_array().unwrap();
+    let patch = ears.iter().fold(core.listen_patch(), |patch, e| {
+        let ear = serde_json::from_value(e["ear"].clone()).unwrap();
+        let source = serde_json::from_value(e["source"].clone()).unwrap();
+        patch.want(ear, source, e["on"].as_bool().unwrap())
+    });
+    core.set_listen(patch)
+}
+
+/// The owner's way, 2026-12-28, whole. The first start is in Direct: an engine is found, one press on
+/// "This phone", and it is heard. The lock, Edit: an engine's output and the other ear are planned, and
+/// nothing changes; TAKE 2 does both. The device's page takes a name and a location. After a restart the
+/// app is locked and all is as it was left.
+#[test]
+fn the_owners_way_from_a_first_start_to_a_restart() {
+    let dir = Folder::new("ownersway");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let _opened = run_sends(face.core.clone(), stop.clone());
+    let core = phone_elsewhere(&dir);
+    assert_eq!(lock_state(&core)["mode"], "direct", "the first start");
+    drop(core);
+    let core = phone(&dir);
+    assert_eq!(lock_state(&core)["mode"], "direct", "nobody touched it");
+    let id = face.id();
+    let found = |core: &MobileCore, name: &str| {
+        core.found_nearby("127.0.0.1".into(), face.port, name.into());
+        until("the engine and its stream are read", || {
+            read_whole(core, &face, name) && core.streams().iter().any(|s| s.id == stream)
+        });
+    };
+    found(&core, "Desk");
+    let (destination, name) = stream.split_once('|').unwrap();
+    let cell = |col: String, channel: u16| {
+        let row = row_key(name, destination, channel);
+        serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string()
+    };
+    let ear = |ear: Ear, channel: u16| cell(col_key(LISTEN_DEVICE, ear.output()), channel);
+
+    // One press, and it is heard.
+    assert_eq!(pressed(&core, "direct", &ear(Ear::Left, 1)).1, None);
+    assert_eq!(core.listen_patch().left.map(|s| s.channel), Some(1));
+
+    assert!(!press_lock(&core));
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    assert!(!press_lock(&core));
+    assert_eq!(lock_state(&core)["mode"], "edit");
+    assert_eq!(pressed(&core, "edit", &cell(col_key(&id, 1), 1)).1, None);
+    assert_eq!(pressed(&core, "edit", &ear(Ear::Right, 2)).1, None);
+    assert!(played_on(&face, 1).is_empty() && core.listen_patch().right.is_none());
+    press_take(&core, "Take 2");
+    core.take();
+    take_ears(&core).unwrap();
+    assert_eq!(played_on(&face, 1), ["Stage"]);
+    assert_eq!(core.listen_patch(), left_right(&stream));
+    assert_eq!(lock_state(&core)["mode"], "locked");
+
+    let page = |k: &str| {
+        let s: serde_json::Value = serde_json::from_str(&core.lock().page_state()).unwrap();
+        s[k].clone()
+    };
+    core.lock().page_opened();
+    assert_eq!(page("word"), "Locked");
+    core.lock().page_press("Locked");
+    assert_eq!(page("open"), true);
+    assert_eq!(core.set_name(id.clone(), "Booth".into()), Ok(()));
+    assert_eq!(core.set_location(id.clone(), "Stage left".into()), Ok(()));
+    core.lock().page_left();
+    core.stop();
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    drop(core);
+    let core = phone(&dir);
+    found(&core, "Booth");
+    assert!(core.question(id.clone()).is_none());
+    assert_eq!(played_on(&face, 1), ["Stage"]);
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// An ear planned and not taken is there at the next start, as an engine's output is. TAKE waits
+/// until its stream is read, and then it is heard; cancelled, it is gone for good.
+#[test]
+fn an_ear_that_waits_for_take_is_there_at_the_next_start() {
+    let dir = Folder::new("earkept");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let _opened = run_sends(face.core.clone(), stop.clone());
+    let core = phone_seeing(&dir, &face, &stream);
+    into_edit(&core);
+    let (destination, name) = stream.split_once('|').unwrap();
+    let cell = |col: String| {
+        let row = row_key(name, destination, 2);
+        serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string()
+    };
+    core.act("edit".into(), cell(col_key(LISTEN_DEVICE, 2)))
+        .unwrap();
+    core.act("edit".into(), cell(col_key(&face.id(), 1)))
+        .unwrap();
+    let list = lock_list(&core);
+    assert_eq!(list["title"], "2 planned");
+    drop(core);
+    // As after a loss of all that was seen: the stream is not known yet.
+    let _ = std::fs::remove_file(dir.0.join("phone").join("streams.txt"));
+
+    let core = phone_elsewhere(&dir);
+    let s = lock_state(&core);
+    assert_eq!((&s["word"], &s["off"]), (&"Take 2".into(), &true.into()));
+    assert!(!press_lock(&core), "not read yet: nothing is taken");
+    core.found_nearby("127.0.0.1".into(), face.port, "Desk".into());
+    drop(core);
+    let core = phone_seen_again(&dir, &face, &stream);
+    assert_eq!(lock_list(&core)["steps"], list["steps"]);
+    assert_eq!(core.listen_patch(), ListenPatch::default());
+    assert!(played_on(&face, 1).is_empty());
+    press_take(&core, "Take 2");
+    core.take();
+    take_ears(&core).unwrap();
+    assert_eq!(core.listen_patch().right.map(|s| s.channel), Some(2));
+    assert_eq!(played_on(&face, 1), ["Stage"]);
+    core.stop();
+    assert!(!press_lock(&core));
+    core.act("edit".into(), cell(col_key(LISTEN_DEVICE, 1)))
+        .unwrap();
+    assert_eq!(core.lock().cancel(), "1 cancelled");
+    drop(core);
+    assert_eq!(phone_elsewhere(&dir).lock().mode(), "locked");
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// A phone started again with a plan: [`phone`] would press its lock.
+fn phone_seen_again(dir: &Folder, face: &Face, stream: &str) -> Arc<MobileCore> {
+    let core = MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+            interface: None,
+            multicast: true,
+            sap: true,
+            loopback_only: false,
+        },
+        Options {
+            interface: Some(Ipv4Addr::LOCALHOST),
+            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            sap: false,
+            pair_loopback: true,
+        },
+    );
+    mirroring(core, face, stream)
 }
 
 /// The routing page's edits over a bare control client (what the phone's device pages call).
@@ -4602,6 +4895,13 @@ fn another_device_in_the_place_of_a_used_one_is_asked_about_once_before_it_is_pl
     core.not_now(q.shown);
     into_edit(&core);
     assert_eq!(pressed(&core, "edit", &onto(&core)).1, Some(id.clone()));
+    // And an ear that would play what it sends.
+    let from: serde_json::Value = serde_json::from_str(&from).unwrap();
+    let heard = serde_json::json!({
+        "type": "cell", "row": from["row"], "col": col_key(LISTEN_DEVICE, 1),
+    });
+    let ear = pressed(&core, "edit", &heard.to_string());
+    assert_eq!(ear.1, Some(id.clone()));
     assert_eq!(lock_state(&core)["word"], "Edit", "nothing is planned");
     assert!(core.question(id.clone()).unwrap().asked);
     assert!(played_on(&foh, 1).is_empty() && played_on(&desk, 1).is_empty());

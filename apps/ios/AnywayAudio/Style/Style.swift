@@ -13,6 +13,8 @@ enum Style {
     static let unit: CGFloat = 8
     static let cell: CGFloat = 24
     static let target: CGFloat = 44
+    /// How long the lock is held for Direct: longer than a slow tap, and shown while it is held.
+    static let holdDirect = 1.0
     /// The page's two hairlines and their colours.
     static let line: CGFloat = 1
     static let rule: CGFloat = 2

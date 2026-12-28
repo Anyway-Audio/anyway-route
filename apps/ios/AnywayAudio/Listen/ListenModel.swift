@@ -27,6 +27,8 @@ final class ListenModel {
     /// Why listening stopped, paused or could not start, in one line; nil when nothing went
     /// wrong.
     var lastProblem: String?
+    /// Told when what was picked does not play.
+    @ObservationIgnored var failed: @MainActor () -> Void = {}
     /// What played when an interruption paused it, to play again if the system says to resume.
     private(set) var paused: ListenPatch?
     /// When the pause began, for how long it lasted (the core's rule resumes only a short one).
@@ -379,6 +381,7 @@ final class ListenModel {
             c.starting = false
             current = c
             lastProblem = p.text
+            failed()
             startTicker()
         case .failure(let p):
             ticker?.cancel()
@@ -386,6 +389,7 @@ final class ListenModel {
             current = nil
             report = nil
             lastProblem = p.text
+            failed()
         }
     }
 

@@ -468,6 +468,10 @@ impl MobileCore {
         let interface = here();
         let state_dir = PathBuf::from(&config.state_dir);
         // What the core keeps there is written as it goes: the directory must be there.
+        // Not there yet: this is the first start since the app was installed. An app that was
+        // here before has it, whatever is in it: who makes it before the core takes that away.
+        let first = std::fs::symlink_metadata(&state_dir)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let _ = std::fs::create_dir_all(&state_dir);
         let stream_cache = stream_cache::StreamCache::load(state_dir.join(stream_cache::FILE));
         let pair_loopback = options.pair_loopback;
@@ -501,7 +505,7 @@ impl MobileCore {
             options.audio
         };
         let disk = runtime.handle().clone();
-        let lock = Lock::kept_in(state_dir.join(crate::take::FILE), move |file, n, text| {
+        let lock = Lock::kept_in(&state_dir, first, move |file, n, text| {
             disk.spawn_blocking(move || file.write(n, &text));
         });
         let listener = Arc::new(listen::Listener::new(
@@ -1258,9 +1262,10 @@ impl MobileCore {
         let ask = |id: &String| Ok(json!({ "said": "", "open": null, "ask": id }).to_string());
         let tap = lock::tap(&v.matrix, &v.devices, mode, &target);
         // It takes no route from here, whoever presses: said now, not after TAKE.
-        let to = ends
-            .first()
-            .filter(|_| !matches!(tap, lock::Tap::Listen { .. }));
+        // Not of one that an ear listens to: that changes nothing there.
+        let is = lock::tap(&v.matrix, &v.devices, lock::Mode::Direct, &target);
+        let ear = matches!(is, lock::Tap::Listen { .. });
+        let to = ends.first().filter(|_| !ear);
         let to = to.and_then(|id| v.devices.iter().find(|d| d.id == *id));
         let held = to.and_then(view::device_page::held_back);
         if let (Some(why), lock::Tap::Plan { .. }) = (&held, &tap) {

@@ -30,13 +30,16 @@ struct ScreenLock: @unchecked Sendable {
         lock.press(word: word, downAgoMs: Self.ms(ago))
     }
 
-    /// The button held for 0.6 s: Direct, or locked again out of it. Why not, or "".
+    /// The button held (`Style.holdDirect`): Direct, or locked again out of it. Why not, or "".
     func hold(downAgo ago: Duration) -> String { lock.hold(downAgoMs: Self.ms(ago)) }
 
     /// A press in Edit, for a core that has no engines (`FakeCore`); what it did, in words.
     func edit(_ view: ScreenData, row: String, col: String) -> String {
         view.routeView.map { lock.edit(view: $0, row: row, col: col) } ?? ""
     }
+
+    /// What the TAKE pressed last has for the phone's ears, given once.
+    func earsTaken() -> [EarTaken] { RustScreenData.decode(lock.earsTaken()) ?? [] }
 
     /// What was not taken, planned again. What to know of it, or "".
     func again(_ view: ScreenData) -> String { view.routeView.map { lock.again(view: $0) } ?? "" }
@@ -72,6 +75,14 @@ struct ScreenLock: @unchecked Sendable {
         let (seconds, attoseconds) = d.components
         return UInt64(max(0, seconds)) * 1000 + UInt64(max(0, attoseconds) / 1_000_000_000_000_000)
     }
+}
+
+/// An ear that a TAKE sets: to play `source` (`on`), or to stop playing it.
+struct EarTaken: Decodable, Equatable, Sendable {
+    let ear: Ear
+    let source: ListenSource
+    let on: Bool
+    let row: String
 }
 
 /// What a draw needs of the lock.

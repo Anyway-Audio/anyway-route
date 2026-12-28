@@ -269,6 +269,41 @@ struct ScreenModelTests {
         #expect(f.model.mode == .locked && f.model.lockState.marks.isEmpty)
     }
 
+    /// The owner, 2026-12-28: the lock said Edit, and a tap on "This phone" played at once. There
+    /// too a tap is planned, and TAKE plays it.
+    @Test func inEditAnEarWaitsForTake() async {
+        let f = Fixture()
+        var felt: [Feel] = []
+        f.model.feel = { felt.append($0) }
+        f.model.pressLock()
+        f.model.tap(row: f.row(3), col: f.left)
+        await f.idle()
+        #expect(f.core.listenPatch() == ListenPatch() && f.listen.current == nil)
+        #expect(f.model.lockState.word == "Take 1")
+        #expect(f.model.lockState.marks.contains { $0.row == f.row(3) && $0.col == f.left })
+        f.model.pressLock()
+        await f.idle()
+        #expect(f.model.mode == .locked)
+        #expect(f.core.listenPatch().left?.channel == 3)
+        #expect(felt == [.press, .press, .press, .taken])
+    }
+
+    /// Held, the lock says so to the finger; a press it does not take is a warning.
+    @Test func theLockIsFelt() async {
+        let f = Fixture()
+        var felt: [Feel] = []
+        f.model.feel = { felt.append($0) }
+        f.model.holdLock()
+        f.model.holdLock()
+        f.model.pressLock()
+        f.model.tap(row: f.row(8), col: f.lobby)
+        await f.idle()
+        // Not with an edit that waits.
+        f.model.holdLock()
+        #expect(felt == [.direct, .press, .press, .press, .refused])
+        f.model.cancelEdits()
+    }
+
     /// What was planned is there at the next start (the core keeps it), in Edit, and waits for TAKE;
     /// Edit with nothing planned is not remembered.
     @Test func aPlanIsThereAtTheNextStart() async {

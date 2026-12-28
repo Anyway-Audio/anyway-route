@@ -15,7 +15,8 @@ struct AnywayAudioApp: App {
         // The real core; the fake one with the launch argument -fake-core (screenshots, the
         // Simulator with no network).
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let stateDir = (try? StateDirectory.make(in: support)) ?? support.appendingPathComponent("core")
+        // Made by the core: a folder not there yet tells it that this is the first start of all.
+        let stateDir = StateDirectory.path(in: support)
         // Debug builds: -core-loopback-only YES holds the real core to 127.0.0.1 (LoopbackOnly),
         // with a state folder of its own; the Simulator never runs the real core without it.
         #if DEBUG
@@ -35,6 +36,7 @@ struct AnywayAudioApp: App {
         } else {
             core = RustCore(stateDir: stateDir.path)
         }
+        if core is RustCore { _ = try? StateDirectory.make(in: support) }
         // UI tests: the fake engine refuses its first acts.
         (core as? FakeCore)?.refuseActs = UserDefaults.standard.integer(forKey: "fake-refuse-acts")
         if UserDefaults.standard.bool(forKey: "fake-show-contacts") { FakeCore.shown = core as? FakeCore }

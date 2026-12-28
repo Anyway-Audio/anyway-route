@@ -9,6 +9,8 @@ struct StateDirectoryTests {
     @Test func theCoresStateIsMadeAndKeptOutOfBackups() throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
+        // Its place alone makes nothing: the core finds no folder at the first start of all.
+        #expect(!FileManager.default.fileExists(atPath: StateDirectory.path(in: base).path))
         let dir = try StateDirectory.make(in: base)
         #expect(dir.lastPathComponent == "core")
         #expect(FileManager.default.fileExists(atPath: dir.path))

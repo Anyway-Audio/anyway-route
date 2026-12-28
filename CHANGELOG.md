@@ -26,6 +26,16 @@ listed at its end.
 - What cannot be routed (a pinned engine, one that another controller has locked, a viewer's access) is said at
   the tap, not after Take. The tags over the columns follow the routing page: Apps, and no JACK.
 
+### Fixed: in Edit, listening on the iPhone waits for Take
+
+- A press on **This phone** in Edit played at once, and could have an engine start a send to the phone.
+  It is planned now, marked, counted and carried out by **Take**, as every other crossing.
+- **Changed:** **Direct** is the lock held for a second, not 0.6 s; the word fills in while it is held, and
+  the button blinks while it is on, as on the routing page.
+- **Changed:** the first start after an installation is in Direct, and says so, until the lock is touched.
+  An app that is updated opens Locked as before.
+- The iPhone answers the finger: a press, a take done, a refusal, Direct.
+
 ### Added: Dante lines in the apps
 
 - A Dante line is a Receive column on the iPhone as on the routing page, routed in Direct and by Take.
