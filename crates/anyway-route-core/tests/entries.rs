@@ -163,6 +163,9 @@ struct W {
     /// place since; and since when only the second path of what plays is sent on.
     yes: Option<(usize, u8)>,
     alone: Option<u64>,
+    told_beside: bool,
+    /// Ports go down in this network.
+    ports: bool,
     id: u32,
 }
 impl Drop for W {
@@ -218,6 +221,8 @@ impl W {
             given: false,
             yes: None,
             alone: None,
+            told_beside: false,
+            ports: false,
             id: 0,
         }
     }
@@ -248,7 +253,8 @@ impl W {
             .patch()
             .get(self.id)
             .map(|s| s.identity.is_some());
-        if self.yes.take().is_some() && known == Some(false) {
+        self.yes = None;
+        if self.ports && known == Some(false) {
             (self.confirmed, self.vouched) = Default::default();
         }
         (self.began, self.sender) = (None, None);
@@ -550,8 +556,10 @@ impl W {
             });
             known && (self.from[0].is_none() || !u.sends(0))
         };
-        let accepted =
-            |i: usize| self.yes.is_some_and(|(y, _)| y == i) && self.alerts().contains("24");
+        let accepted = |i: usize| {
+            self.yes.is_some_and(|(y, _)| y == i)
+                && (self.told_beside || self.alerts().contains("24"))
+        };
         let wrong = |i: usize, r: &U| {
             let u = &self.units[i];
             u.from != r.from && !other(u) && !known(u) && !accepted(i)
@@ -561,9 +569,19 @@ impl W {
     /// Who has played on the second path alone for long enough to be known to do so, and from where.
     fn alone_now(&self) -> Option<(usize, u8)> {
         let long = self.alone.is_some_and(|t| self.now - t >= 2_000);
-        self.plays
-            .filter(|_| long)
-            .map(|i| (i, self.units[i].at(1)))
+        let i = self.plays.filter(|_| long)?;
+        let u = &self.units[i];
+        // (Not one that the engine has just left.)
+        let still =
+            self.from[1] == Some(host(u.at(1))) && self.from[0].is_none_or(|a| a == host(u.from));
+        still.then_some((i, u.at(1)))
+    }
+    /// A person routes it again: whom that accepts there, and whether alert 24 was up, which it
+    /// answers.
+    fn says_yes(&mut self) {
+        let yes = self.alone_now();
+        self.told_beside = yes.is_some() && self.alerts().contains("24");
+        self.yes = yes;
     }
     /// What alert 24 asks now.
     fn asked(&self) -> Option<String> {
@@ -1672,8 +1690,10 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
     let id = EndpointId(w.id);
     match step {
         0 => {
-            (w.units[it].twice, w.units[it].down) = (true, [true, false]);
-            w.units[other].on = false;
+            if w.units[it].twice {
+                w.units[it].down = [true, false];
+                w.units[other].on = false;
+            }
         }
         1 => match g.below(3) {
             0 => w.restart(),
@@ -1706,7 +1726,7 @@ fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64) {
             w.confirmed.clear();
             w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
             w.word = true;
-            w.yes = w.alone_now();
+            w.says_yes();
             w.change(Change::SetSource {
                 id,
                 stream: StreamRef {
@@ -1746,6 +1766,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
     let two = g.one_in(3) || ports;
     let proxy = g.one_in(4);
     let mut w = W::new(&format!("net{seed}{ports}"));
+    w.ports = ports;
     let mut n = 10u8;
     let mut addr = move || {
         n = if n >= 190 { 10 } else { n + 1 };
@@ -1886,7 +1907,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
                     w.confirmed.clear();
                     w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
                     w.word = true;
-                    w.yes = w.alone_now();
+                    w.says_yes();
                     w.change(Change::SetSource {
                         id,
                         stream: StreamRef {

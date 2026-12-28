@@ -4045,7 +4045,8 @@ fn weigh_unit(
         let (own, _) = announced_at(sub, sources, at);
         own.iter().any(|s| claims(s).any(|c| c == b)) || sub.known_unit() == Some(b)
     });
-    let told = j.from[0].is_some() && sure(0) || j.from[1].is_some() && sure(1) || given;
+    let known = from.is_some() && from == sub.known_unit();
+    let told = known || from.is_some() && sure(0) || j.from[1].is_some() && sure(1) || given;
     // Where what plays is sent: the first path's address, or the second's while that plays alone.
     let here = at[1].filter(|_| from.is_none()).unwrap_or(first);
     let (own, others) = announced_at(sub, sources, here);
