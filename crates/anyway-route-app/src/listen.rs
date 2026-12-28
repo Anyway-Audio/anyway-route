@@ -24,12 +24,14 @@ use std::time::{Duration, Instant};
 
 use anyway_route::discover::{Discover, DiscoveryStart};
 use anyway_route::engine::{Clock, Engine, EngineOptions};
+use anyway_route::levels::{LevelHub, LevelReader};
 use anyway_route::log::mark::How;
 use anyway_route::log::{self, Log};
 use anyway_route::runner::{PtpPolicy, Runner};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::Sink;
 use anyway_route_core::core::{lock, Core, NewPatch, Shared};
+use anyway_route_core::levels::{Level, LevelPlan, LevelSource as _};
 use anyway_route_core::patch::Follow as GoesBy;
 use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route_core::resolve::Fine;
@@ -473,6 +475,8 @@ struct Running {
     receives: Mutex<Vec<Receive>>,
     /// The listener's: whether the app can receive multicast.
     can_multicast: Arc<AtomicBool>,
+    /// What each ear is given, read beside the sound.
+    levels: Mutex<LevelReader>,
     stop: Arc<AtomicBool>,
     writer: Mutex<Option<JoinHandle<()>>>,
     /// Keeps the shared lateness and the pairing up to date, every [`LATE_EVERY`].
@@ -991,6 +995,8 @@ impl Listener {
         let interface = (self.here)();
         let mut runner = Runner::new(interface, opener);
         let rules = ptp_never(&mut runner);
+        let hub = Arc::new(LevelHub::default());
+        runner.set_level_hub(hub.clone());
         let log = self.log();
         log.engine_starts();
         let core = Core::open_with(
@@ -1044,6 +1050,7 @@ impl Listener {
             pairing: paired,
             receives: Mutex::new(vec![Receive::new(sub, stream, info)]),
             can_multicast: self.can_multicast.clone(),
+            levels: Mutex::new(LevelReader::new(hub)),
             stop: stop.clone(),
             writer: Mutex::new(None),
             pairer: Mutex::new(None),
@@ -1114,6 +1121,37 @@ impl Listener {
             r.end();
             (self.changed)();
         }
+    }
+
+    /// The level of what each ear plays since the last call ([`crate::levels::OwnLevels`]);
+    /// measured only between a call with `on` and one without.
+    pub fn levels(&self, on: bool) -> [Option<Level>; 2] {
+        // No session, no sound: what still comes in is heard by nobody.
+        let running = self
+            .running()
+            .filter(|_| self.active.load(Ordering::Relaxed));
+        let Some(r) = running else {
+            return [None; 2];
+        };
+        let (plan, plays) = {
+            let core = lock(&r.core);
+            let plan = LevelPlan::of(core.patch());
+            // What comes in for an ear whose sound does not run is heard by nobody either.
+            let plays = |ear: usize| {
+                let of = plan.receives.get(ear).copied().flatten();
+                let state = of.and_then(|(sub, _)| core.state(sub));
+                state.is_some_and(|s| s.fine == Fine::Receiving)
+            };
+            let plays = [plays(0), plays(1)];
+            (plan, plays)
+        };
+        let mut levels = r.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        levels.watch(on);
+        if !on {
+            return [None; 2];
+        }
+        let read = levels.read(&plan).receives;
+        [0, 1].map(|ear| read.get(ear).copied().flatten().filter(|_| plays[ear]))
     }
 
     /// The streams held, in the order added.

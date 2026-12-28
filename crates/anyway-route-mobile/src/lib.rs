@@ -138,6 +138,13 @@ impl phone::CoreObserver for Tell {
     }
 }
 
+/// Told of the levels' marks that look different now, and of no other: from a core thread, one
+/// call at a time, at most 10 times a second. Nothing else of the screen is to be drawn for it.
+#[uniffi::export(callback_interface)]
+pub trait LevelObserver: Send + Sync {
+    fn levels_changed(&self, marks: Vec<api::LevelMark>);
+}
+
 /// Reads an engine's pairing code (what its QR code holds), for the app to say whose it is
 /// before it pairs.
 #[uniffi::export]
@@ -365,6 +372,36 @@ impl MobileCore {
     pub fn set_observer(&self, observer: Option<Box<dyn CoreObserver>>) {
         self.0
             .set_observer(observer.map(|o| Box::new(Tell(o)) as Box<dyn phone::CoreObserver>))
+    }
+
+    /// Who is told of the levels' marks; None: no one.
+    pub fn set_level_observer(&self, observer: Option<Box<dyn LevelObserver>>) {
+        self.0.levels().tell(observer.map(|o| {
+            let tell: anyway_route_app::levels::TellLevels =
+                Arc::new(move |marks| o.levels_changed(marks));
+            tell
+        }));
+    }
+
+    /// The rows and columns whose level marks are on the screen now, by the matrix's keys: those
+    /// drawn, not all there are. An engine measures only while somebody asks, so this is what
+    /// the phone subscribes to. Empty while no matrix is shown, a sheet covers it, or the
+    /// screen goes: then nothing is. (`set_background` stops it by itself.) A mark that comes
+    /// onto the screen is drawn as not measured until the observer is told of it. Returns at
+    /// once.
+    pub fn show_levels(&self, keys: Vec<String>) {
+        self.0.levels().show(keys)
+    }
+
+    /// The mark of each row and column on the screen, as the observer was told them last: for a
+    /// screen drawn anew.
+    pub fn level_marks(&self) -> Vec<api::LevelMark> {
+        self.0.levels().now()
+    }
+
+    /// The level of a row or column on the screen in words, for VoiceOver.
+    pub fn level_words(&self, key: String) -> String {
+        self.0.levels().words(&key)
     }
 
     /// Looks for engines with no Bonjour: `anyway.local`, then every other address of the

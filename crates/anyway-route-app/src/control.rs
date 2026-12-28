@@ -2539,6 +2539,9 @@ impl Control {
             // Only one that has endpoints: else an older one that has them were refused for it.
             read.transport = read.transport.take().filter(|_| reads.keep(ticket));
             read.lines = read.lines.take().filter(|_| reads.keep_lines(ticket));
+            if let Some(t) = &read.transport {
+                reads.order = t.3;
+            }
             read.apply(d);
             then(d);
         });
@@ -2555,7 +2558,9 @@ impl Control {
             let before = d.devices_found.clone();
             let (answered, called) = (d.reachable, d.name.clone());
             let said = (d.engine, d.shown_name(), device_id(d));
-            f(d, inner.reads.entry(id.to_string()).or_default());
+            let reads = inner.reads.entry(id.to_string()).or_default();
+            reads.version += 1;
+            f(d, reads);
             // One of the person's own that answers now may be one found too.
             let list_changed = d.devices_found != before || d.reachable != answered;
             if d.reachable != answered || (d.engine, d.shown_name(), device_id(d)) != said {
@@ -2743,6 +2748,59 @@ impl Control {
                 }
             }
         })
+    }
+}
+
+/// An engine whose levels can be followed ([`crate::levels`]).
+pub(crate) struct Metered {
+    pub(crate) id: String,
+    pub(crate) link: Link,
+    /// The order of its lists, as the mirror has it ([`Link::order`]).
+    pub(crate) order: Option<u64>,
+    pub(crate) version: u64,
+    /// Whose the channels of its lists of what it sends and of what it receives are, by the
+    /// matrix's rows and columns, in the lists' order; None: as at the version given.
+    pub(crate) keys: Option<[Vec<String>; 2]>,
+}
+
+/// The matrix's row of each channel of `d`'s sends, and its column of each output, in the order
+/// of the engine's lists of levels (docs/design/live-levels.md).
+fn level_keys(d: &Device) -> [Vec<String>; 2] {
+    use model::matrix::{col_key, row_key};
+    let sends = model::sends_of(d);
+    let order = d.endpoints.iter().flatten();
+    let order = order.filter(|e| e.direction == OcaIODirection::Output);
+    let sends = order.filter_map(|e| sends.iter().find(|s| s.id == e.id_internal));
+    let rows = sends
+        .flat_map(|s| (1..=s.inputs.len()).map(|ch| row_key(&s.name, &s.destination, ch as u16)));
+    let ports = d.ports.iter().flatten().map(|p| &p.id);
+    let outputs = ports.filter(|p| p.direction == OcaIODirection::Output);
+    let columns = outputs.map(|o| col_key(&d.id, o.index));
+    [rows.collect(), columns.collect()]
+}
+
+impl Control {
+    pub(crate) fn runtime(&self) -> &Handle {
+        &self.rt
+    }
+
+    /// The engines that are connected, as the matrix has them, for their levels. `known`: the
+    /// version of each whose keys the caller has.
+    pub(crate) fn metered(&self, known: &BTreeMap<String, u64>) -> Vec<Metered> {
+        let inner = lock(&self.inner);
+        let engines = inner.devices.iter();
+        let engines = engines.filter(|d| d.reachable && d.engine == Some(true));
+        let metered = engines.filter_map(|d| {
+            let (link, reads) = (inner.clients.get(&d.id)?, inner.reads.get(&d.id)?);
+            Some(Metered {
+                id: d.id.clone(),
+                link: link.clone(),
+                order: reads.order,
+                version: reads.version,
+                keys: (known.get(&d.id) != Some(&reads.version)).then(|| level_keys(d)),
+            })
+        });
+        metered.collect()
     }
 }
 
@@ -3618,6 +3676,10 @@ struct Reads {
     kept_lines: u64,
     /// The last ticket given when the latest write began: reads up to it are older than it.
     before_write: u64,
+    /// The order the endpoints kept are in ([`Link::order`]).
+    order: Option<u64>,
+    /// Another number after each change of the mirror.
+    version: u64,
 }
 
 impl Reads {
@@ -3672,6 +3734,9 @@ type Transport = (
         u32,
         anyway_control_client::model::OcaMediaStreamEndpointStatus,
     )>,
+    // The order they are in ([`Link::order`]); None: it changed while they were read, and they
+    // are read again.
+    Option<u64>,
 );
 
 struct DeviceRead {
@@ -3705,7 +3770,7 @@ impl Read {
         if let Some((model, version)) = self.product {
             (d.model, d.version) = (model, version);
         }
-        if let Some((ports, endpoints, statuses)) = self.transport {
+        if let Some((ports, endpoints, statuses, _)) = self.transport {
             d.ports = Some(ports);
             d.endpoints = Some(endpoints);
             d.statuses = statuses;
@@ -3826,6 +3891,7 @@ async fn read_parts(client: &Link, parts: &[Part], s: &Settings) -> Result<Read,
 
 /// The transport object's ports, endpoints and their statuses.
 async fn read_transport(client: &Link) -> Result<Transport, Error> {
+    let order = client.order();
     let app: OcaMediaTransportApplicationProxy<Link> = client.object(objects::STREAMS);
     let ports = app.get_ports().await?;
     let endpoints = app.get_endpoints().await?;
@@ -3834,7 +3900,8 @@ async fn read_transport(client: &Link) -> Result<Transport, Error> {
         .await
         .map(|m| m.0)
         .or_else(|e| soft(e).map(Option::unwrap_or_default))?;
-    Ok((ports, endpoints, statuses))
+    let order = Some(order).filter(|o| *o == client.order());
+    Ok((ports, endpoints, statuses, order))
 }
 
 /// [`read_transport`] with its questions asked together: one time there and back.
@@ -3844,7 +3911,11 @@ async fn read_transport_at_once(client: &Link) -> Result<Transport, Error> {
         let read = app.get_endpoint_statuses().await.map(|m| m.0);
         read.or_else(|e| soft(e).map(Option::unwrap_or_default))
     };
-    tokio::try_join!(app.get_ports(), app.get_endpoints(), statuses)
+    let order = client.order();
+    let (ports, endpoints, statuses) =
+        tokio::try_join!(app.get_ports(), app.get_endpoints(), statuses)?;
+    let order = Some(order).filter(|o| *o == client.order());
+    Ok((ports, endpoints, statuses, order))
 }
 
 /// What a pick is planned from: the endpoints and, with `lines`, the Dante lines, asked for
@@ -5691,7 +5762,7 @@ mod tests {
         };
         control.apply_read(id, later, name, |_| {});
         let endpoints = Read {
-            transport: Some((Vec::new(), Vec::new(), Vec::new())),
+            transport: Some((Vec::new(), Vec::new(), Vec::new(), None)),
             ..Read::default()
         };
         control.apply_read(id, asked, endpoints, |_| {});

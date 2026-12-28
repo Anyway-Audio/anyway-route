@@ -78,6 +78,38 @@ impl Drop for Folder {
     }
 }
 
+/// Measures what it is told to: by send ID and channel (from 0), and by output (from 0). Not
+/// said: not measured.
+#[derive(Clone, Default)]
+struct Loud {
+    on: Arc<AtomicBool>,
+    sends: Arc<Mutex<std::collections::BTreeMap<(u32, usize), f32>>>,
+    receives: Arc<Mutex<std::collections::BTreeMap<usize, f32>>>,
+}
+
+impl anyway_route_core::levels::LevelSource for Loud {
+    fn watch(&mut self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+    }
+    fn read(
+        &mut self,
+        plan: &anyway_route_core::levels::LevelPlan,
+    ) -> anyway_route_core::levels::MeterFrame {
+        use anyway_route_core::levels::Level;
+        let mut frame = plan.unmeasured();
+        let (sends, receives) = (self.sends.lock().unwrap(), self.receives.lock().unwrap());
+        for ((id, _), channels) in plan.sends.iter().zip(&mut frame.sends) {
+            for (ch, l) in channels.iter_mut().enumerate() {
+                *l = sends.get(&(*id, ch)).map(|db| Level::new(*db, db - 3.0));
+            }
+        }
+        for (output, l) in frame.receives.iter_mut().enumerate() {
+            *l = receives.get(&output).map(|db| Level::new(*db, db - 3.0));
+        }
+        frame
+    }
+}
+
 /// An engine's face served on loopback, on a runtime of its own; dropped, it is gone.
 struct Face {
     core: Shared,
@@ -104,6 +136,22 @@ impl Face {
 
     /// [`Face::serve_at`], saying a device ID (`id`) or none.
     fn serve_with(dir: &Folder, file: &str, name: &str, mode: Mode, port: u16, id: bool) -> Face {
+        Face::serve_loud(dir, file, name, mode, port, id, 2, None)
+    }
+
+    /// [`Face::serve_with`] with `outputs` outputs, and levels measured by `loud`: without, as
+    /// an engine from before them.
+    #[allow(clippy::too_many_arguments)]
+    fn serve_loud(
+        dir: &Folder,
+        file: &str,
+        name: &str,
+        mode: Mode,
+        port: u16,
+        id: bool,
+        outputs: u16,
+        loud: Option<Loud>,
+    ) -> Face {
         let core = Arc::new(Mutex::new(Core::open_with(
             Store::at(dir.0.join(file)).with_mode(mode),
             None,
@@ -112,7 +160,10 @@ impl Face {
                 card: Some(anyway_route_core::patch::CardKind::Virtual),
                 name: name.into(),
                 device: None,
-                outputs: vec!["Speakers L".into(), "Speakers R".into()],
+                outputs: match outputs {
+                    2 => vec!["Speakers L".into(), "Speakers R".into()],
+                    n => (1..=n).map(|n| format!("Out {n}")).collect(),
+                },
                 input_device: None,
                 inputs: vec!["Mic".into(), "Line".into()],
                 send_name: name.into(),
@@ -132,7 +183,10 @@ impl Face {
             .enable_all()
             .build()
             .unwrap();
-        let face = control::build(core.clone(), clock);
+        let mut face = control::build(core.clone(), clock);
+        if let Some(loud) = loud {
+            face = face.with_levels(Box::new(loud));
+        }
         let served = runtime
             .block_on(control::serve_on(
                 face,
@@ -831,6 +885,11 @@ struct Way {
     narrow: Arc<std::sync::atomic::AtomicUsize>,
     /// How long everything takes, in ms, each way.
     takes: Arc<std::sync::atomic::AtomicU64>,
+    /// How many bytes and messages the engine has said.
+    said: Arc<(
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    )>,
     /// The engine is one from before `Anyway Routes`: a question for that object reaches none.
     older: Arc<AtomicBool>,
     /// How the phone's connections ended, in turn.
@@ -854,13 +913,14 @@ impl Way {
             narrow: Arc::default(),
             takes: Arc::default(),
             older: Arc::default(),
+            said: Arc::default(),
             ended: Arc::default(),
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
         let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
         let (disk, changed) = (way.disk.clone(), way.changed.clone());
-        let older = way.older.clone();
+        let (older, said_all) = (way.older.clone(), way.said.clone());
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -897,12 +957,15 @@ impl Way {
                 // The questions for the engine's endpoints not yet answered.
                 let lists = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
                 let (asked_for, more, narrow) = (lists.clone(), more.clone(), narrow.clone());
+                let said_all = said_all.clone();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     'way: for (due, said) in answered {
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
+                            said_all.0.fetch_add(pdu.len(), Ordering::Relaxed);
+                            said_all.1.fetch_add(1, Ordering::Relaxed);
                             let pdu = swollen(&pdu, &asked_for, more.load(Ordering::Relaxed));
                             let most = match narrow.load(Ordering::Relaxed) {
                                 0 => pdu.len(),
@@ -5102,4 +5165,366 @@ fn a_devices_page_has_its_model_and_version() {
         "as the engine says it"
     );
     assert!(facts.values().all(|v| *v != "—"), "{facts:?}");
+}
+
+/// The marks the phone's shell has, as it is told them.
+#[derive(Clone, Default)]
+struct Marks {
+    are: Arc<Mutex<std::collections::BTreeMap<String, anyway_route_app::levels::LevelMark>>>,
+    told: Arc<Mutex<Vec<(Instant, usize)>>>,
+}
+
+impl Marks {
+    fn of(core: &MobileCore) -> Marks {
+        let marks = Marks::default();
+        let its = marks.clone();
+        core.levels().tell(Some(Arc::new(move |changed| {
+            its.told
+                .lock()
+                .unwrap()
+                .push((Instant::now(), changed.len()));
+            let mut are = its.are.lock().unwrap();
+            are.extend(changed.into_iter().map(|m| (m.key.clone(), m)));
+        })));
+        marks
+    }
+
+    /// "·" not measured, "[]" silent, "[7]" signal and how long, "[!]" clip.
+    fn is(&self, key: &str) -> String {
+        use anyway_route_app::levels::LevelState::*;
+        let are = self.are.lock().unwrap();
+        match are.get(key).map(|m| (m.state, m.bar)) {
+            None | Some((NotMeasured, _)) => "·".into(),
+            Some((Silent, _)) => "[]".into(),
+            Some((Signal, n)) => format!("[{n}]"),
+            Some((Clip, _)) => "[!]".into(),
+        }
+    }
+}
+
+/// The key of the matrix's row of channel `ch` of the send `name`, once it is drawn.
+fn row_of(core: &MobileCore, name: &str, ch: u16) -> String {
+    let (from, to) = (format!("s\u{1}{name}\0"), format!("\u{1}{ch}"));
+    let row = || {
+        drawn_rows(core)
+            .into_iter()
+            .find(|r| r.starts_with(&from) && r.ends_with(&to))
+    };
+    until("the row is drawn", || row().is_some());
+    row().unwrap()
+}
+
+fn column_of(id: &str, output: u16) -> String {
+    anyway_route_core::view::matrix::col_key(id, output)
+}
+
+/// The keys of the matrix the phone draws.
+fn drawn_rows(core: &MobileCore) -> Vec<String> {
+    let rows: serde_json::Value = serde_json::from_str(&core.route_view().rows(vec![])).unwrap();
+    let rows = rows.as_array().unwrap().iter();
+    rows.filter_map(|r| r["key"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The levels of what is on the screen, and nothing asked of an engine for the rest: with no
+/// matrix on the screen, or the app not in front, no subscription is left and no engine measures.
+#[test]
+fn the_levels_of_what_is_on_the_screen_are_followed_and_no_others() {
+    let dir = Folder::new("levels");
+    let (desk, stage) = (Loud::default(), Loud::default());
+    let serve = |file: &str, name: &str, loud: &Loud| {
+        Face::serve_loud(
+            &dir,
+            file,
+            name,
+            Mode::Normal,
+            0,
+            true,
+            2,
+            Some(loud.clone()),
+        )
+    };
+    let (a, b) = (
+        serve("a.toml", "Desk", &desk),
+        serve("b.toml", "Stage", &stage),
+    );
+    let old = Face::serve(&dir, "c.toml", "Older", Mode::Normal);
+    let core = phone(&dir);
+    for face in [&a, &b, &old] {
+        add_live(&core, "127.0.0.1", face.port);
+    }
+    let marks = Marks::of(&core);
+    let send = lock(&a.core).patch().sends[0].id;
+    desk.sends
+        .lock()
+        .unwrap()
+        .extend([((send, 0), -30.0), ((send, 1), -90.0)]);
+    let rows = [row_of(&core, "Desk", 1), row_of(&core, "Desk", 2)];
+    // Nobody looks: nobody measures.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(core.levels().followed(), 0);
+    assert!(!desk.on.load(Ordering::Relaxed));
+
+    // Two rows of one engine, and the row of one that has no levels.
+    let quiet = row_of(&core, "Older", 1);
+    core.levels()
+        .show([rows[0].clone(), rows[1].clone(), quiet.clone()]);
+    until("told", || {
+        marks.is(&rows[0]) == "[7]" && marks.is(&rows[1]) == "[]"
+    });
+    assert_eq!(marks.is(&quiet), "·");
+    assert_eq!(core.levels().words(&rows[0]), "-30 dBFS peak, -33 RMS");
+    assert_eq!(core.levels().words(&quiet), "not measured");
+    // What it sends, and not what it receives; the other engine nothing.
+    assert_eq!(core.levels().followed(), 1);
+    assert!(!stage.on.load(Ordering::Relaxed));
+
+    // The other engine's column comes on, and the rows go: a scroll.
+    stage.receives.lock().unwrap().insert(1, 0.0);
+    let column = column_of(&b.id(), 2);
+    core.levels().show([column.clone(), column_of(&b.id(), 1)]);
+    until("a clip", || marks.is(&column) == "[!]");
+    assert_eq!(marks.is(&column_of(&b.id(), 1)), "·");
+    until("the first is let go of", || {
+        !desk.on.load(Ordering::Relaxed)
+    });
+    assert_eq!(core.levels().followed(), 1);
+
+    // The app goes behind, and is back: the same are followed again.
+    core.set_background(true);
+    until("none is followed", || !stage.on.load(Ordering::Relaxed));
+    assert_eq!(core.levels().followed(), 0);
+    until("and no old level stands", || marks.is(&column) == "·");
+    core.set_background(false);
+    until("followed again", || marks.is(&column) == "[!]");
+
+    // A sheet over the matrix.
+    core.levels().show([]);
+    until("none is followed", || !stage.on.load(Ordering::Relaxed));
+    assert_eq!((core.levels().followed(), core.levels().now()), (0, vec![]));
+
+    // On and off as quickly as a finger can: nothing is left behind.
+    for n in 0..40 {
+        core.levels().show([column.clone(), rows[0].clone()]);
+        std::thread::sleep(Duration::from_millis(n));
+        core.levels().show([]);
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(core.levels().followed(), 0);
+    assert!(!stage.on.load(Ordering::Relaxed) && !desk.on.load(Ordering::Relaxed));
+}
+
+/// The shell is told ten times a second at most, only of what looks different, and the screens
+/// are not read anew for it. An engine that goes is not measured, a second later at most.
+#[test]
+fn a_level_is_told_ten_times_a_second_at_most_and_draws_no_screen_anew() {
+    struct Draws(Arc<std::sync::atomic::AtomicUsize>);
+    impl anyway_route_app::CoreObserver for Draws {
+        fn core_changed(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let dir = Folder::new("levels-told");
+    let loud = Loud::default();
+    let face = Face::serve_loud(
+        &dir,
+        "a.toml",
+        "Desk",
+        Mode::Normal,
+        0,
+        true,
+        2,
+        Some(loud.clone()),
+    );
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let marks = Marks::of(&core);
+    let send = lock(&face.core).patch().sends[0].id;
+    let set = |db| {
+        loud.sends
+            .lock()
+            .unwrap()
+            .extend([((send, 0), db), ((send, 1), -20.0)])
+    };
+    set(-30.0);
+    let rows = [row_of(&core, "Desk", 1), row_of(&core, "Desk", 2)];
+    core.levels().show(rows.clone());
+    until("told", || {
+        marks.is(&rows[1]) == "[9]" && marks.is(&rows[0]) == "[7]"
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let draws = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    core.set_observer(Some(Box::new(Draws(draws.clone()))));
+    // Told once of what there was before.
+    std::thread::sleep(Duration::from_millis(500));
+    draws.store(0, Ordering::Relaxed);
+    marks.told.lock().unwrap().clear();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(marks.told.lock().unwrap().len(), 0, "nothing changed");
+    // One channel changes at each of the engine's periods; the other never.
+    let until_then = Instant::now() + Duration::from_secs(3);
+    let mut n = 0;
+    while Instant::now() < until_then {
+        n += 1;
+        set(if n % 2 == 0 { -30.0 } else { -50.0 });
+        std::thread::sleep(Duration::from_millis(37));
+    }
+    let told = std::mem::take(&mut *marks.told.lock().unwrap());
+    assert!((5..=31).contains(&told.len()), "{} in 3 s", told.len());
+    assert!(told.iter().all(|(_, changed)| *changed == 1), "{told:?}");
+    assert_eq!(
+        draws.load(Ordering::Relaxed),
+        0,
+        "the screen was drawn anew"
+    );
+    core.set_observer(None);
+    let went = Instant::now();
+    face.gone();
+    until("not measured", || marks.is(&rows[1]) == "·");
+    assert!(
+        went.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        went.elapsed()
+    );
+}
+
+/// A list of levels is by position. While sends come and go, so that the same place is another
+/// send's a moment later, no send is ever shown with another's level.
+#[test]
+fn no_send_is_shown_with_the_level_of_another() {
+    let dir = Folder::new("levels-order");
+    let loud = Loud::default();
+    let face = Face::serve_loud(
+        &dir,
+        "a.toml",
+        "Desk",
+        Mode::Normal,
+        0,
+        true,
+        2,
+        Some(loud.clone()),
+    );
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let marks = Marks::of(&core);
+    let wrong = Arc::new(Mutex::new(Vec::new()));
+    let add = |name: &str, db: f32| -> u32 {
+        let mut c = lock(&face.core);
+        let new = NewSend {
+            name: name.into(),
+            sources: vec![1, 2],
+            enabled: true,
+        };
+        let id = c.add_send(5_000, 6_000, new).unwrap();
+        loud.sends
+            .lock()
+            .unwrap()
+            .extend([((id, 0), db), ((id, 1), db)]);
+        id
+    };
+    // "Loud" and "Soft" by turns at the same place in the list.
+    let name = |loud: bool| if loud { "Loud" } else { "Soft" };
+    let seen = {
+        let wrong = wrong.clone();
+        move |marks: &Marks| {
+            for (key, m) in marks.are.lock().unwrap().iter() {
+                let right = match (key.contains("Loud"), key.contains("Soft"), m.bar) {
+                    (true, _, bar) => bar == 0 || bar == 11,
+                    (_, true, bar) => bar == 0 || bar == 3,
+                    _ => true,
+                };
+                if !right {
+                    wrong.lock().unwrap().push((key.clone(), m.bar));
+                }
+            }
+        }
+    };
+    let (mut last, mut shown) = (None, 0);
+    for n in 0..30 {
+        let is_loud = n % 2 == 0;
+        if let Some(id) = last {
+            lock(&face.core).remove_send(5_000, 6_000, id).unwrap();
+        }
+        last = Some(add(name(is_loud), if is_loud { -8.0 } else { -48.0 }));
+        for _ in 0..12 {
+            // All rows there are, as they are drawn at each moment.
+            core.levels().show(drawn_rows(&core));
+            std::thread::sleep(Duration::from_millis(25));
+            seen(&marks);
+        }
+        let are = marks.are.lock().unwrap();
+        shown += usize::from(
+            are.iter()
+                .any(|(k, m)| k.contains(name(is_loud)) && m.bar > 0),
+        );
+    }
+    assert_eq!(*wrong.lock().unwrap(), []);
+    assert!(shown > 20, "levels were seen in {shown} of 30 turns");
+}
+
+/// What the levels of an engine of 64 channels cost on the way: said in docs/design/live-levels.md.
+#[test]
+fn levels_cost() {
+    let dir = Folder::new("levels-cost");
+    let loud = Loud::default();
+    let face = Face::serve_loud(
+        &dir,
+        "a.toml",
+        "Desk",
+        Mode::Normal,
+        0,
+        true,
+        64,
+        Some(loud.clone()),
+    );
+    {
+        let mut c = lock(&face.core);
+        let first = c.patch().sends[0].id;
+        c.remove_send(5_000, 6_000, first).unwrap();
+        for n in 1..=8 {
+            let (name, sources) = (format!("Eight {n}"), vec![1, 2, 1, 2, 1, 2, 1, 2]);
+            let new = NewSend {
+                name,
+                sources,
+                enabled: true,
+            };
+            c.add_send(5_000, 6_000, new).unwrap();
+        }
+    }
+    let (way, core, id) = Way::another(&dir, &face, false);
+    until("all rows are drawn", || {
+        drawn_rows(&core)
+            .iter()
+            .filter(|r| r.contains("Eight"))
+            .count()
+            >= 64
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let count = || {
+        let said = &way.said;
+        (
+            said.0.load(Ordering::Relaxed),
+            said.1.load(Ordering::Relaxed),
+        )
+    };
+    let over = |seconds: u64| {
+        let before = count();
+        std::thread::sleep(Duration::from_secs(seconds));
+        let after = count();
+        (after.0 - before.0, after.1 - before.1)
+    };
+    let none = over(3);
+    let rows = drawn_rows(&core);
+    core.levels().show(rows.clone());
+    until("followed", || core.levels().followed() == 1);
+    let one = over(3);
+    core.levels()
+        .show(rows.into_iter().chain((1..=64).map(|n| column_of(&id, n))));
+    until("followed", || core.levels().followed() == 2);
+    let both = over(3);
+    println!("in 3 s, bytes and messages: none {none:?}, sends {one:?}, both {both:?}");
+    assert!((27..=34).contains(&(one.1 - none.1)), "{one:?}");
+    assert!((54..=68).contains(&(both.1 - none.1)), "{both:?}");
+    // Each fits in one packet of a Wi-Fi.
+    assert!((both.0 - none.0) / (both.1 - none.1) < 1_400, "{both:?}");
 }

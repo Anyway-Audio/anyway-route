@@ -23,7 +23,7 @@
 //!   [`control`]'s read, kept in its `Device`. [`route_view`] gives the screen out as one JSON
 //!   from one snapshot, and anyway-route-mobile only passes that on. What changes many times a
 //!   second (levels) is no part of the snapshot, or every change would draw the matrix anew: it
-//!   has a reading of its own. Its sentences are `app_*` in `words/`.
+//!   has a reading of its own ([`levels`]). Its sentences are `app_*` in `words/`.
 //! - Feature `desktop`: `desktop::App`, the desktop app's one object.
 //! - Feature `listen` (the phone): `phone::MobileCore`, the phone's one object; `listen`,
 //!   Route's engine playing Listen L and R, packet-timed, never on PTP; `streams`, SAP heard
@@ -38,6 +38,7 @@ pub mod desktop;
 pub mod files;
 pub mod history;
 pub mod known;
+pub mod levels;
 mod line;
 pub mod links;
 #[cfg(feature = "listen")]

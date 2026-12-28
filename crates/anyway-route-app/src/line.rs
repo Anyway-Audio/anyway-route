@@ -14,6 +14,7 @@
 //! What has arrived before is the engine's: it may still carry that out, and the phone sees it
 //! when it reads the engine anew.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -24,7 +25,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use anyway_control_client::ocp1::{decode_pdu, Command, Framer, Pdu, PropertyChangedRaw};
+use anyway_control_client::model::{EventId, OcaObservationListEventData};
+use anyway_control_client::ocp1::{
+    decode_pdu, from_bytes, Command, Framer, Pdu, PropertyChangedRaw,
+};
 use anyway_control_client::{Call, Caller, Error, Limits, Proxy};
 use anyway_control_face::numbers::objects;
 use anyway_control_net::controller::{connect_stream, Client};
@@ -39,6 +43,61 @@ use crate::talk::{Given, Talk};
 /// As many bytes in one piece are of a large answer: keep-alives and notices are smaller.
 const LARGE_PIECE: usize = 512;
 
+/// OcaNumericObserverList's Observation: a list of levels.
+pub(crate) const OBSERVATION: EventId = EventId { level: 3, index: 1 };
+/// The most of one list's readings kept until they are taken: a second's.
+const READINGS_MOST: usize = 10;
+
+/// One reading of a list of levels: the order of the engine's endpoints and ports it is in
+/// ([`Link::order`]), and a peak then an RMS a channel.
+pub(crate) type Reading = (u64, Vec<f64>);
+
+/// The lists of levels followed on this connection, read where they come in: a list is by
+/// position, and only here is it known which change of the endpoints came before it.
+struct Lists {
+    /// Another number after each change of the engine's endpoints or ports, and on each
+    /// connection.
+    order: u64,
+    /// By the list's object: how many follow it, and what came and is not taken yet.
+    by: BTreeMap<u32, (usize, VecDeque<Reading>)>,
+}
+
+impl Lists {
+    fn new() -> Lists {
+        static LINKS: AtomicU64 = AtomicU64::new(1);
+        Lists {
+            order: LINKS.fetch_add(1, Ordering::Relaxed) << 32,
+            by: BTreeMap::new(),
+        }
+    }
+
+    /// Takes a notification of `emitter`; whether it is a list of levels.
+    fn heard(&mut self, emitter: u32, event: EventId, data: &[u8]) -> bool {
+        if emitter == objects::STREAMS {
+            /// OcaMediaTransportApplication's Ports and Endpoints.
+            const PLACES: [u16; 2] = [1, 10];
+            let changed = PropertyChangedRaw::parse(data);
+            let is =
+                changed.is_ok_and(|c| c.property.level == 3 && PLACES.contains(&c.property.index));
+            self.order += u64::from(is);
+            return false;
+        }
+        if event != OBSERVATION {
+            return false;
+        }
+        let Some((_, kept)) = self.by.get_mut(&emitter) else {
+            return false;
+        };
+        if let Ok(said) = from_bytes::<OcaObservationListEventData>(data) {
+            kept.push_back((self.order, said.reading));
+            if kept.len() > READINGS_MOST {
+                kept.pop_front();
+            }
+        }
+        true
+    }
+}
+
 /// The stream, until it is cut; its connection's task and every [`Link`] share it.
 #[derive(Clone)]
 struct Line {
@@ -48,6 +107,9 @@ struct Line {
     talk: Arc<Mutex<Talk>>,
     /// What came, cut into messages, and what it gives of the engine's endpoints.
     said: Arc<Mutex<(Framer, Given)>>,
+    lists: Arc<Mutex<Lists>>,
+    /// Of [`Line::heard`], the bytes that were levels: they are no sign that an answer is coming.
+    levels: Arc<AtomicU64>,
     /// What went, likewise.
     went: Arc<Mutex<Framer>>,
 }
@@ -56,8 +118,9 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Notes in `given` what `pdu` is to it: an answer, or the endpoints given by the engine itself.
-fn note(pdu: &[u8], given: &mut Given) {
+/// Notes in `given` what `pdu` is to it, an answer or the endpoints given by the engine itself,
+/// and in `lists` the levels. Whether it was levels and nothing else.
+fn note(pdu: &[u8], given: &mut Given, lists: &mut Lists) -> bool {
     /// OcaMediaTransportApplication's Endpoints.
     fn endpoints(emitter: u32, data: &[u8]) -> Option<&[u8]> {
         let changed = PropertyChangedRaw::parse(data).ok()?;
@@ -78,15 +141,24 @@ fn note(pdu: &[u8], given: &mut Given) {
             first.into_iter().for_each(|m| given.change(m.handle));
         }
         Ok(Pdu::Notifications1(all)) => {
+            let levels = all.iter().map(|n| lists.heard(n.emitter, n.event, n.data));
+            if levels.fold(true, |all, one| all & one) {
+                return true;
+            }
             let all = all.iter().filter_map(|n| endpoints(n.emitter, n.data));
             all.for_each(|list| given.list(list));
         }
         Ok(Pdu::Notifications2(all)) => {
+            let levels = all.iter().map(|n| lists.heard(n.emitter, n.event, n.data));
+            if levels.fold(true, |all, one| all & one) {
+                return true;
+            }
             let all = all.iter().filter_map(|n| endpoints(n.emitter, n.data));
             all.for_each(|list| given.list(list));
         }
         _ => {}
     }
+    false
 }
 
 impl Line {
@@ -97,6 +169,8 @@ impl Line {
             heard: Arc::default(),
             talk: Arc::new(Mutex::new(Talk::new(Instant::now(), steady_ms()))),
             said: Arc::new(Mutex::new((Framer::default(), Given::default()))),
+            lists: Arc::new(Mutex::new(Lists::new())),
+            levels: Arc::default(),
             went: Arc::new(Mutex::new(Framer::default())),
         })
     }
@@ -131,16 +205,20 @@ impl AsyncRead for Line {
         let read = self.poll(|s| s.poll_read(cx, buf));
         let came = &buf.filled()[before..];
         self.heard.fetch_add(came.len() as u64, Ordering::Relaxed);
-        if came.len() >= LARGE_PIECE {
-            held(&self.talk).coming_in(Instant::now());
-        }
+        let mut levels = 0;
         if !came.is_empty() {
             let mut said = held(&self.said);
             let (framer, given) = &mut *said;
             framer.push(came);
             while let Ok(Some(pdu)) = framer.next_pdu() {
-                note(&pdu, given);
+                if note(&pdu, given, &mut held(&self.lists)) {
+                    levels += pdu.len();
+                }
             }
+        }
+        self.levels.fetch_add(levels as u64, Ordering::Relaxed);
+        if came.len().saturating_sub(levels) >= LARGE_PIECE {
+            held(&self.talk).coming_in(Instant::now());
         }
         read
     }
@@ -157,7 +235,7 @@ impl AsyncWrite for Line {
             let mut framer = held(&self.went);
             framer.push(&buf[..*n]);
             while let Ok(Some(pdu)) = framer.next_pdu() {
-                note(&pdu, &mut held(&self.said).1);
+                note(&pdu, &mut held(&self.said).1, &mut held(&self.lists));
             }
         }
         wrote
@@ -262,6 +340,21 @@ impl Drop for Hears {
     }
 }
 
+/// See [`Link::keep_list`].
+pub(crate) struct KeptList(Link, u32);
+
+impl Drop for KeptList {
+    fn drop(&mut self) {
+        let mut lists = held(&self.0.line.lists);
+        if let Some((users, _)) = lists.by.get_mut(&self.1) {
+            *users -= 1;
+            if *users == 0 {
+                lists.by.remove(&self.1);
+            }
+        }
+    }
+}
+
 impl Link {
     /// Connects to the device at `at`.
     pub(crate) async fn to(at: SocketAddr, limits: Limits) -> io::Result<Link> {
@@ -333,9 +426,34 @@ impl Link {
         held(&self.line.talk).patience()
     }
 
-    /// How many bytes have come from the device.
+    /// How many bytes have come from the device, levels left out.
     pub(crate) fn heard(&self) -> u64 {
-        self.line.heard.load(Ordering::Relaxed)
+        let all = self.line.heard.load(Ordering::Relaxed);
+        all.saturating_sub(self.line.levels.load(Ordering::Relaxed))
+    }
+
+    /// Whether `other` is this very connection.
+    pub(crate) fn is(&self, other: &Link) -> bool {
+        Arc::ptr_eq(&self.line.heard, &other.line.heard)
+    }
+
+    /// Which order the engine's endpoints and ports are in now: another number after each change
+    /// of them that it has said.
+    pub(crate) fn order(&self) -> u64 {
+        held(&self.line.lists).order
+    }
+
+    /// Keeps the readings of the list of levels `ono` for as long as what is given back is.
+    pub(crate) fn keep_list(&self, ono: u32) -> KeptList {
+        held(&self.line.lists).by.entry(ono).or_default().0 += 1;
+        KeptList(self.clone(), ono)
+    }
+
+    /// The readings of list `ono` that have come since the last call.
+    pub(crate) fn take_list(&self, ono: u32) -> Vec<Reading> {
+        let mut lists = held(&self.line.lists);
+        let kept = lists.by.get_mut(&ono);
+        kept.map_or_else(Vec::new, |(_, l)| l.drain(..).collect())
     }
 
     /// How many questions the device has left without an answer ([`Link::silent`]).

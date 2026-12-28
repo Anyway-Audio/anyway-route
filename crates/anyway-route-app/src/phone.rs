@@ -395,6 +395,8 @@ pub fn shown_lines(shown: ShownDevice) -> Vec<String> {
 
 /// The core.
 pub struct MobileCore {
+    /// The marks at the matrix's rows and columns.
+    levels: crate::levels::Levels,
     // Dropped in this order: the listen engine, the SAP browse, the mirrors, the runtime, the
     // observer.
     listener: Arc<listen::Listener>,
@@ -498,7 +500,12 @@ impl MobileCore {
         ));
         listener.set_can_multicast(config.multicast);
         let phone_send = phone_send::Keeper::new(control.clone(), listener.clone(), here.clone());
+        let ears = Arc::downgrade(&listener);
+        let own: crate::levels::OwnLevels =
+            Arc::new(move |on| ears.upgrade().map_or([None; 2], |l| l.levels(on)));
+        let levels = crate::levels::Levels::start(control.clone(), Some(own));
         Arc::new(MobileCore {
+            levels,
             listener,
             phone_send,
             listen_patch: Mutex::new(ListenPatch::default()),
@@ -1127,7 +1134,14 @@ impl MobileCore {
         if background {
             self.lock.away();
         }
+        self.levels.front(!background);
         self.control.set_background(background);
+    }
+
+    /// The levels at the matrix's rows and columns ([`crate::levels`]): which are on the
+    /// screen, and who is told of their marks.
+    pub fn levels(&self) -> &crate::levels::Levels {
+        &self.levels
     }
 
     /// Of the devices that are connected and do not answer, by id: the line that says so, and
