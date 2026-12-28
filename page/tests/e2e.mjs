@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 import { hands } from "./e2e-hands.mjs";
-import { danteLines, onDemand } from "./e2e-lines.mjs";
+import { danteLines, dantePictures, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
@@ -3705,7 +3705,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
+    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), dantepictures: (b) => lines(b, dantePictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);

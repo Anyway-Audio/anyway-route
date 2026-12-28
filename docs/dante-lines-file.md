@@ -55,6 +55,7 @@ group = "239.69.12.7"
 port = 5004
 channels = 2                                 # 1 to 8
 by = "0123456789abcdef0123456789abcdef"
+set_up = true                                # a person said so; left out while it is false
 
 [line.changes]
 0123456789abcdef0123456789abcdef = 7
@@ -87,6 +88,14 @@ transmitter of that name. `last_number` keeps it, also when no line is left.
 **What never changes.** A line's `number`, `session_id`, `origin`, `group`, `port` and `channels` are
 what its receiver was subscribed to. No text brings others for a line that is there: another
 computer's document that has them is refused, and a file that has them counts as damaged.
+
+**`set_up`** is a person's word that the receiver is set up in Dante Controller, so that no browser asks for
+it again, nor the page of another computer that gets the file. Nothing checks it. A line that something is
+routed to counts as set up with or without it, so nobody is asked for one made before 0.1.0-beta.9; and it
+is set when something is routed for the first time, so that it stays when the route goes. An older program
+passes over it: 0.1.0-beta.8 reads such a file, sends its lines, and leaves the word out when it writes the
+file again. **Not reached from the page yet:** the page's "I have done this" is kept by the browser until
+Anyway Control has the call that sets it (SetDanteSetUp).
 
 **Rules 1.** L24 at 48 kHz, 48 frames a packet. A packet's sequence number is its first media
 frame divided by 48, by the full count. The SSRC is the first four bytes of the line's `uid`, or 1

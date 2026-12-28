@@ -11,7 +11,7 @@ import dgram from "node:dgram";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { normalUrl } from "../page.mjs";
+import { newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf } from "../page.mjs";
 
 /** Stands between a page and the module's second part: `slow` for so many ms, or `gone`. */
 const BETWEEN = (how) => `(() => {
@@ -70,6 +70,8 @@ export async function onDemand(browser, t) {
 
 // An engine lets in peers of private networks alone, and a documentation address is none.
 const HERE = "10.0.0.1";
+/** A second computer: the desk of the pictures, the rack that takes the lines over. */
+const THERE = "10.0.0.2";
 const name = (parts) => Buffer.concat([...parts.map((p) => Buffer.concat([Buffer.from([Buffer.byteLength(p)]), Buffer.from(p)])), Buffer.from([0])]);
 const record = (owner, type, data, flush = true) => {
   const head = Buffer.alloc(10);
@@ -90,23 +92,135 @@ function announcement(label, id, address) {
   return Buffer.concat([head, record(service, 12, name(instance), false), record(instance, 33, srv), record(instance, 16, txt), record(host, 1, Buffer.from(address.split(".").map(Number)))]);
 }
 
-export async function danteLines(browser, t) {
-  const { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS, temp } = t;
-  // A cable of its own in this namespace, by a name that a wired one has: a line is sent on no other.
+/** A cable of its own in this namespace, by a name that a wired one has: a line is sent on no other. */
+function cable(...addresses) {
   const ip = (...a) => execFileSync("ip", a);
   ip("link", "add", "eth0", "type", "veth", "peer", "name", "e2e1");
-  ip("addr", "add", `${HERE}/24`, "dev", "eth0");
+  for (const a of addresses) ip("addr", "add", `${a}/24`, "dev", "eth0");
   for (const d of ["eth0", "e2e1"]) ip("link", "set", d, "up");
+}
+
+/** Announces the made-up Dante devices once a second until the function it gives is called. */
+async function announced(devices) {
+  const mdns = dgram.createSocket({ type: "udp4", reuseAddr: true });
+  await new Promise((r) => mdns.bind(5353, r));
+  mdns.setMulticastInterface(HERE);
+  const telling = setInterval(() => devices.forEach((d) => mdns.send(announcement(...d), 5353, "224.0.0.251")), 1000);
+  return () => {
+    clearInterval(telling);
+    mdns.close();
+  };
+}
+
+const AMPS = [["Stage left amp", "020000fffe000001", "192.0.2.31"], ["Stage right amp", "020000fffe000002", "192.0.2.32"]];
+
+/**
+ * The pictures of the four moments (before, to do, done, fault), as wide as the design's, in the dark, and on
+ * a phone: E2E_SCENE=dantepictures with SCREENSHOTS.
+ */
+export async function dantePictures(browser, t) {
+  const { until, startEngine, checker, freePort, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS } = t;
+  cable(HERE, THERE);
+  const web = await freePort(HERE);
+  const set = [
+    ["Booth", HERE, "", ["Left", "Right"], [["Playback", [1, 2]]]],
+    ["FOH desk", THERE, "Front of House", ["Left", "Right", "Mon 1", "Mon 2"], [["FOH mix", [1, 2]], ["Monitors", [3, 4]]]],
+  ];
+  const peers = [];
+  const engines = [];
+  for (const [i, [name, at, place, inputs, sends]] of set.entries()) {
+    const card = ["--card", "null", "--domain", "42"];
+    const e = await startEngine(`dp${i}`, i ? ["--no-announce", "--allow-page", `http://${HERE}:${web}`, ...card] : ["--page", PAGE, ...card], i ? await freePort(at) : web, { sound: false, name, at });
+    const p = await checker(e);
+    engines.push(e);
+    peers.push(p);
+    await p.rename(name);
+    for (const [output, names] of [[true, ["Out 1", "Out 2"]], [false, inputs]]) {
+      for (const op of portCountPlan(p, output, names.length).ops) await p.call(op.method, op.args);
+      await until("its channels", () => portsOf(p.snapshot())[output ? "outputs" : "inputs"].length === names.length);
+      for (const [k, n] of names.entries()) await p.setPortName(output, k + 1, n);
+    }
+    if (place) await p.setRole(place);
+    for (const [send, from] of sends) for (const op of newSendPlan(p, send, from).ops) await p.call(op.method, op.args);
+  }
+  const [booth, desk] = peers;
+  const still = await announced(AMPS);
+  try {
+    await until("both amps", () => (booth.devicesFound ?? []).filter((d) => d.name.endsWith("amp")).length === 2, 30000);
+    await until("a line can be made", () => booth.danteLines && !booth.danteLines.wait, 60000);
+    const url = `http://${HERE}:${web}/?engine=${encodeURIComponent(engines[1].ws)}`;
+    const panel = () => browser.evaluate(`document.getElementById('lines-body').innerText`);
+    const open = async (phone, dark) => {
+      if (browser.dark) await browser.dark(dark);
+      await viewport(browser, phone, phone ? 390 : 1280, phone ? 844 : 1240);
+      await browser.navigate("about:blank");
+      await browser.navigate(url);
+      await until("the page", () => browser.evaluate(`document.querySelectorAll('#matrix button.x').length > 0 && !document.getElementById('lines').hidden`), 30000);
+      await browser.evaluate(`document.getElementById('lines').open = true`);
+    };
+    const col = (e, out) => outputColKey(normalUrl(e.ws), out);
+    const press = async (row, c) => {
+      await settled(browser);
+      const at = await cellAt(browser, row, c);
+      await settled(browser);
+      await browser.click(at);
+      await sleep(1500);
+    };
+    const shot = async (name) => {
+      await browser.evaluate(`document.activeElement?.blur(); window.scrollTo(0, 0)`);
+      if (browser.move) await browser.move({ x: 5, y: 5 });
+      await sleep(1200);
+      await screenshot(browser, join(SHOTS, `${name}.png`));
+    };
+    await open(false, false);
+    await lockTo(browser, "direct");
+    for (const [row, c] of [["FOH mix 1", col(engines[0], 1)], ["FOH mix 2", col(engines[0], 2)], ["Playback 1", col(engines[1], 1)], ["Playback 2", col(engines[1], 2)]]) await press(row, c);
+    await until("the rows", async () => (await panel()).includes("not added"));
+    await shot("built-1");
+    await browser.evaluate(`document.querySelector('#lines-body .ln button').click()`);
+    await until("to do", async () => (await panel()).includes("You, once only"));
+    const uid = (await until("the line", () => booth.danteLines?.lines[0])).number;
+    await until("its columns", () => browser.evaluate(`document.querySelector('#matrix th.blk.dante')?.textContent === 'To do'`));
+    await shot("built-2");
+    await viewport(browser, true, 390, 844);
+    // The section alone, as tall as it is.
+    const all = await browser.evaluate(`document.getElementById('lines').getBoundingClientRect().height`);
+    await viewport(browser, true, 390, Math.ceil(all) + 80);
+    await browser.evaluate(`document.getElementById('lines').scrollIntoView()`);
+    await sleep(1500);
+    const top = await browser.evaluate(`document.getElementById('lines').getBoundingClientRect().top`);
+    await screenshot(browser, join(SHOTS, "built-phone.png"), { x: 0, y: top, width: 390, height: Math.ceil(all) });
+    await viewport(browser, false, 1280, 1240);
+    await until("the button", () => browser.evaluate(`Boolean([...document.querySelectorAll('#lines-body button')].find((b) => b.textContent === 'I have done this' && (b.click(), true)))`));
+    const line = (n) => col(engines[0], 40000 + 8 * (uid - 1) + n - 1);
+    await press("FOH mix 1", line(1));
+    await press("FOH mix 2", line(2));
+    await until("done", async () => (await panel()).includes("Booth sends it FOH mix 1, 2"), 60000);
+    await until("sent", () => booth.danteLines.lines[0].channels.every((c) => c.state === 2 && !c.text), 60000);
+    await shot("built-3");
+    if (browser.dark) await browser.dark(true);
+    await shot("built-3-dark");
+    if (browser.dark) await browser.dark(false);
+    const mix = sendsOf(desk.snapshot()).find((x) => x.name === "FOH mix");
+    await desk.call("ApplyEndpointCommand", [mix.id, "Stop"]);
+    await until("the fault", async () => (await panel()).includes("Start FOH mix on FOH desk"), 90000);
+    await until("in the head", () => browser.evaluate(`document.querySelector('#matrix th.blk.dante.gone')?.textContent === 'Silent'`));
+    await sleep(5000);
+    await shot("built-4");
+  } finally {
+    still();
+  }
+}
+
+export async function danteLines(browser, t) {
+  const { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS, temp } = t;
+  cable(HERE);
   const web = await freePort(HERE);
   const A = await startEngine("DL", ["--page", PAGE, "--domain", "42"], web, { name: "Booth", at: HERE });
   const peer = await checker(A);
   await firstSend(peer, "Console mix");
-  const mdns = dgram.createSocket({ type: "udp4", reuseAddr: true });
-  await new Promise((r) => mdns.bind(5353, r));
-  mdns.setMulticastInterface(HERE);
-  const there = [["Stage left amp", "020000fffe000001", "192.0.2.31"], ["Stage right amp", "020000fffe000002", "192.0.2.32"]];
-  const tell = () => there.forEach((d) => mdns.send(announcement(...d), 5353, "224.0.0.251"));
-  const telling = setInterval(tell, 1000);
+  const there = AMPS;
+  const still = await announced(there);
   try {
     await until("the engine finds both", () => (peer.devicesFound ?? []).filter((d) => d.name.endsWith("amp")).length === 2, 30000);
     await viewport(browser, false);
@@ -115,33 +229,62 @@ export async function danteLines(browser, t) {
     const panel = () => browser.evaluate(`document.getElementById('lines-body').innerText`);
     const button = (words) => `[...document.querySelectorAll('#lines-body button')].find((b) => b.textContent === ${JSON.stringify(words)})`;
     const press = (words) => browser.evaluate(`${button(words)}.click()`);
+    const rowOf = (name) => `[...document.querySelectorAll('#lines-body .ln')].find((r) => r.querySelector('.who').textContent === ${JSON.stringify(name)})`;
+    /** The columns' tag over the first Dante device ("" for none). */
+    const tag = () => browser.evaluate(`document.querySelector('#matrix th.blk.dante')?.textContent ?? 'no column'`);
+    const [LEFT, RIGHT] = there.map((d) => d[0]);
     await browser.evaluate(`document.getElementById('lines').open = true`);
     await until("it waits for other systems' lines", async () => (await panel()).includes("Checking the network"));
     // Locked: nothing can be changed.
-    await until("a line can be added", async () => (await panel()).toLowerCase().includes("send to a dante device"), 60000);
+    await until("a line can be added", async () => !(await panel()).includes("Checking the network"), 60000);
     ok(await browser.evaluate(`${button("Add")}.disabled`), "lines: Locked, none can be added");
     await lockTo(browser, "direct");
-    const free = await until("the devices found are offered", () => browser.evaluate(`(() => { const s = document.querySelector('#lines-body select'); return s && !${button("Add")}.disabled ? [...s.options].map((o) => o.text) : null; })()`));
-    ok(free.join() === "Stage left amp,Stage right amp", `lines: the Dante devices found can have a line (${free})`);
+    await until("the devices found are offered", () => browser.evaluate(`!${button("Add")}.disabled`));
+    const free = await browser.evaluate(`[...document.querySelectorAll('#lines-body .ln')].map((r) => [r.querySelector('.who').textContent, r.querySelector('select').value].join())`);
+    ok(free.join(" ") === `${LEFT},2 ${RIGHT},2`, `lines: each Dante device found is a row, with 2 channels picked (${free})`);
+    const twice = await browser.evaluate(`document.getElementById('matrix').textContent.includes('Stage left amp')`);
+    ok(!twice && (await panel()).includes("Set up each device once"), "lines: they are not listed in the matrix as well, and it is said that it is done once");
     if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
     if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-empty.png"));
-    await press("Add");
+    await browser.evaluate(`${rowOf(LEFT)}.querySelector('button').click()`);
     const line = await until("the line", () => peer.danteLines?.lines[0]);
-    ok(line.name === "Anyway Out 1" && line.receiver.name === "Stage left amp" && line.channels.length === 2, `lines: Add makes ${line.name} at ${line.group}`);
-    const steps = await until("what to press", async () => ((await panel()).toLowerCase().includes("once, in dante controller") ? panel() : null));
-    ok(["set AES67 Mode to Enabled", "set RTP Multicast Address Prefix to 239.69", "subscribe channels 1 and 2 of Stage left amp to Anyway Out 1"].every((x) => steps.includes(x)), "lines: the panel says what to do in Dante Controller");
+    ok(line.name === "Anyway Out 1" && line.receiver.name === LEFT && line.channels.length === 2, `lines: Add makes ${line.name} at ${line.group}`);
+    const steps = (await until("what to do", async () => (/You, once only[^]*To do/i.test(await panel()) && /stream named[^]*Done/i.test(await panel()) ? panel() : null))).replace(/\s+/g, " ");
+    const want = ["Sends it a stream named Anyway Out 1", "Device View, AES67 Config AES67 Mode Enabled (restart if asked)", "Same tab RTP Multicast Address Prefix 239.69", "Routing Stage left amp, channels 1 and 2 subscribe to Anyway Out 1", "Route cannot check it.", "Choose its sound in the matrix, not in Dante Controller"];
+    ok(want.every((x) => steps.includes(x)), `lines: the row says who does what, and what in Dante Controller (${want.filter((x) => !steps.includes(x))})`);
+    const tags = await browser.evaluate(`[...document.querySelectorAll('#lines-body .cap')].map((x) => x.textContent).join()`);
+    ok(tags === "Done,To do," && (await until("the tag over its columns", async () => ((await tag()) === "To do" ? "To do" : null))) === "To do", `lines: Booth's part is done, the person's is to do, over its columns too (${tags})`);
+    // Locked again: the person's word waits as well.
+    await lockTo(browser, "locked");
+    ok(await until("the button is off", () => browser.evaluate(`${button("I have done this")}.disabled`)), "lines: Locked, nobody can say that it is done");
+    await lockTo(browser, "direct");
+    await until("the button is on", () => browser.evaluate(`!${button("I have done this")}.disabled`));
+    if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
+    if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-steps.png"));
+    await browser.evaluate(`${button("I have done this")}.focus()`);
+    await press("I have done this");
+    const at = () => browser.evaluate(`document.activeElement?.dataset.focus ?? document.activeElement?.tagName`);
+    await until("the row closes", async () => !(await panel()).includes("You, once only"));
+    const closed = await panel();
+    ok(closed.includes("Booth sends it silence: nothing is chosen yet") && (await at()).startsWith("name "), "lines: done, it closes to what Booth sends, and the keyboard is on it");
+    await until("the tag goes", async () => (await tag()) === "");
+    ok(!/connected|plays|playing|works/i.test(closed), "lines: nothing says that the device plays or is connected");
+    // The steps stay within reach, and the keyboard where it was when the panel is drawn again.
+    await browser.evaluate(`${button("See the steps")}.focus()`);
+    await press("See the steps");
+    await until("the steps again", async () => (await panel()).includes("subscribe to Anyway Out 1"));
+    ok((await at()).startsWith("see ") && !(await panel()).includes("I have done this"), `lines: See the steps shows them again, and asks nothing (${await at()})`);
+    await press("Hide the steps");
+    await until("hidden", async () => !(await panel()).includes("subscribe to"));
+    await browser.navigate("about:blank");
+    await browser.navigate(`http://${HERE}:${A.web}/`);
+    await until("the page again", () => browser.evaluate(`Boolean(document.querySelector('#matrix th.blk.dante'))`), 30000);
+    await browser.evaluate(`document.getElementById('lines').open = true`);
+    await until("the row", async () => (await panel()).includes("Booth sends it silence"));
+    ok((await tag()) === "" && !(await panel()).includes("You, once only"), "lines: after a reload it is done still");
+    await lockTo(browser, "direct");
     const cut = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner) .fold-name')].filter((x) => x.scrollWidth > x.clientWidth || x.scrollHeight > x.clientHeight).map((x) => x.textContent)`);
     ok(cut.length === 0, `lines: the group names over two columns are read whole (${JSON.stringify(cut)})`);
-    const near = await browser.evaluate(`(() => { const at = (x) => { const r = document.createRange(); r.selectNodeContents(x); return r.getBoundingClientRect(); }; const h = [...document.querySelectorAll('.ln.head > span')].filter((x) => x.textContent).map(at); return Math.min(...h.slice(1).map((b, i) => b.left - h[i].right)); })()`);
-    ok(near >= 8, `lines: the panel's heads stand apart (${near} px)`);
-    // The keyboard keeps its place when the panel is drawn again.
-    await browser.evaluate(`document.querySelector('#lines-body [data-focus^="name "]').focus()`);
-    const at = () => browser.evaluate(`document.activeElement?.dataset.focus ?? document.activeElement?.tagName`);
-    const [before, was] = [await at(), await browser.evaluate(`document.activeElement.getAttribute('aria-expanded')`)];
-    await browser.evaluate(`document.activeElement.click()`);
-    await until("the panel drawn again", () => browser.evaluate(`document.querySelector('#lines-body [data-focus^="name "]').getAttribute('aria-expanded') !== ${JSON.stringify(was)}`));
-    ok((await at()) === before && before.startsWith("name "), `lines: the keyboard stays on the receiver pressed (${before})`);
-    await browser.evaluate(`document.activeElement.click()`);
     const heads = await browser.evaluate(`[...document.querySelectorAll('#matrix thead th')].map((x) => x.textContent.trim())`);
     ok(heads.some((h) => h.replace(/\W/g, "") === "Dante") && heads.some((h) => h.includes("Stage left amp")), "lines: it is a Receive column under the receiver's name, in a section of its own");
     // A press routes; another takes it off.
@@ -162,8 +305,19 @@ export async function danteLines(browser, t) {
       throw new Error(`${e.message}: ${JSON.stringify(peer.danteLines?.lines)}`);
     });
     ok(kind.includes("not reported") && peer.danteLines.lines[0].state === 1, `lines: it is sent, and never said to play ("${kind}")`);
+    await until("the panel says it", async () => (await panel()).includes("Booth sends it Console mix 2, —"));
+    ok(true, "lines: the panel says what Booth sends to it");
     if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
     if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-matrix.png"));
+    // Another browser, that nobody told anything: in use, it is not asked for.
+    await browser.evaluate(`localStorage.removeItem('anyway-route-set-up')`);
+    await browser.navigate("about:blank");
+    await browser.navigate(`http://${HERE}:${A.web}/`);
+    await until("the page there", () => browser.evaluate(`Boolean(document.querySelector('#matrix th.blk.dante'))`), 30000);
+    await browser.evaluate(`document.getElementById('lines').open = true`);
+    await until("the panel there", async () => (await panel()).includes("Booth sends it Console mix 2, —"));
+    ok((await tag()) === "" && !(await panel()).includes("You, once only"), "lines: a browser that was told nothing takes a device in use as done");
+    await lockTo(browser, "direct");
     await on("Console mix 2");
     await until("the route is off", () => peer.danteLines?.lines[0]?.channels[0]?.source.channel === 0);
     ok(true, "lines: another press takes it off");
@@ -179,25 +333,38 @@ export async function danteLines(browser, t) {
     ok(true, "lines: TAKE routes it");
     // The source goes: red, and why.
     await peer.call("ApplyEndpointCommand", [1, "Stop"]);
-    await until("the line says why it is silent", async () => (await panel()).includes("channel 1 · Console mix"), 60000);
-    ok(true, "lines: a source that is gone is said in the panel");
+    const why = "Booth sends it silence: Console mix does not arrive";
+    await until("the line says why it is silent", async () => (await panel()).includes(why), 90000);
+    const does = await panel();
+    ok(does.includes("Start Console mix on Booth, or choose another sound in the matrix.") && does.includes("Nothing to do in Dante Controller."), "lines: a source that is gone is said in the panel, with what to start and where");
+    await until("over its columns too", async () => (await tag()) === "Silent");
+    ok(await browser.evaluate(`document.querySelector('#matrix th.blk.dante').classList.contains('gone')`), "lines: its columns say Silent, in red");
     if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
     if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-fault.png"));
-    // Refused: the engine's own words, not a number.
+    // The delay is where the other settings of the computer that sends are.
     await lockTo(browser, "direct");
     await browser.evaluate(`window.confirm = () => true`);
-    await press("10 ms");
+    await browser.evaluate(`document.querySelector('#matrix tr.device a.dev, #matrix th.device a.dev:not([href="#lines"])').click()`);
+    const ten = `[...document.querySelectorAll('#device .facts button')].find((b) => b.textContent === '10 ms')`;
+    await until("the delay on Booth's page", () => browser.evaluate(`Boolean(${ten}) && !${ten}.disabled`));
+    await browser.evaluate(`${ten}.click()`);
     await browser.evaluate(`document.getElementById('confirm-yes')?.click()`);
     await until("the delay", () => peer.danteLines?.delay === 10);
-    ok(true, "lines: the delay of all of them is changed after a question");
+    await until("it is marked", () => browser.evaluate(`${ten}.getAttribute('aria-pressed') === 'true'`));
+    ok(true, "lines: the delay of all of them is changed on Booth's page, after a question");
+    if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-delay.png"));
+    await browser.evaluate(`location.hash = '#'`);
+    await until("the panel again", () => browser.evaluate(`Boolean(${button("Remove")}) && !${button("Remove")}.disabled`));
     await press("Remove");
     await browser.evaluate(`document.getElementById('confirm-yes')?.click()`);
     await until("the line is gone", () => peer.danteLines?.lines.length === 0);
     await until("and its column", () => browser.evaluate(`![...document.querySelectorAll('#matrix thead th')].some((x) => x.textContent.includes('Stage left amp'))`));
-    ok(true, "lines: removed after a question, its column goes too");
+    await until("it is offered again", async () => (await browser.evaluate(`document.querySelectorAll('#lines-body .ln select').length`)) === 2);
+    ok(true, "lines: removed after a question, its column goes too, and it can be added again");
     await peer.call("ApplyEndpointCommand", [1, "Start"]);
     await until("the source again", () => (peer.streamsSeen ?? []).some((x) => x.name === "Console mix"), 60000);
     // What waits for TAKE is for the line it was planned on, not for the next one.
+    await until("it can be", () => browser.evaluate(`!${button("Add")}.disabled`));
     await press("Add");
     const planned = await until("a line to plan on", () => peer.danteLines?.lines[0]);
     const colOf = (l) => `o\u0001${normalUrl(`ws://${HERE}:${A.web}/`)}\u0001${40000 + 8 * (l.number - 1)}`;
@@ -224,8 +391,7 @@ export async function danteLines(browser, t) {
     await browser.evaluate(`document.getElementById('cancel')?.click()`);
     await carriedHere(browser, t, { A, peer, web, line: next, press, panel });
   } finally {
-    clearInterval(telling);
-    mdns.close();
+    still();
   }
 }
 
@@ -257,22 +423,21 @@ async function carriedHere(browser, t, { A, peer, web, line, press, panel }) {
   };
   const HERE_TOO = "Send from this computer";
   await stop(A, "SIGINT");
-  await until("the panel says that the engine is gone", async () => /not known: .* is not reachable/.test(await panel()), 60000);
+  await until("the panel says that the engine is gone", async () => /is not reachable: what it sends is not known/.test(await panel()), 60000);
   ok(!(await say("Remove")), "lines: of an engine that is gone no state is given, and nothing can be pressed");
   peer.stop?.();
   const back = await startEngine("DL", ["--page", PAGE, "--domain", "42"], web, { name: "Booth", at: HERE });
   await checker(back).then((x) => until("Booth sends again", () => x.danteLines?.lines[0]?.state === 1, 60000));
   // A copy of its lines on another computer, which has an ID of its own.
-  const RACK = "10.0.0.2";
-  execFileSync("ip", ["addr", "add", `${RACK}/24`, "dev", "eth0"]);
+  execFileSync("ip", ["addr", "add", `${THERE}/24`, "dev", "eth0"]);
   mkdirSync(join(temp, "DLB"), { recursive: true });
   writeFileSync(join(temp, "DLB", "device-id"), `${"6b".repeat(16)}\n`);
   copyFileSync(join(temp, "DL", "dante.toml"), join(temp, "DLB", "dante.toml"));
-  const B = await startEngine("DLB", ["--page", PAGE, "--domain", "42"], await freePort(RACK), { name: "Rack", at: RACK });
+  const B = await startEngine("DLB", ["--page", PAGE, "--domain", "42"], await freePort(THERE), { name: "Rack", at: THERE });
   const b = await checker(B);
   await firstSend(b, "Rack mix");
-  await open(RACK, B.web);
-  await said("Sent from Booth");
+  await open(THERE, B.web);
+  await said("Booth sends the sound: keep it on.");
   ok(!(await say(HERE_TOO)), "lines: while Booth sends them, Rack is not offered to");
   await sleep(6000);
   // It dies, with that page open.

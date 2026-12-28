@@ -25,6 +25,8 @@ import {
   foundDevices,
   hostDetail,
   isDanteFound,
+  peerSnapshot,
+  setUpHere,
   decodeAnswer,
 } from "../page.mjs";
 
@@ -222,4 +224,19 @@ test("a Dante device whose clock an engine follows is the leader, in its view an
     v2.clocks.filter((c) => c.key.startsWith("clock:")).map((c) => c.name),
     ["Other clock 00-1D-C1-FF-FE-99-99-99"],
   );
+});
+
+// "I have done this" is this browser's word until an engine keeps it: it is told to the core as the
+// engine's flag would be, for that line alone, and what the peer has read stays as it was.
+test("a line that this browser was told is set up says so to the core", () => {
+  const line = (uid) => ({ uid, flags: 2, channels: [] });
+  const p = engine({ danteLines: { lines: [line("a1"), line("b2")] } });
+  assert.deepEqual(peerSnapshot(p).danteLines.lines.map((l) => l.flags), [2, 2]);
+  setUpHere.add("a1");
+  try {
+    assert.deepEqual(peerSnapshot(p).danteLines.lines.map((l) => l.flags), [10, 2]);
+    assert.equal(p.danteLines.lines[0].flags, 2);
+  } finally {
+    setUpHere.delete("a1");
+  }
 });

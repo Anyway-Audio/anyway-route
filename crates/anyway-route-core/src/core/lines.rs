@@ -1117,6 +1117,37 @@ impl Core {
         Ok(())
     }
 
+    /// A person's word that the line's receiver is set up in Dante Controller, or is not. It is kept with
+    /// the line, so that every browser knows it, and a computer that takes the lines over. Nobody checks
+    /// it, and nothing says for it that the receiver plays. (Over AES70 it needs Anyway Control's
+    /// SetDanteReady; until then only a route sets it, [`crate::dante::document::Line::is_set_up`].)
+    pub fn say_line_set_up(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        uid: Id,
+        set_up: bool,
+    ) -> Result<(), Refused> {
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.say_set_up(own, uid, set_up));
+        if self.said(unix_ms, "the Dante line was not changed", done)? {
+            self.say_line(unix_ms, uid, |l| match set_up {
+                true => entry!(
+                    Info,
+                    Control,
+                    "{}: set up in Dante Controller, as a person said",
+                    own(l)
+                ),
+                false => entry!(
+                    Info,
+                    Control,
+                    "{}: to be set up in Dante Controller",
+                    own(l)
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// The delay of every line, 5 or 10 ms: each is opened again, with a short gap.
     pub fn set_line_delay(&mut self, now_ms: u64, unix_ms: u64, ms: u16) -> Result<(), Refused> {
         let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.set_delay(own, ms));

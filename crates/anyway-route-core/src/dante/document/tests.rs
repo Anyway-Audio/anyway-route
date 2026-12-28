@@ -948,3 +948,46 @@ fn a_document_changed_hundreds_of_times_can_be_given_to_a_small_device() {
     let most = Profile::Small.document_bytes();
     assert!(bytes < most, "{bytes} of {most}");
 }
+
+/// "I have done this" is kept with the line, counted as a change, and passed on; a line in use needs no
+/// such word, nor one whose last route is taken off again.
+#[test]
+fn a_line_is_set_up_by_a_persons_word_or_by_a_route() {
+    let mut random = numbers(5);
+    let mut d = Document::new(own(), "Booth", &mut random);
+    let uid = add(&mut d, own(), 1, &mut random).unwrap();
+    assert!(!d.lines[0].is_set_up());
+    assert!(!d.to_text().unwrap().contains("set_up"), "as it was before");
+    let before = d.clone();
+    assert_eq!(d.say_set_up(own(), uid, true), Ok(true));
+    assert_eq!(d.say_set_up(own(), uid, true), Ok(false), "said already");
+    assert!(d.lines[0].is_set_up());
+    assert_eq!(d.lines[0].change_count(), 2);
+    for text in [d.to_text().unwrap(), d.to_shared_text().unwrap()] {
+        assert!(Document::parse(&text).unwrap().lines[0].is_set_up());
+    }
+    // A copy that has the word is the newer one.
+    assert!(before.merge(&d).unwrap().lines[0].is_set_up());
+    assert_eq!(d.say_set_up(own(), uid, false), Ok(true));
+    assert!(!d.lines[0].is_set_up());
+    let nobody = Id([0x77; 16]);
+    assert_eq!(
+        d.say_set_up(own(), nobody, true),
+        Err(LineError::UnknownLine)
+    );
+    // In use.
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    assert!(d.lines[0].is_set_up());
+    assert_eq!(d.say_set_up(own(), uid, true), Ok(false));
+    d.set_route(own(), uid, 1, None, 32).unwrap();
+    assert!(d.lines[0].is_set_up(), "not asked for again");
+    // A file of 0.1.0-beta.8: a route, and no word.
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    let old = d.to_text().unwrap().replace("set_up = true\n", "");
+    let mut old = Document::parse(&old).unwrap();
+    assert!(!old.lines[0].set_up && old.lines[0].is_set_up());
+    old.set_route(own(), uid, 1, None, 32).unwrap();
+    assert!(old.lines[0].is_set_up());
+}

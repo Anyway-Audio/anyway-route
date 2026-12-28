@@ -906,8 +906,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     {
         let nothing = |d: &mut SendDevice| d.kind == RowKind::Host && d.groups.is_empty();
         let mut devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
-        // One that has a column is on the page already.
-        devices.retain(|d| lines.iter().all(|x| x.name != d.name));
+        // The Dante devices are listed under Dante, where sound can be sent to them.
+        devices.retain(|d| !d.dante || list.iter().all(|x| x.dante.is_none()));
         let silent = SendLocation {
             key: NOT_SENDING_KEY.to_string(),
             location: Location::default(),

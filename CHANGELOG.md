@@ -57,10 +57,15 @@ listed at its end.
 
 - **The Dante devices on the page: fewer words, and one name for each device, its own.** "Dante lines" is
   **Dante**; the column's "Out 1" is gone, and "Anyway Out 1" stands only beside **In Dante Controller**.
-  The steps are three short lines; what they leave out is behind **Help**. "Carry them on this computer" is
-  **Send from this computer**, in the alerts too.
+  "Carry them on this computer" is **Send from this computer**, in the alerts too.
+- **Each Dante device is one row that says who does what.** Press **Add**, and it opens: your computer sends
+  it a stream (done), you set it up once in Dante Controller (to do, with where, what and which value), and
+  from then on you choose its sound in the matrix. **I have done this** closes it to one line, "Booth sends
+  it FOH mix 1, 2". One that is in use already is not asked for. When its sound does not arrive, the row says
+  what to start, and where. **To do** and **Silent** stand over its columns too. The delay, 5 or 10 ms, moved
+  to the page of the computer that sends. "I have done this" is remembered by the browser so far.
 - **Devices that send nothing** are listed last on the Send side, under **Not sending**, not under "No
-  location". "Dante only" is "no AES67 flow".
+  location"; Dante devices only under **Dante**.
 - A sound device's outputs have no label JACK over them where they are the only ones.
 - The alert about too much PTP traffic says "1 management message refused for its rate" for one message,
   not "1 management messages".

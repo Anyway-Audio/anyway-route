@@ -526,19 +526,13 @@ fn a_screens_own_sentence_takes_its_values_and_looks_at_none_again() {
     assert_eq!(fill("", &[]), "");
 }
 
-/// Pirate has them all, and what Dante Controller calls its fields stays as it is there.
+/// Pirate has them all, with the same names and channels in them.
 #[test]
-fn the_steps_in_pirate_name_the_same_fields() {
+fn a_screens_sentence_in_pirate_takes_the_same_values() {
     let (tag, all) = screen::LANGUAGES[0];
     assert_eq!(tag, "en-x-pirate");
     let of = |key: &str| all.iter().find(|x| x.0 == key).unwrap().1;
-    let device = &[("device", "Lobby"), ("prefix", "239.69")];
-    assert_eq!(
-        fill(of("dante_step_mode"), device),
-        "Spy the Device View of Lobby, tab AES67 Config: hoist AES67 Mode to Enabled"
-    );
-    assert_eq!(
-        fill(of("dante_step_prefix"), device),
-        "Same tab, matey: set RTP Multicast Address Prefix to 239.69"
-    );
+    let its = &[("device", "Lobby"), ("name", "Anyway Out 1")];
+    assert_eq!(fill(of("dante_link_two"), its), "Lobby, channels 1 and 2");
+    assert_eq!(fill(of("dante_link_to"), its), "shackle to Anyway Out 1");
 }

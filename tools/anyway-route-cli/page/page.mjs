@@ -1070,7 +1070,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "d09d5c0c926ff49e";
+export const PAGE_ID = "2b7b1031a63c2088";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -1162,6 +1162,8 @@ export function staleNote(was, now) {
   if (was.engine !== "" && was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
   return "The engine serves a newer copy of this page. Reload the page.";
 }
+export const setUpHere = new Set();
+const SET_UP = 8;
 export function peerSnapshot(p) {
   const id = p.identity ?? null;
   const name = (id && (id.name || (p.isAnyway === false ? id.model : ""))) || "";
@@ -1182,7 +1184,7 @@ export function peerSnapshot(p) {
     sendStates: p.sendStates,
     streamsSeen: p.streamsSeen,
     devicesFound: p.devicesFound,
-    danteLines: p.danteLines ?? undefined,
+    danteLines: p.danteLines ? { ...p.danteLines, lines: p.danteLines.lines.map((l) => (setUpHere.has(l.uid) ? { ...l, flags: l.flags | SET_UP } : l)) } : undefined,
     alerts: p.alerts,
     health: p.health,
     clock: p.clock,
@@ -3319,7 +3321,7 @@ function start() {
             h3.append(foot);
             continue;
           }
-          const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
+          const th2 = withEdge(el("th", d.line ? "blk dante" : "blk"), inBlock[0]);
           if (blk.name) th2.append(el("span", "vb", blk.name));
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
@@ -3446,7 +3448,7 @@ function start() {
       const d = el("div", "d");
       const n = el("div", "ns");
       for (const [c, w] of r.list) {
-        const x = el("span", "", c.ch ? String(c.ch.col.index) : "");
+        const x = el("span", "", c.ch ? String(c.device.line ? c.ch.n : c.ch.col.index) : "");
         x.style.width = `${w}px`;
         if (c.ch) x.dataset.col = c.key;
         n.append(x);
@@ -4637,9 +4639,17 @@ function start() {
   });
   const DANTE_HELP = "https://github.com/Anyway-Audio/anyway-route/wiki/Dante-lines";
   let lineOpen = "";
-  const lineForm = { receiver: "", channels: 2 };
+  const lineChannels = new Map();
   let linesShown = "";
-  let linesBefore = null;
+  const SET_UP_KEY = "anyway-route-set-up";
+  try {
+    for (const uid of JSON.parse(kept(SET_UP_KEY) || "[]")) setUpHere.add(uid);
+  } catch {
+  }
+  function lineSetUp(uid) {
+    setUpHere.add(uid);
+    keep(SET_UP_KEY, JSON.stringify([...setUpHere].slice(-256)));
+  }
   function showLine(key) {
     const number = Number(key.slice(key.lastIndexOf(" ") + 1));
     ui.lines.open = true;
@@ -4647,19 +4657,12 @@ function start() {
     draw();
     ui.lines.scrollIntoView({ block: "nearest" });
   }
-  function picker(label, options, value, change) {
-    const l = el("label", "field", label);
-    const s = el("select");
-    for (const [v, words] of options) s.append(new Option(words, v, false, String(v) === String(value)));
-    s.addEventListener("change", () => change(s.value));
-    s.dataset.focus = `pick ${label}`;
-    l.append(s);
-    return l;
-  }
   function drawLines(v) {
-    const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
+    const all = network.snapshots();
+    const able = v.receives.length > 0 && all.some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
     ui.lines.hidden = !able;
     ui.linesKey.hidden = !v.receives.some((d) => d.line);
+    for (const l of all.flatMap((p) => p.danteLines?.lines ?? [])) if (!setUpHere.has(l.uid) && l.channels.some((c) => c.source.channel)) lineSetUp(l.uid);
     if (!able || !ui.lines.open) return;
     if (!needRest(queueDraw)) {
       text(ui.linesBody, restWords("view"));
@@ -4669,113 +4672,113 @@ function start() {
     const p = JSON.parse(v.core.linesPanel(network.homeKey));
     const free = mode !== "locked";
     if (lineOpen.startsWith("#")) lineOpen = p.rows.find((r) => `#${r.number}` === lineOpen)?.uid ?? "";
-    const added = linesBefore && p.rows.find((r) => !linesBefore.has(r.uid));
-    if (added) [lineOpen, linesBefore] = [added.uid, null];
-    if (!p.receivers.some((r) => r.deviceId === lineForm.receiver)) lineForm.receiver = p.receivers[0]?.deviceId ?? "";
-    const sig = JSON.stringify([p, free, lineOpen, lineForm]);
+    const sig = JSON.stringify([p, free, lineOpen, [...lineChannels]]);
     if (sig === linesShown) return;
     linesShown = sig;
-    const change = (what, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs));
-    const parts = [];
-    const w = {};
-    [w.device, w.name, w.sound, w.once, w.help, w.remove, w.add, w.channels, w.press, w.delay] = p.words;
-    const button = (words, focus, reachable, press, cls = "small") => {
+    const change = (what, said, key, m, ...inputs) => act(what, network.changeLines(key, m, ...inputs).then(() => said));
+    const [notAdded, add, remove, done, toDo, you, controller, haveDone, noCheck, help, fromThen, matrix, see, hide, first] = p.words;
+    const button = (words, focus, able, press, cls = "small") => {
       const b = el("button", cls, words);
       b.type = "button";
       b.dataset.focus = focus;
-      b.disabled = !free || !reachable;
+      b.disabled = !able;
       if (!free) b.title = LOCKED_WHY;
       b.addEventListener("click", press);
       return b;
     };
-    if (p.rows.length) {
-      const list = el("div", "lines");
-      const role = (x, r) => (x.setAttribute("role", r), x);
-      role(list, "table").setAttribute("aria-label", "Dante");
-      const head = role(el("div", "ln head"), "row");
-      head.append(...[w.device, w.name, w.sound, ""].map((x) => role(el("span", "", x), "columnheader")));
-      list.append(head);
-      for (const r of p.rows) {
-        const row = role(el("div", "ln"), "row");
-        const name = el("button", "text");
-        name.type = "button";
-        name.dataset.focus = `name ${r.uid}`;
-        name.textContent = r.receiver;
-        name.setAttribute("aria-expanded", String(lineOpen === r.uid));
-        name.title = w.once;
-        name.addEventListener("click", () => {
-          lineOpen = lineOpen === r.uid ? "" : r.uid;
-          queueDraw();
-        });
-        const state = el("span", r.bad ? "bad" : "quiet", r.state);
-        if (r.accept) {
-          state.append(" ", button("It is the replacement", `accept ${r.uid}`, r.reachable, () => change(`${r.name}: ${r.receiver} accepted`, r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept])));
-        }
-        for (const s of r.right) {
-          const b = button("It is the right one", `right ${r.uid} ${s.channel}`, r.reachable, () => change(`${r.name}: ${s.stream} accepted`, r.engine, "setDanteRoute", ["a", r.uid], ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
-          b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
-          state.append(" ", b);
-        }
-        const gone = button(w.remove, `remove ${r.uid}`, r.reachable, () => ask(r.removeAsk, () => change(`${r.receiver}: ${w.remove}`, r.engine, "removeDanteLine", ["a", r.uid])), "text");
-        gone.setAttribute("aria-label", `${w.remove} ${r.receiver}`);
-        const cells = [el("span"), el("span", "", r.name), state, el("span")];
-        cells[0].append(name);
-        cells[1].title = r.address;
-        cells[3].append(gone);
-        row.append(...cells.map((x) => role(x, "cell")));
-        list.append(row);
-        if (lineOpen === r.uid) {
-          const box = role(el("div", "once"), "row");
-          const all = role(el("div"), "cell");
-          const ol = el("ol");
-          for (const s of r.steps) ol.append(el("li", "", s));
-          const help = el("a", "", w.help);
-          Object.assign(help, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
-          const foot = el("p", "quiet", `${r.then} `);
-          foot.append(help);
-          all.append(el("p", "cap", w.once), ol, foot);
-          box.append(all);
-          list.append(box);
+    const box = (cls, ...nodes) => {
+      const x = el("div", cls);
+      x.append(...nodes);
+      return x;
+    };
+    const list = box("lines");
+    list.setAttribute("role", "list");
+    const item = (...nodes) => {
+      const x = box("ln", ...nodes);
+      x.setAttribute("role", "listitem");
+      list.append(x);
+    };
+    for (const r of p.rows) {
+      const can = free && r.reachable;
+      const open = !r.done || lineOpen === r.uid;
+      const toggle = () => {
+        lineOpen = open ? "" : r.uid;
+        queueDraw();
+      };
+      const name = r.done ? button(r.receiver, `name ${r.uid}`, true, toggle, "text") : el("span", "", r.receiver);
+      name.classList.add("who");
+      name.title = r.address;
+      const says = box("");
+      if (r.done || r.accept) for (const x of r.says) says.append(el("p", x.bad ? "bad" : "", x.text));
+      if (r.done) {
+        name.setAttribute("aria-expanded", String(open));
+        if (r.hint || open) {
+          const hint = el("p", "mute", `${r.hint} `);
+          hint.append(button(open ? hide : see, `see ${r.uid}`, true, toggle, "text"));
+          says.append(hint);
         }
       }
-      parts.push(list);
+      if (r.accept) says.append(button("It is the replacement", `accept ${r.uid}`, can, () => {
+        lineOpen = r.uid;
+        change(r.receiver, "accepted", r.engine, "acceptDanteReceiver", ["a", r.uid], ["a", r.accept]);
+      }));
+      for (const s of r.right) {
+        const b = button("It is the right one", `right ${r.uid} ${s.channel}`, can, () => change(`${r.receiver}: ${s.stream}`, "accepted", r.engine, "setDanteRoute", ["a", r.uid], ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
+        b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
+        says.append(b);
+      }
+      const gone = button(remove, `remove ${r.uid}`, can, () => ask(r.removeAsk, () => change(r.receiver, "removed", r.engine, "removeDanteLine", ["a", r.uid])), "text");
+      gone.setAttribute("aria-label", `${remove} ${r.receiver}`);
+      const cells = [name, says, gone];
+      if (open) {
+        const part = (cls, who, what, tag) => cells.push(box(`hop ${cls}`, el("span", "", who), what, el("span", "cap", tag)));
+        part("", r.computer, el("span", r.sends.bad ? "bad" : "", r.sends.text), r.sent ? done : "");
+        const steps = box("do");
+        for (let i = 0; i < r.steps.length; i += 4) {
+          const [where, what, value, more] = r.steps.slice(i);
+          const b = el("b", "", value);
+          if (more) b.append(" ", el("i", "", more));
+          steps.append(el("span", "mute", where), el("span", "", what), b);
+        }
+        const guide = el("a", "mute", help);
+        Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
+        const end = box("end");
+        if (!r.done) {
+          const said = () => {
+            lineSetUp(r.uid);
+            queueDraw();
+          };
+          end.append(button(haveDone, `done ${r.uid}`, can, said), el("span", "mute", noCheck));
+        }
+        end.append(guide);
+        part("now", you, box("", el("h4", "", controller), steps, end), r.done ? done : toDo);
+        part("", fromThen, el("span", "", matrix), "");
+      }
+      item(...cells);
     }
-    if (p.note) parts.push(el("p", "bad", p.note));
-    if (p.carry.engine) {
-      const c = p.carry;
-      const ends = el("p");
-      ends.append(button(c.press, "carry", true, () => ask(c.question, () => act(c.press, network.carryLines(c)), c.press)));
-      parts.push(ends);
+    const c = p.carry;
+    const gone = c.engine && !c.stop.length;
+    if (!gone) {
+      for (const r of p.receivers) {
+        const s = el("select");
+        s.setAttribute("aria-label", r.name);
+        p.channels.forEach((words, i) => s.append(new Option(words, i + 1)));
+        s.value = lineChannels.get(r.deviceId) ?? 2;
+        s.dataset.focus = `pick ${r.deviceId}`;
+        s.addEventListener("change", () => lineChannels.set(r.deviceId, Number(s.value)));
+        const b = button(add, `add ${r.deviceId}`, free && !p.whyNot, () => change(r.name, "added", p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", Number(s.value)]));
+        b.setAttribute("aria-label", `${add} ${r.name}`);
+        const name = el("a", "who dev", r.name);
+        name.href = deviceHash("host", r.host);
+        item(name, el("span", "mute", notAdded), box("end", s, b));
+      }
     }
-    const add = el("div", "add");
-    const gone = p.carry.engine && !p.carry.stop.length;
-    if (gone) add.hidden = true;
-    else if (p.whyNot) add.append(el("p", "quiet", p.whyNot));
-    else {
-      const to = p.receivers.map((r) => [r.deviceId, r.name]);
-      add.append(
-        picker(w.add, to, lineForm.receiver, (x) => (lineForm.receiver = x)),
-        picker(w.channels, [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n]), lineForm.channels, (x) => (lineForm.channels = Number(x))),
-        button(w.press, "add", true, () => {
-          const r = p.receivers.find((x) => x.deviceId === lineForm.receiver);
-          if (!r) return;
-          linesBefore = new Set(p.rows.map((x) => x.uid));
-          change(`${r.name}: ${w.press}`, p.engine, "addDanteLine", ["a", r.deviceId], ["s", r.name], ["s", ""], ["h", lineForm.channels]);
-        }),
-      );
-    }
-    parts.push(add);
-    if (p.rows.length) {
-      const foot = el("p", "quiet", `${gone ? "" : `${p.carrier} · `}${w.delay} `);
-      p.delaysMs.forEach((ms, i) => {
-        if (i) foot.append(" · ");
-        if (ms === p.delayMs) foot.append(el("b", "", `${ms} ms`));
-        else foot.append(button(`${ms} ms`, `delay ${ms}`, p.reachable, () => ask(p.delayAsk.replace("{ms}", ms), () => change(`${w.delay} ${ms} ms`, p.engine, "setDanteDelay", ["h", ms]), "Change"), "text"));
-      });
-      parts.push(foot);
-    } else if (!p.whyNot) {
-      parts.push(el("p", "quiet", p.carrier));
-    }
+    const parts = [list];
+    const line = (words, cls = "quiet") => words && parts.push(el("p", cls, words));
+    line(p.note, "bad");
+    if (c.engine) parts.push(button(c.press, "carry", free, () => ask(c.question, () => act(c.press, network.carryLines(c)), c.press)));
+    if (!gone) line(p.whyNot);
+    line(p.rows.length ? p.keepOn : p.receivers.length ? first : "");
     const had = ui.linesBody.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
     ui.linesBody.replaceChildren(...parts);
     if (had) linesFocus(had);
@@ -4978,6 +4981,21 @@ function start() {
       { label: "Location", node: locationField(d, admin) },
       ...d.facts,
     ];
+    const dd = d.danteDelay;
+    if (dd) {
+      const node = el("span");
+      for (const ms of dd.choices) {
+        const b = el("button", ms === dd.now ? "text now" : "text", `${ms} ms`);
+        b.type = "button";
+        b.dataset.focus = `delay ${ms}`;
+        b.setAttribute("aria-pressed", String(ms === dd.now));
+        b.disabled = Boolean(op);
+        b.title = op;
+        b.addEventListener("click", () => ms !== dd.now && ask(dd.ask.replace("{ms}", ms), () => act(`${dd.label} ${ms} ms`, network.changeLines(d.id, "setDanteDelay", ["h", ms])), "Change"));
+        node.append(b, " ");
+      }
+      head.push({ label: dd.label, node });
+    }
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
     parts.push(block("Device", ...intro));

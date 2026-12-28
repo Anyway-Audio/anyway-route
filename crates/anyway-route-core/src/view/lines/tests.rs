@@ -130,8 +130,8 @@ fn the_lines_are_receive_devices_in_a_section_of_their_own_after_all_others() {
     let block = &last.devices[0].blocks[0];
     assert_eq!(
         (block.name.as_str(), block.kind),
-        ("", BlockKind::Line),
-        "the device's own name is over it, and no other"
+        ("To do", BlockKind::Line),
+        "the device's own name is over it, and that it is to be set up"
     );
     assert_eq!(block.words, "In Dante Controller: Anyway Out 1");
     let labels: Vec<&str> = block.channels.iter().map(|c| c.label.as_str()).collect();
@@ -356,8 +356,179 @@ fn a_trace_ends_at_the_receiver_and_says_that_it_is_not_reported() {
     );
 }
 
+/// The panel's first line, as a person reads it: a fault with a "!" before it.
+fn said(d: &Device, n: usize) -> Vec<String> {
+    let p = panel(std::slice::from_ref(d), "booth:1");
+    let says = p.rows[n].says.iter();
+    says.map(|x| [if x.bad { "!" } else { "" }, &x.text].concat())
+        .collect()
+}
+
+fn first(d: &mut Device) -> &mut DanteLineEntry {
+    &mut d.dante.as_mut().unwrap().lines[0]
+}
+
+fn put(d: &mut Device, channel: usize, from: u16, state: u8, text: &str) {
+    let c = &mut first(d).channels[channel - 1];
+    c.source = source(from);
+    c.state = state;
+    c.text = text.into();
+}
+
+/// Three parts, one after the other: what the computer does, what a person does once, and what from then
+/// on.
 #[test]
-fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
+fn a_device_just_added_says_who_does_what() {
+    let d = booth();
+    let p = panel(std::slice::from_ref(&d), "booth:1");
+    assert_eq!(p.engine, "booth:1");
+    assert_eq!(p.keep_on, "Booth sends the sound: keep it on.");
+    let r = &p.rows[0];
+    assert_eq!((r.receiver.as_str(), r.done), ("Stage left amp", false));
+    assert_eq!(r.address, "239.69.12.1");
+    assert_eq!(
+        (r.computer.as_str(), r.sends.text.as_str(), r.sent),
+        ("Booth", "Sends it a stream named Anyway Out 1", true)
+    );
+    let steps = |n: usize| -> Vec<String> {
+        let mut d = d.clone();
+        let line = first(&mut d);
+        line.channels.resize(n, line.channels[0].clone());
+        let r = panel(std::slice::from_ref(&d), "booth:1").rows.remove(0);
+        r.steps.chunks(4).map(|s| s.join(" | ")).collect()
+    };
+    assert_eq!(
+        steps(2),
+        [
+            "Device View, AES67 Config | AES67 Mode | Enabled | (restart if asked)",
+            "Same tab | RTP Multicast Address Prefix | 239.69 | ",
+            "Routing | Stage left amp, channels 1 and 2 | subscribe to Anyway Out 1 | ",
+        ]
+    );
+    assert!(steps(1)[2].contains(" | Stage left amp, channel 1 | "));
+    assert!(steps(8)[2].contains(" | Stage left amp, channels 1 to 8 | "));
+}
+
+/// Done is a person's word, or that something is routed to it; and nothing that is said then goes past
+/// what the computer sends.
+#[test]
+fn a_device_that_is_set_up_says_only_what_is_sent_to_it() {
+    let mut d = booth();
+    let row = |d: &Device| panel(std::slice::from_ref(d), "booth:1").rows.remove(0);
+    let tag = |d: &Device| {
+        let m = drawn(d);
+        m.receives.last().unwrap().devices[0].blocks[0].name.clone()
+    };
+    assert!(!row(&d).done);
+    first(&mut d).flags = SET_UP;
+    assert_eq!((row(&d).done, tag(&d).as_str()), (true, ""));
+    assert_eq!(
+        said(&d, 0),
+        ["Booth sends it silence: nothing is chosen yet"]
+    );
+    assert_eq!(row(&d).hint, "Choose its sound in the matrix.");
+    // One of an older engine, that is in use.
+    first(&mut d).flags = 0;
+    put(&mut d, 1, 1, dante_source::SENT, "");
+    assert_eq!((row(&d).done, tag(&d).as_str()), (true, ""));
+    assert_eq!(said(&d, 0), ["Booth sends it Stage box : 1 1, —"]);
+    put(&mut d, 2, 2, dante_source::SENT, "");
+    assert_eq!(said(&d, 0), ["Booth sends it Stage box : 1 1, 2"]);
+    assert_eq!(row(&d).hint, "Change it in the matrix. No sound?");
+    first(&mut d).channels[1].source.stream = "Playback".into();
+    assert_eq!(said(&d, 0), ["Booth sends it Stage box : 1 1, Playback 2"]);
+    // Sent, and with a remark: said beside it.
+    put(&mut d, 2, 2, dante_source::SENT, "Stage box : 1: late");
+    assert_eq!(
+        said(&d, 0),
+        ["Booth sends it Stage box : 1 1, 2", "!Stage box : 1: late"]
+    );
+    put(&mut d, 2, 2, dante_source::UNKNOWN, "");
+    assert_eq!(said(&d, 0), ["Starting"]);
+}
+
+/// A fault says what to start, and where, and that the settings in Dante Controller stay.
+#[test]
+fn a_source_that_is_gone_says_what_to_do() {
+    let mut d = booth();
+    let tag = |d: &Device| {
+        let m = drawn(d);
+        let b = m.receives.last().unwrap().devices[0].blocks[0].clone();
+        (b.name, b.gone)
+    };
+    let none = "Stage box : 1 is not announced on the network, and nothing comes from it";
+    put(&mut d, 1, 1, dante_source::SILENT, none);
+    put(&mut d, 2, 2, dante_source::SILENT, none);
+    // Announced, and silent all the same: the engine's own reason.
+    assert_eq!(
+        said(&d, 0),
+        [
+            "!Booth sends it silence",
+            none,
+            "Nothing to do in Dante Controller."
+        ]
+    );
+    assert_eq!(tag(&d), ("Silent".to_string(), true));
+    d.streams_seen.remove(0);
+    let gone = said(&d, 0);
+    assert_eq!(
+        gone,
+        [
+            "!Booth sends it silence: Stage box : 1 does not arrive",
+            "Start Stage box : 1, or choose another sound in the matrix.",
+            "Nothing to do in Dante Controller."
+        ]
+    );
+    // The one device that has a send of that name.
+    let desk = with(
+        engine("desk:1", "Desk"),
+        vec![send(9, "Stage box : 1", &[1])],
+    );
+    let p = panel(&[d.clone(), desk.clone()], "booth:1");
+    assert_eq!(
+        p.rows[0].says[1].text,
+        "Start Stage box : 1 on Desk, or choose another sound in the matrix."
+    );
+    let mut twin = desk.clone();
+    twin.id = "twin:1".into();
+    let p = panel(&[d.clone(), desk, twin], "booth:1");
+    assert_eq!(p.rows[0].says[1].text, gone[1], "which of two is not known");
+    assert_eq!(p.rows[0].hint, "", "the steps are not what is wrong");
+    // One channel of two.
+    put(&mut d, 1, 1, dante_source::SENT, "");
+    assert_eq!(
+        said(&d, 0)[0],
+        "!Booth sends it silence on channel 2: Stage box : 1 does not arrive"
+    );
+    assert_eq!(tag(&d), (String::new(), false));
+    put(&mut d, 2, 2, dante_source::OTHER_CLOCK, "Different clocks");
+    assert_eq!(
+        said(&d, 0)[..2],
+        ["!Booth sends it silence on channel 2", "Different clocks"]
+    );
+    first(&mut d).state = dante_line::NO_CLOCK;
+    assert_eq!(
+        said(&d, 0),
+        ["!Booth sends it silence: it has no PTP clock"]
+    );
+}
+
+#[test]
+fn a_dante_device_that_is_gone_or_replaced_is_said() {
+    let mut d = booth();
+    first(&mut d).receiver_state = dante_receiver::GONE;
+    let gone = "Stage left amp is not found on the network.";
+    assert_eq!(said(&d, 0)[1], gone);
+    first(&mut d).receiver_state = dante_receiver::OTHER_UNIT;
+    first(&mut d).heard = dante_id(9);
+    assert_eq!(said(&d, 0)[1], "!Another device is called Stage left amp now. If it is the replacement, it needs the steps too.");
+    let r = &panel(std::slice::from_ref(&d), "booth:1").rows[0];
+    assert_eq!(r.accept, "020000fffe0000090000000000000000");
+    assert_ne!(r.hint, "");
+}
+
+#[test]
+fn the_devices_found_that_nothing_is_sent_to_can_be_added() {
     let mut d = booth();
     d.devices_found = [("Stage left amp", 1), ("Stage right amp", 3), ("Lobby", 2)]
         .map(|(name, n)| FoundDeviceEntry {
@@ -370,60 +541,11 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
         .to_vec();
     let of = |d: &Device| panel(std::slice::from_ref(d), "booth:1");
     let p = of(&d);
-    assert_eq!(
-        (p.engine.as_str(), p.carrier.as_str()),
-        ("booth:1", "Sent from Booth: keep it on")
-    );
-    assert_eq!((p.delay_ms, p.why_not.as_str()), (5, ""));
+    assert_eq!(p.why_not, "");
     let free: Vec<&str> = p.receivers.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(free, ["Stage right amp"]);
-    let r = &p.rows[0];
-    assert_eq!(
-        (r.receiver.as_str(), r.name.as_str()),
-        ("Stage left amp", "Anyway Out 1")
-    );
-    assert_eq!(r.address, "239.69.12.1");
-    assert_eq!((r.state.as_str(), r.bad), ("nothing routed", false));
-    // One short line each, with what to press and what to pick.
-    assert_eq!(
-        r.steps,
-        [
-            "Open Device View of Stage left amp, tab AES67 Config: set AES67 Mode to Enabled",
-            "Same tab: set RTP Multicast Address Prefix to 239.69",
-            "Routing: subscribe channels 1 and 2 of Stage left amp to Anyway Out 1",
-        ]
-    );
-    let last_step = |n: usize| {
-        let mut d = d.clone();
-        let line = &mut d.dante.as_mut().unwrap().lines[0];
-        line.channels.resize(n, line.channels[0].clone());
-        of(&d).rows[0].steps[2].clone()
-    };
-    assert_eq!(
-        last_step(1),
-        "Routing: subscribe channel 1 of Stage left amp to Anyway Out 1"
-    );
-    assert_eq!(
-        last_step(8),
-        "Routing: subscribe channels 1 to 8 of Stage left amp to Anyway Out 1"
-    );
-    // Sent once something is routed; never more than that.
-    d.dante.as_mut().unwrap().lines[0].channels[0].source = source(1);
-    d.dante.as_mut().unwrap().lines[0].channels[0].state = dante_source::SENT;
-    assert_eq!(of(&d).rows[0].state, "sent");
-    // Faults, in the engine's words.
-    let line = &mut d.dante.as_mut().unwrap().lines[0];
-    line.channels[1].state = dante_source::SILENT;
-    line.channels[1].text = "Stage box : 1: no packets".into();
-    let r = &of(&d).rows[0];
-    let said = (r.state.as_str(), r.bad);
-    assert_eq!(said, ("channel 2 · Stage box : 1: no packets", true));
-    let line = &mut d.dante.as_mut().unwrap().lines[1];
-    line.receiver_state = dante_receiver::OTHER_UNIT;
-    line.heard = dante_id(9);
-    let r = &of(&d).rows[1];
-    assert_eq!(r.state, "another device is called Lobby now");
-    assert_eq!(r.accept, "020000fffe0000090000000000000000");
+    assert_eq!((p.channels.len(), p.channels[0].as_str()), (8, "1 channel"));
+    assert_eq!(p.channels[7], "8 channels");
     // Why none can be added.
     for (does, want) in [
         (
@@ -446,16 +568,34 @@ fn the_panel_lists_the_lines_what_to_press_once_and_who_can_have_one() {
     }
 }
 
+/// The delay is a setting of the computer that sends, and of no other.
+#[test]
+fn the_delay_is_on_the_page_of_the_computer_that_sends() {
+    let d = booth();
+    let its = delay(&d).unwrap();
+    assert_eq!(
+        (its.label, its.now, its.choices),
+        ("Delay to Dante", 5, [5, 10])
+    );
+    assert_eq!(delay(&rack(BOOTH, dante_carrier::SENDS)), None);
+    let mut none = d;
+    none.dante.as_mut().unwrap().lines.clear();
+    assert_eq!(delay(&none), None);
+}
+
 /// The engine is gone: nothing it said is said as if it were so.
 #[test]
 fn the_panel_of_an_engine_that_is_gone_says_so_in_every_row() {
     let mut d = booth();
     d.reachable = false;
+    let why = "Booth is not reachable: what it sends is not known";
     let p = panel(std::slice::from_ref(&d), "booth:1");
-    assert!(!p.reachable);
-    for r in &p.rows {
-        assert_eq!(r.state, "not known: Booth is not reachable");
-        assert!(r.bad && !r.reachable);
+    for (n, r) in p.rows.iter().enumerate() {
+        assert_eq!(said(&d, n), [["!", why].concat()]);
+        assert_eq!(
+            (r.sends.text.as_str(), r.sent, r.reachable),
+            (why, false, false)
+        );
     }
 }
 
@@ -481,7 +621,7 @@ fn a_source_that_may_be_another_device_is_given_again_as_it_is() {
         from: 1,
     };
     assert_eq!(p.rows[0].right, [want]);
-    assert!(p.rows[0].bad && p.rows[1].right.is_empty());
+    assert!(p.rows[0].says[0].bad && p.rows[1].right.is_empty());
     let s = drawn(&d).route(&row(2), &col(1, 2)).unwrap().clone();
     assert_eq!(s.kind, StatusKind::Dropouts);
 }
@@ -507,10 +647,7 @@ fn no_line_is_offered_beside_another_computers() {
     );
     d.streams_seen.pop();
     let p = panel(std::slice::from_ref(&d), "booth:1");
-    assert_eq!(
-        (p.why_not.as_str(), p.carrier.as_str()),
-        ("", "Booth will send: keep it on")
-    );
+    assert_eq!((p.why_not.as_str(), p.keep_on.as_str()), ("", ""));
 }
 
 /// "Rack", which has a copy of the lines by which `carrier` carries them.
@@ -689,12 +826,12 @@ fn the_panel_is_of_the_engine_that_carries_the_lines_or_would() {
     assert_eq!(panel(&[a, carries], "rack:1").engine, "booth:1");
 }
 
-/// A Dante device that sound is sent to has its column: it is not listed again as one that sends
-/// nothing. Another is, until it is added.
+/// The Dante devices are listed in the panel, where sound can be sent to them: not again among those that
+/// send nothing, unless there is no panel.
 #[test]
-fn a_device_with_a_column_is_not_among_those_that_send_nothing() {
+fn a_device_of_the_panel_is_not_among_those_that_send_nothing() {
     let mut d = booth();
-    d.devices_found = [("Stage left amp", 1), ("Stage right amp", 3), ("Lobby", 2)]
+    d.devices_found = [("Stage left amp", 1), ("Stage right amp", 3)]
         .map(|(name, n)| FoundDeviceEntry {
             name: name.into(),
             address: format!("192.0.2.{}", 30 + n),
@@ -710,9 +847,7 @@ fn a_device_with_a_column_is_not_among_those_that_send_nothing() {
             .map(|d| d.name.clone())
             .collect()
     };
-    assert_eq!(silent(&d), ["Stage right amp"]);
-    d.dante.as_mut().unwrap().lines.truncate(1);
-    assert_eq!(silent(&d), ["Lobby", "Stage right amp"]);
-    d.dante.as_mut().unwrap().lines[0].receiver.name = "Stage right amp".into();
-    assert_eq!(silent(&d), ["Lobby", "Stage left amp"]);
+    assert_eq!(silent(&d), [""; 0]);
+    d.dante = None;
+    assert_eq!(silent(&d), ["Stage left amp", "Stage right amp"]);
 }
