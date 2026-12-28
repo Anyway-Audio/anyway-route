@@ -194,7 +194,7 @@ checksum = "63c7dbd2ca96d5d7aa049b5cc8b43e7061be541389f0be61b83bcd10e273ef0f"
 
 [[package]]
 name = "anyway-route"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "alsa-sys",
  "anyway-card-bridge",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-mobile"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyway-control-client",
  "anyway-control-face",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "words"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "serde",
  "serde_json",
