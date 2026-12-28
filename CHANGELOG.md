@@ -7,6 +7,13 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+- **A patch file written by a newer version is left alone, as such.** It was taken for a damaged one when a newer version had changed the type of a field; its routes are neither lost nor overwritten.
+- **`anyway-route status` after a step back to an older release** no longer calls the older program in place "ready"; it says the engine that runs is the later version.
+- **The engine names the version that is ready on Fedora too.** The version mark in the program is now used, so a packager's linker cannot drop it.
+- **While the disk hangs, the log's own notes about what was left out no longer pile up in memory;** they are counted into the one "left out" line.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:

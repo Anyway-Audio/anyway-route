@@ -1435,15 +1435,21 @@ mod tests {
             opener.shut(false);
         });
         let began = Instant::now();
-        // The third stays held: with the two gone there is room to leave it behind.
+        // The third stays held until the close has returned (or, were the close to wait for it,
+        // until the deadline): with the two gone there is room to leave it behind. How long the
+        // close takes on a busy machine is no part of the claim; that it does not wait for the
+        // third's gate is.
         let third_opens = third.clone();
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let late = std::thread::spawn(move || {
-            std::thread::sleep(10 * STOP_WAIT);
+            let _ = released.recv_timeout(DEADLINE);
             third_opens.shut(false);
         });
         sends.close(3, Close::LeaveAnnounced);
-        assert!(began.elapsed() < 5 * STOP_WAIT, "{:?}", began.elapsed());
-        assert_eq!(sends.left_behind(), 1);
+        let took = began.elapsed();
+        assert_eq!(sends.left_behind(), 1, "the third was waited for: {took:?}");
+        assert!(took < DEADLINE, "{took:?}");
+        release.send(()).unwrap();
         opens.join().unwrap();
         late.join().unwrap();
         until_none_left(&mut sends);
