@@ -4542,11 +4542,12 @@ fn an_ear_that_waits_for_take_is_there_at_the_next_start() {
     assert_eq!(list["title"], "2 planned");
     drop(core);
     // As after a loss of all that was seen: the stream is not known yet.
-    let _ = std::fs::remove_file(dir.0.join("phone").join("streams.txt"));
+    let _ = std::fs::remove_file(dir.0.join("phone").join("streams-last.tsv"));
 
     let core = phone_elsewhere(&dir);
     let s = lock_state(&core);
     assert_eq!((&s["word"], &s["off"]), (&"Take 2".into(), &true.into()));
+    assert_eq!(s["bad"], "Stage is being read");
     assert!(!press_lock(&core), "not read yet: nothing is taken");
     core.found_nearby("127.0.0.1".into(), face.port, "Desk".into());
     drop(core);
