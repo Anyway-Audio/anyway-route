@@ -3612,12 +3612,15 @@ fn settle(
                         let unsure = sub.confirmed[1].is_none() || sub.doubt.is_some();
                         // One that no announcement gives, also by a person's word, gives way as on one
                         // path: to the sender of the only announcement of the name there, when it is
-                        // heard to send something else.
+                        // heard to send something else. (Where that announcement is for the second path
+                        // too, only when its own second path is heard beside.)
+                        let gives = |n| two.own.as_ref().is_some_and(|own| own.contains(&n));
                         let ungiven = !one.bare
                             && j.from[0].is_none()
                             && one.senders == [a]
                             && heard[1].iter().any(|h| h.from == b)
-                            && !two.own.as_ref().is_some_and(|own| own.contains(&b))
+                            && (same.is_some() || !gives(a))
+                            && !gives(b)
                             && !two.device.contains(&b)
                             && two.filter != Some(b);
                         let yields =

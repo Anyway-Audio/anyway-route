@@ -1855,6 +1855,15 @@ fn whom_the_other_path_of_two_takes() {
         "what plays was confirmed"
     );
     assert_eq!(
+        ask(
+            second,
+            window(1, &[(9, 9)], &[(109, 7), (108, 9)]),
+            confirmed
+        ),
+        Some(([Some(9), Some(108)], false, false)),
+        "and the one announced has its own second path beside it"
+    );
+    assert_eq!(
         ask(second, window(1, &[(9, 9)], &[(109, 7)]), nothing),
         Some(([Some(9), None], false, false)),
         "and was not"
