@@ -106,3 +106,13 @@ anyway-stream-audio = { path = "/home/chase/projects/wt/stream-desc-words/crates
 anyway-stream-proto = { path = "/home/chase/projects/wt/base-desc-words-b16/crates/anyway-stream-proto" }
 # The proto takes anyway-dns from its own workspace; one copy of it, the same.
 anyway-dns = { path = "/home/chase/projects/wt/base-desc-words-b16/crates/anyway-dns" }
+# Control's class version 7 (Dante output blocks), from its worktree; every crate of it, one copy each.
+anyway-control-client = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-client" }
+anyway-control-device = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-device" }
+anyway-control-discovery = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-discovery" }
+anyway-control-face = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-face" }
+anyway-control-model = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-model" }
+anyway-control-net = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-net" }
+anyway-control-nmos = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-nmos" }
+anyway-control-ocp1 = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-ocp1" }
+anyway-control-web = { path = "/home/chase/projects/wt/control-dante-blocks/crates/anyway-control-web" }
