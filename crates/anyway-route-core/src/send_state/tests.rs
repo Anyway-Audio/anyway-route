@@ -1603,6 +1603,30 @@ fn listens(acts: &[SendAction]) -> Vec<bool> {
     all.collect()
 }
 
+/// A block is announced under its own name, not under the one beta.8 gave its lines ("Anyway Out 1").
+#[test]
+fn a_block_is_announced_under_its_own_name() {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    let mut block = line();
+    block.name = "Stage amps".into();
+    assert_ne!(
+        block.name,
+        block.name(),
+        "a name that is not the legacy one"
+    );
+    sim.call(|m, now| {
+        let acts = m.upsert_line(now, LINE, &block, 5);
+        m.line_lacks(LINE, true, false);
+        acts
+    });
+    let mut acts = sim.at(LINE_LISTEN_MS);
+    acts.extend(sim.heard(&[]));
+    let spec = opens(&acts)[0].clone();
+    assert_eq!(spec.name, "Stage amps");
+}
+
 #[test]
 fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
     let mut sim = sim(&[]);

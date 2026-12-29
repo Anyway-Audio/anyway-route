@@ -19,6 +19,7 @@ use anyway_route_core::resolve::{
     LOOK_EVERY_MS,
 };
 use anyway_stream::clock::{ClockSource, MediaClock};
+use anyway_stream::follower::LockState;
 use anyway_stream::link::Membership;
 use anyway_stream::net;
 #[cfg(not(test))]
@@ -165,6 +166,13 @@ pub fn may_take_role(priority1: u8, target: u8, role: Role, locked: bool) -> boo
             // Listening, or a role a later Anyway Stream adds: wait.
             _ => false,
         }
+}
+
+/// Whether a clock that follows in this state is locked for [`may_take_role`]: only
+/// [`LockState::Locked`]. One [`LockState::Unsure`] of its time (up to 1 ms off, Anyway Stream
+/// says) has a time to give, but taking the lead with it could step the network.
+pub fn locked_to_lead(state: LockState) -> bool {
+    state == LockState::Locked
 }
 
 /// A domain's running clock.
@@ -2362,7 +2370,7 @@ impl Runner {
         let now = priority1(clock.taken.unwrap_or(ClockPin::Auto));
         let target = priority1(pin);
         let status = clock.service.status();
-        let locked = status.follower.state.has_time();
+        let locked = locked_to_lead(status.follower.state);
         if !may_take_role(now, target, status.role, locked) {
             return None;
         }
@@ -7228,6 +7236,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// A clock unsure of the time it follows has a time to give, but does not take the lead with it.
+    #[test]
+    fn only_a_locked_clock_takes_the_lead() {
+        assert!(locked_to_lead(LockState::Locked));
+        for state in [LockState::NoLeader, LockState::Locking, LockState::Unsure] {
+            assert!(!locked_to_lead(state), "{state:?}");
+        }
+        assert!(
+            LockState::Unsure.has_time(),
+            "Unsure has a time, and still waits"
+        );
+    }
+
     /// A setter that records each priority1 asked for, answering `answer`.
     fn recording_setter(
         set: Arc<std::sync::Mutex<Vec<u8>>>,
@@ -7837,7 +7858,7 @@ pub(crate) mod tests {
         let mut followed = false;
         loop {
             let status = primary.status();
-            let locked = status.follower.state.has_time();
+            let locked = locked_to_lead(status.follower.state);
             followed |= status.role == Role::Follower;
             // Never served on its own: the backup is better than automatic.
             assert_ne!(status.role, Role::Leader, "it served before it was pinned");

@@ -5323,10 +5323,25 @@ impl Resolver {
         lines
     }
 
-    /// What the descriptions announced under this name say they are (`a=keywds`), of those that say.
-    pub(crate) fn keywords_announced<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
-        let named = self.held.iter().filter(move |a| a.stream.name == name);
-        named.filter_map(|a| a.keywords.as_deref())
+    /// What the source of this name, known by this session, says it is (`a=keywds`) in its own
+    /// announcements, of those that say: of its host, announced by that host itself. Never by the
+    /// word of another host: one packet of anybody's under a source's name would make it a block, and
+    /// silence it.
+    pub(crate) fn keywords_announced<'a>(
+        &'a self,
+        name: &'a str,
+        session: crate::dante::document::Session,
+    ) -> impl Iterator<Item = &'a str> {
+        let host = session.0;
+        let its = move |a: &&Arc<Announced>| {
+            let by_its_host =
+                announced_by_another(&a.key).is_none() && a.heard_from.is_none_or(|h| h == host);
+            a.stream.name == name && a.stream.origin == host && by_its_host
+        };
+        self.held
+            .iter()
+            .filter(its)
+            .filter_map(|a| a.keywords.as_deref())
     }
 
     /// The Dante lines that another computer than the one at `own` announces: from where, and the name.

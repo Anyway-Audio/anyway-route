@@ -2030,14 +2030,19 @@ impl Core {
         }
     }
 
-    /// Whether the stream of this name, last described so, is a Dante output block, of whatever
-    /// system: as its description says, else as an announcement of it says (a=keywds), else by its
-    /// name alone ([`is_block`]).
-    fn is_block_stream(&self, name: &str, sdp: Option<&str>) -> bool {
+    /// Whether the stream of this name, last described so and known by that unit, is a Dante output
+    /// block, of whatever system: as its description says, else as its own host's announcement of it
+    /// says (a=keywds, [`crate::resolve::Resolver::keywords_announced`]), else by its name alone
+    /// ([`is_block`]). Another host's word does not make a source a block.
+    fn is_block_stream(&self, name: &str, sdp: Option<&str>, unit: Option<&str>) -> bool {
         if let Some(said) = sdp.and_then(keywords_of) {
             return is_block(name, Some(&said));
         }
-        let mut announced = self.resolver.keywords_announced(name).peekable();
+        let unit = || unit.and_then(Unit::parse)?.session;
+        let Some(session) = session_of(sdp).or_else(unit) else {
+            return is_block(name, None);
+        };
+        let mut announced = self.resolver.keywords_announced(name, session).peekable();
         match announced.peek() {
             None => is_block(name, None),
             Some(_) => announced.any(|k| is_block(name, Some(k))),
@@ -2063,9 +2068,10 @@ impl Core {
         // One that is routed is known by its own name, whoever says that it is a line.
         let known = |d: &Document| -> Vec<Session> {
             let its = d.streams();
-            let its = its
-                .iter()
-                .filter(|s| !self.is_block_stream(s, d.known_of(s).1.as_deref()));
+            let its = its.iter().filter(|s| {
+                let (unit, sdp) = d.known_of(s);
+                !self.is_block_stream(s, sdp.as_deref(), unit.as_deref())
+            });
             its.filter_map(|s| d.known_session(s)).collect()
         };
         let known = doc.map(known).unwrap_or_default();
@@ -2233,7 +2239,7 @@ impl Core {
         for there in [true, false] {
             for r in sent.iter().flat_map(|line| &line.routes) {
                 let of_these = l.sources.contains_key(&r.stream) == there;
-                let block = || self.is_block_stream(&r.stream, r.sdp.as_deref());
+                let block = || self.is_block_stream(&r.stream, r.sdp.as_deref(), r.unit.as_deref());
                 if of_these && wanted.len() < most && !block() {
                     wanted.insert(&r.stream);
                 }
@@ -2444,7 +2450,7 @@ impl Core {
             let mut carries = Vec::new();
             for channel in 1..=line.channels {
                 let of = line.route(channel).map(|r| {
-                    if self.is_block_stream(&r.stream, r.sdp.as_deref()) {
+                    if self.is_block_stream(&r.stream, r.sdp.as_deref(), r.unit.as_deref()) {
                         return (SourceState::Loop, None);
                     }
                     let id = l.sources.get(&r.stream).map(|s| s.id);

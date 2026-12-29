@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 f92f6b9ff4496194 scripts/page.sh
+fnv64 e88b080601573510 scripts/page.sh
 fnv64 c270c657828180a9 scripts/page-rustc.sh
 fnv64 4f256b3594d9d76e tools/anyway-route-page/Cargo.toml
 fnv64 010e5a46f89e3d62 crates/anyway-route-core/Cargo.toml
@@ -12,7 +12,7 @@ fnv64 fb615cd247b67ad7 crates/anyway-route-core/src/control/mod.rs
 fnv64 fc4dd6a4eaa9ddba crates/anyway-route-core/src/control/tests.rs
 fnv64 f4f21fac4d56c3e9 crates/anyway-route-core/src/control/tests/dante.rs
 fnv64 78677ef0b07a2656 crates/anyway-route-core/src/core.rs
-fnv64 d2564d1eb2a16d4d crates/anyway-route-core/src/core/lines.rs
+fnv64 c9a67a9ebd6635bb crates/anyway-route-core/src/core/lines.rs
 fnv64 3701202033c2273b crates/anyway-route-core/src/core/outputs.rs
 fnv64 85bfccacf659158a crates/anyway-route-core/src/core/tests.rs
 fnv64 5795f48a3144d28b crates/anyway-route-core/src/core/tests/lines.rs
@@ -22,7 +22,7 @@ fnv64 9efb472563fad44c crates/anyway-route-core/src/core/tests/lines/fourth.rs
 fnv64 f1cdc85adb2a2af5 crates/anyway-route-core/src/core/tests/lines/pair.rs
 fnv64 b891b854191d2cd4 crates/anyway-route-core/src/core/tests/lines/runner.rs
 fnv64 947a1ed8eb6811c4 crates/anyway-route-core/src/core/tests/lines/second.rs
-fnv64 c71e3738bcfa136d crates/anyway-route-core/src/core/tests/lines/third.rs
+fnv64 a28f19e8a8d0f766 crates/anyway-route-core/src/core/tests/lines/third.rs
 fnv64 a5175f090a03515d crates/anyway-route-core/src/dante/document.rs
 fnv64 f9243daf5b30d93e crates/anyway-route-core/src/dante/document/tests.rs
 fnv64 244964b4fc0e54fc crates/anyway-route-core/src/dante/document/v1.rs
@@ -58,7 +58,7 @@ fnv64 59f8100cc0883714 crates/anyway-route-core/src/patch.rs
 fnv64 14934fc9cef620d3 crates/anyway-route-core/src/profile.rs
 fnv64 7568f3d4eb355244 crates/anyway-route-core/src/reach.rs
 fnv64 37ce393c6cf07d0d crates/anyway-route-core/src/read.rs
-fnv64 dd90b4b90ac4e4b1 crates/anyway-route-core/src/resolve.rs
+fnv64 12ef2ce659bb374d crates/anyway-route-core/src/resolve.rs
 fnv64 ba3b825dc0fac9ff crates/anyway-route-core/src/resolve/tests.rs
 fnv64 3f21b9b01d5f412b crates/anyway-route-core/src/resolve/tests/parts.rs
 fnv64 7aaf4e78f727b5d1 crates/anyway-route-core/src/resolve/tests/whose.rs
@@ -67,7 +67,7 @@ fnv64 9be170ab2a0ce29e crates/anyway-route-core/src/resolve/who.rs
 fnv64 d6f5a98e5d017c68 crates/anyway-route-core/src/running.rs
 fnv64 3c78f49f04447b50 crates/anyway-route-core/src/seeds.rs
 fnv64 da8dfb8c330b44a8 crates/anyway-route-core/src/send_state.rs
-fnv64 d6fede7cd4d6262d crates/anyway-route-core/src/send_state/tests.rs
+fnv64 04905bacd7211a77 crates/anyway-route-core/src/send_state/tests.rs
 fnv64 50a9b0be76267915 crates/anyway-route-core/src/speakers.rs
 fnv64 27315386aa95cbc5 crates/anyway-route-core/src/store.rs
 fnv64 c5581f642c4bcfd3 crates/anyway-route-core/src/unit.rs
