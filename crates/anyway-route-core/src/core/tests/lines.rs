@@ -135,6 +135,8 @@ struct Rig {
     /// The sends that are open, with how many packets left.
     open: BTreeMap<u32, (SendSpec, u64)>,
     opened: usize,
+    /// Every send action taken, oldest first.
+    told: Vec<SendAction>,
     listens: BTreeMap<u32, (Ipv4Addr, Listening)>,
     /// Other computers that send a line: from where, to where, its SSRC.
     others: Vec<(u8, Ipv4Addr, u32)>,
@@ -254,6 +256,7 @@ impl Rig {
             joins: 0,
             open: BTreeMap::new(),
             opened: 0,
+            told: Vec::new(),
             listens: BTreeMap::new(),
             others: Vec::new(),
             others_sound: 0,
@@ -364,6 +367,7 @@ impl Rig {
             }
         }
         for act in self.c.take_send_actions() {
+            self.told.push(act.clone());
             match act {
                 SendAction::Open { spec } => {
                     self.opened += 1;
@@ -377,6 +381,22 @@ impl Rig {
                 }
                 SendAction::Close { id, .. } => {
                     self.open.remove(&id);
+                }
+                SendAction::Describe {
+                    id,
+                    name,
+                    channel_names,
+                } => {
+                    let (spec, _) = self.open.get_mut(&id).expect("an open send described");
+                    spec.name = name;
+                    let Feed::Line {
+                        channel_names: names,
+                        ..
+                    } = &mut spec.feed
+                    else {
+                        panic!("no line");
+                    };
+                    *names = channel_names;
                 }
                 SendAction::Listen {
                     id,

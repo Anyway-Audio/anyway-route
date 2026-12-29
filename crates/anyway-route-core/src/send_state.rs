@@ -490,6 +490,14 @@ pub enum SendAction {
         id: u32,
         how: Close,
     },
+    /// A Dante line's description changed, and nothing else of it: the open send takes its new
+    /// name and channel names as a new version of the same session, announced at once, and goes
+    /// on sending (its relay too). The send's open spec has them from now on.
+    Describe {
+        id: u32,
+        name: String,
+        channel_names: Vec<String>,
+    },
     /// S3: the clock stepped; the open send resynchronises.
     Resync {
         id: u32,
@@ -1371,6 +1379,31 @@ impl Send {
     }
 }
 
+/// The new name and channel names of a Dante line whose open spec `was` differs from `now` in
+/// those alone; None where anything else differs too (it opens again), or where it is no line (a
+/// send from the inputs opens again on a rename: the RAVENNA listing knows it by its name).
+fn described_anew(was: &SendSpec, now: &SendSpec) -> Option<(String, Vec<String>)> {
+    let (Feed::Line { channel_names, .. }, Feed::Line { .. }) = (&now.feed, &was.feed) else {
+        return None;
+    };
+    let mut as_was = now.clone();
+    as_was.generation = was.generation;
+    as_was.name.clone_from(&was.name);
+    if let (
+        Feed::Line {
+            channel_names: names,
+            ..
+        },
+        Feed::Line {
+            channel_names: old, ..
+        },
+    ) = (&mut as_was.feed, &was.feed)
+    {
+        names.clone_from(old);
+    }
+    (as_was == *was).then(|| (now.name.clone(), channel_names.clone()))
+}
+
 /// Decides what one send should do now.
 fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>) {
     let may_open = send.listen(world, now, acts);
@@ -1417,6 +1450,25 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
                 ..spec.clone()
             })
         {
+            return;
+        }
+        if let Some((name, channel_names)) = described_anew(&o.spec, &spec) {
+            let id = spec.id;
+            if let Some(o) = send.open.as_mut() {
+                o.spec.name.clone_from(&name);
+                if let Feed::Line {
+                    channel_names: names,
+                    ..
+                } = &mut o.spec.feed
+                {
+                    names.clone_from(&channel_names);
+                }
+            }
+            acts.push(SendAction::Describe {
+                id,
+                name,
+                channel_names,
+            });
             return;
         }
         // S7: same session and group stays announced; a new address withdraws the old.

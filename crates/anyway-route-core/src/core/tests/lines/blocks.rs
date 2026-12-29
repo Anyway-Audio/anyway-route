@@ -165,36 +165,67 @@ fn a_label_changes_the_description_and_nothing_else() {
     assert_eq!(refused, Err(Refused::Line(LineError::UnknownChannel(3))));
 }
 
-/// Task 4's open question, decided by test: what a rename or a label does to the block's send.
-///
-/// The description is part of what the send was opened with (`SendSpec::name`,
-/// `Feed::Line::channel_names`), and Anyway Stream's `SendSession` takes its name and channel
-/// names only at `open`. So today a rename or a label closes the send, leaving it announced, and
-/// opens it again on the same session, group, port and SSRC: one reopen, a gap of the moments
-/// between, and the relay starts again from silence until its routes are given again. A Dante
-/// receiver keeps its subscription (T-B2), but hears that gap. Making it seamless takes a Stream
-/// change (a new description, a new session version, on a send that stays open); until then this
-/// test says what is so, and fails when that changes.
+/// Task 4's open question, now answered: a rename or a label changes the block's description and
+/// nothing else, so its send is told the new one (`SendAction::Describe`) and is neither closed
+/// nor opened again: no gap, and the relay goes on with the routes it has. (That the session
+/// version rises and the RTP stream runs on is Anyway Stream's `SendSession::describe`, tested
+/// there and in the runner's tests.) Anything else that changes opens it again, as before.
 #[test]
-fn a_rename_or_a_label_opens_the_send_again_on_the_same_session_today() {
-    let mut r = Rig::new("blocks-reopen", &[Unit::new("Stage : 1", 1)]);
+fn a_rename_or_a_label_describes_the_send_anew_and_does_not_open_it_again() {
+    let mut r = Rig::new("blocks-describe", &[Unit::new("Stage : 1", 1)]);
     let uid = r.c.add_block(r.now, r.now, "Stage amps", 2, OWN).unwrap();
     r.route(uid, 1, Some(("Stage : 1", 1)));
     r.run(3_000);
     let (opened, was) = (r.opened, spec(&r));
+    let line = r.line();
+    // What the runner is told of the block's send: Open, Close and Describe.
+    let told = |r: &mut Rig| -> Vec<SendAction> {
+        let all = std::mem::take(&mut r.told);
+        let of_send = |a: &SendAction| {
+            matches!(
+                a,
+                SendAction::Open { .. } | SendAction::Close { .. } | SendAction::Describe { .. }
+            )
+        };
+        all.into_iter().filter(of_send).collect()
+    };
+    told(&mut r);
     r.c.rename_block(r.now, r.now, uid, "Foyer").unwrap();
     r.take();
-    assert_eq!(r.opened, opened + 1, "a rename opens it again");
+    assert_eq!(
+        told(&mut r),
+        [SendAction::Describe {
+            id: line,
+            name: "Foyer".into(),
+            channel_names: vec!["1".into(), "2".into()],
+        }],
+        "a rename is a new description, nothing else"
+    );
     r.c.set_block_label(r.now, r.now, uid, 2, "Amp R").unwrap();
     r.take();
-    assert_eq!(r.opened, opened + 2, "and so does a label");
-    let now = spec(&r);
     assert_eq!(
-        (now.session_id, now.group, now.port),
-        (was.session_id, was.group, was.port)
+        told(&mut r),
+        [SendAction::Describe {
+            id: line,
+            name: "Foyer".into(),
+            channel_names: vec!["1".into(), "Amp R".into()],
+        }],
+        "and so is a label"
     );
     r.run(3_000);
+    assert_eq!(r.opened, opened, "never opened again");
+    let now = spec(&r);
+    assert_eq!(now.generation, was.generation);
+    assert_eq!(
+        (now.session_id, now.group, now.port, now.uid.clone()),
+        (was.session_id, was.group, was.port, was.uid.clone())
+    );
     assert_eq!(r.audio(r.line()), [Some((0, 1)), None]);
+    assert_eq!(told(&mut r), [], "nothing more told while it plays");
+    // Its name in other letters is a new description too.
+    r.c.rename_block(r.now, r.now, uid, "FOYER").unwrap();
+    r.take();
+    assert!(matches!(&told(&mut r)[..], [SendAction::Describe { name, .. }] if name == "FOYER"));
 }
 
 #[test]

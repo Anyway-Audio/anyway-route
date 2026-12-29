@@ -24,7 +24,10 @@
 //!
 //! On a send thread, Anyway Route's own code allocates nothing, takes no lock and prints nothing,
 //! except at a caught panic, and a try-lock (it never waits) when the session announces a new
-//! version, to copy the announced text for the RAVENNA listing into room made at the open. Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
+//! version, to copy the announced text for the RAVENNA listing into room made at the open, and
+//! another when a Dante line is described anew, to take its new name and channel names, which
+//! Anyway Stream's `SendSession::describe` then makes a new description of (it allocates, once
+//! per rename or label). Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
 //! does: it builds each SAP announcement in a new buffer (at 1, 2, 4, 8 and 16 s, then every
 //! 30 s), locks the PTP service once a second on a send timed by PTP (`status()`, for the
 //! grandmaster) and builds a new description when the grandmaster changes, reads the system's
@@ -49,7 +52,7 @@ use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::relay::{relay, RelayControl, RelayCounts, RelaySource, Tap};
-use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
+use anyway_stream::send_session::{check_channel_names, PacketSource, SendConfig, SendSession};
 
 use crate::input_gaps::InputGaps;
 use crate::levels::{Levels, MeteredFeed, Points};
@@ -84,6 +87,12 @@ pub trait SendPath: Send {
     /// Closes the send's path, if it has one. `Withdraw` also takes down an announcement left up
     /// by an earlier `LeaveAnnounced`; with neither path nor announcement it does nothing.
     fn close(&mut self, id: u32, how: Close);
+    /// Gives the open Dante line `id` a new name and channel names, as a new version of its
+    /// session, while it goes on sending (`SendAction::Describe`). A path that cannot reports the
+    /// send as one that died, so that it is opened again; one with no such open send does
+    /// nothing (its next open is made with the new ones). A path that sends no Dante lines is
+    /// never asked.
+    fn describe(&mut self, _id: u32, _name: &str, _channel_names: &[String]) {}
     /// One report per open path.
     fn reports(&mut self) -> Vec<(u32, SendReport)>;
     /// The source: a failed one is let go at once; a missing one is opened when `open`.
@@ -149,6 +158,15 @@ struct Shared {
     /// listing serves. Bumped in `announced_texts` after each copy.
     announced_text: Mutex<String>,
     announced_texts: AtomicU64,
+    /// A new name and channel names for the session, for the send thread to take
+    /// (`SendSession::describe`) between two packets; it only tries the lock, never waits.
+    description: Mutex<Option<(String, Vec<String>)>>,
+    /// `description` holds one not taken yet.
+    description_owed: AtomicBool,
+    /// The session version the send thread last described the session at, and how many times
+    /// it has (bumped after the version is stored).
+    described_version: AtomicU64,
+    descriptions: AtomicU64,
 }
 
 impl Shared {
@@ -179,6 +197,32 @@ impl Shared {
         }
         true
     }
+
+    /// On the send thread: describes the session anew if a description is owed and the engine
+    /// thread does not hold it this moment. True if the description changed; an Err is said
+    /// in `died`.
+    fn take_description(&self, session: &mut SendSession) -> Result<bool, String> {
+        if !self.description_owed.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let mut slot = match self.description.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+        };
+        self.description_owed.store(false, Ordering::Release);
+        let Some((name, channel_names)) = slot.take() else {
+            return Ok(false);
+        };
+        drop(slot);
+        let changed = session
+            .describe(name, channel_names)
+            .map_err(|e| format!("its new description was refused: {e}"))?;
+        self.described_version
+            .store(session.stream().session_version, Ordering::Relaxed);
+        self.descriptions.fetch_add(1, Ordering::Release);
+        Ok(changed)
+    }
 }
 
 /// What a send thread hands back when it ends: its session, to be withdrawn or parked.
@@ -203,6 +247,10 @@ struct Running {
     predecessor: Option<SendSession>,
     /// The other end of its feed, where it is a Dante line.
     relay: Option<RelayControl>,
+    /// The name it was last described with, for `stream` once the send thread has taken it.
+    described_name: Option<String>,
+    /// The `Shared::descriptions` last followed in `stream`.
+    descriptions: u64,
 }
 
 /// A Dante line's feed: what other streams bring. (Its missing audio is counted by the relay.)
@@ -314,6 +362,14 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
                     // A new version announced (a new grandmaster, or its time traceable or no
                     // longer): what the listing serves follows it.
                     text_owed = true;
+                }
+                match shared.take_description(&mut session) {
+                    // A new version, announced with the next packet.
+                    Ok(changed) => text_owed |= changed,
+                    Err(why) => {
+                        *shared.died.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+                        break;
+                    }
                 }
                 if text_owed {
                     text_owed = !shared.offer_announced(session.description());
@@ -707,9 +763,33 @@ impl SendPath for SessionSends {
                 ptp,
                 predecessor,
                 relay: control,
+                described_name: None,
+                descriptions: 0,
             },
         );
         Ok(())
+    }
+
+    fn describe(&mut self, id: u32, name: &str, channel_names: &[String]) {
+        let Some(r) = self.running.get_mut(&id) else {
+            return;
+        };
+        let checked = check_channel_names(channel_names, r.stream.channels);
+        let mut slot = r
+            .shared
+            .description
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = checked {
+            // Never, as the core writes only names a description holds: opened again, with them.
+            let why = format!("its new description was refused: {e}");
+            *r.shared.died.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+            r.shared.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        *slot = Some((name.to_string(), channel_names.to_vec()));
+        r.shared.description_owed.store(true, Ordering::Release);
+        r.described_name = Some(name.to_string());
     }
 
     fn close(&mut self, id: u32, how: Close) {
@@ -786,6 +866,17 @@ impl SendPath for SessionSends {
                 if grandmaster.is_some_and(|g| r.stream.follow_grandmaster(g)) {
                     r.sdp = described(&r.stream);
                 }
+            }
+            // A new description, once the send thread has taken it: what is reported follows.
+            let descriptions = s.descriptions.load(Ordering::Acquire);
+            if descriptions != r.descriptions {
+                r.descriptions = descriptions;
+                let version = s.described_version.load(Ordering::Relaxed);
+                r.stream.session_version = r.stream.session_version.max(version);
+                if let Some(name) = r.described_name.take() {
+                    r.stream.name = name;
+                }
+                r.sdp = described(&r.stream);
             }
             // The listing serves what SAP announces, re-served at each new version.
             let texts = s.announced_texts.load(Ordering::Acquire);

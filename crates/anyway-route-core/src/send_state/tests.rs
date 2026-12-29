@@ -2079,3 +2079,53 @@ fn a_blocks_channel_names_are_its_labels_or_the_channels_numbers() {
     line.labels.truncate(1);
     assert_eq!(channel_names(&line), ["Amp L", "2", "3", "4"]);
 }
+
+/// A Dante line whose name or channel names alone change is described anew; anything else that
+/// changes beside them opens it again, and so does a rename of a send from the inputs.
+#[test]
+fn only_a_lines_name_and_channel_names_are_described_anew() {
+    let line = SendSpec {
+        id: LINE,
+        name: "Stage amps".into(),
+        uid: "u".into(),
+        session_id: 7,
+        group: Ipv4Addr::new(239, 69, 0, 9),
+        port: SEND_PORT,
+        feed: Feed::Line {
+            channels: 2,
+            shift_frames: 144,
+            ssrc: 9,
+            origin: Ipv4Addr::new(192, 0, 2, 1),
+            channel_names: vec!["1".into(), "2".into()],
+        },
+        clock: SendClock::Ptp { domain: DOMAIN },
+        generation: 3,
+    };
+    let mut renamed = line.clone();
+    renamed.name = "Foyer".into();
+    renamed.generation = 0;
+    if let Feed::Line { channel_names, .. } = &mut renamed.feed {
+        channel_names[1] = "Amp R".into();
+    }
+    assert_eq!(
+        described_anew(&line, &renamed),
+        Some(("Foyer".into(), vec!["1".into(), "Amp R".into()]))
+    );
+    let mut moved = renamed.clone();
+    moved.group = Ipv4Addr::new(239, 69, 0, 10);
+    assert_eq!(described_anew(&line, &moved), None);
+    let mut later = renamed.clone();
+    if let Feed::Line { shift_frames, .. } = &mut later.feed {
+        *shift_frames = 384;
+    }
+    assert_eq!(described_anew(&line, &later), None);
+    let inputs = SendSpec {
+        feed: Feed::Inputs(vec![1, 2]),
+        ..line.clone()
+    };
+    let inputs_renamed = SendSpec {
+        name: "Foyer".into(),
+        ..inputs.clone()
+    };
+    assert_eq!(described_anew(&inputs, &inputs_renamed), None);
+}

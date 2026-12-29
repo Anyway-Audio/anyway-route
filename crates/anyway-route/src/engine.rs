@@ -32,7 +32,7 @@ use anyway_route_core::network::{
 };
 use anyway_route_core::resolve::{Action, Report, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
-    Announced, ClockChange, Close, LineRoutes, LinkKind, PtpState, SendAction, SendClock,
+    Announced, ClockChange, Close, Feed, LineRoutes, LinkKind, PtpState, SendAction, SendClock,
     SendReport, SendRules, SendSpec,
 };
 use anyway_route_core::store::{LockError, StoreLock};
@@ -1051,6 +1051,24 @@ impl Pass {
                 false => self.relays.routes(r),
             },
             SendAction::Listen { id, at, how } => self.runner.listen_at_line(*id, *at, *how),
+            SendAction::Describe {
+                id,
+                name,
+                channel_names,
+            } => match self.held_opens.get_mut(id) {
+                // Its open waits for the clock: it opens with them.
+                Some(spec) => {
+                    spec.name.clone_from(name);
+                    if let Feed::Line {
+                        channel_names: names,
+                        ..
+                    } = &mut spec.feed
+                    {
+                        names.clone_from(channel_names);
+                    }
+                }
+                None => self.sends.describe(*id, name, channel_names),
+            },
             _ => {}
         }
     }

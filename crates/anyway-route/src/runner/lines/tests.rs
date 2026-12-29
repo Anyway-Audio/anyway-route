@@ -15,6 +15,7 @@ use anyway_route_core::send_state::{
     line_shift_frames, Close, Feed, LineRoutes, SendClock, SendSpec,
 };
 use anyway_stream::clock::{ClockModel, MediaClock};
+use anyway_stream::proto::sdp::Sdp;
 use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
 
@@ -878,5 +879,76 @@ fn two_blocks_on_one_source_at_5_and_10_ms_are_5_ms_apart() {
         });
         let (alike, all) = pairs.fold((0, 0), |(n, all), same| (n + usize::from(same), all + 1));
         assert!(all > 500 && alike > all * 9 / 10, "{alike} of {all} alike");
+    });
+}
+
+/// A block renamed and labelled while it plays (`SendAction::Describe`): its session is described
+/// anew, at a higher version announced over SAP and reported, under the same session; its packets
+/// run on, none lost, and it carries what it carried throughout: the relay is the same one.
+#[test]
+fn a_block_described_anew_while_it_plays_runs_on_with_no_hole() {
+    judged(|| {
+        let Some(mut lab) = Lab::new(42_394, 110) else {
+            return;
+        };
+        let sap_in = net::open_receiver(
+            anyway_stream::proto::sap::MULTICAST,
+            anyway_stream::proto::sap::PORT,
+            lab.interface,
+            true,
+        )
+        .unwrap();
+        sap_in.set_nonblocking(true).unwrap();
+        lab.join(1, false);
+        lab.route(Some((1, 1)), None);
+        lab.run(700);
+        let before = lab.sends.reports();
+        let [(LINE, report)] = &before[..] else {
+            panic!("{before:?}");
+        };
+        let was = Sdp::parse(report.sdp.as_ref().unwrap()).unwrap().streams()[0].clone();
+        lab.heard.clear();
+        let names = vec!["Amp L".to_string(), "Amp R".to_string()];
+        lab.sends.describe(LINE, "Foyer", &names);
+        lab.run(700);
+        lab.no_packet_is_lost();
+        let (right, _, other) = lab.count(0, (1, 1));
+        let all = lab.heard.len();
+        assert!(all > 500, "{all} heard");
+        assert!(
+            right > all * 9 / 10 && other <= all / 20,
+            "{right} {other} of {all}"
+        );
+        // Reported and announced anew, the same session at a higher version.
+        let after = lab.sends.reports();
+        let [(LINE, report)] = &after[..] else {
+            panic!("{after:?}");
+        };
+        assert!(report.open && report.died.is_none(), "{report:?}");
+        assert_eq!(report.generation, 1, "not opened again");
+        let now = Sdp::parse(report.sdp.as_ref().unwrap()).unwrap().streams()[0].clone();
+        assert_eq!(now.name, "Foyer");
+        assert!(now.session_version > was.session_version);
+        assert_eq!((now.session_id, now.origin), (was.session_id, was.origin));
+        let at = format!("c=IN IP4 {}/", lab.group);
+        let mut announced = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while let Ok(n) = sap_in.recv(&mut buffer) {
+            let Ok(packet) = anyway_stream::proto::sap::SapPacket::parse(&buffer[..n]) else {
+                continue;
+            };
+            if packet.payload.contains(&at) {
+                announced.push((packet.deletion, packet.payload.to_string()));
+            }
+        }
+        assert!(
+            announced.iter().all(|(deletion, _)| !deletion),
+            "never withdrawn"
+        );
+        let last = &announced.last().expect("announced").1;
+        assert!(last.contains("s=Foyer\r\n"), "{last}");
+        assert!(last.contains("i=2 channels: Amp L, Amp R\r\n"), "{last}");
+        let version = Sdp::parse(last).unwrap().streams()[0].session_version;
+        assert_eq!(version, now.session_version);
     });
 }
