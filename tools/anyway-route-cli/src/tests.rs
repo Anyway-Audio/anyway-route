@@ -2399,9 +2399,15 @@ fn an_own_send_is_heard_at_listen_until_the_page_goes() {
         let sound = 16384i16.to_le_bytes();
         let enough = |got: &[u8]| {
             got.windows(4).any(|w| w == b"data")
-                && got.windows(8).any(|w| w == [sound, sound].concat())
+                && got.windows(4).any(|w| w == [sound, sound].concat())
         };
+        let deadline = std::time::Instant::now() + patience;
         while !enough(&got) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no sound in {} bytes",
+                got.len()
+            );
             let n = tokio::time::timeout(patience, s.read(&mut buf))
                 .await
                 .expect("the sound comes")
