@@ -36,7 +36,7 @@ use anyway_route_core::send_state::{
     SendReport, SendRules, SendSpec,
 };
 use anyway_route_core::store::{LockError, StoreLock};
-use anyway_stream::browse::{Browser, Lookup, StreamEvent};
+use anyway_stream::browse::{Browser, Lookup, SessionKey, StreamEvent};
 use anyway_stream::discovery::DirectoryLimits;
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::Role;
@@ -283,6 +283,22 @@ fn action_id(action: &Action) -> u32 {
 /// clash whichever stream of its announcement it is. Every Lost, a time-out included, is a
 /// withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
+    take_described_events(core, now_ms, unix_ms, events, None);
+}
+
+/// As [`take_events`], with what each announcement's description, as `discovery` holds it, says it
+/// is (`a=keywds`, read once here: [`Sighting::keywords`]).
+pub fn take_described_events(
+    core: &mut Core,
+    now_ms: u64,
+    unix_ms: u64,
+    events: &mut Vec<StreamEvent>,
+    discovery: Option<&dyn Discover>,
+) {
+    let keywords = |key: &SessionKey| {
+        let text = discovery.and_then(|d| d.description_of(key))?;
+        anyway_route_core::dante::document::keywords_of(text)
+    };
     let mut streams: Vec<Announced> = Vec::new();
     let mut seen: Vec<SeenStream> = Vec::new();
     let mut sighting: Option<Sighting> = None;
@@ -310,7 +326,12 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             flush(core, &mut streams, &mut seen, &mut sighting);
         }
         match event {
-            StreamEvent::Found { stream, from, .. } => {
+            StreamEvent::Found {
+                stream,
+                from,
+                key: ref session,
+                ..
+            } => {
                 let from = by_another.unwrap_or(from);
                 seen.push(seen_stream(&stream, from));
                 let at = (stream.destination, stream.port);
@@ -334,6 +355,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
                             },
                             second: None,
                             addresses: vec![at],
+                            keywords: keywords(session),
                         })
                     }
                     Some(first)
@@ -1537,7 +1559,8 @@ impl Pass {
             let mut core = lock(&self.core);
             self.timed_by
                 .note(&self.events, self.options.interface, now);
-            take_events(&mut core, now, unix, &mut self.events);
+            let discovery = self.browser.as_deref();
+            take_described_events(&mut core, now, unix, &mut self.events, discovery);
             core.tick(now, unix);
             let actions = core
                 .take_actions()

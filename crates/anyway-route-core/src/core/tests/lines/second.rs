@@ -377,6 +377,7 @@ fn a_carrier_that_has_died_is_said_within_seconds() {
         ..super::super::stream(&line.name())
     };
     let sighting = Sighting {
+        keywords: None,
         stream,
         key: "rack".into(),
         heard_from: Some(host(9)),

@@ -116,6 +116,7 @@ impl Lines {
 
     fn found(&self, s: &StreamInfo) {
         let sighting = Sighting {
+            keywords: None,
             key: format!("sap {} {}", s.origin, s.session_id),
             heard_from: Some(s.origin),
             second: None,

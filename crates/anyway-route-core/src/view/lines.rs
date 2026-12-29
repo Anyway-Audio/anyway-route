@@ -1008,7 +1008,8 @@ pub fn panel(devices: &[Device], home: &str) -> Panel {
     };
     // Another computer's, which the page may not reach: the engine would refuse one of its own.
     let theirs = d.streams_seen.iter().filter(|_| rows.is_empty());
-    let mut theirs = theirs.filter(|s| crate::dante::document::is_line_name(&s.name));
+    // What a stream seen is, its description's keywords, is not passed to the page: by beta.8's names.
+    let mut theirs = theirs.filter(|s| crate::dante::document::is_legacy_name(&s.name));
     let why_not = match theirs.next().filter(|_| why_not.is_empty()) {
         Some(s) => fill(
             words::DANTE_ELSEWHERE,

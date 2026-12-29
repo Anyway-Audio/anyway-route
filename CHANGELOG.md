@@ -7,6 +7,23 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Changed: a Dante output block is told by its description, not by its name
+
+- **A block's description says what it is:** `a=keywds:Anyway Dante out`. Its session is announced
+  under the block's own name (`s=Stage amps`), and its channels are named as a Dante device names its
+  own (`i=8 channels: Amp L, 2, 3, …`; a channel with no label, or one the line cannot hold, by its
+  number).
+- **Another system's block is found by those words,** whatever it is called: it is refused as a
+  source (no loop), and an engine that has none of its own says that the other one carries the blocks.
+- **A stream of another make named "Anyway Out 3"** whose description says something else is
+  anybody's stream, and may be routed.
+- **Legacy rule (F9):** a stream whose description has no keywords is a block only by beta.8's name
+  "Anyway Out 3". This rule is for 0.1.0-beta.8's lines, and goes in the release after the next.
+- **The log's privacy blanking:** a block's name is a name a person gave, and is blanked like any
+  other. Only "Anyway Out 3", which nobody gave, is shown as it is.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:

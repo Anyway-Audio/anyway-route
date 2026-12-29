@@ -133,6 +133,7 @@ fn a_forged_announcement_neither_silences_nor_blocks_a_source() {
         r.run(5_000);
         let forged = |r: &mut Rig, stream: StreamInfo, key: &str| {
             let sighting = Sighting {
+                keywords: None,
                 stream,
                 key: key.into(),
                 heard_from: Some(host(66)),

@@ -5394,6 +5394,7 @@ pub(crate) mod tests {
 
         fn announce(&mut self, s: &StreamInfo, second: Option<StreamInfo>, key: &str) {
             let sighting = Sighting {
+                keywords: None,
                 stream: s.clone(),
                 key: key.into(),
                 heard_from: None,

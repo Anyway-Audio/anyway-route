@@ -24,9 +24,9 @@
 
 use super::*;
 use crate::dante::document::{
-    is_another_unit, is_line_name, name_key, session_of, Avoid, Computer, Document, Holds, Id,
-    Line, LineError, Most, Receiver, Route, Session, Source as LineSource, DANTE_AES67_LATENCY_MS,
-    MAX_BEFORE, RULES,
+    is_another_unit, is_block, keywords_of, name_key, session_of, Avoid, Computer, Document, Holds,
+    Id, Line, LineError, Most, Receiver, Route, Session, Source as LineSource,
+    DANTE_AES67_LATENCY_MS, MAX_BEFORE, RULES,
 };
 use crate::dante::line::{
     names_another_leader, names_our_leader, seen, source_state, LineClock, Received, ReceiverState,
@@ -2030,6 +2030,20 @@ impl Core {
         }
     }
 
+    /// Whether the stream of this name, last described so, is a Dante output block, of whatever
+    /// system: as its description says, else as an announcement of it says (a=keywds), else by its
+    /// name alone ([`is_block`]).
+    fn is_block_stream(&self, name: &str, sdp: Option<&str>) -> bool {
+        if let Some(said) = sdp.and_then(keywords_of) {
+            return is_block(name, Some(&said));
+        }
+        let mut announced = self.resolver.keywords_announced(name).peekable();
+        match announced.peek() {
+            None => is_block(name, None),
+            Some(_) => announced.any(|k| is_block(name, Some(k))),
+        }
+    }
+
     /// The groups of the lines, sent or not: nothing else is to be sent there.
     pub(super) fn line_groups(&self) -> BTreeSet<Ipv4Addr> {
         let doc = self.lines.as_ref().and_then(|l| l.doc.as_ref());
@@ -2049,7 +2063,9 @@ impl Core {
         // One that is routed is known by its own name, whoever says that it is a line.
         let known = |d: &Document| -> Vec<Session> {
             let its = d.streams();
-            let its = its.iter().filter(|s| !is_line_name(s));
+            let its = its
+                .iter()
+                .filter(|s| !self.is_block_stream(s, d.known_of(s).1.as_deref()));
             its.filter_map(|s| d.known_session(s)).collect()
         };
         let known = doc.map(known).unwrap_or_default();
@@ -2217,7 +2233,8 @@ impl Core {
         for there in [true, false] {
             for r in sent.iter().flat_map(|line| &line.routes) {
                 let of_these = l.sources.contains_key(&r.stream) == there;
-                if of_these && wanted.len() < most && !is_line_name(&r.stream) {
+                let block = || self.is_block_stream(&r.stream, r.sdp.as_deref());
+                if of_these && wanted.len() < most && !block() {
                     wanted.insert(&r.stream);
                 }
             }
@@ -2427,7 +2444,7 @@ impl Core {
             let mut carries = Vec::new();
             for channel in 1..=line.channels {
                 let of = line.route(channel).map(|r| {
-                    if is_line_name(&r.stream) {
+                    if self.is_block_stream(&r.stream, r.sdp.as_deref()) {
                         return (SourceState::Loop, None);
                     }
                     let id = l.sources.get(&r.stream).map(|s| s.id);

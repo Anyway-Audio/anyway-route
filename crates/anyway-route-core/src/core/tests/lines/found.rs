@@ -303,6 +303,7 @@ fn a_listing_that_names_an_old_leader_is_asked_for_again() {
         r.quiet = true;
         let listed = |r: &mut Rig, u: &Unit| {
             let sighting = Sighting {
+                keywords: None,
                 stream: u.stream(),
                 key: "ravenna 192.0.2.1 X".into(),
                 heard_from: None,
@@ -479,6 +480,7 @@ fn a_line_that_another_computer_sends_is_not_silent() {
             ..super::super::stream(&line.name())
         };
         let sighting = Sighting {
+            keywords: None,
             stream,
             key: format!("sap {} {}", host(from), line.session_id),
             heard_from: Some(host(from)),
@@ -745,6 +747,7 @@ fn two_own_lines_of_one_number_are_not_another_systems() {
             ..own.stream()
         };
         let sighting = Sighting {
+            keywords: None,
             stream,
             key: own.key(),
             heard_from: Some(host(HOST)),

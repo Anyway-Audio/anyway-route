@@ -1627,7 +1627,9 @@ fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
     assert_eq!((spec.group, spec.port), (line.group, SEND_PORT));
     assert_eq!(spec.session_id, line.session_id);
     assert_eq!(spec.name, "Anyway Out 1");
+    // No labels: each channel by its number (LABELS_IN_SDP).
     let feed = Feed::Line {
+        channel_names: vec!["1".into(), "2".into()],
         channels: 2,
         shift_frames: 144,
         ssrc: line.ssrc(),
@@ -2045,4 +2047,16 @@ fn a_line_is_withdrawn_only_when_it_is_removed() {
         assert_eq!(listens(&acts), [false]);
         assert!(sim.m.state(LINE).is_none());
     }
+}
+
+/// A block's channel names in its description: its labels, and the channel's number where a label
+/// is empty or could not be written there (a comma; past the 31 bytes a description's name holds).
+#[test]
+fn a_blocks_channel_names_are_its_labels_or_the_channels_numbers() {
+    let mut line = line();
+    line.channels = 4;
+    line.labels = vec!["Amp L".into(), String::new(), "L, R".into(), "x".repeat(32)];
+    assert_eq!(channel_names(&line), ["Amp L", "2", "3", "4"]);
+    line.labels.truncate(1);
+    assert_eq!(channel_names(&line), ["Amp L", "2", "3", "4"]);
 }

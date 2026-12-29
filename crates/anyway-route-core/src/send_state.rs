@@ -103,7 +103,7 @@ use crate::line::{self, Area, Level, Line};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-use crate::dante::document::{Line as DanteLine, DANTE_AES67_LATENCY_MS, DELAYS_MS};
+use crate::dante::document::{Line as DanteLine, DANTE_AES67_LATENCY_MS, DELAYS_MS, LABELS_IN_SDP};
 use crate::patch::{Format, SendStream};
 use crate::resolve::{
     on_line, Heard, LineGroup, LineHeard, OnLine, Sound, Stands, LINE_ALONE_MS, LINE_COVERS_MS,
@@ -272,7 +272,27 @@ pub enum Feed {
         ssrc: u32,
         /// The address in the session's `o=` line: that of the computer that made the line.
         origin: Ipv4Addr,
+        /// What its description calls each channel (`i=`), as [`channel_names`] makes them; none
+        /// where they are not written.
+        channel_names: Vec<String>,
     },
+}
+
+/// What a block's description calls its channels (`i=8 channels: Amp L, 2, 3`), where
+/// [`LABELS_IN_SDP`]: its labels, and the channel's number where a label is empty or could not be
+/// written there (a comma, more than a description's channel name holds).
+pub fn channel_names(line: &DanteLine) -> Vec<String> {
+    if !LABELS_IN_SDP {
+        return Vec::new();
+    }
+    let label = |n: u16| line.labels.get(usize::from(n) - 1).map(String::as_str);
+    let written = |l: &&str| anyway_stream_proto::sdp::check_channel_name(l).is_ok();
+    let name = |n: u16| {
+        label(n)
+            .filter(written)
+            .map_or(n.to_string(), str::to_string)
+    };
+    (1..=line.channels).map(name).collect()
 }
 
 /// S10: why a line is not sent.
@@ -1570,12 +1590,13 @@ impl SendMachine {
             shift_frames: shift,
             ssrc: line.ssrc(),
             origin: line.origin,
+            channel_names: channel_names(line),
         };
         let stream = SendStream {
             id,
             uid: line.uid.to_string(),
             session_id: line.session_id,
-            name: line.name(),
+            name: line.name.clone(),
             enabled: true,
             group: line.group,
             port: line.port,

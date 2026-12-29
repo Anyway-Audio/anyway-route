@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::dante::document::tests::{device, numbers, receiver, source};
-use crate::dante::document::{Computer, Document, Holds, Id, LineError};
+use crate::dante::document::{Computer, Document, Holds, Id, LineError, BLOCK_KEYWORDS};
 use crate::dante::line::{ReceiverState, SourceState, GONE_MS, LEADER_FIRST_MS, LOOK_FIRST_MS};
 use crate::dante::store::DANTE_FILE;
 use crate::network::{ClockState, FoundEngine, CAP_DANTE_FOUND};
@@ -298,6 +298,7 @@ impl Rig {
             .insert(key.clone(), (stream.clone(), self.now));
         if !known {
             let sighting = Sighting {
+                keywords: None,
                 stream,
                 key,
                 heard_from: Some(host(u.by.unwrap_or(u.host))),
@@ -657,6 +658,41 @@ fn an_engine_without_lines_writes_no_file_and_one_with_lines_keeps_them() {
     assert_eq!(r.c.patch(), &saved(&r.d), "the patch knows nothing of it");
 }
 
+/// Another system's block, by what its description says (a=keywds); a stream of another make named
+/// as beta.8 named its lines, by what its own says.
+#[test]
+fn another_systems_block_is_found_by_its_keywords_not_its_name() {
+    let d = Dir::new("lines-by-keywords");
+    let mut c = start(&d, 1_000, false, OWN);
+    let now = 1_000 + LOOK_FIRST_MS;
+    let mut named = Unit::new("Anyway Out 1", 30).stream();
+    named.destination = "239.69.40.2".parse().unwrap();
+    let other = Sighting {
+        stream: named,
+        keywords: Some("Stage".into()),
+        ..sighting("x")
+    };
+    c.found(7_000, 7_000, other);
+    let mut block = Unit::new("Stage amps", 31).stream();
+    block.destination = "239.69.40.3".parse().unwrap();
+    let block = Sighting {
+        stream: block,
+        keywords: Some(BLOCK_KEYWORDS.into()),
+        ..sighting("y")
+    };
+    let key = block.key.clone();
+    c.found(7_000, 7_000, block);
+    let refused = c.add_line(now, now, receiver(1), 2).unwrap_err();
+    let said = refused.to_string();
+    assert!(
+        said.starts_with("192.0.2.31 carries the Dante lines (Stage amps): add it there"),
+        "{said}"
+    );
+    // Without it, "Anyway Out 1" is anybody's stream.
+    c.lost(now, now, &key);
+    c.add_line(now, now, receiver(1), 2).unwrap();
+}
+
 #[test]
 fn an_engine_looks_for_other_lines_before_it_numbers_one() {
     let d = Dir::new("lines-first");
@@ -685,6 +721,7 @@ fn an_engine_looks_for_other_lines_before_it_numbers_one() {
     let mut theirs = Unit::new("Anyway Out 2", 30).stream();
     theirs.destination = "239.69.40.2".parse().unwrap();
     let two = Sighting {
+        keywords: None,
         stream: theirs,
         key: "y".into(),
         heard_from: None,

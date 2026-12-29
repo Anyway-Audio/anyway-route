@@ -352,6 +352,7 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                     let a = r.found(
                         now,
                         Sighting {
+                            keywords: None,
                             stream: s,
                             key: k,
                             heard_from: Some(host(u.origin)),

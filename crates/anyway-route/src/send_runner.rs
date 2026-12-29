@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anyway_route_core::dante::document::BLOCK_KEYWORDS;
 use anyway_route_core::entry;
 use anyway_route_core::line::{self, Area, Line};
 use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec, LEFT_LATE_NS};
@@ -631,9 +632,18 @@ impl SendPath for SessionSends {
         config.destination = Some(spec.group);
         config.port = spec.port;
         config.session_id = Some(spec.session_id);
-        if let Feed::Line { ssrc, origin, .. } = &spec.feed {
+        if let Feed::Line {
+            ssrc,
+            origin,
+            channel_names,
+            ..
+        } = &spec.feed
+        {
             // The same packets, whichever computer sends the line, and after every start.
             (config.numbered, config.origin) = (Some(*ssrc), Some(*origin));
+            // A block is told by its description, whatever its name.
+            config.keywords = Some(BLOCK_KEYWORDS.to_string());
+            config.channel_names = channel_names.clone();
             // What is late after a standstill is of no use to a Dante receiver, which plays 2 ms after:
             // a hundred packets of every line at once would only fill its port.
             config.late_burst = false;
@@ -2017,6 +2027,103 @@ mod tests {
             "the phone's send is not listed"
         );
         sends.close(2, Close::Withdraw);
+    }
+
+    /// A block of 8 channels named "Stage amps", labelled "Amp L" and the rest empty, as the core
+    /// makes it, and the SAP announcement of its send as it opens.
+    fn a_blocks_announcement(last: u8) -> Option<String> {
+        use anyway_route_core::dante::document::{Avoid, Document, Id, Receiver};
+        let interface = interface()?;
+        let mut n = 0x5eed_u64;
+        let mut random = move || {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            n
+        };
+        let own = Id([1; 16]);
+        let mut doc = Document::new(own, "Booth", &mut random);
+        let receiver = Receiver {
+            device: Id([0, 0x1d, 0xc1, 0xff, 0xfe, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+            name: "Amp 1".into(),
+            model: "Example".into(),
+            paired_unix_ms: 0,
+        };
+        let avoid = Avoid {
+            groups: Default::default(),
+            sessions: Vec::new(),
+            name: &|_| None,
+        };
+        doc.add_line(own, interface, receiver, 8, 16, &avoid, &mut random)
+            .unwrap();
+        let line = &mut doc.lines[0];
+        line.name = "Stage amps".into();
+        line.labels = vec!["Amp L".into()];
+        let s = SendSpec {
+            name: line.name.clone(),
+            feed: Feed::Line {
+                channels: 8,
+                shift_frames: 96,
+                ssrc: line.ssrc(),
+                origin: interface,
+                channel_names: anyway_route_core::send_state::channel_names(line),
+            },
+            ..spec(1, 4_000_040 + u64::from(last), last, 1)
+        };
+        let sap = net::open_receiver(
+            anyway_stream::proto::sap::MULTICAST,
+            anyway_stream::proto::sap::PORT,
+            interface,
+            true,
+        )
+        .expect("a member of SAP's group on loopback");
+        sap.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let _member = net::open_receiver(s.group, s.port, interface, true).unwrap();
+        let mut sends = SessionSends::new(interface, tone(2));
+        sends.open(&s, None).unwrap();
+        let began = Instant::now();
+        let mut buf = [0u8; 4096];
+        let text = loop {
+            assert!(began.elapsed() < DEADLINE, "the block was not announced");
+            let Ok(n) = sap.recv(&mut buf) else { continue };
+            let Ok(p) = anyway_stream::proto::sap::SapPacket::parse(&buf[..n]) else {
+                continue;
+            };
+            if !p.deletion && p.payload.contains("s=Stage amps\r\n") {
+                break p.payload.to_string();
+            }
+        };
+        sends.close(1, Close::Withdraw);
+        Some(text)
+    }
+
+    /// A block's session is its name, and its description says what it is, which is how
+    /// another system tells it (whole engine: the core's spec, the send, SAP, the reading).
+    #[test]
+    fn a_blocks_description_has_its_name_and_keywords() {
+        use anyway_route_core::dante::document::{is_block, keywords_of, BLOCK_KEYWORDS};
+        let Some(text) = a_blocks_announcement(41) else {
+            return;
+        };
+        assert!(text.contains("\r\ns=Stage amps\r\n"), "{text}");
+        assert!(text.contains("\r\na=keywds:Anyway Dante out\r\n"), "{text}");
+        let keywords = keywords_of(&text);
+        assert_eq!(keywords.as_deref(), Some(BLOCK_KEYWORDS));
+        assert!(is_block("Stage amps", keywords.as_deref()));
+    }
+
+    /// Where its labels are written ([`LABELS_IN_SDP`]): as a Dante device writes its own, a
+    /// channel with no label by its number.
+    #[test]
+    fn a_blocks_description_has_its_labels() {
+        use anyway_route_core::dante::document::LABELS_IN_SDP;
+        if !LABELS_IN_SDP {
+            return;
+        }
+        let Some(text) = a_blocks_announcement(42) else {
+            return;
+        };
+        let labels = "\r\ni=8 channels: Amp L, 2, 3, 4, 5, 6, 7, 8\r\n";
+        assert!(text.contains(labels), "{text}");
     }
 
     /// The send thread's copy of the announced text: taken when the engine thread does not hold

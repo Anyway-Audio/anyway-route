@@ -798,6 +798,7 @@ fn pair() -> Sim {
 fn announce_pair(sim: &mut Sim) -> Vec<Action> {
     let first = from("Pulpit", 1, 11, GROUP);
     let sighting = Sighting {
+        keywords: None,
         stream: first,
         key: key(1, 11),
         heard_from: Some(host(1)),
@@ -880,6 +881,7 @@ fn both_paths_of_a_pair_have_their_own_sender() {
 fn a_unit_known_by_its_second_path_alone_is_missed_when_another_plays() {
     let mut sim = pair();
     let own = Sighting {
+        keywords: None,
         stream: from("Pulpit", 7, 77, "239.10.0.9"),
         key: key(7, 77),
         heard_from: Some(host(7)),
@@ -924,6 +926,7 @@ fn of_two_devices_of_the_name_the_one_that_plays_on_the_second_path_stays() {
     let announce = |sim: &mut Sim, n: u8, group: &str, second: Option<&str>| {
         let session = u64::from(n);
         let sighting = Sighting {
+            keywords: None,
             stream: from("Pulpit", n, session, group),
             key: key(n, session),
             heard_from: Some(host(n)),
@@ -976,6 +979,7 @@ fn another_unit_on_the_second_path_alone_is_flagged() {
     on_air_both_for(&mut sim, 3_000, &[], &[]);
     // The announcement of the one known stands; the other's shares its second address only.
     let spare = Sighting {
+        keywords: None,
         stream: from("Pulpit", 7, 77, "239.10.0.9"),
         key: key(7, 77),
         heard_from: Some(host(7)),
@@ -2193,6 +2197,7 @@ impl World {
         let mut c = Core::open(store, None, "whose", None, outputs, true, 0, 1_000);
         for (k, (stream, ..)) in &self.dir.held {
             let sighting = Sighting {
+                keywords: None,
                 stream: stream.clone(),
                 key: k.clone(),
                 heard_from: Some(stream.origin),
@@ -2770,6 +2775,7 @@ impl World {
             let line = format!("{key}: {name} at {at} of {} channels", info.channels);
             self.note(line);
             let sighting = Sighting {
+                keywords: None,
                 stream: info,
                 key,
                 heard_from: Some(host(252)),
@@ -2842,6 +2848,7 @@ impl World {
                     let acts = self.r.found(
                         now,
                         Sighting {
+                            keywords: None,
                             stream: info,
                             key: k,
                             heard_from: Some(host(u.host)),
@@ -3903,6 +3910,7 @@ fn a_device_that_sends_on_unchanged_is_never_cut() {
                 ..stream.clone()
             });
             Sighting {
+                keywords: None,
                 key: key(n, session),
                 heard_from: Some(host(n)),
                 second,
@@ -4014,6 +4022,7 @@ fn one_path_of_two_is_followed_to_its_new_address_while_the_other_plays() {
         let (stream, second) = two(n);
         let addresses = vec![address(&stream), address(&second)];
         let sighting = Sighting {
+            keywords: None,
             stream,
             key: key(n, 11),
             heard_from: Some(host(n)),
@@ -4054,6 +4063,7 @@ fn pair_given(filter: Option<[u8; 2]>) -> (Sim, impl Fn(&mut Sim, [u8; 2])) {
     let announce = move |sim: &mut Sim, filter: [u8; 2]| {
         let (stream, second) = described(Some(filter));
         let sighting = Sighting {
+            keywords: None,
             key: key(1, 11),
             heard_from: Some(host(1)),
             addresses: vec![address(&stream), address(&second)],

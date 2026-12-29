@@ -1091,11 +1091,27 @@ fn unit_picked(session: Session) -> String {
     unit.to_text()
 }
 
-/// Whether a stream of this name is a Dante line, of whatever system: no other is named so.
-pub fn is_line_name(name: &str) -> bool {
+/// Whether a name is one that beta.8 gave its lines, "Anyway Out 3": none other is named so by us.
+pub fn is_legacy_name(name: &str) -> bool {
     let number = name.strip_prefix(LINE_NAME).map(str::trim_start);
     let number = number.and_then(|n| n.parse::<u16>().ok());
     number.is_some_and(|n| line_name(n) == name)
+}
+
+/// What a description says it is (`a=keywds`): the one place that reads it. None where it does not
+/// parse, or says nothing.
+pub fn keywords_of(sdp: &str) -> Option<String> {
+    Sdp::parse(sdp).ok()?.keywords().map(str::to_string)
+}
+
+/// Whether a stream is a Dante output block, of whatever system: its description says so
+/// ([`BLOCK_KEYWORDS`]), whatever its name. One whose description says nothing is a block by its
+/// name alone, as beta.8's lines were ("Anyway Out 3"; until the release after the next, F9).
+pub fn is_block(name: &str, keywords: Option<&str>) -> bool {
+    match keywords {
+        Some(words) => words == BLOCK_KEYWORDS,
+        None => is_legacy_name(name),
+    }
 }
 
 impl Chain {
@@ -1578,7 +1594,12 @@ impl Document {
     fn is_a_line(&self, sdp: Option<&str>) -> bool {
         let at = sdp.and_then(|t| Sdp::parse(t).ok());
         let at = at.and_then(|s| s.streams().into_iter().next());
-        at.is_some_and(|s| self.lines.iter().any(|l| l.group == s.destination))
+        at.is_some_and(|s| self.is_ours(s.destination))
+    }
+
+    /// Whether `group` is the address of one of this system's blocks.
+    pub fn is_ours(&self, group: Ipv4Addr) -> bool {
+        self.lines.iter().any(|l| l.group == group)
     }
 
     /// One change by a person on computer `own`: the newest of all, whatever was kept beside it.
@@ -2000,7 +2021,8 @@ impl Document {
             if check_sdp(s.sdp.as_deref()).is_err() {
                 return Err(LineError::BadText("stream's description"));
             }
-            if is_line_name(&s.stream) || self.is_a_line(s.sdp.as_deref()) {
+            let keywords = s.sdp.as_deref().and_then(keywords_of);
+            if is_block(&s.stream, keywords.as_deref()) || self.is_a_line(s.sdp.as_deref()) {
                 return Err(LineError::Loop);
             }
             // The place the old source leaves is free.

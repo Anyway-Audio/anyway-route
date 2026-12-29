@@ -192,6 +192,7 @@ impl Sim {
     }
     fn found_as(&mut self, s: &StreamInfo, key: &str) -> Vec<Action> {
         let sighting = Sighting {
+            keywords: None,
             stream: s.clone(),
             key: key.to_string(),
             heard_from: None,
@@ -2651,6 +2652,7 @@ impl Sim {
     /// An `a=group:DUP` announcement by host 10 of `first` and `second`.
     fn found_dup(&mut self, first: &StreamInfo, second: &StreamInfo) -> Vec<Action> {
         let sighting = Sighting {
+            keywords: None,
             stream: first.clone(),
             key: key(10, first.session_id),
             heard_from: None,

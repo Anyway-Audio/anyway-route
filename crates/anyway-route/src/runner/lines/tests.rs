@@ -206,6 +206,7 @@ impl Lab {
             group: self.group,
             port: 5004,
             feed: Feed::Line {
+                channel_names: Vec::new(),
                 channels: 2,
                 shift_frames: SHIFT,
                 ssrc: 0x0123_4567,

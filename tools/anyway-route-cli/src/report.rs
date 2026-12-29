@@ -1089,6 +1089,7 @@ mod tests {
             let stream = Sdp::parse(&sdp(n)).unwrap().streams().remove(0);
             let addresses = vec![(stream.destination, stream.port)];
             let sighting = Sighting {
+                keywords: None,
                 stream,
                 key: format!("sap {sender} 7{n}"),
                 heard_from: Some(at(sender)),

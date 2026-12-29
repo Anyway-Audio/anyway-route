@@ -228,6 +228,7 @@ fn a_forged_line_name_silences_no_source_that_is_not_announced() {
     let mut odd = r.units[0].stream();
     odd.name = "Anyway Out 77".into();
     let sighting = Sighting {
+        keywords: None,
         stream: odd,
         key: "sap 192.0.2.1 1 by 192.0.2.66".into(),
         heard_from: Some(host(66)),

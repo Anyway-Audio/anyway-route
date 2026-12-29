@@ -214,6 +214,7 @@ use std::sync::Arc;
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
+use crate::dante::document::is_block;
 use crate::entry;
 use crate::line::{self, Area, Level, Line};
 use crate::network::Devices;
@@ -485,6 +486,8 @@ pub struct Sighting {
     pub second: Option<StreamInfo>,
     /// Every address (group and port) the announcement's streams are sent to.
     pub addresses: Vec<(Ipv4Addr, u16)>,
+    /// What its description says it is (`a=keywds`, [`crate::dante::document::keywords_of`]).
+    pub keywords: Option<String>,
 }
 
 /// Why a session is timed by the stream's own clock.
@@ -681,6 +684,8 @@ struct Announced {
     named: u64,
     /// Rule 20: since which sighting it has had its name at its address.
     placed: u64,
+    /// What its description says it is (`a=keywds`).
+    keywords: Option<String>,
 }
 
 impl Announced {
@@ -4374,6 +4379,7 @@ impl Resolver {
             heard_from,
             second,
             addresses,
+            keywords,
         } = sighting;
         self.sightings += 1;
         let seen = self.sightings;
@@ -4412,6 +4418,7 @@ impl Resolver {
             heard_from,
             second,
             addresses,
+            keywords,
             seen,
             at_ms: now_ms,
         });
@@ -5290,14 +5297,14 @@ impl Resolver {
         &self,
         known: &[crate::dante::document::Session],
     ) -> BTreeSet<crate::dante::document::Session> {
-        use crate::dante::document::is_line_name;
+        let block = |a: &Announced| is_block(&a.stream.name, a.keywords.as_deref());
         let of = |a: &Announced| (a.stream.origin, a.stream.session_id);
         let by_itself = |a: &Announced| {
             let its = |h: Ipv4Addr| h == a.stream.origin || h == sender(&a.stream);
             announced_by_another(&a.key).is_none() && a.heard_from.is_none_or(its)
         };
         let (mut lines, mut told) = (BTreeSet::new(), BTreeSet::new());
-        for a in self.held.iter().filter(|a| is_line_name(&a.stream.name)) {
+        for a in self.held.iter().filter(|a| block(a)) {
             match by_itself(a) {
                 true => lines.insert(of(a)),
                 false => told.insert(of(a)),
@@ -5307,7 +5314,7 @@ impl Resolver {
             told.remove(s);
         });
         if !told.is_empty() {
-            let others = self.held.iter().filter(|a| !is_line_name(&a.stream.name));
+            let others = self.held.iter().filter(|a| !block(a));
             others.for_each(|a| {
                 told.remove(&of(a));
             });
@@ -5316,13 +5323,19 @@ impl Resolver {
         lines
     }
 
+    /// What the descriptions announced under this name say they are (`a=keywds`), of those that say.
+    pub(crate) fn keywords_announced<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        let named = self.held.iter().filter(move |a| a.stream.name == name);
+        named.filter_map(|a| a.keywords.as_deref())
+    }
+
     /// The Dante lines that another computer than the one at `own` announces: from where, and the name.
     pub(crate) fn lines_elsewhere(
         &self,
         own: Option<Ipv4Addr>,
     ) -> impl Iterator<Item = (Ipv4Addr, &str)> {
         let lines = self.held.iter();
-        let lines = lines.filter(|a| crate::dante::document::is_line_name(&a.stream.name));
+        let lines = lines.filter(|a| is_block(&a.stream.name, a.keywords.as_deref()));
         let from = |a: &Arc<Announced>| a.heard_from.unwrap_or_else(|| sender(&a.stream));
         let all = lines.map(move |a| (from(a), a.stream.name.as_str()));
         all.filter(move |(at, _)| Some(*at) != own)

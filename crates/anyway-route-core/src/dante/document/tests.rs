@@ -1691,3 +1691,73 @@ fn a_replacement_is_to_be_set_up_again() {
         assert!(d.lines[0].is_set_up());
     }
 }
+
+/// A description at 192.0.2.10 of `name`, sent to 239.69.200.1 (no block's of this system), saying
+/// `keywords` where given.
+fn described(name: &str, keywords: Option<&str>) -> String {
+    let words = keywords.map_or(String::new(), |k| format!("a=keywds:{k}\r\n"));
+    format!(
+        "v=0\r\no=- 7 1 IN IP4 192.0.2.10\r\ns={name}\r\n{words}c=IN IP4 239.69.200.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\na=ptime:1\r\n"
+    )
+}
+
+fn described_source(name: &str, keywords: Option<&str>) -> Source {
+    Source {
+        sdp: Some(described(name, keywords)),
+        ..source(name, 1)
+    }
+}
+
+/// Another system's block, renamed as anybody's stream may be: its description says what it is.
+#[test]
+fn a_block_named_like_any_stream_is_still_refused_as_a_source() {
+    let mut d = doc(2);
+    let uid = d.lines[0].uid;
+    let block = described_source("Stage amps", Some(BLOCK_KEYWORDS));
+    assert_eq!(
+        d.set_route(own(), uid, 1, Some(block), 32),
+        Err(LineError::Loop)
+    );
+    // The same name, described as nothing in particular, is anybody's stream.
+    let stream = described_source("Stage amps", None);
+    assert_eq!(d.set_route(own(), uid, 1, Some(stream), 32), Ok(true));
+}
+
+/// F9: the name says nothing where the description says something else.
+#[test]
+fn a_stream_named_anyway_out_3_with_other_keywords_is_routable() {
+    assert!(!is_block("Anyway Out 3", Some("Stage")));
+    let mut d = doc(2);
+    let uid = d.lines[0].uid;
+    let other = described_source("Anyway Out 3", Some("Stage"));
+    assert_eq!(d.set_route(own(), uid, 1, Some(other), 32), Ok(true));
+}
+
+/// F9: beta.8's lines say nothing in their descriptions; their names tell them, until the release
+/// after the next.
+#[test]
+fn a_beta8_line_named_anyway_out_3_without_keywords_is_a_block() {
+    assert!(is_block("Anyway Out 3", None));
+    assert!(is_block("Stage amps", Some(BLOCK_KEYWORDS)));
+    assert!(!is_block("Stage amps", None));
+    assert!(!is_block("Anyway Out 3 ", None));
+    let mut d = doc(2);
+    let uid = d.lines[0].uid;
+    let beta8 = described_source("Anyway Out 3", None);
+    assert_eq!(
+        d.set_route(own(), uid, 1, Some(beta8), 32),
+        Err(LineError::Loop)
+    );
+}
+
+/// The one place that reads a description's keywords.
+#[test]
+fn a_blocks_keywords_are_read_from_its_description() {
+    let block = described("Stage amps", Some(BLOCK_KEYWORDS));
+    assert_eq!(keywords_of(&block).as_deref(), Some(BLOCK_KEYWORDS));
+    assert_eq!(keywords_of(&described("Stage amps", None)), None);
+    assert_eq!(keywords_of("not a description"), None);
+    let d = doc(2);
+    assert!(d.is_ours(d.lines[1].group));
+    assert!(!d.is_ours(Ipv4Addr::new(239, 69, 200, 1)));
+}
