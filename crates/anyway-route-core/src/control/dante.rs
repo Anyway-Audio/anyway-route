@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The Dante lines over AES70 (AnywayEngine class version 5): the core's document and states as the
-//! face's entries, and the face's changes as the core's calls. What a person reads comes from the core
-//! word for word; nothing here says that a Dante receiver plays.
+//! The Dante output blocks over AES70 (AnywayEngine class version 7): the core's document and states
+//! as the face's entries, and the face's changes as the core's calls. What a person reads comes from
+//! the core word for word; nothing here says that a Dante receiver plays.
 
 use std::net::Ipv4Addr;
 
 use anyway_control_face::numbers::{
-    dante_carrier, dante_line, dante_line_flags, dante_receiver, dante_source,
+    dante_carrier, dante_engine_kind, dante_line, dante_line_flags, dante_rank, dante_source,
 };
 use anyway_control_face::wire::{
-    DanteCarrierEntry, DanteChannelEntry, DanteLineEntry, DanteLinesEntry, DanteReceiverEntry,
-    DanteSourceEntry,
+    DanteBlockChannelEntry, DanteBlockEntry, DanteBlocksEntry, DanteEngineEntry, DanteSourceEntry,
 };
 use anyway_control_face::{Applied, Change, Refused as FaceRefused};
 
-use super::host::wire_time;
 use crate::core::lines::{Carrier, LineNow};
 use crate::core::{Core, Refused};
-use crate::dante::document::{session_of, Id, LineError, Receiver};
-use crate::dante::line::{ReceiverState, SourceState};
+use crate::dante::document::{session_of, Id, Kind, LineError, Rank};
+use crate::dante::line::SourceState;
 use crate::send_state::SendFine;
 
 pub(super) fn refused(e: LineError) -> FaceRefused {
@@ -46,7 +44,7 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         | LineError::Moved(_)
         | LineError::Ahead => FaceRefused::BadText,
         LineError::TooLong { .. } => FaceRefused::TooLong,
-        LineError::NotHere => FaceRefused::NotImplemented,
+        LineError::NotHere | LineError::NotBuilt(_) => FaceRefused::NotImplemented,
         LineError::Looking(_) => FaceRefused::NotYet,
         LineError::Paired(_)
         | LineError::OtherSystem(_)
@@ -64,7 +62,9 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
     }
 }
 
-/// One of the changes of the Dante lines; None: it is none.
+/// One of the changes of the Dante output blocks; None: it is none. Those of the lines alone
+/// (AddDanteLine, AcceptDanteReceiver, SetDanteDelay, SetDanteSetUp) the face answers
+/// NotImplemented itself from class version 7 on, as this engine has blocks.
 pub(super) fn edit(
     core: &mut Core,
     now_ms: u64,
@@ -72,16 +72,31 @@ pub(super) fn edit(
     change: &Change,
 ) -> Option<Result<Applied, Refused>> {
     let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
+    // Built in a later task of the blocks; until then refused, and said.
+    let mut later =
+        |what: &'static str| Err(core.line_refused(unix_ms, LineError::NotBuilt(what).into()));
     Some(match change {
-        Change::AddDanteLine { receiver, channels } => {
-            let receiver = Receiver {
-                device: Id(receiver.device_id),
-                name: receiver.name.clone(),
-                model: receiver.model.clone(),
-                paired_unix_ms: unix_ms,
-            };
-            core.add_line(now_ms, unix_ms, receiver, *channels)
-                .map(|uid| Applied::DanteLine(uid.0))
+        Change::SetDanteBlockDelay { .. } => later("a block's own delay"),
+        Change::TakeOverDanteBlocks(_) => later("Take over now"),
+        Change::SetDanteBlockOrder { .. } => later("the order of the blocks"),
+        Change::RebalanceDanteBlocks => later("Rebalance"),
+        Change::AddDanteBlock {
+            name,
+            channels,
+            home,
+        } => core
+            .add_block(now_ms, unix_ms, name, *channels, Id(*home))
+            .map(|uid| Applied::DanteLine(uid.0)),
+        Change::RenameDanteBlock { uid, name } => {
+            done(core.rename_block(now_ms, unix_ms, Id(*uid), name))
+        }
+        Change::SetDanteLabel {
+            uid,
+            channel,
+            label,
+        } => done(core.set_block_label(now_ms, unix_ms, Id(*uid), *channel, label)),
+        Change::SetDanteBlockHome { uid, home } => {
+            done(core.set_block_home(now_ms, unix_ms, Id(*uid), Id(*home)))
         }
         Change::RemoveDanteLine { uid } => done(core.remove_line(now_ms, unix_ms, Id(*uid))),
         Change::SetDanteRoute {
@@ -99,51 +114,80 @@ pub(super) fn edit(
                 Err(e) => Err(core.line_refused(unix_ms, e)),
             }
         }
-        Change::AcceptDanteReceiver { uid, device_id } => {
-            done(core.accept_line_receiver(now_ms, unix_ms, Id(*uid), Id(*device_id)))
-        }
-        Change::SetDanteDelay { ms } => done(core.set_line_delay(now_ms, unix_ms, *ms)),
+        // One engine sends the blocks in this version; the ranks wait for several.
+        Change::SetDanteBlockChain(ids) => match ids.as_slice() {
+            [(id, _)] => done(core.choose_carrier(now_ms, unix_ms, Id(*id))),
+            _ => Err(core.line_refused(unix_ms, LineError::BadChain.into())),
+        },
         Change::SetDanteChain(ids) => match ids.as_slice() {
             [id] => done(core.choose_carrier(now_ms, unix_ms, Id(*id))),
             _ => Err(core.line_refused(unix_ms, LineError::BadChain.into())),
         },
         Change::PutDanteDocument(_) => Err(core.refuse_document(unix_ms)),
+        Change::AddDanteLine { .. }
+        | Change::AcceptDanteReceiver { .. }
+        | Change::SetDanteDelay { .. }
+        | Change::SetDanteSetUp { .. } => Err(LineError::NotHere.into()),
         _ => return None,
     })
 }
 
-/// All the lines, for GetDanteLines; None where the engine does not carry any.
-pub(super) fn lines(core: &Core, now_ms: u64) -> Option<DanteLinesEntry> {
+/// All the blocks, in their order, for GetDanteBlocks (the face makes the pages, 8 at most); None
+/// where the engine does not carry any.
+pub(super) fn blocks(core: &Core, now_ms: u64) -> Option<DanteBlocksEntry> {
     let now = core.lines()?;
     let doc = now.document;
-    let chain = core
-        .line_carriers()
-        .into_iter()
-        .map(|(c, state)| DanteCarrierEntry {
+    let own = core.own_line_id();
+    let profile = core.patch().profile;
+    let sent = now.lines.iter().filter(|l| l.send.is_some()).count();
+    let chain = core.line_carriers().into_iter().map(|(c, state)| {
+        let (max_blocks, max_channels) = match Some(c.id) == own {
+            true => (profile.blocks(), profile.block_channels()),
+            false => c.limits(),
+        };
+        DanteEngineEntry {
             device_id: c.id.0,
-            name: c.name,
+            name: c.name.clone(),
+            kind: match c.kind {
+                Kind::Node => dante_engine_kind::NODE,
+                Kind::Conductor => dante_engine_kind::CONDUCTOR,
+            },
+            rank: match c.rank {
+                Rank::None => dante_rank::NONE,
+                Rank::Primary => dante_rank::PRIMARY,
+                Rank::Secondary => dante_rank::SECONDARY,
+            },
             state: match state {
                 Carrier::Unknown => dante_carrier::UNKNOWN,
                 Carrier::Sends => dante_carrier::SENDS,
                 Carrier::Ready => dante_carrier::READY,
                 Carrier::NotHere => dante_carrier::NOT_HERE,
             },
-        });
-    Some(DanteLinesEntry {
+            // What another sends, Task 7 asks it.
+            sends: match Some(c.id) == own {
+                true => u16::try_from(sent).unwrap_or(u16::MAX),
+                false => 0,
+            },
+            max_blocks: u16::try_from(max_blocks).unwrap_or(u16::MAX),
+            max_channels: u16::try_from(max_channels).unwrap_or(u16::MAX),
+        }
+    });
+    let order = doc.map(|d| d.block_order()).unwrap_or_default();
+    let mut all = now.lines;
+    all.sort_by_key(|l| order.iter().position(|u| *u == l.line.uid));
+    Some(DanteBlocksEntry {
         system: doc.map_or([0; 16], |d| d.system.0),
-        delay_ms: doc.map_or(crate::dante::document::DELAYS_MS[0], |d| d.chain.delay_ms),
         chain: chain.collect(),
-        max_lines: core.patch().profile.lines() as u16,
         wait: core.lines_wait_s(now_ms) as u16,
         // The face counts and numbers them.
         total: 0,
         generation: 0,
+        blocks: all.into_iter().map(|l| block(l, own)).collect(),
         text: now.why_not.map(String::from).unwrap_or_default(),
-        lines: now.lines.into_iter().map(line).collect(),
     })
 }
 
-fn line(l: LineNow<'_>) -> DanteLineEntry {
+fn block(l: LineNow<'_>, own: Option<Id>) -> DanteBlockEntry {
     let of = l.line;
     let state = match (&l.standby, l.shared, l.send.map(|s| s.fine)) {
         (Some(_), ..) => dante_line::NOT_OUR_TURN,
@@ -154,6 +198,11 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
         (.., Some(SendFine::Failed)) => dante_line::FAILED,
         _ => dante_line::NOT_SENT,
     };
+    // Who is heard sending it: this engine, where it does. (Another's ID comes with Task 7.)
+    let sender = match l.send.map(|s| s.fine) {
+        Some(SendFine::Sending) => own,
+        _ => None,
+    };
     let mut flags = 0;
     for (on, bit) in [
         (
@@ -162,6 +211,10 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
         ),
         (l.name_taken, dante_line_flags::NAME_TAKEN),
         (l.two_versions, dante_line_flags::TWO_VERSIONS),
+        (
+            sender.is_some_and(|s| s != l.home),
+            dante_line_flags::AWAY_FROM_HOME,
+        ),
     ] {
         flags |= if on { bit } else { 0 };
     }
@@ -176,7 +229,12 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
                 channel: r.from,
             }
         });
-        DanteChannelEntry {
+        DanteBlockChannelEntry {
+            label: l
+                .labels
+                .get(usize::from(c) - 1)
+                .cloned()
+                .unwrap_or_default(),
             source: source.unwrap_or_default(),
             // Those with no number of their own are silent, and their text says why.
             state: match state {
@@ -193,33 +251,20 @@ fn line(l: LineNow<'_>) -> DanteLineEntry {
                 | SourceState::Loop => dante_source::SILENT,
             },
             text: text.map(String::from).unwrap_or_default(),
+            // Measured for the block's own delay, Task 6.
+            late_ms: 0,
         }
     });
-    DanteLineEntry {
+    DanteBlockEntry {
         uid: of.uid.0,
         number: of.number,
-        name: of.name(),
+        name: l.name.to_string(),
         group: of.group.to_string(),
         port: of.port,
         channels: channels.collect(),
-        receiver: DanteReceiverEntry {
-            device_id: of.receiver.device.0,
-            name: of.receiver.name.clone(),
-            model: of.receiver.model.clone(),
-        },
-        paired: wire_time(of.receiver.paired_unix_ms),
-        receiver_state: match l.receiver {
-            ReceiverState::Unknown => dante_receiver::UNKNOWN,
-            ReceiverState::Here => dante_receiver::HERE,
-            ReceiverState::Renamed { .. } => dante_receiver::RENAMED,
-            ReceiverState::OtherUnit { .. } => dante_receiver::OTHER_UNIT,
-            ReceiverState::ByNameOnly => dante_receiver::BY_NAME_ONLY,
-            ReceiverState::Gone { .. } => dante_receiver::GONE,
-        },
-        heard: match l.receiver {
-            ReceiverState::OtherUnit { device, .. } => device.0,
-            _ => [0; 16],
-        },
+        delay_ms: l.delay_ms,
+        home: l.home.0,
+        sender: sender.map_or([0; 16], |s| s.0),
         changes: of.change_count(),
         state,
         flags,

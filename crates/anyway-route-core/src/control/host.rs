@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use anyway_control_face::numbers::{caps, clock_role};
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, ClockPointEntry, DanteLinesEntry, EventEntry, FoundDeviceEntry,
+    AlertEntry, ClockEntry, ClockPointEntry, DanteBlocksEntry, EventEntry, FoundDeviceEntry,
     HealthEntry, LinkHealthEntry, OutputGroupEntry, StreamSeenEntry, WireTime,
 };
 use anyway_control_face::{
@@ -938,8 +938,9 @@ impl EngineFacts for EngineHost<'_> {
         self.core.step_held()
     }
 
-    fn dante_lines(&self) -> Option<DanteLinesEntry> {
-        dante::lines(self.core, self.now.mono_ms)
+    /// From class version 7 the lines are blocks: GetDanteLines answers NotImplemented.
+    fn dante_blocks(&self) -> Option<DanteBlocksEntry> {
+        dante::blocks(self.core, self.now.mono_ms)
     }
 
     fn dante_document(&self) -> Option<Vec<u8>> {

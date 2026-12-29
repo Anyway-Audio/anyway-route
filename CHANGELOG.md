@@ -9,6 +9,23 @@ listed at its end.
 
 ## Unreleased
 
+### Breaking: Dante output blocks over AES70 (AnywayEngine class version 7)
+
+- **A block is made by its name, size and home** (AddDanteBlock, method 3.30): 1, 2, 4 or 8
+  channels, silent until something is routed to it, with no receiver chosen. Renamed (3.31), labelled
+  channel by channel (3.32), given a home (3.34); GetDanteBlocks (3.29) lists them in their order, 8 a
+  page. Its address, session and SSRC never change.
+- **The lines' own members answer NotImplemented:** GetDanteLines, AddDanteLine, AcceptDanteReceiver,
+  SetDanteDelay and SetDanteSetUp. A page made for beta.8's lines has to be updated with the engine.
+- **A rename or a label opens the block's send again** on the same session, with a short gap; a Dante
+  receiver keeps its subscription.
+- **Limits by profile:** 16 blocks and 128 channels on the ordinary profile, 4 and 32 on the small
+  one; the 17th is refused in words ("16 of 16 Dante output blocks on Pi 2. Add a conductor, or put
+  the block on another engine").
+- **Alert 40 (line receiver) is withdrawn;** its number is not given again. **Alert 43** is raised
+  for another system's block named like one of this system's (by its description, the same but for
+  case and spaces), or for two of this system's named alike.
+
 ### Changed: a Dante output block is told by its description, not by its name
 
 - **A block's description says what it is:** `a=keywds:Anyway Dante out`. Its session is announced

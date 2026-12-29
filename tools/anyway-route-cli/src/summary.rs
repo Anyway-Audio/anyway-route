@@ -150,24 +150,13 @@ fn dante_lines(core: &Core) -> Vec<(u32, Line)> {
         if each.len() == MOST {
             continue;
         }
-        let (name, to) = (line::name(l.line.name()), &l.line.receiver.name);
+        let name = line::name(l.name);
         let how = match (wrong.is_empty(), l.send.is_some()) {
             (true, true) => "well".into(),
             (true, false) => "another computer sends it".into(),
             (false, _) => entry!(Info, Stream, "{}", line::joined(&wrong, "; ")),
         };
-        let seen = l.receiver.words(to);
-        let seen = seen.map(|w| entry!(Info, Stream, "; its receiver: {}", w));
-        let line = entry!(
-            Info,
-            Stream,
-            "{}Dante line {} for {}: {}{}",
-            SUMMARY,
-            name,
-            line::name(to),
-            how,
-            seen
-        );
+        let line = entry!(Info, Stream, "{}Dante line {}: {}", SUMMARY, name, how);
         let level = match wrong.is_empty() {
             true => line::Level::Info,
             false => line::Level::Warn,
@@ -345,7 +334,6 @@ mod tests {
     #[test]
     fn each_dante_line_is_named_with_how_it_stands() {
         use anyway_route::core::core::Identity;
-        use anyway_route::core::dante::document::{Id, Receiver};
         use anyway_route::core::dante::line::LOOK_FIRST_MS;
         let d = std::env::temp_dir().join(format!("anyway-sum-dante-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -366,13 +354,9 @@ mod tests {
         assert!(of_lines(&core).is_empty(), "an engine without says nothing");
         let mut now = LOOK_FIRST_MS;
         for n in 1..=16u8 {
-            let receiver = Receiver {
-                device: Id([n; 16]),
-                name: format!("Amp {n}"),
-                model: String::new(),
-                paired_unix_ms: 0,
-            };
-            core.add_line(now, now, receiver, 2).unwrap();
+            let own = core.own_line_id().unwrap();
+            core.add_block(now, now, &format!("Amp {n}"), 2, own)
+                .unwrap();
         }
         for _ in 0..10 {
             now += 1_000;
@@ -382,7 +366,7 @@ mod tests {
         assert_eq!(all.len(), 17, "{all:#?}");
         assert_eq!(all[0], "the state now: Dante lines: 0 of 16 are well, 5 ms");
         for (n, l) in (1..).zip(&all[1..]) {
-            let of = format!("{SUMMARY}Dante line Anyway Out {n} for Amp {n}: ");
+            let of = format!("{SUMMARY}Dante line Amp {n}: ");
             assert!(l.starts_with(&of) && l.len() > of.len() + 5, "{l}");
             assert_eq!((l.level, l.area), (line::Level::Warn, line::Area::Stream));
             assert!(l.is_of_work());

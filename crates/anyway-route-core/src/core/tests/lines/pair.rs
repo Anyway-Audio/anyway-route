@@ -531,7 +531,7 @@ fn one_that_goes_deaf_gives_the_line_to_one_that_hears() {
     assert!(net.count() == 1 && net.all[0].sends(net.now, &USUAL));
     let c = net.all[1].c.as_ref().unwrap();
     let said = &c.health().alerts()[0].text;
-    let of = "a Dante line loses audio: 192.0.2.11 sends Anyway Out 1 (";
+    let of = "a Dante line loses audio: 192.0.2.11 sends Amp 1 with";
     assert!(said.starts_with(of), "{said}");
     assert!(said.contains("channel 2 silent"), "{said}");
 }

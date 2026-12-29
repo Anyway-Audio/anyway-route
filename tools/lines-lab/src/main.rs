@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyway_route_core::dante::document::{
-    Avoid, Computer, Document, Id, Receiver, Source, DANTE_AES67_LATENCY_MS,
+    Avoid, Computer, Document, Id, Most, Source, DANTE_AES67_LATENCY_MS,
 };
 use anyway_route_core::dante::store::DanteStore;
 use anyway_route_core::store::Mode;
@@ -224,21 +224,31 @@ fn document(o: &Options) -> Result<(), Failed> {
     let mut plan = String::new();
     let mut next = 0u32;
     for n in 1..=lines {
-        let mut device = [0; 16];
-        device[..8].copy_from_slice(&[0x02, 0, 0, 0xff, 0xfe, 0, (n >> 8) as u8, n as u8]);
-        let receiver = Receiver {
-            device: Id(device),
-            name: format!("Lab Amp {n}"),
-            model: String::new(),
-            paired_unix_ms: 0,
-        };
         let avoid = Avoid {
             groups: Default::default(),
             sessions: Vec::new(),
             name: &|_| None,
         };
-        let most = usize::from(lines);
-        let uid = doc.add_line(own, origin, receiver, channels, most, &avoid, &mut random);
+        let most = Most {
+            audio: u64::MAX,
+            sources: usize::MAX,
+            lines: usize::from(lines),
+            bytes: usize::MAX,
+            blocks: usize::from(lines),
+            channels: usize::from(lines) * 8,
+        };
+        let home = doc.chain.computers[0].clone();
+        let name = format!("Lab Amp {n}");
+        let uid = doc.add_block(
+            own,
+            origin,
+            &name,
+            channels,
+            &home,
+            most,
+            &avoid,
+            &mut random,
+        );
         let uid = uid.map_err(|e| e.to_string())?;
         let mut from = Vec::new();
         for channel in 1..=channels {

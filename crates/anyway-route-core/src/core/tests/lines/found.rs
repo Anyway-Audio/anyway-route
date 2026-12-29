@@ -4,7 +4,7 @@
 //! What the review of 2026-12-25 found, each by the steps that showed it.
 
 use super::*;
-use crate::dante::document::tests::computer;
+use crate::dante::document::tests::{computer, device};
 use crate::dante::store::DanteStore;
 use crate::resolve::LINE_CLOCK_AGAIN_MS;
 
@@ -57,8 +57,8 @@ fn many(n: u8) -> Document {
             sessions: Vec::new(),
             name: &|_| None,
         };
-        d.add_line(OWN, host(HOST), receiver(k), 8, 99, &avoid, &mut random)
-            .unwrap();
+        let r = receiver(k);
+        add_paired(&mut d, OWN, host(HOST), r, 8, 99, &avoid, &mut random).unwrap();
     }
     d
 }
@@ -220,7 +220,7 @@ fn another_unit_on_a_line_is_said_until_a_person_routes_it_again() {
     r.run(60_000);
     assert_eq!(r.audio(r.line())[0], Some((1, 1)));
     let said = r.alert(AlertKind::LineSource).unwrap();
-    assert!(said.contains("on Anyway Out 1, X: "), "{said}");
+    assert!(said.contains("on Amp 9, X: "), "{said}");
     let (state, doubt) = r.channel(uid, 1);
     assert_eq!(state, SourceState::Sent);
     assert!(said.contains(&doubt.unwrap()));
@@ -395,7 +395,7 @@ fn a_line_that_is_not_sent_says_why() {
         ("no lock", |r| { r.c.send_clock(r.now, r.now, PtpState::Unlocked); }, "waiting for the clock"),
         ("Wi-Fi", |r| r.c.send_link(r.now, r.now, LinkKind::Wireless), "needs a wired network"),
         ("no network", |r| r.c.send_link(r.now, r.now, LinkKind::Absent), "no network"),
-        ("its packets read as another's", |r| { r.odd_address = true; r.restart(); }, "192.0.2.201 sends Anyway Out 1"),
+        ("its packets read as another's", |r| { r.odd_address = true; r.restart(); }, "192.0.2.201 sends Amp 1"),
         ("rules of a newer version", |r| {
             let mut d = doc_of(r);
             d.chain.rules = 2;
@@ -443,7 +443,7 @@ fn a_line_that_is_not_sent_says_why() {
         r.run(60_000);
         let said = r.alerts().join("\n");
         assert!(said.contains(want), "{what}: {said}");
-        assert!(said.contains("Anyway Out "), "{what}: {said}");
+        assert!(said.contains("Amp 1"), "{what}: {said}");
         let now = r.c.lines().unwrap();
         let why = now.lines.iter().filter_map(|l| l.why.clone());
         // By turns it stands by and sends beside itself.
@@ -477,7 +477,7 @@ fn a_line_that_another_computer_sends_is_not_silent() {
             session_id: line.session_id,
             destination: line.group,
             source: Some(host(from)),
-            ..super::super::stream(&line.name())
+            ..super::super::stream(&line.name)
         };
         let sighting = Sighting {
             keywords: None,
@@ -498,7 +498,7 @@ fn a_line_that_another_computer_sends_is_not_silent() {
     assert_eq!(r.alerts(), [""; 0]);
     assert_eq!(r.c.lines().unwrap().lines[0].why, None);
     // What is added here would be sent by nobody.
-    let refused = r.c.add_line(r.now, r.now, receiver(2), 2).unwrap_err();
+    let refused = r.c.add_amp(r.now, 2, 2).unwrap_err();
     assert_eq!(
         refused.to_string(),
         "Rack carries the Dante lines: add it there"
@@ -638,18 +638,14 @@ fn a_document_that_takes_lines_away_is_said_with_who_gave_it() {
     assert_eq!(r.open.len(), 1);
     let said = r.said_since(seq).join("\n");
     for part in [
-        "a document from Rack from 192.0.2.77:50000: Anyway Out 1 (Amp 1) removed",
-        "Anyway Out 2 (Amp 2) removed",
-        "Anyway Out 3 channel 1: X channel 1, was nothing",
+        "a document from Rack from 192.0.2.77:50000: Amp 1 removed",
+        "Amp 2 removed",
+        "Amp 3 channel 1: X channel 1, was nothing",
     ] {
         assert!(said.contains(part), "{said}");
     }
     let alert = r.alert(AlertKind::LinesTakenAway).unwrap();
-    for part in [
-        "Anyway Out 1 (Amp 1) removed",
-        "Rack from 192.0.2.77",
-        "dante.toml.before",
-    ] {
+    for part in ["Amp 1 removed", "Rack from 192.0.2.77", "dante.toml.before"] {
         assert!(alert.contains(part), "{alert}");
     }
     // The way back on this computer.
@@ -680,17 +676,8 @@ fn lines_that_come_take_no_lines_place() {
             sessions: Vec::new(),
             name: &|_| None,
         };
-        let uid = d
-            .add_line(
-                computer(2),
-                host(10),
-                receiver(n),
-                2,
-                99,
-                &avoid,
-                &mut random,
-            )
-            .unwrap();
+        let r = receiver(n);
+        let uid = add_paired(d, computer(2), host(10), r, 2, 99, &avoid, &mut random).unwrap();
         // Before all the others, by number and by uid.
         let line = d.lines.iter_mut().find(|l| l.uid == uid).unwrap();
         (line.number, line.uid.0[0]) = (1, 0);
@@ -740,7 +727,7 @@ fn two_own_lines_of_one_number_are_not_another_systems() {
     d.lines.push(twin);
     assert_eq!(give(&mut r, &d), Ok(Holds::Given));
     for l in doc_of(&r).lines {
-        let mut own = Unit::new(&l.name(), HOST);
+        let mut own = Unit::new(&l.name, HOST);
         own.session = l.session_id;
         let stream = StreamInfo {
             destination: l.group,
@@ -759,7 +746,7 @@ fn two_own_lines_of_one_number_are_not_another_systems() {
     r.run(5_000);
     let said = r.alert(AlertKind::LineNameTaken).unwrap();
     assert!(
-        said.contains("two lines of this system are Anyway Out 1"),
+        said.contains("two blocks of this system are named like Amp 1, at "),
         "{said}"
     );
     assert!(!said.contains("Another system"), "{said}");

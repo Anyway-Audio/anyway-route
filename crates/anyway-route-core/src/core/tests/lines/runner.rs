@@ -49,7 +49,7 @@ fn what_arrives_and_does_not_go_out_is_not_sent() {
         r.run(8_000);
         let said = r.alert(AlertKind::LineSilent).unwrap_or_default();
         assert!(
-            said.contains("Anyway Out 1, channel 1: Mic") && said.contains(why),
+            said.contains("Amp 1, channel 1: Mic") && said.contains(why),
             "{said}"
         );
         r.relay = Relay::Goes;
@@ -134,7 +134,7 @@ fn what_goes_out_in_part_says_so() {
     let said = r.alert(AlertKind::LineLoses).unwrap();
     assert_eq!(
         said,
-        format!("a Dante line loses audio: Anyway Out 1, channel 1: Mic: {much}")
+        format!("a Dante line loses audio: Amp 1, channel 1: Mic: {much}")
     );
     r.relay = Relay::Goes;
     r.run(45_000);
@@ -154,7 +154,7 @@ fn a_source_whose_packets_are_too_long_for_the_delay_is_said_at_once() {
     let said = r.alert(AlertKind::LineLoses).unwrap();
     assert_eq!(
         said,
-        "a Dante line loses audio: Anyway Out 1, channel 1: Mic: its packets are 4 ms long: choose 10 ms"
+        "a Dante line loses audio: Amp 1, channel 1: Mic: its packets are 4 ms long: choose 10 ms"
     );
     r.c.set_line_delay(r.now, r.now, 10).unwrap();
     r.take();
@@ -173,7 +173,7 @@ fn a_source_at_another_rate_is_said_with_the_rate() {
     r.run(10_000);
     assert_eq!(
         r.alert(AlertKind::LineSilent).unwrap(),
-        "a Dante line is silent: Anyway Out 1, channel 1: Mic is at 96000 Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz"
+        "a Dante line is silent: Amp 1, channel 1: Mic is at 96000 Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz"
     );
 }
 
@@ -273,7 +273,7 @@ fn what_is_said_of_a_lines_source_reaches_a_person() {
         .collect();
     let want = [
         (0, "for the Dante lines, Mic: joined on PTP"),
-        (0, "Anyway Out 1: opened late"),
+        (0, "Amp 1: opened late"),
     ];
     assert_eq!(all, want);
     for n in 0..3u64 {
@@ -314,9 +314,7 @@ fn the_lines_have_a_share_of_the_memory_and_no_more() {
     let mut r = Rig::new("runner-memory", &units);
     r.c.patch.profile = Profile::Small;
     let small = Profile::Small;
-    let uids: Vec<Id> = (1..=4)
-        .map(|n| r.c.add_line(r.now, r.now, receiver(n), 8).unwrap())
-        .collect();
+    let uids: Vec<Id> = (1..=4).map(|n| r.c.add_amp(r.now, n, 8).unwrap()).collect();
     let mut refused = None;
     let mut taken = 0;
     'all: for (n, uid) in uids.iter().enumerate() {

@@ -1650,7 +1650,7 @@ fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
     let line = line();
     assert_eq!((spec.group, spec.port), (line.group, SEND_PORT));
     assert_eq!(spec.session_id, line.session_id);
-    assert_eq!(spec.name, "Anyway Out 1");
+    assert_eq!(spec.name, "Amp 1");
     // No labels: each channel by its number (LABELS_IN_SDP).
     let feed = Feed::Line {
         channel_names: vec!["1".into(), "2".into()],
@@ -1709,7 +1709,7 @@ fn a_line_is_not_started_beside_another_and_starts_when_that_has_gone() {
     let why = said(&acts, LINE).unwrap();
     assert_eq!(
         why,
-        "192.0.2.9 already sends to Anyway Out 1's address: not sent beside it"
+        "192.0.2.9 already sends to Amp 1's address: not sent beside it"
     );
     assert_eq!(sim.who(), OnLine::Taken(at(9)));
     // Heard again after a moment of silence, and after 5 s of it.
@@ -1787,10 +1787,7 @@ fn a_line_that_is_sent_goes_on_when_a_stranger_comes_and_names_it() {
     let acts = sim.heard(&[10, 9]);
     assert!(closes(&acts).is_empty());
     let why = said(&acts, LINE).unwrap();
-    assert_eq!(
-        why,
-        "192.0.2.9 sends to Anyway Out 1's address too: Anyway Out 1 goes on"
-    );
+    assert_eq!(why, "192.0.2.9 sends to Amp 1's address too: Amp 1 goes on");
     assert_eq!(sim.who(), OnLine::Intruder(at(9)));
     quiet(&sim.heard(&[10, 9]));
     // Stray packets are nobody's stream.
@@ -1864,10 +1861,7 @@ fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
     let acts = sim.copies(&[12]);
     assert_eq!(sim.who(), OnLine::Standby(at(12)));
     let why = said(&acts, LINE).unwrap();
-    assert_eq!(
-        why,
-        "192.0.2.12 sends Anyway Out 1: this computer stands by"
-    );
+    assert_eq!(why, "192.0.2.12 sends Amp 1: this computer stands by");
     for _ in 0..COPY_GONE_MS / 100 - 1 {
         sim.at(sim.now + 100);
         quiet(&sim.copies(&[]));

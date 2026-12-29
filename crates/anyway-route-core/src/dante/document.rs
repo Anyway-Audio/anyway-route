@@ -366,7 +366,7 @@ impl Computer {
         let ordinary = Profile::Ordinary;
         let or = |n: u16, of: usize| if n == 0 { of } else { usize::from(n) };
         (
-            or(self.max_blocks, ordinary.lines()),
+            or(self.max_blocks, ordinary.blocks()),
             or(self.max_channels, ordinary.block_channels()),
         )
     }
@@ -419,7 +419,7 @@ pub struct Line {
     /// it; a block has no receiver, and none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_up: Option<bool>,
-    /// A beta.8 line's, made by [`Document::add_line`] alone: a block has none, and none is written.
+    /// A beta.8 line's, read from its file (version 1) alone: a block has none, and none is written.
     #[serde(default, skip_serializing_if = "Receiver::is_none")]
     pub receiver: Receiver,
     /// By channel.
@@ -491,10 +491,10 @@ pub enum LineError {
         needs: u64,
         most: u64,
     },
-    /// Of two devices of this name, a line carries the other one already: that line, the name, and
-    /// where that device is.
+    /// Of two devices of this name, a block carries the other one already: that block's name, the
+    /// name, and where that device is.
     Namesake {
-        line: u16,
+        line: String,
         stream: String,
         at: Ipv4Addr,
     },
@@ -576,6 +576,8 @@ pub enum LineError {
     HomeOfBlocks(Vec<String>),
     /// An order names a block twice, or one that is not there.
     BadOrder,
+    /// What a controller asks is built in a later version of this program (the name of it).
+    NotBuilt(&'static str),
 }
 
 /// The words of a refusal.
@@ -618,7 +620,7 @@ impl LineError {
             ),
             LineError::Namesake { line, stream, at } => refusal!(
                 "{} carries the other {}, the one at {}: take that away there first, or give one of the two another name",
-                numbered(line),
+                line::name(line),
                 line::name(stream),
                 at
             ),
@@ -719,6 +721,7 @@ impl LineError {
             LineError::BadOrder => {
                 refusal!("the order names a block twice, or one that is not there")
             }
+            LineError::NotBuilt(what) => refusal!("{} is not in this build yet", what),
         }
     }
 }
@@ -1645,48 +1648,6 @@ impl Document {
             self.go_on(own, uid);
         }
         self.settle();
-    }
-
-    /// A line for `receiver`, silent, made on computer `own` at address `origin`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_line(
-        &mut self,
-        own: Id,
-        origin: Ipv4Addr,
-        receiver: Receiver,
-        channels: u16,
-        most: usize,
-        avoid: &Avoid<'_>,
-        random: &mut dyn FnMut() -> u64,
-    ) -> Result<Id, LineError> {
-        if !(1..=MAX_LINE_CHANNELS).contains(&channels) {
-            return Err(LineError::BadChannels(channels));
-        }
-        if receiver.device.is_none() {
-            return Err(LineError::NoIdentity);
-        }
-        if receiver.name.is_empty() || check_text("name", &receiver.name).is_err() {
-            return Err(LineError::BadText("receiver's name"));
-        }
-        if check_text("model", &receiver.model).is_err() {
-            return Err(LineError::BadText("receiver's model"));
-        }
-        let has = |l: &&Line| l.receiver.device == receiver.device;
-        if let Some(l) = self.lines.iter().find(has) {
-            return Err(LineError::Paired(l.number));
-        }
-        if self.lines.len() >= most {
-            return Err(LineError::TooManyLines { of: most });
-        }
-        let line = self.made(own, origin, channels, avoid, random);
-        let mut line = line.ok_or(LineError::TooManyLines { of: most })?;
-        (line.name, line.receiver) = (line_name(line.number), receiver);
-        (line.delay_ms, line.set_up) = (self.chain.delay_ms, Some(false));
-        line.mark();
-        let uid = line.uid;
-        self.lines.push(line);
-        self.settle();
-        Ok(uid)
     }
 
     /// A new line or block, not yet marked: a number, session, group and `uid` that nobody has. Its

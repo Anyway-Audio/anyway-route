@@ -2032,7 +2032,7 @@ mod tests {
     /// A block of 8 channels named "Stage amps", labelled "Amp L" and the rest empty, as the core
     /// makes it, and the SAP announcement of its send as it opens.
     fn a_blocks_announcement(last: u8) -> Option<String> {
-        use anyway_route_core::dante::document::{Avoid, Document, Id, Receiver};
+        use anyway_route_core::dante::document::{Avoid, Document, Id, Most};
         let interface = interface()?;
         let mut n = 0x5eed_u64;
         let mut random = move || {
@@ -2041,22 +2041,33 @@ mod tests {
         };
         let own = Id([1; 16]);
         let mut doc = Document::new(own, "Booth", &mut random);
-        let receiver = Receiver {
-            device: Id([0, 0x1d, 0xc1, 0xff, 0xfe, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
-            name: "Amp 1".into(),
-            model: "Example".into(),
-            paired_unix_ms: 0,
-        };
         let avoid = Avoid {
             groups: Default::default(),
             sessions: Vec::new(),
             name: &|_| None,
         };
-        doc.add_line(own, interface, receiver, 8, 16, &avoid, &mut random)
-            .unwrap();
-        let line = &mut doc.lines[0];
-        line.name = "Stage amps".into();
-        line.labels = vec!["Amp L".into()];
+        let most = Most {
+            audio: 0,
+            sources: 0,
+            lines: 16,
+            bytes: 0,
+            blocks: 16,
+            channels: 128,
+        };
+        let home = doc.chain.computers[0].clone();
+        let uid = doc.add_block(
+            own,
+            interface,
+            "Stage amps",
+            8,
+            &home,
+            most,
+            &avoid,
+            &mut random,
+        );
+        let uid = uid.unwrap();
+        doc.set_label(own, uid, 1, "Amp L").unwrap();
+        let line = &doc.lines[0];
         let s = SendSpec {
             name: line.name.clone(),
             feed: Feed::Line {

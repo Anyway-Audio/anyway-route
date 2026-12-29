@@ -214,7 +214,7 @@ use std::sync::Arc;
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
-use crate::dante::document::is_block;
+use crate::dante::document::{is_block, name_key};
 use crate::entry;
 use crate::line::{self, Area, Level, Line};
 use crate::network::Devices;
@@ -5246,6 +5246,29 @@ impl Resolver {
     pub fn announced_as<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a StreamInfo> {
         let named = move |a: &&Arc<Announced>| a.stream.name == name;
         self.held.iter().filter(named).map(|a| &a.stream)
+    }
+
+    /// The Dante output blocks announced under a name like `key` ([`name_key`]), whoever sends
+    /// them: by their own description's words ([`is_block`]), not by the name alone.
+    pub(crate) fn blocks_named<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a StreamInfo> {
+        let named = move |a: &&Arc<Announced>| {
+            name_key(&a.stream.name) == key && is_block(&a.stream.name, a.keywords.as_deref())
+        };
+        self.held.iter().filter(named).map(|a| &a.stream)
+    }
+
+    /// The names announced now, each under its [`name_key`], but for those of these sessions (a
+    /// system's own blocks): what a new name must not be like.
+    pub(crate) fn names_but(
+        &self,
+        sessions: &BTreeSet<crate::dante::document::Session>,
+    ) -> BTreeMap<String, String> {
+        let theirs = self
+            .held
+            .iter()
+            .filter(|a| !sessions.contains(&(a.stream.origin, a.stream.session_id)));
+        let all = theirs.map(|a| (name_key(&a.stream.name), a.stream.name.clone()));
+        all.collect()
     }
 
     /// Whether another name than the stream's is announced at one of its addresses, and was told since

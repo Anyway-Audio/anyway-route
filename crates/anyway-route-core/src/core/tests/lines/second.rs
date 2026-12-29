@@ -26,8 +26,17 @@ pub(super) fn more(d: &mut Document, by: Id, n: u8, channels: u16, seed: u64) ->
         name: &|_| None,
     };
     let mut random = numbers(seed + u64::from(n));
-    d.add_line(by, host(10), receiver(n), channels, 99, &avoid, &mut random)
-        .unwrap()
+    add_paired(
+        d,
+        by,
+        host(10),
+        receiver(n),
+        channels,
+        99,
+        &avoid,
+        &mut random,
+    )
+    .unwrap()
 }
 
 pub(super) fn all_alerts(r: &Rig) -> String {
@@ -113,7 +122,7 @@ fn sources_that_come_take_no_sources_place() {
         r.c.patch.profile = profile;
         let mut other = None;
         for n in 0..own / 4 {
-            let uid = r.c.add_line(r.now, r.now, receiver(n + 1), 4).unwrap();
+            let uid = r.c.add_amp(r.now, n + 1, 4).unwrap();
             if n == 0 {
                 other = Some(doc_of(&r));
             }
@@ -210,7 +219,7 @@ fn a_namesake_of_the_one_picked_is_said() {
         r.run(1_000);
         assert_eq!(r.on(uid), Some((0, 1)), "{cut:?}");
         let said = r.alert(AlertKind::LineSource).unwrap_or_default();
-        assert!(said.contains("on Anyway Out 1, X: "), "{cut:?}: {said}");
+        assert!(said.contains("on Amp 1, X: "), "{cut:?}: {said}");
         assert!(said.contains("press It is the right one"), "{said}");
         assert!(r.word(uid, 1).1.is_some());
         // It is back, and is picked again: that one, and nothing is in doubt.
@@ -233,7 +242,7 @@ fn a_pick_for_one_line_moves_no_other() {
     r.pick(a, 1, 0).unwrap();
     r.run(3_000);
     let refused = r.pick(b, 1, 1).unwrap_err().to_string();
-    assert_eq!(refused, "Anyway Out 1 carries the other X, the one at 192.0.2.1: take that away there first, or give one of the two another name");
+    assert_eq!(refused, "Amp 1 carries the other X, the one at 192.0.2.1: take that away there first, or give one of the two another name");
     assert!(
         r.pick(a, 2, 1).is_err(),
         "nor the other channel of the same line"
@@ -273,7 +282,7 @@ fn a_pick_for_one_line_moves_no_other() {
     r.run(3_000);
     assert_eq!((r.on(a), r.on(b)), (Some((2, 1)), Some((2, 1))));
     let said = since(&r, seq);
-    let of_a = "Anyway Out 1 channel 1: X is the one at 192.0.2.3 now, was the one at 192.0.2.2";
+    let of_a = "Amp 1 channel 1: X is the one at 192.0.2.3 now, was the one at 192.0.2.2";
     assert!(said.contains(of_a), "{said}");
 }
 
@@ -345,7 +354,7 @@ fn one_picked_elsewhere_that_is_not_seen_here_is_said() {
     r.run(3_000);
     assert_eq!(r.on(uid), Some((0, 1)));
     let said = r.alert(AlertKind::LineSource).unwrap_or_default();
-    assert!(said.contains("on Anyway Out 1, X: "), "{said}");
+    assert!(said.contains("on Amp 1, X: "), "{said}");
     // Another change there, which says nothing of the source, is no reason to begin again.
     r.route(uid, 1, Some(("X", 1)));
     r.run(3_000);
@@ -374,7 +383,7 @@ fn a_carrier_that_has_died_is_said_within_seconds() {
         origin: line.origin,
         session_id: line.session_id,
         destination: line.group,
-        ..super::super::stream(&line.name())
+        ..super::super::stream(&line.name)
     };
     let sighting = Sighting {
         keywords: None,
@@ -460,8 +469,8 @@ fn what_was_taken_away_stays_said_and_can_be_had_back() {
     let both = |r: &Rig| {
         let said = r.alert(AlertKind::LinesTakenAway).unwrap_or_default();
         for part in [
-            "Anyway Out 1 (Amp 1) removed",
-            "Anyway Out 2 (Amp 2) removed",
+            "Amp 1 removed",
+            "Amp 2 removed",
             "stop Anyway Route here and copy dante.toml.before over dante.toml",
         ] {
             assert!(said.contains(part), "{said}");

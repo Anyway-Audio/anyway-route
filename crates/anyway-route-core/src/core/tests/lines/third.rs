@@ -224,7 +224,7 @@ fn nobody_takes_the_line_of_the_only_computer() {
         }
         assert_eq!(r.opened, 1);
         let said = r.alert(AlertKind::LineAddressShared).unwrap();
-        let at = format!("{} sends Anyway Out 1, though", host(from));
+        let at = format!("{} sends Amp 1, though", host(from));
         assert!(said.contains(&at), "{said}");
     }
 }
@@ -241,7 +241,7 @@ fn a_line_whose_packets_leave_late_is_said() {
     r.run(25_000);
     let said = r.alert(AlertKind::LineLoses).unwrap();
     assert!(
-        said.contains("Anyway Out 1: about 5 % of its packets leave this computer too late"),
+        said.contains("Amp 1: about 5 % of its packets leave this computer too late"),
         "{said}"
     );
     // (The count since the open rises by none for a while.)

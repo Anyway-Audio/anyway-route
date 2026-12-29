@@ -290,15 +290,17 @@ pub enum AlertKind {
     SparePlays,
     /// Another device sends to a Dante line's address: the line is not started beside it, or goes on.
     LineAddressShared,
-    /// Another unit answers to the name of a Dante line's receiver: it has no subscription to the
-    /// line unless a person made one.
+    /// Withdrawn with the receivers (class version 7): nothing raises it. Its number, 40, is kept
+    /// and never given again.
     LineReceiver,
     /// A channel of a Dante line has a source and is silent: that is missing, or not told to be its
     /// own.
     LineSilent,
     /// A Dante line's source is not timed by the PTP leader the line is timed by.
     LineOtherClock,
-    /// Another system on the network announces a line of the same name.
+    /// Another system on the network announces a Dante output block named like one of this
+    /// system's (by its description's words and [`crate::dante::document::name_key`]), or two of
+    /// this system's are named alike.
     LineNameTaken,
     /// The file of the Dante lines was damaged, or is a newer program's.
     LinesFile,
@@ -674,7 +676,7 @@ impl AlertKind {
             AlertKind::LineReceiver => "another unit answers to the name of a Dante line's receiver",
             AlertKind::LineSilent => "a Dante line is silent",
             AlertKind::LineOtherClock => "a Dante line's source is on another clock",
-            AlertKind::LineNameTaken => "two Dante lines have one name",
+            AlertKind::LineNameTaken => "two Dante output blocks are named alike",
             AlertKind::LinesFile => "the file of the Dante lines",
             AlertKind::LineSource => "a Dante line may carry another device",
             AlertKind::LinesTakenAway => "Dante lines were taken away",

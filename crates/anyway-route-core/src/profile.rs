@@ -49,13 +49,13 @@ impl Profile {
         self.of(MAX_SENDS, 4)
     }
 
-    /// Dante lines the engine carries, beside the patch's sends.
-    pub fn lines(self) -> usize {
+    /// Dante output blocks the engine sends, beside the patch's sends.
+    pub fn blocks(self) -> usize {
         self.of(16, 4)
     }
 
-    /// The channels of the Dante output blocks it sends, all together: as many as its lines'
-    /// places ([`Profile::lines`]) of 8 channels each.
+    /// The channels of the Dante output blocks it sends, all together: as many as its blocks'
+    /// places ([`Profile::blocks`]) of 8 channels each.
     pub fn block_channels(self) -> usize {
         self.of(128, 32)
     }

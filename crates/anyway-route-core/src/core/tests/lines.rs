@@ -6,9 +6,9 @@
 //! to, and a line sends on what it was told to take from where.
 
 use super::*;
-use crate::dante::document::tests::{device, numbers, receiver, source};
+use crate::dante::document::tests::{add_paired, numbers, receiver, source};
 use crate::dante::document::{Computer, Document, Holds, Id, LineError, BLOCK_KEYWORDS};
-use crate::dante::line::{ReceiverState, SourceState, GONE_MS, LEADER_FIRST_MS, LOOK_FIRST_MS};
+use crate::dante::line::{SourceState, LEADER_FIRST_MS, LOOK_FIRST_MS};
 use crate::dante::store::DANTE_FILE;
 use crate::network::{ClockState, FoundEngine, CAP_DANTE_FOUND};
 use crate::resolve::{Heard, LineHeard, Look, StreamClockWhy, LISTEN_MS};
@@ -197,11 +197,24 @@ impl Sink for Marks {
     }
 }
 
+impl Core {
+    /// A stereo, or `channels`, block "Amp n", sent by this engine: what a line for receiver n was.
+    fn add_amp(&mut self, now: u64, n: u8, channels: u16) -> Result<Id, Refused> {
+        let own = self.own_line_id().unwrap();
+        self.add_block(now, now, &format!("Amp {n}"), channels, own)
+    }
+}
+
 fn start(d: &Dir, now: u64, device: bool, aid: Id) -> Core {
+    start_named(d, now, device, aid, "Studio A")
+}
+
+/// An engine named `name` that carries blocks, `now` ms after its start.
+fn start_named(d: &Dir, now: u64, device: bool, aid: Id, name: &str) -> Core {
     let mut c = Core::open(
         Store::at(d.file()),
         Some(Arc::new(Marks)),
-        "Studio A",
+        name,
         None,
         (1..=4).map(|n| format!("Out {n}")).collect(),
         device,
@@ -597,7 +610,7 @@ impl Rig {
     }
 
     fn add(&mut self, n: u8) -> Id {
-        self.c.add_line(self.now, self.now, receiver(n), 2).unwrap()
+        self.c.add_amp(self.now, n, 2).unwrap()
     }
 
     fn route(&mut self, uid: Id, channel: u16, to: Option<(&str, u16)>) {
@@ -617,10 +630,6 @@ impl Rig {
         let now = self.c.lines().unwrap();
         let line = now.lines.iter().find(|l| l.line.uid == uid).unwrap();
         line.channels.iter().map(|c| c.0).collect()
-    }
-
-    fn receiver_state(&self) -> ReceiverState {
-        self.c.lines().unwrap().lines[0].receiver.clone()
     }
 
     fn alert(&self, kind: AlertKind) -> Option<String> {
@@ -647,8 +656,8 @@ fn an_engine_without_lines_writes_no_file_and_one_with_lines_keeps_them() {
     assert_eq!(r.kept(), None);
     assert!(r.c.lines().unwrap().lines.is_empty());
     // Refused, it leaves none either.
-    let nobody = r.c.add_line(r.now, r.now, receiver(1), 9);
-    assert_eq!(nobody, Err(Refused::Line(LineError::BadChannels(9))));
+    let nobody = r.c.add_amp(r.now, 1, 9);
+    assert_eq!(nobody, Err(Refused::Line(LineError::BadSize(9))));
     assert_eq!(r.kept(), None);
     assert!(r.c.lines().unwrap().document.is_none());
     let uid = r.add(1);
@@ -682,7 +691,7 @@ fn another_systems_block_is_found_by_its_keywords_not_its_name() {
     };
     let key = block.key.clone();
     c.found(7_000, 7_000, block);
-    let refused = c.add_line(now, now, receiver(1), 2).unwrap_err();
+    let refused = c.add_amp(now, 1, 2).unwrap_err();
     let said = refused.to_string();
     assert!(
         said.starts_with("192.0.2.31 carries the Dante lines (Stage amps): add it there"),
@@ -690,14 +699,14 @@ fn another_systems_block_is_found_by_its_keywords_not_its_name() {
     );
     // Without it, "Anyway Out 1" is anybody's stream.
     c.lost(now, now, &key);
-    c.add_line(now, now, receiver(1), 2).unwrap();
+    c.add_amp(now, 1, 2).unwrap();
 }
 
 #[test]
 fn an_engine_looks_for_other_lines_before_it_numbers_one() {
     let d = Dir::new("lines-first");
     let mut c = start(&d, 1_000, false, OWN);
-    let early = c.add_line(6_000, 6_000, receiver(1), 2).unwrap_err();
+    let early = c.add_amp(6_000, 1, 2).unwrap_err();
     assert_eq!(early.to_string(), "Looking for other lines first (30 s)");
     let mut theirs = Unit::new("Anyway Out 1", 30).stream();
     theirs.destination = "239.69.40.2".parse().unwrap();
@@ -709,14 +718,14 @@ fn an_engine_looks_for_other_lines_before_it_numbers_one() {
     c.found(7_000, 7_000, sighting);
     // Another computer carries lines: none is made here while they are announced.
     let now = 1_000 + LOOK_FIRST_MS;
-    let refused = c.add_line(now, now, receiver(1), 2).unwrap_err();
+    let refused = c.add_amp(now, 1, 2).unwrap_err();
     let said = refused.to_string();
     assert!(
         said.starts_with("192.0.2.30 carries the Dante lines (Anyway Out 1): add it there"),
         "{said}"
     );
     c.lost(now, now, &key);
-    c.add_line(now, now, receiver(1), 2).unwrap();
+    c.add_amp(now, 1, 2).unwrap();
     // One that has some goes on, past the numbers of others.
     let mut theirs = Unit::new("Anyway Out 2", 30).stream();
     theirs.destination = "239.69.40.2".parse().unwrap();
@@ -729,7 +738,7 @@ fn an_engine_looks_for_other_lines_before_it_numbers_one() {
         addresses: Vec::new(),
     };
     c.found(now, now, two);
-    c.add_line(now, now, receiver(2), 2).unwrap();
+    c.add_amp(now, 2, 2).unwrap();
     let lines = c.lines().unwrap().lines;
     let numbers: Vec<u16> = lines.iter().map(|l| l.line.number).collect();
     assert_eq!(numbers, [1, 3]);
@@ -817,7 +826,7 @@ fn a_source_only_a_line_uses_is_known_again_after_a_restart_and_a_spare_is_said(
     r.run(10_000);
     assert_eq!(r.audio(line), [None, None]);
     let why = r.alert(AlertKind::LineSilent).unwrap();
-    assert!(why.contains("Anyway Out 1, channel 1: Stage : 1 "), "{why}");
+    assert!(why.contains("Amp 1, channel 1: Stage : 1 "), "{why}");
     assert!(why.contains("Vox : 1"), "{why}");
     // One of its own name elsewhere takes over.
     r.come(Unit::new("Stage : 1", 3));
@@ -1108,7 +1117,7 @@ fn a_damaged_file_is_said_and_a_newer_one_is_left_alone() {
     fs::write(&file, text).unwrap();
     r.restart();
     r.run(LOOK_FIRST_MS);
-    let refused = r.c.add_line(r.now, r.now, receiver(1), 2).unwrap_err();
+    let refused = r.c.add_amp(r.now, 1, 2).unwrap_err();
     assert!(refused.to_string().contains("newer Anyway Route"));
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
     assert!(r.c.lines().unwrap().document.is_none());
@@ -1156,7 +1165,7 @@ fn a_change_that_cannot_be_saved_changes_nothing() {
     not(r.c.route_line(now, now, uid, 1, s));
     not(r.c.remove_line(now, now, uid));
     not(r.c.set_line_delay(now, now, 10));
-    not(r.c.add_line(now, now, receiver(2), 2).map(drop));
+    not(r.c.add_amp(now, 2, 2).map(drop));
     assert_eq!(r.c.lines().unwrap().document.cloned(), before);
     r.run(3_000);
     assert_eq!((r.open.len(), r.sessions.len()), (1, 0));
@@ -1168,80 +1177,12 @@ fn the_seventeenth_line_is_refused_in_words() {
     for n in 1..=16 {
         r.add(n);
     }
-    let over = r.c.add_line(r.now, r.now, receiver(17), 2).unwrap_err();
-    assert_eq!(over.to_string(), "16 of 16 Dante lines in use");
+    let over = r.c.add_amp(r.now, 17, 2).unwrap_err();
+    assert_eq!(over.to_string(), "16 of 16 Dante output blocks on Studio A. Add a conductor, or put the block on another engine");
     r.run(2_000);
     assert_eq!(r.open.len(), 16);
     let groups: BTreeSet<Ipv4Addr> = r.open.values().map(|(s, _)| s.group).collect();
     assert_eq!(groups.len(), 16);
-}
-
-/// The design's section 3: what is seen of the receiver, in its words, changes nothing that is
-/// sent; another unit is its receiver only when a person says so, and only the one they were shown.
-#[test]
-fn a_receiver_is_followed_by_identity_and_another_is_accepted_only_by_a_person() {
-    let mut r = Rig::new("lines-receiver", &[]);
-    let dante = |name: &str, n: u8, at: u8| FoundEngine {
-        name: name.into(),
-        address: format!("192.0.2.{at}"),
-        aid: device(n).0,
-        caps: CAP_DANTE_FOUND,
-        ..FoundEngine::default()
-    };
-    let show = |r: &mut Rig, found: Vec<FoundEngine>| {
-        r.c.set_engines(r.now, found);
-        r.run(1_000);
-        r.receiver_state()
-    };
-    let uid = r.add(1);
-    assert_eq!(r.receiver_state(), ReceiverState::Unknown);
-    assert_eq!(
-        show(&mut r, vec![dante("Amp 1", 1, 50)]),
-        ReceiverState::Here
-    );
-    let was = "Amp 1".to_string();
-    assert_eq!(
-        show(&mut r, vec![dante("Left", 1, 50)]),
-        ReceiverState::Renamed { was }
-    );
-    assert_eq!(r.kept().unwrap().lines[0].receiver.name, "Left", "followed");
-    // Another device at its old address is nothing to it.
-    assert!(matches!(
-        show(&mut r, vec![dante("Else", 9, 50)]),
-        ReceiverState::Renamed { .. }
-    ));
-    r.run(GONE_MS);
-    assert!(matches!(
-        r.receiver_state(),
-        ReceiverState::Gone {
-            since_unix_ms: Some(_)
-        }
-    ));
-    // A spare of its name.
-    let accept = |r: &mut Rig, n: u8| r.c.accept_line_receiver(r.now, r.now, uid, device(n));
-    let not = Err(Refused::Line(LineError::NotThatOne));
-    assert_eq!(accept(&mut r, 2), not, "nobody answers to it");
-    let state = show(&mut r, vec![dante("Left", 2, 51)]);
-    assert!(matches!(state, ReceiverState::OtherUnit { device: d, .. } if d == device(2)));
-    let said = r.alert(AlertKind::LineReceiver).unwrap();
-    assert!(
-        said.contains("Another unit answers to Left. Check its subscription. If it is the replacement, accept it"),
-        "{said}"
-    );
-    r.run(120_000);
-    assert_eq!(
-        r.kept().unwrap().lines[0].receiver.device,
-        device(1),
-        "never by itself"
-    );
-    assert_eq!(accept(&mut r, 3), not);
-    assert_eq!(accept(&mut r, 2), Ok(()));
-    assert_eq!(
-        show(&mut r, vec![dante("Left", 2, 51)]),
-        ReceiverState::Here
-    );
-    assert_eq!(r.alert(AlertKind::LineReceiver), None);
-    assert_eq!((r.opened, r.open.len()), (1, 1), "sent all the while");
 }
 
 #[test]
@@ -1254,7 +1195,7 @@ fn others_at_a_lines_address_or_under_its_name_are_said() {
     assert!(r.open.is_empty());
     let said = r.alert(AlertKind::LineAddressShared).unwrap();
     assert!(
-        said.contains("192.0.2.66 already sends to Anyway Out 1's address"),
+        said.contains("192.0.2.66 already sends to Amp 1's address"),
         "{said}"
     );
     r.strangers.clear();
@@ -1266,13 +1207,30 @@ fn others_at_a_lines_address_or_under_its_name_are_said() {
     r.run(3_000);
     assert_eq!((r.open.len(), r.opened), (1, 1), "it goes on");
     let said = r.alert(AlertKind::LineAddressShared).unwrap();
-    assert!(said.contains("Anyway Out 1 goes on"), "{said}");
+    assert!(said.contains("Amp 1 goes on"), "{said}");
 
-    r.come(Unit::new("Anyway Out 1", 40));
+    // A stream of another make named so is no block: Dante Controller lists it apart.
+    r.come(Unit::new("Amp 1", 40));
+    r.run(1_000);
+    assert_eq!(r.alert(AlertKind::LineNameTaken), None);
+    // Another system's block named like it, by its own description's words (alert 43).
+    let mut theirs = Unit::new("AMP  1", 41);
+    theirs.session = 4141;
+    let sighting = Sighting {
+        keywords: Some(BLOCK_KEYWORDS.into()),
+        stream: theirs.stream(),
+        key: theirs.key(),
+        heard_from: Some(host(41)),
+        second: None,
+        addresses: Vec::new(),
+    };
+    r.c.found(r.now, r.now, sighting);
     r.run(1_000);
     let said = r.alert(AlertKind::LineNameTaken).unwrap();
     assert!(
-        said.ends_with("Another system has an Anyway Out 1 too, at 239.10.0.40"),
+        said.ends_with(
+            "Another system has a Dante output block named like Amp 1 too, at 239.10.0.41"
+        ),
         "{said}"
     );
 }
@@ -1321,7 +1279,7 @@ fn a_pinned_engine_changes_no_line() {
     let t = 100_000;
     assert_eq!(c.remove_line(t, t, uid), Err(Refused::Pinned));
     assert_eq!(c.set_line_delay(t, t, 10), Err(Refused::Pinned));
-    assert_eq!(c.add_line(t, t, receiver(2), 2), Err(Refused::Pinned));
+    assert_eq!(c.add_amp(t, 2, 2), Err(Refused::Pinned));
 }
 
 /// Another computer's copy: taken where there is none, joined where there is one of the system,
@@ -1557,7 +1515,7 @@ fn network(seed: u64) -> (u64, Vec<String>) {
                         log.push(format!(
                             "{:>8} WRONG on {} channel {channel}: {unit:?} channel {from}, chosen {:?}",
                             r.now,
-                            l.line.name(),
+                            l.line.name.clone(),
                             chosen.get(&key)
                         ));
                         return (carried, log);
@@ -1566,7 +1524,7 @@ fn network(seed: u64) -> (u64, Vec<String>) {
                 // Silence has its word, and what sounds has none.
                 let said = [AlertKind::LineSilent, AlertKind::LineOtherClock]
                     .into_iter()
-                    .filter_map(|k| r.alert_of(k, &format!("{}, ", l.line.name())))
+                    .filter_map(|k| r.alert_of(k, &format!("{}, ", l.line.name)))
                     .any(|t| t.contains(&format!("channel {channel}: ")));
                 if carries.is_some() || !chosen.contains_key(&key) {
                     silent.remove(&key);
@@ -1633,6 +1591,7 @@ fn network(seed: u64) -> (u64, Vec<String>) {
 }
 
 mod apart;
+mod blocks;
 mod found;
 mod fourth;
 mod pair;

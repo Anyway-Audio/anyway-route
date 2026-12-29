@@ -45,8 +45,48 @@ fn nothing_there() -> Avoid<'static> {
 
 const HERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 
+/// A block named as receiver `r`, of `channels`, sent by the chain's first computer and made on
+/// `by`, where that has room for `most` blocks; with `r` as its receiver, as a line of beta.8 had
+/// one, for what is left of the receivers until the view of blocks (Task 9) takes them away.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_paired(
+    d: &mut Document,
+    by: Id,
+    origin: Ipv4Addr,
+    r: Receiver,
+    channels: u16,
+    most: usize,
+    avoid: &Avoid<'_>,
+    random: &mut dyn FnMut() -> u64,
+) -> Result<Id, LineError> {
+    let room = Most {
+        audio: 0,
+        sources: 0,
+        lines: most,
+        bytes: 0,
+        blocks: most,
+        channels: most * 8,
+    };
+    let first = d.chain.computers[0].clone();
+    // Its limits as this test has them, for the one call.
+    let limits = |n: usize| u16::try_from(n).unwrap_or(u16::MAX).max(1);
+    let lifted = Computer {
+        max_blocks: limits(most),
+        max_channels: limits(most * 8),
+        ..first.clone()
+    };
+    d.chain.computers[0] = lifted.clone();
+    let made = d.add_block(by, origin, &r.name, channels, &lifted, room, avoid, random);
+    d.chain.computers[0] = first;
+    let uid = made?;
+    let line = d.lines.iter_mut().find(|l| l.uid == uid).unwrap();
+    line.receiver = r;
+    line.mark();
+    Ok(uid)
+}
+
 fn add(d: &mut Document, by: Id, n: u8, random: &mut dyn FnMut() -> u64) -> Result<Id, LineError> {
-    d.add_line(by, HERE, receiver(n), 2, 16, &nothing_there(), random)
+    add_paired(d, by, HERE, receiver(n), 2, 16, &nothing_there(), random)
 }
 
 /// A document of `lines` stereo lines, for receivers 1 and up.
@@ -105,9 +145,7 @@ fn a_new_line_takes_what_nobody_has() {
     };
     // The next number skips what is announced.
     for (n, number) in [(1, 2), (2, 4), (3, 5)] {
-        let uid = d
-            .add_line(own(), HERE, receiver(n), 2, 16, &avoid, &mut random)
-            .unwrap();
+        let uid = add_paired(&mut d, own(), HERE, receiver(n), 2, 16, &avoid, &mut random).unwrap();
         assert_eq!(d.line(uid).unwrap().number, number);
     }
     // Nothing of a removed line is given again, its number not until all have been.
@@ -129,9 +167,7 @@ fn a_new_line_takes_what_nobody_has() {
         groups: all.filter(|g| *g != free).collect(),
         ..nothing_there()
     };
-    let uid = d
-        .add_line(own(), HERE, receiver(5), 8, 16, &avoid, &mut random)
-        .unwrap();
+    let uid = add_paired(&mut d, own(), HERE, receiver(5), 8, 16, &avoid, &mut random).unwrap();
     assert_eq!(d.line(uid).unwrap().group, free);
 }
 
@@ -141,7 +177,8 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
     let mut d = doc(2);
     let before = d.clone();
     let mut add = |d: &mut Document, r: Receiver, channels, most| {
-        let made = d.add_line(
+        let made = add_paired(
+            d,
             own(),
             HERE,
             r,
@@ -152,21 +189,18 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
         );
         made.unwrap_err()
     };
-    assert_eq!(add(&mut d, receiver(3), 0, 16), LineError::BadChannels(0));
-    assert_eq!(add(&mut d, receiver(3), 9, 16), LineError::BadChannels(9));
-    assert_eq!(add(&mut d, receiver(2), 2, 16), LineError::Paired(2));
+    assert_eq!(add(&mut d, receiver(3), 0, 16), LineError::BadSize(0));
+    assert_eq!(add(&mut d, receiver(3), 9, 16), LineError::BadSize(9));
     let full = add(&mut d, receiver(3), 2, 2);
-    assert_eq!(full.to_string(), "2 of 2 Dante lines in use");
-    let nobody = Receiver {
-        device: Id::default(),
-        ..receiver(3)
-    };
-    assert_eq!(add(&mut d, nobody, 2, 16), LineError::NoIdentity);
+    assert_eq!(
+        full.to_string(),
+        "2 of 2 Dante output blocks on Studio A. Add a conductor, or put the block on another engine"
+    );
     let odd = Receiver {
         name: "a\nb".into(),
         ..receiver(3)
     };
-    assert!(matches!(add(&mut d, odd, 2, 16), LineError::BadText(_)));
+    assert_eq!(add(&mut d, odd, 2, 16), LineError::BadName);
 
     let (uid, line) = (d.lines[0].uid, d.lines[1].clone());
     let mut set = |uid, channel, s: Source, most| {
@@ -883,10 +917,12 @@ fn a_document_given_changes_no_line_but_by_what_a_person_chose() {
     let mut more = here.clone();
     for n in 20..34 {
         let of = more.lines.len() + 1;
-        more.add_line(
+        let r = receiver(n);
+        add_paired(
+            &mut more,
             computer(2),
             HERE,
-            receiver(n),
+            r,
             2,
             of,
             &nothing_there(),
@@ -1015,7 +1051,8 @@ fn a_document_changed_hundreds_of_times_can_be_given_to_a_small_device() {
     let mut d = Document::new(own(), "Studio A", &mut random);
     let who = [computer(1), computer(2)];
     for n in 1..=16 {
-        d.add_line(
+        add_paired(
+            &mut d,
             own(),
             HERE,
             receiver(n),
