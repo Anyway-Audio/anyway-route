@@ -39,7 +39,7 @@ fn nothing_there() -> Avoid<'static> {
     Avoid {
         groups: BTreeSet::new(),
         sessions: Vec::new(),
-        name: &|_| false,
+        name: &|_| None,
     }
 }
 
@@ -95,7 +95,12 @@ fn a_new_line_takes_what_nobody_has() {
     let mut d = Document::new(own(), "Studio A", &mut random);
     let taken = ["Anyway Out 1", "Anyway Out 3"];
     let avoid = Avoid {
-        name: &|n| taken.contains(&n),
+        name: &|key| {
+            taken
+                .iter()
+                .find(|n| name_key(n) == key)
+                .map(|n| n.to_string())
+        },
         ..nothing_there()
     };
     // The next number skips what is announced.
@@ -1180,6 +1185,33 @@ fn a_migrated_block_is_named_as_task_0_chose() {
 }
 
 #[test]
+fn a_long_receiver_name_is_cut_cleanly_and_the_file_still_loads() {
+    let with = |name: &str| {
+        BETA8.replacen(
+            "name = \"Stage left amp\"",
+            &format!("name = \"{name}\""),
+            1,
+        )
+    };
+    let first = |name: &str| {
+        let text = with(name);
+        let d = Document::parse(&text).expect("a file beta.8 wrote loads");
+        d.lines[0].name.clone()
+    };
+    // 255 bytes, its 63rd byte just after a space: the cut does not end in one.
+    let spaced = format!("{} {}", "a".repeat(62), "b".repeat(192));
+    assert_eq!(spaced.len(), 255);
+    assert_eq!(first(&spaced), "a".repeat(62));
+    // Multibyte characters around byte 63: never cut in half.
+    let split = format!("{}{}", "a".repeat(62), "\u{e9}".repeat(100));
+    assert_eq!(first(&split), "a".repeat(62));
+    let whole = format!("{}\u{e9}{}", "a".repeat(61), "b".repeat(100));
+    assert_eq!(first(&whole), format!("{}\u{e9}", "a".repeat(61)));
+    let after = format!("{}\u{e9} {}", "a".repeat(60), "b".repeat(100));
+    assert_eq!(first(&after), format!("{}\u{e9}", "a".repeat(60)));
+}
+
+#[test]
 fn a_migrated_block_keeps_an_odd_size() {
     let odd = BETA8.replacen("channels = 2", "channels = 3", 1);
     let d = Document::parse(&odd).unwrap();
@@ -1246,8 +1278,8 @@ fn a_name_like_another_in_case_or_spaces_is_refused() {
         d.rename_block(own(), amps, "Stage Amps", &nothing_there()),
         Ok(false)
     );
-    // A stream announced: the caller's question compares by `name_key`.
-    let announced = |n: &str| name_key(n) == name_key("Lobby  speakers");
+    // A stream announced: the core asks by `name_key`, and is told the stream's own name.
+    let announced = |key: &str| (key == "lobby speakers").then(|| "Lobby  speakers".to_string());
     let avoid = Avoid {
         name: &announced,
         ..nothing_there()
@@ -1263,11 +1295,15 @@ fn a_name_like_another_in_case_or_spaces_is_refused() {
         &avoid,
         &mut random,
     );
-    assert_eq!(made, Err(LineError::NameTaken("lobby speakers".into())));
+    assert_eq!(made, Err(LineError::NameTaken("Lobby  speakers".into())));
     let renamed = d.rename_block(own(), foyer, "LOBBY speakers", &avoid);
-    assert_eq!(renamed, Err(LineError::NameTaken("LOBBY speakers".into())));
+    assert_eq!(renamed, Err(LineError::NameTaken("Lobby  speakers".into())));
     assert_eq!(d.lines.len(), before.lines.len() + 1);
     assert_eq!(name_key("  Stage \t amps "), "stage amps");
+    for like in ["Stage Amps", "Stage amps ", "lobby SPEAKERS"] {
+        let refused = d.rename_block(own(), foyer, like, &avoid);
+        assert!(matches!(refused, Err(LineError::NameTaken(_))), "{like:?}");
+    }
     let words = LineError::NameTaken("Stage amps".into()).to_string();
     assert!(words.contains("Stage amps"), "{words}");
 }

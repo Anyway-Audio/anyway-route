@@ -24,8 +24,8 @@
 
 use super::*;
 use crate::dante::document::{
-    is_another_unit, is_line_name, session_of, Avoid, Computer, Document, Holds, Id, Line,
-    LineError, Most, Receiver, Route, Session, Source as LineSource, DANTE_AES67_LATENCY_MS,
+    is_another_unit, is_line_name, name_key, session_of, Avoid, Computer, Document, Holds, Id,
+    Line, LineError, Most, Receiver, Route, Session, Source as LineSource, DANTE_AES67_LATENCY_MS,
     MAX_BEFORE, RULES,
 };
 use crate::dante::line::{
@@ -717,11 +717,11 @@ impl Core {
         let mut groups = self.sends.announced_groups();
         groups.extend(self.patch.sends.iter().map(|s| s.group));
         let sessions = self.patch.sends.iter().map(|s| s.session_id).collect();
-        let announced: BTreeSet<String> = self
+        let announced: BTreeMap<String, String> = self
             .resolver
             .names()
             .chain(self.patch.sends.iter().map(|s| s.name.as_str()))
-            .map(str::to_string)
+            .map(|n| (name_key(n), n.to_string()))
             .collect();
         let most = self.patch.profile.lines();
         let name = self.patch.name.clone();
@@ -740,7 +740,7 @@ impl Core {
             let avoid = Avoid {
                 groups,
                 sessions,
-                name: &|n| announced.contains(n),
+                name: &|key| announced.get(key).cloned(),
             };
             doc.add_line(
                 own,

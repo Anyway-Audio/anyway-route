@@ -55,7 +55,7 @@ fn many(n: u8) -> Document {
         let avoid = crate::dante::document::Avoid {
             groups: BTreeSet::new(),
             sessions: Vec::new(),
-            name: &|_| false,
+            name: &|_| None,
         };
         d.add_line(OWN, host(HOST), receiver(k), 8, 99, &avoid, &mut random)
             .unwrap();
@@ -676,7 +676,7 @@ fn lines_that_come_take_no_lines_place() {
         let avoid = crate::dante::document::Avoid {
             groups: BTreeSet::new(),
             sessions: Vec::new(),
-            name: &|_| false,
+            name: &|_| None,
         };
         let uid = d
             .add_line(

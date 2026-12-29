@@ -165,7 +165,7 @@ fn names(lines: &[V1Line], how: MigratedName) -> BTreeMap<Id, String> {
         let base = match how {
             MigratedName::LineName => line_name(l.number),
             MigratedName::Receiver => {
-                let name = cut(l.receiver.name.trim(), MAX_NAME_BYTES);
+                let name = cut(l.receiver.name.trim(), MAX_NAME_BYTES).trim_end();
                 Some(name.to_string()).filter(|n| !n.is_empty())
             }
             .unwrap_or_else(|| line_name(l.number)),

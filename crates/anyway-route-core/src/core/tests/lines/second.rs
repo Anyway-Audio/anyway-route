@@ -23,7 +23,7 @@ pub(super) fn more(d: &mut Document, by: Id, n: u8, channels: u16, seed: u64) ->
     let avoid = Avoid {
         groups: BTreeSet::new(),
         sessions: Vec::new(),
-        name: &|_| false,
+        name: &|_| None,
     };
     let mut random = numbers(seed + u64::from(n));
     d.add_line(by, host(10), receiver(n), channels, 99, &avoid, &mut random)

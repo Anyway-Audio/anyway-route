@@ -229,7 +229,7 @@ fn document(o: &Options) -> Result<(), Failed> {
         let avoid = Avoid {
             groups: Default::default(),
             sessions: Vec::new(),
-            name: &|_| false,
+            name: &|_| None,
         };
         let most = usize::from(lines);
         let uid = doc.add_line(own, origin, receiver, channels, most, &avoid, &mut random);

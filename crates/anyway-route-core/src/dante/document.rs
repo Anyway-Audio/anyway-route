@@ -554,7 +554,8 @@ pub enum LineError {
     BadName,
     /// A channel's label is past [`MAX_LABEL_BYTES`], not text, or has a comma, CR or LF.
     BadLabel,
-    /// Another block, or a stream announced, has this name ([`name_key`]).
+    /// Another block, or a stream announced, has a name like the one given ([`name_key`]); this is
+    /// the other's own name.
     NameTaken(String),
     /// The engine of this name sends `of` blocks already, the most.
     TooManyBlocks {
@@ -691,7 +692,7 @@ impl LineError {
                 MAX_LABEL_BYTES
             ),
             LineError::NameTaken(name) => refusal!(
-                "{} is taken: Dante Controller would list the two alike. Give the block another name",
+                "a name like {} is taken: Dante Controller would list the two alike. Give the block another name",
                 line::name(name)
             ),
             LineError::TooManyBlocks { on, of } => refusal!(
@@ -734,8 +735,8 @@ pub enum ReadError {
 pub struct Avoid<'a> {
     pub groups: BTreeSet<Ipv4Addr>,
     pub sessions: Vec<u64>,
-    /// Whether a stream of this name is announced.
-    pub name: &'a dyn Fn(&str) -> bool,
+    /// Asked with a [`name_key`]: the exact name of the stream announced under it, if any.
+    pub name: &'a dyn Fn(&str) -> Option<String>,
 }
 
 /// Whose version holds after [`Document::merge`].
@@ -1666,8 +1667,10 @@ impl Document {
         avoid: &Avoid<'_>,
         random: &mut dyn FnMut() -> u64,
     ) -> Option<Line> {
-        let free =
-            |n: &u16| !self.lines.iter().any(|l| l.number == *n) && !(avoid.name)(&line_name(*n));
+        let free = |n: &u16| {
+            !self.lines.iter().any(|l| l.number == *n)
+                && (avoid.name)(&name_key(&line_name(*n))).is_none()
+        };
         let new = self.last_number.saturating_add(1)..=MOST_NUMBER;
         let number = new.chain(1..=MOST_NUMBER).find(free)?;
         let mut taken = avoid.sessions.clone();
@@ -1792,8 +1795,10 @@ impl Document {
             return Err(LineError::NameTaken(l.name.clone()));
         }
         let its = except.and_then(|uid| self.line(uid));
-        if !its.is_some_and(|l| name_key(&l.name) == key) && (avoid.name)(name) {
-            return Err(LineError::NameTaken(name.to_string()));
+        if !its.is_some_and(|l| name_key(&l.name) == key) {
+            if let Some(other) = (avoid.name)(&key) {
+                return Err(LineError::NameTaken(other));
+            }
         }
         Ok(name.to_string())
     }
