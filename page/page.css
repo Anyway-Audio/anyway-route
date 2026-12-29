@@ -2905,3 +2905,21 @@ ul.suggest .lvl {
 .split dd input.edit {
   min-width: 0;
 }
+
+#listen-sends {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+#listen-sends button.text {
+  font: inherit;
+  color: inherit;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+#listen-sends button.text[aria-pressed="true"] {
+  font-weight: 700;
+  text-decoration: underline;
+}

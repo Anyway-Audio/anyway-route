@@ -423,6 +423,8 @@ pub struct Runner {
     delays: BTreeMap<u32, u32>,
     /// The engine's own sends that may be heard without the network ([`Runner::set_hears`]).
     hears: Vec<HearOffer>,
+    /// Who listens in the browser ([`Runner::set_listen`]): told of the sends with the hears.
+    listen: Arc<crate::listen::Listen>,
     /// Joins that were left for that, or whose outputs were given to others: with nothing to play of
     /// their own, but for what is still heard of them until its successor is there.
     leaving: Vec<(u32, Held)>,
@@ -2041,6 +2043,7 @@ impl Runner {
             chosen: BTreeSet::new(),
             delays: BTreeMap::new(),
             hears: Vec::new(),
+            listen: crate::listen::Listen::new(),
             tone: None,
             leaving: Vec::new(),
             ptp: BTreeMap::new(),
@@ -2617,6 +2620,7 @@ impl Runner {
     /// what its thread fills, and goes back to the network when that is gone. One that is played from
     /// the other way changes over with no gap, as a new session does for one that plays.
     pub fn set_hears(&mut self, offers: Vec<HearOffer>) {
+        self.listen.set_offers(&offers);
         self.hears = offers;
         let mut again = Vec::new();
         for (id, held) in &mut self.held {
@@ -2640,6 +2644,12 @@ impl Runner {
                 self.notes.push((id, line));
             }
         }
+    }
+
+    /// Who listens in the browser to the engine's own sends ([`crate::listen`]): the page's
+    /// listener's, told of the sends at each [`Runner::set_hears`].
+    pub fn set_listen(&mut self, listen: Arc<crate::listen::Listen>) {
+        self.listen = listen;
     }
 
     fn hear_for(&self, stream: &StreamInfo, two: bool) -> Option<HearOffer> {

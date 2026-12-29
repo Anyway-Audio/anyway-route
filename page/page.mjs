@@ -646,6 +646,70 @@ export function subscriptionsOf(peer) {
 }
 
 /**
+ * What may be listened to in the browser on the page's own engine: its own sends as GetStreamsSeen
+ * names them, `[{name, path}]`, `path` the engine's `GET /listen/<origin>/<session>` (lane C's
+ * listen.rs), by name.
+ */
+export function listenSends(peer) {
+  return (peer?.streamsSeen ?? [])
+    .filter((s) => s.own && s.origin && s.sessionId !== undefined)
+    .map((s) => ({ name: s.name, path: `/listen/${s.origin}/${String(s.sessionId)}` }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * The Listen block: one button a send of the page's own engine; a press plays it in `<audio>` (a
+ * WAV without an end), a second stops it. Over plain http: the engine's page only.
+ */
+function drawListen(peer) {
+  const box = document.getElementById("listen");
+  const list = document.getElementById("listen-sends");
+  const audio = document.getElementById("listen-audio");
+  const said = document.getElementById("listen-said");
+  if (!box || !list || !audio) return;
+  const sends = listenSends(peer);
+  box.hidden = sends.length === 0;
+  const sig = JSON.stringify(sends);
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  const stop = () => {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    for (const b of list.querySelectorAll("button")) b.setAttribute("aria-pressed", "false");
+    said.textContent = "";
+  };
+  if (!audio.dataset.wired) {
+    audio.dataset.wired = "1";
+    audio.addEventListener("error", () => {
+      if (!audio.getAttribute("src")) return;
+      stop();
+      said.textContent = "Not heard: another page listens, or the send is gone.";
+    });
+    audio.addEventListener("playing", () => (said.textContent = ""));
+  }
+  if (audio.getAttribute("src") && !sends.some((s) => s.path === audio.getAttribute("src"))) stop();
+  list.replaceChildren(
+    ...sends.map((s) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "text";
+      b.textContent = s.name;
+      b.setAttribute("aria-pressed", String(audio.getAttribute("src") === s.path));
+      b.addEventListener("click", () => {
+        const on = audio.getAttribute("src") === s.path;
+        stop();
+        if (on) return;
+        audio.src = s.path;
+        b.setAttribute("aria-pressed", "true");
+        audio.play().catch(() => (said.textContent = "Press again to play."));
+      });
+      return b;
+    }),
+  );
+}
+
+/**
  * An engine's sends: `[{id, name, inputs, fine}]`, `inputs` the input each channel carries
  * (channel 1 first), `fine` its AnywayDevice send state (null when not read).
  */
@@ -7688,6 +7752,7 @@ function start() {
     // Nothing to press until the page's own device is read: it stands first, and its columns
     // would come in before the others. Not waited for when its link fails.
     const own = network.peer(network.homeKey);
+    drawListen(own);
     homeSeen ||= !own || own.isAnyway === false || ["waiting", "closed"].includes(own.link.state) || view.receives.some((d) => d.key === network.homeKey && d.ready);
     const empty = view.receives.length === 0 || !homeSeen;
     ui.emptyRouting.hidden = !empty;

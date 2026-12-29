@@ -22,7 +22,7 @@ use anyway_stream::ring::{ring_of, ChannelSet, RingReader, RingWriter};
 
 /// How much of a send is kept for those that hear it, in ms: more than the longest delay that can be
 /// chosen (250 ms) and a packet.
-const KEPT_MS: u64 = 500;
+pub(crate) const KEPT_MS: u64 = 500;
 
 /// What a send thread has to give to those that hear it here.
 #[derive(Default)]

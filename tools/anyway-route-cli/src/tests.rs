@@ -2320,3 +2320,133 @@ fn a_history_line_is_time_id_and_text() {
     assert_eq!(format_line(ms, 0, "started"), "05:16:03 [engine] started");
     assert_eq!(format_line(0, 12, "x"), "00:00:00 [12] x");
 }
+
+/// Listen in the browser (lane C): one of the engine's own sends, at `/listen/<origin>/<session>`
+/// on the page's listener, as a chunked WAV without an end while the send fills it; one listener
+/// at a time; and when the page goes, the ring is given back and the send writes no more for it.
+#[test]
+fn an_own_send_is_heard_at_listen_until_the_page_goes() {
+    use anyway_route::hear::{HearOffer, HearSlot};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let d = dir("listen");
+    let core: Shared = Arc::new(Mutex::new(Core::open(
+        Store::at(d.0.join("patch.toml")),
+        None,
+        "Anyway Route test",
+        None,
+        vec!["Out 1".into()],
+        true,
+        0,
+        1_000,
+    )));
+    let listen = anyway_route::listen::Listen::new();
+    let offer = HearOffer {
+        origin: std::net::Ipv4Addr::new(192, 168, 1, 20),
+        session_id: 77,
+        name: "Mic".into(),
+        rate: 48_000,
+        channels: 2,
+        generation: 1,
+        slot: HearSlot::new(),
+    };
+    listen.set_offers(std::slice::from_ref(&offer));
+    let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+    let options = WebOptions::new(&[])
+        .private()
+        .with_stream(listen_source(listen.clone()));
+    let listening = Listening {
+        tcp: loopback,
+        web: Some((loopback, options)),
+        web_optional: false,
+        core_web: None,
+        core_web_optional: false,
+        core_web_hosts: Vec::new(),
+        page: Page::Here,
+        levels: Arc::default(),
+    };
+    let slot: NotifySlot = Arc::new(Mutex::new(None));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+            .await
+            .expect("binds on loopback");
+        let web = bound.web.expect("a web listener");
+        let serving = tokio::spawn(running);
+        // The send's thread, as it fills a packet a millisecond.
+        let filling = {
+            let slot = offer.slot.clone();
+            tokio::spawn(async move {
+                let model = anyway_stream::clock::ClockModel::fixed(0, 0);
+                let samples = vec![0.5f32; 96];
+                for p in 0i64.. {
+                    slot.put(p * 48, &model, &samples, p + 1);
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+        };
+        let patience = Duration::from_secs(20);
+        let get = "GET /listen/192.168.1.20/77?channels=1,2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let mut s = tokio::net::TcpStream::connect(web).await.unwrap();
+        s.write_all(get.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        // The head, the WAV's head, and some sound (0.5 is 16384 in 16 bit).
+        let sound = 16384i16.to_le_bytes();
+        let enough = |got: &[u8]| {
+            got.windows(4).any(|w| w == b"data")
+                && got.windows(8).any(|w| w == [sound, sound].concat())
+        };
+        while !enough(&got) {
+            let n = tokio::time::timeout(patience, s.read(&mut buf))
+                .await
+                .expect("the sound comes")
+                .unwrap();
+            assert_ne!(n, 0, "the stream goes on");
+            got.extend_from_slice(&buf[..n]);
+        }
+        let text = String::from_utf8_lossy(&got).into_owned();
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+        assert!(text.contains("Content-Type: audio/wav\r\n"), "{text}");
+        assert!(text.contains("Transfer-Encoding: chunked\r\n"), "{text}");
+        let wav = got.windows(4).position(|w| w == b"RIFF").unwrap();
+        assert_eq!(&got[wav + 4..wav + 8], &[0xFF; 4], "no end");
+        assert_eq!(&got[wav + 40..wav + 44], &[0xFF; 4], "no end");
+        assert!(listen.taken());
+        assert_eq!(offer.slot.users(), 1);
+        // Another page: told somebody listens.
+        let other = tokio::time::timeout(patience, request(web, get))
+            .await
+            .unwrap();
+        assert!(other.starts_with("HTTP/1.1 409"), "{other}");
+        // Not one of the engine's own sends.
+        let not = "GET /listen/192.168.1.21/77 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let not = tokio::time::timeout(patience, request(web, not))
+            .await
+            .unwrap();
+        assert!(not.starts_with("HTTP/1.1 404"), "{not}");
+        // The page goes.
+        drop(s);
+        tokio::time::timeout(patience, async {
+            while listen.taken() || offer.slot.users() != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the listener ends with the page");
+        filling.abort();
+        let _ = filling.await;
+        // Nobody listens: what the send puts is dropped, nothing kept.
+        let last = offer.slot.last_ns();
+        offer.slot.put(
+            0,
+            &anyway_stream::clock::ClockModel::fixed(0, 0),
+            &[0.5; 96],
+            i64::MAX - 1,
+        );
+        assert_eq!(offer.slot.last_ns(), last);
+        serving.abort();
+    });
+}
