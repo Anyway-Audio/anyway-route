@@ -31,6 +31,7 @@ is added to the seeds (named `found-...`).
 | `dante_file` | `dante::document::Document::parse`, `to_text`, `merge` | never panics; a document taken is written and read back the same, and joining a copy of itself changes nothing |
 | `guards_file` | `guards::Guards::parse`, `identity` | never panics; a file taken holds at most 64 clock identities, each written as it reads; what is written reads back the same |
 | `pairing` | the phone's `pairing::parse_with`; `reach::literal`, `Reach::takes`, `Reach::takes_found`, `listed` | never panics; every address taken from a code is one written out that the rule takes, never the internet for a phone with no subnet of its own, never loopback, multicast or unspecified; a found device is taken only on the phone's own subnets, with no zone but its own |
+| `sentence` | `words::reader::read`, `Said::shown`; the tool's `canonical`, `check::translation`, `read_xliff`, `read_json` (`tools/words`) | never panics; a sentence that reads has no brace in its own words, reads the same as the one way we write it, and shows a hostile name cleaned and nowhere but in its place; one that the checker takes reads for every number |
 
 The two request heads are fuzzed from the program's own source file: `heads.rs` uses only
 the standard library, and the targets include it by path, so nothing of the program is

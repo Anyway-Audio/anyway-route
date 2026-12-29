@@ -115,11 +115,12 @@ impl SeenStream {
 /// The streams seen, by announcement (discovery's key).
 #[derive(Clone, Debug)]
 pub struct StreamsSeen {
-    /// Announcements held at most, and as many waiting.
+    /// Announcements held at most, and waiting.
     most: usize,
+    most_waiting: usize,
     by_key: BTreeMap<String, Vec<SeenStream>>,
     /// The announcements heard and not held for want of room, with their streams (at most
-    /// `MAX_ANNOUNCEMENTS_SEEN`): discovery tells an announcement once, not at each repeat, so
+    /// `most_waiting`): discovery tells an announcement once, not at each repeat, so
     /// one refused is kept here and held when room comes, or dropped at its own withdrawal.
     waiting: BTreeMap<String, Vec<SeenStream>>,
     /// More were refused than `waiting` keeps: those are not told again until they change or
@@ -131,6 +132,7 @@ impl Default for StreamsSeen {
     fn default() -> StreamsSeen {
         StreamsSeen {
             most: MAX_ANNOUNCEMENTS_SEEN,
+            most_waiting: MAX_ANNOUNCEMENTS_SEEN,
             by_key: BTreeMap::new(),
             waiting: BTreeMap::new(),
             lost_some: false,
@@ -139,9 +141,11 @@ impl Default for StreamsSeen {
 }
 
 impl StreamsSeen {
-    /// Holds at most `most` announcements, [`MAX_ANNOUNCEMENTS_SEEN`] at the most.
-    pub fn set_most(&mut self, most: usize) {
+    /// Holds at most `most` announcements, [`MAX_ANNOUNCEMENTS_SEEN`] at the most, of the `heard`
+    /// that there may be: the others wait.
+    pub fn set_most(&mut self, most: usize, heard: usize) {
         self.most = most.min(MAX_ANNOUNCEMENTS_SEEN);
+        self.most_waiting = heard.saturating_sub(self.most);
     }
 
     /// The streams of the announcement under `key` replace those held under it; a stream of a
@@ -158,7 +162,7 @@ impl StreamsSeen {
             return false;
         }
         if !self.by_key.contains_key(key) && self.by_key.len() >= self.most {
-            if self.waiting.contains_key(key) || self.waiting.len() < self.most {
+            if self.waiting.contains_key(key) || self.waiting.len() < self.most_waiting {
                 self.waiting.insert(key.to_string(), kept);
             } else {
                 self.lost_some = true;

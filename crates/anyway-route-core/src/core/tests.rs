@@ -132,6 +132,7 @@ fn heard(age: u64) -> Report {
         second_path: SecondPath::None,
         look: Default::default(),
         beside: None,
+        not_its_sender: None,
     }
 }
 
@@ -147,6 +148,7 @@ fn an_add_is_in_the_file_before_it_returns() {
 
 /// A send that loses a channel in use: the alert, the AES70 state and the NMOS monitor say so
 /// while the rest plays, and until the channel is back; the route stays in the patch.
+#[cfg(feature = "engine")]
 #[test]
 fn channels_that_are_not_sent_any_more_are_said_everywhere() {
     use crate::control::host::receiver_status;
@@ -1297,6 +1299,7 @@ fn open_small(d: &Dir) -> Core {
 
 /// A small device takes 8 streams and 4 sends, says so when it refuses one more, and tells
 /// controllers these are its limits.
+#[cfg(feature = "engine")]
 #[test]
 fn a_small_profile_refuses_with_its_own_numbers() {
     let d = Dir::new("small");
@@ -4525,4 +4528,90 @@ fn a_slow_save_is_in_the_log() {
         assert_eq!(log.iter().filter(|l| *l == told).count(), times);
     }
     assert_eq!(c.history().last_seq(), shown);
+}
+
+/// A stream chosen that does not come: after 2 s it is said, once, which one is heard in its place, and
+/// taken back as it comes. Another choice begins the 2 s anew.
+#[test]
+fn a_stream_still_heard_in_the_place_of_the_one_chosen_is_said_after_two_seconds() {
+    let d = Dir::new("still-heard");
+    let mut c = open(&d);
+    c.add(0, 0, sub(1, "Desk Mix", &[(1, 1)], None)).unwrap();
+    c.add(0, 0, sub(2, "Stage Left", &[(2, 1), (3, 2)], None))
+        .unwrap();
+    let told = |c: &Core| -> Vec<(u32, String)> {
+        let alerts = c.health().alerts().iter();
+        let of = alerts.filter(|a| a.kind == AlertKind::StillHeard);
+        of.map(|a| (a.endpoint, a.text.clone())).collect()
+    };
+    let from = std::net::Ipv4Addr::new(192, 0, 2, 7);
+    let on = |stream: &str, outputs: &[u16]| HeardOn {
+        stream: stream.into(),
+        from,
+        outputs: outputs.to_vec(),
+    };
+    let desk = [on("Desk Mix", &[2, 3])];
+    c.still_heard(1_000, 1_000, &desk);
+    c.still_heard(2_999, 2_999, &desk);
+    assert_eq!(told(&c), []);
+    c.still_heard(3_000, 3_000, &desk);
+    let said = "Out 2, Out 3 still on Desk Mix: Stage Left has not come";
+    assert_eq!(told(&c), [(2, said.to_string())]);
+    // One of them has come.
+    let one = [on("Desk Mix", &[3])];
+    c.still_heard(3_050, 3_050, &one);
+    let said = "Out 3 still on Desk Mix: Stage Left has not come";
+    assert_eq!(told(&c), [(2, said.to_string())]);
+    // Another is chosen for it: nobody has waited for that yet.
+    c.set_map(
+        3_100,
+        3_100,
+        1,
+        vec![MapEntry {
+            output: 1,
+            channel: 1,
+        }],
+    )
+    .unwrap();
+    c.add(3_100, 3_100, sub(3, "Stage Right", &[(3, 1)], None))
+        .unwrap();
+    c.still_heard(3_100, 3_100, &one);
+    assert_eq!(told(&c), []);
+    c.still_heard(5_100, 5_100, &one);
+    assert_eq!(told(&c).len(), 1);
+    // Another device's of the same name is another stream, told by its address. One that is off awaits
+    // nothing.
+    let namesake = [on("Stage Right", &[3])];
+    c.still_heard(5_200, 5_200, &namesake);
+    assert_eq!(told(&c), []);
+    c.still_heard(7_200, 7_200, &namesake);
+    let said = "Out 3 still on Stage Right (192.0.2.7): Stage Right has not come";
+    assert_eq!(told(&c), [(3, said.to_string())]);
+    c.set_enabled(7_300, 7_300, 3, false).unwrap();
+    c.still_heard(7_300, 7_300, &one);
+    c.still_heard(9_900, 9_900, &one);
+    assert_eq!(told(&c), []);
+}
+
+#[test]
+fn a_subscription_given_another_stream_is_told_once() {
+    let d = Dir::new("chosen");
+    let mut c = open(&d);
+    c.add(0, 0, sub(1, "Desk Mix", &[(1, 1)], None)).unwrap();
+    assert!(c.take_chosen().is_empty());
+    c.set_source(10, 10, 1, "Stage Left".into(), None).unwrap();
+    assert_eq!(c.take_chosen(), BTreeSet::from([1]));
+    assert!(c.take_chosen().is_empty());
+    c.set_source(20, 20, 1, "Stage Left".into(), None).unwrap();
+    assert!(c.take_chosen().is_empty(), "the same stream");
+    let mut other = sub(1, "Desk Mix", &[(1, 1)], Some(&stream("Desk Mix")));
+    other.last_ptp = false;
+    c.replace_subscription(30, 30, other.clone()).unwrap();
+    assert_eq!(c.take_chosen(), BTreeSet::from([1]));
+    other.map = vec![MapEntry {
+        output: 2,
+        channel: 1,
+    }];
+    c.replace_subscription(40, 40, other).unwrap();
+    assert!(c.take_chosen().is_empty(), "another output");
 }

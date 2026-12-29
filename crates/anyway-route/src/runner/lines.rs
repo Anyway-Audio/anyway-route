@@ -253,11 +253,20 @@ impl LineEar {
     }
 }
 
+struct Going {
+    session: ReceiveSession,
+    until_ns: i64,
+    ports: Vec<(Ipv4Addr, u16)>,
+}
+
 /// What the lines have of the runner.
 #[derive(Default)]
 pub(super) struct LineSide {
     sources: BTreeMap<u32, Source>,
     ears: BTreeMap<u32, LineEar>,
+    /// Sessions of sources that no line is to carry any more, and until when: what is sent of them goes
+    /// on until the relays have the source chosen in their place. With the unicast ports they are at.
+    going: Vec<Going>,
     /// The most bytes the patch's received audio takes, and the lines'.
     shares: Option<(u64, u64)>,
     /// For the engine to say ([`Runner::take_line_notes`]).
@@ -289,8 +298,15 @@ impl LineSide {
     /// What the sessions here hold.
     fn holds(&self) -> u64 {
         let all = self.sources.values().map(|s| &s.held);
-        let sessions = all.flat_map(|h| h.session.iter().chain(&h.replaced));
-        sessions.map(|s| s.buffer_bytes() as u64).sum()
+        let sessions = all.flat_map(|h| h.session.iter().chain(h.replaced.iter().map(|(_, s)| s)));
+        let going = self.going.iter().map(|g| &g.session);
+        sessions.chain(going).map(|s| s.buffer_bytes() as u64).sum()
+    }
+
+    /// See [`Runner::free_ports`].
+    pub(super) fn free_ports(&mut self, ports: &[(Ipv4Addr, u16)]) {
+        self.going
+            .retain(|g| g.ports.iter().all(|p| !ports.contains(p)));
     }
 
     /// Lets the whole program take the patch's share and what is held here, and `more`.
@@ -410,6 +426,27 @@ impl Runner {
         self.join_line(id, action, used, old)
     }
 
+    /// A source is not chosen any more: it is received no longer, but for what the relays still send of
+    /// it, for 2 s at most. (One that is left for who sends it ends at once: `apply_line`.)
+    pub fn end_line_source(&mut self, id: u32) {
+        self.beside.remove(&id);
+        let source = self.lines.sources.remove(&id);
+        let until = local_now_ns().saturating_add(OUTGOING_NS);
+        // (Not where another is received at its unicast port already: see `unicast_ports`.)
+        let source = source.map(|s| (s.held.unicast_ports(), s.held));
+        if let Some((ports, held)) = source.filter(|(ports, _)| !self.is_received_at(ports)) {
+            // The relays may play from the one before the newest yet.
+            let replaced = held.replaced.into_iter().map(|(_, s)| s);
+            let sessions = held.session.into_iter().chain(replaced);
+            self.lines.going.extend(sessions.map(|session| Going {
+                session,
+                until_ns: until,
+                ports: ports.clone(),
+            }));
+        }
+        self.lines.bound(0);
+    }
+
     fn join_line(
         &mut self,
         id: u32,
@@ -436,7 +473,9 @@ impl Runner {
         let mut held = Held::new(stream, Vec::new(), domain, *stream_clock || never);
         held.second = second.clone();
         (held.listening, held.watch, held.from) = (*listen, *watch, *from);
-        let mut old = old.filter(|o| o.held.session.is_some());
+        let ports = held.unicast_ports();
+        self.free_ports(&ports, now_ns);
+        let mut old = old.filter(|o| o.held.session.is_some() && !o.held.is_at_one_of(&ports));
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
             Some(Err(e)) => (None, Some(e)),
@@ -457,9 +496,10 @@ impl Runner {
             new.held.wait_until_ns = Some(now_ns.saturating_add(wait_ns));
             Ok(())
         } else {
-            let sessions = old
-                .iter()
-                .flat_map(|o| o.held.session.iter().chain(&o.held.replaced));
+            let sessions = old.iter().flat_map(|o| {
+                let replaced = o.held.replaced.iter().map(|(_, s)| s);
+                o.held.session.iter().chain(replaced)
+            });
             let beside = sessions.map(|s| s.buffer_bytes() as u64).sum();
             self.start_line(&mut new, ptp, beside, now_ns)
         };
@@ -484,7 +524,10 @@ impl Runner {
                 return waited.map_or(Err(line), |_| Ok(()));
             }
             new.before = Some((was.held.session_number, now_ns));
-            new.held.replaced = was.held.session.take().into_iter().collect();
+            let number = was.held.session_number;
+            new.held.old_ports = was.held.unicast_ports();
+            let session = was.held.session.take();
+            new.held.replaced = session.map(|s| (number, s)).into_iter().collect();
         }
         self.lines.sources.insert(id, new);
         self.lines.bound(0);
@@ -571,6 +614,7 @@ impl Runner {
                 (s.comes_ns, s.before) = (None, None);
             }
         }
+        self.lines.going.clear();
         self.lines.bound(0);
     }
 
@@ -595,6 +639,11 @@ impl Runner {
     /// joins. "Playing" is that its packets come and can be sent on.
     pub fn line_reports(&mut self, now_ns: i64) -> Vec<(u32, Report, Sample)> {
         let mut out = Vec::with_capacity(self.lines.sources.len());
+        let had = self.lines.going.len();
+        self.lines.going.retain(|g| now_ns < g.until_ns);
+        if had > self.lines.going.len() {
+            self.lines.bound(0);
+        }
         for id in self.line_sources() {
             let Some(mut s) = self.lines.sources.remove(&id) else {
                 continue;
@@ -648,7 +697,8 @@ impl Runner {
                 let held = !session.stream_timed() && !session.anchor().read().playing;
                 session.last_packet_ns().is_some() && !held
             };
-            let sessions = s.held.session.iter().chain(&s.held.replaced);
+            let replaced = s.held.replaced.iter().map(|(_, s)| s);
+            let sessions = s.held.session.iter().chain(replaced);
             report.playing = sessions.into_iter().any(sends);
             report.beside = window_beside(&mut self.beside, id, self.interface, now_ns);
             report.no_room = report.no_room.map(|_| how_many(s.used));
@@ -691,7 +741,8 @@ impl Runner {
             Ok(session) => {
                 (held.second_refused, held.alone, held.retry_at_ns) = (None, None, None);
                 s.before = Some((held.session_number, now_ns));
-                held.replaced = held.session.replace(session).into_iter().collect();
+                let (number, old) = (held.session_number, held.session.replace(session));
+                held.replaced = old.map(|old| (number, old)).into_iter().collect();
                 held.session_number = next_number();
                 (held.started_ns, s.comes_ns) = (now_ns, None);
             }
@@ -718,6 +769,13 @@ impl Runner {
         }
     }
 
+    /// Whether the newest session of a source has had packets for `shift_ns`: from then on a tap of it has
+    /// what a relay needs.
+    pub(crate) fn line_is_ready(&self, id: u32, shift_ns: i64, now_ns: i64) -> bool {
+        let s = self.lines.sources.get(&id);
+        s.is_some_and(|s| s.is_ready(shift_ns, now_ns))
+    }
+
     /// Channel `channel` (from 1) of the session numbered `session` of a source, for a relay.
     pub(crate) fn line_tap(&mut self, id: u32, session: u64, channel: u16) -> Result<Tap, Words> {
         let gone = || Words::from("its session has just ended");
@@ -725,7 +783,7 @@ impl Runner {
         let one = needs(&s.held.stream, ChannelSet::of([0]));
         let old = s.before.filter(|(number, _)| *number == session);
         let session = match old {
-            Some(_) => s.held.replaced.first(),
+            Some(_) => s.held.replaced.first().map(|(_, s)| s),
             None => s.held.session.as_ref(),
         };
         // One that nobody used yet takes memory.
@@ -807,6 +865,7 @@ impl Runner {
             self.beside.remove(id);
         }
         self.lines.ears.clear();
+        self.lines.going.clear();
     }
 }
 

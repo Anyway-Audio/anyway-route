@@ -177,6 +177,7 @@ group = "239.69.12.7"
 port = 5004
 channels = 2                                 # 1 to 8
 by = "0123456789abcdef0123456789abcdef"
+set_up = true                                # a person said so; false: to be set up
 
 [line.changes]
 0123456789abcdef0123456789abcdef = 7
@@ -209,6 +210,15 @@ transmitter of that name. `last_number` keeps it, also when no line is left.
 **What never changes.** A line's `number`, `session_id`, `origin`, `group`, `port` and `channels` are
 what its receiver was subscribed to. No text brings others for a line that is there: another
 computer's document that has them is refused, and a file that has them counts as damaged.
+
+**`set_up`** is a person's word that the receiver is set up in Dante Controller, so that no browser asks for
+it again, nor the page of another computer that gets the file. Nothing checks it. It is `false` for a line
+just added, whatever is routed to it, and again when a person accepts another unit as its receiver: that one
+has none of the settings. A line made before 0.1.0-beta.9 has no such word. It counts as set up while something
+is routed to it, so nobody is asked for one in use, and the next route on it writes down which it was. An older program
+passes over it: 0.1.0-beta.8 reads such a file, sends its lines, and leaves the word out when it writes the
+file again. **Not reached from the page yet:** the page's "I have done this" is kept by the browser until
+Anyway Control has the call that sets it (SetDanteSetUp).
 
 **Rules 1.** L24 at 48 kHz, 48 frames a packet. A packet's sequence number is its first media
 frame divided by 48, by the full count. The SSRC is the first four bytes of the line's `uid`, or 1
@@ -254,7 +264,7 @@ switched off, and both say so (alert 39). Of two with a copied disk that start w
 one of the lower address sends.
 
 Where the page reaches two computers that have the lines, it offers one button, for the one that sends them
-now: **Carry them on** it. The other is told to give them up, and the question names each line and route
+now: **Send from** it. The other is told to give them up, and the question names each line and route
 that it has otherwise. One that stands by is never offered, as its copy may be an old one.
 
 ## A copy for another computer
@@ -273,7 +283,7 @@ Do it again after each change of the lines. **The copy sends what it has:** a li
 and a channel routed otherwise since goes back to its old source. The page lists what the copy has before
 it sends it, and what it has read of the other computer if it was open when that one went.
 
-When the first computer is gone, press **Carry them on this computer** under Dante lines on the page of the
+When the first computer is gone, press **Send from this computer** under Dante on the page of the
 one with the copy. It is refused while the lines are still heard, and for the first 35 s after a start.
 
 **Without a copy** the lines are made anew. Another computer can add its first line once the old ones are not
@@ -299,7 +309,7 @@ addresses, and every receiver is subscribed again in Dante Controller.
 
 **The device ID.** The engine sends the lines only if its own ID is among `computers`. Its ID is in the
 file `device-id`; when that is missing or damaged it is taken from `own_id`. When `device-id` reads and
-`own_id` is another, the file came from another computer, and this one sends nothing until it is chosen: **Carry them on this computer** on the page, or
+`own_id` is another, the file came from another computer, and this one sends nothing until it is chosen: **Send from this computer** on the page, or
 SetDanteChain with its ID. It is refused while another is heard sending them. To give a copied disk an ID of
 its own, delete `device-id`, `dante.toml` and `dante.toml.previous`: while one of the last two is there, the
 ID comes back from it.

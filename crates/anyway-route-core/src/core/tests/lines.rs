@@ -1022,7 +1022,7 @@ fn a_copied_folder_sends_nothing() {
     let now = c.lines().unwrap();
     assert_eq!(
         now.why_not.as_deref(),
-        Some("Studio A carries the Dante lines")
+        Some("Studio A sends to the Dante devices")
     );
     assert_eq!(now.lines.len(), 1, "it still shows them");
     assert_eq!(now.lines[0].channels[0], (SourceState::Unknown, None));
@@ -1075,6 +1075,30 @@ fn a_damaged_file_is_said_and_a_newer_one_is_left_alone() {
     assert!(refused.to_string().contains("newer Anyway Route"));
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
     assert!(r.c.lines().unwrap().document.is_none());
+}
+
+/// The word that a receiver is set up outlives a restart, goes with the folder to another computer, and
+/// touches no sound.
+#[test]
+fn a_persons_word_of_the_setup_is_kept_with_the_line() {
+    let mut r = Rig::new("lines-set-up", &[Unit::new("Stage : 1", 1)]);
+    let uid = r.add(1);
+    r.run(3_000);
+    let opened = r.opened;
+    let now = r.now;
+    r.c.say_line_set_up(now, now, uid, true).unwrap();
+    r.run(3_000);
+    assert_eq!(r.opened, opened);
+    assert!(r.kept().unwrap().lines[0].is_set_up());
+    let said = |c: &Core| c.lines().unwrap().lines[0].line.is_set_up();
+    assert!(said(&r.c));
+    let rack = start(&r.d, 0, false, Id([0x77; 16]));
+    assert!(said(&rack));
+    drop(rack);
+    r.restart();
+    assert!(said(&r.c));
+    let nobody = r.c.say_line_set_up(now, now, Id([9; 16]), true);
+    assert!(nobody.is_err());
 }
 
 #[test]

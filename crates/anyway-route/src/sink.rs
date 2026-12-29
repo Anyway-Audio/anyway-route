@@ -23,6 +23,11 @@ pub trait Sink: Send {
     fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError>;
     /// Fades a feed out and lets it go.
     fn remove(&mut self, id: FeedId);
+    /// Takes a feed back if nothing of it has been heard yet; one that has begun plays on. Which it was,
+    /// its [`PlayerStats::start`] says once the device has played its next block, or, if it was just
+    /// fading in, 5 ms and a block: until then it stays, with those before it. False: it was not asked
+    /// (the device is too busy, or the feed is gone): ask again.
+    fn remove_unheard(&mut self, id: FeedId) -> bool;
     /// Drops the feeds the mixer is done with; never blocks.
     fn collect(&mut self);
     /// The device's last fatal error, such as its being unplugged; `None` while it plays.
@@ -84,6 +89,9 @@ impl Sink for DeviceSink {
     fn remove(&mut self, id: FeedId) {
         self.0.remove(id)
     }
+    fn remove_unheard(&mut self, id: FeedId) -> bool {
+        self.0.remove_unheard(id)
+    }
     fn collect(&mut self) {
         self.0.collect()
     }
@@ -135,6 +143,9 @@ impl Inner {
             if let Some(id) = feed.id() {
                 self.held.retain(|h| *h != id);
                 self.removals.retain(|r| *r != id);
+                if let Some((_, handle)) = self.guard.as_mut() {
+                    handle.unwatch(id);
+                }
             }
         }
         while let Some(&id) = self.removals.first() {
@@ -285,6 +296,16 @@ impl Sink for TestSink {
             }
         }
         inner.collect();
+    }
+
+    fn remove_unheard(&mut self, id: FeedId) -> bool {
+        let mut inner = self.inner();
+        inner.collect();
+        // In the order they were called, or not at all.
+        let command = MixerCommand::RemoveUnheard(id);
+        inner.removals.is_empty()
+            && inner.held.contains(&id)
+            && inner.commands.try_send(command).is_ok()
     }
 
     fn collect(&mut self) {

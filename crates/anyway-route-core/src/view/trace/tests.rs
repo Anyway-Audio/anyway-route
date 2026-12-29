@@ -195,7 +195,7 @@ fn another_device_s_stream_is_seen_on_the_network_with_no_input_step() {
     );
     assert_eq!(
         (l[0].words.as_str(), l[0].mark),
-        ("Seen on the network", Mark::Ok)
+        ("Found on the network", Mark::Ok)
     );
     assert_eq!(l[0].device_name, "192.0.2.20");
 }

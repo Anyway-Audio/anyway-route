@@ -15,7 +15,7 @@ use super::status::StatusKind;
 use super::trace::{
     cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step, TraceFrom,
 };
-use super::trace_view::{kind_word, send_kind};
+use super::trace_view::{output_words, send_kind};
 use super::Device;
 
 /// What the tree keeps.
@@ -56,7 +56,7 @@ pub struct Leaf {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeafRun {
-    /// "Jack" or "App".
+    /// "Jack", "Apps" or "Dante".
     pub kind: String,
     pub labels: Vec<String>,
     /// The first bad output's words, else "after a problem", else "".
@@ -77,7 +77,7 @@ pub fn square(m: Mark) -> Option<StatusKind> {
 fn runs_of(leaves: &[Leaf]) -> Vec<LeafRun> {
     let mut runs: Vec<LeafRun> = Vec::new();
     for l in leaves {
-        let kind = kind_word(l.step.channel_kind);
+        let (kind, label) = output_words(&l.step);
         let at = match runs.iter().position(|r| r.kind == kind) {
             Some(i) => i,
             None => {
@@ -91,7 +91,7 @@ fn runs_of(leaves: &[Leaf]) -> Vec<LeafRun> {
             }
         };
         let r = &mut runs[at];
-        r.labels.push(l.step.label.clone());
+        r.labels.push(label);
         if l.step.mark == Mark::Problem && r.mark != Mark::Problem {
             r.mark = Mark::Problem;
             r.words = l.step.words.clone();

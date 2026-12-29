@@ -109,6 +109,7 @@ pub fn read(text: &str, name: MigratedName) -> Result<Document, ReadError> {
             by: l.by,
             past: l.past,
             confirmed: l.confirmed,
+            set_up: None,
             receiver: Receiver::default(),
             routes: l.routes,
         }

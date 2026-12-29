@@ -63,9 +63,9 @@ const NAMED: usize = 6;
 /// (the source it has, given again), and the one that has this computer carry the lines
 /// ([`Core::choose_carrier`]).
 pub const RIGHT_ONE: &str = "It is the right one";
-pub const CARRY_HERE: &str = "Carry them on this computer";
+pub const CARRY_HERE: &str = crate::words::screen::DANTE_CARRY_HERE;
 /// Where that is: on another computer's page it has the name of the one it is for.
-const ON_ITS_PAGE: &str = " under Dante lines on this computer's own page";
+const ON_ITS_PAGE: &str = " under Dante on this computer's own page";
 
 #[cfg(test)]
 thread_local! {
@@ -294,7 +294,7 @@ impl Lines {
         Some(entry!(
             Info,
             Stream,
-            "{} carries the Dante lines",
+            "{} sends to the Dante devices",
             line::name(carrier(doc))
         ))
     }
@@ -391,7 +391,7 @@ fn carrier(doc: &Document) -> String {
 
 /// Whose a line's packets are that come from `a`, where this computer alone is to send them.
 fn copy_words(a: Ipv4Addr, line: &Line) -> Words {
-    entry!(Error, Stream, "{} sends {}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off, or see Dante lines on the page", a, own(line))
+    entry!(Error, Stream, "{} sends {}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off, or see Dante on the page", a, own(line))
 }
 
 /// Words of a subscription's that end in what a person does with one, for a line's channel. `other`: the
@@ -413,7 +413,7 @@ fn right_one(words: Words, other: Option<&str>) -> Words {
         Ok(words) => words.followed_by(entry!(
             Info,
             Stream,
-            "If it is the right one, press {} under Dante lines",
+            "If it is the right one, press {} under Dante",
             RIGHT_ONE
         )),
         Err(words) => words,
@@ -1117,6 +1117,37 @@ impl Core {
         Ok(())
     }
 
+    /// A person's word that the line's receiver is set up in Dante Controller, or is not. It is kept with
+    /// the line, so that every browser knows it, and a computer that takes the lines over. Nobody checks
+    /// it, and nothing says for it that the receiver plays. (Over AES70 it needs Anyway Control's
+    /// SetDanteSetUp; until then nothing calls it, and the page's browser keeps the word.)
+    pub fn say_line_set_up(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        uid: Id,
+        set_up: bool,
+    ) -> Result<(), Refused> {
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.say_set_up(own, uid, set_up));
+        if self.said(unix_ms, "the Dante line was not changed", done)? {
+            self.say_line(unix_ms, uid, |l| match set_up {
+                true => entry!(
+                    Info,
+                    Control,
+                    "{}: set up in Dante Controller, as a person said",
+                    own(l)
+                ),
+                false => entry!(
+                    Info,
+                    Control,
+                    "{}: to be set up in Dante Controller",
+                    own(l)
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// The delay of every line, 5 or 10 ms: each is opened again, with a short gap.
     pub fn set_line_delay(&mut self, now_ms: u64, unix_ms: u64, ms: u16) -> Result<(), Refused> {
         let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.set_delay(own, ms));
@@ -1606,7 +1637,7 @@ impl Core {
                 let who = line::name(carrier(doc));
                 entry!(Error, Stream, "{} sends other Dante lines and not this one, which its copy of them may not have: look there", who)
             } else if found {
-                entry!(Error, Stream, "{}, and none of them is heard from it: switch it on, or look there. While it does not answer, the page offers to carry them here", why)
+                entry!(Error, Stream, "{}, and nothing is heard from it: switch it on, or look there. While it does not answer, the page offers to send from here", why)
             } else if mine {
                 entry!(Error, Stream, "{}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): press {}{}", why, CARRY_HERE, ON_ITS_PAGE)
             } else {
@@ -1857,7 +1888,7 @@ impl Core {
                             name
                         )
                     }
-                    _ => entry!(Error, Stream, "{}: no packets", name),
+                    _ => entry!(Error, Stream, "{}: no audio arrives", name),
                 }),
             },
         })
@@ -2765,7 +2796,7 @@ impl Core {
                 let on: Vec<Words> = on
                     .map(|line| entry!(Info, Stream, "{}", own(line)))
                     .collect();
-                let text = entry!(Warn, Stream, "on {}, {}. If it is the right one, press {} under Dante lines; if not, route the right one", first_few(&on), why, RIGHT_ONE);
+                let text = entry!(Warn, Stream, "on {}, {}. If it is the right one, press {} under Dante; if not, route the right one", first_few(&on), why, RIGHT_ONE);
                 out.push((AlertKind::LineSource, text));
             }
         }

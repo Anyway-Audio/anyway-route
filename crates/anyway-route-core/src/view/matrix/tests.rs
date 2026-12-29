@@ -61,7 +61,7 @@ fn flat(ds: &[Device]) -> Matrix {
 }
 
 /// "the Send rows: each engine's streams under it (its inputs are no rows), then other
-/// devices' streams, then those not seen"
+/// devices' streams, then those not found"
 #[test]
 fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
     let [a, b, c, amp] = network();
@@ -91,7 +91,7 @@ fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
             want("Studio Mac", &["Studio Mac:1,2"]),
             want("192.0.2.20", &["Mono mic:1"]),
             want("Amp", &[]),
-            want("Not seen", &["Gone away:1"]),
+            want("Not found", &["Gone away:1"]),
         ]
     );
     let notes: Vec<_> = devices_of(&m).iter().map(|d| d.note.as_str()).collect();
@@ -107,7 +107,7 @@ fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
     assert_eq!(studio.sending, Some(true));
     let gone = &devices_of(&m)[5].groups[0];
     assert!(gone.missing);
-    assert!(gone.title.contains("not seen on the network"));
+    assert!(gone.title.contains("not found on the network"));
     assert_eq!(gone.sending, Option::None);
     assert_eq!(m.sends.len(), 1);
     assert_eq!(
@@ -225,6 +225,19 @@ fn of_two_streams_of_one_name_the_route_goes_to_the_one_described() {
         route.reason
     );
     assert!(route.reason.contains("the page cannot tell which"));
+    // While another is still heard on its outputs, the route says so, as the engine's alert does.
+    let mut w = b.clone();
+    let text = "Out 1 still on Desk: fedora has not come";
+    w.alerts = vec![super::super::AlertEntry {
+        kind: 49,
+        endpoint: 2,
+        text: text.into(),
+        ..Default::default()
+    }];
+    let mw = flat(&[w]);
+    let route = mw.routes.values().next().unwrap().values().next().unwrap();
+    let why = route.reason.strip_suffix(text).expect(&route.reason);
+    assert!(why.contains("the page cannot tell which; "), "{why}");
     let mut c = a.clone();
     c.states[0].flags = 64;
     let mc = flat(&[c]);
@@ -295,7 +308,7 @@ fn a_stream_played_on_more_channels_shows_them_all() {
     let m = flat(&[p]);
     let g = &devices_of(&m)
         .into_iter()
-        .find(|d| d.name == "Not seen")
+        .find(|d| d.name == "Not found")
         .unwrap()
         .groups[0];
     let labels: Vec<_> = g.channels.iter().map(|c| c.label.as_str()).collect();
@@ -359,7 +372,7 @@ fn a_name_holding_the_key_characters_keeps_its_rows() {
     let m = flat(&[p]);
     let g = &devices_of(&m)
         .into_iter()
-        .find(|d| d.name == "Not seen")
+        .find(|d| d.name == "Not found")
         .unwrap()
         .groups[0];
     assert_eq!(g.name, odd);
@@ -481,14 +494,14 @@ fn split_kind_names_a_virtual_card_app_and_a_sound_device_jack() {
         .iter()
         .map(|d| d.blocks[0].name.clone())
         .collect();
-    assert_eq!(blocks, ["JACK", "APP", "Out"]); // Stagebox A's info not read yet
+    assert_eq!(blocks, ["", "Apps", ""]); // Stagebox A's info not read yet
     let kinds: Vec<_> = m.receives[0]
         .devices
         .iter()
         .map(|d| d.blocks[0].kind)
         .collect();
     assert_eq!(kinds, [BlockKind::Jack, BlockKind::App, BlockKind::Outputs]);
-    assert_eq!(ChannelKind::App.word(), "APP");
+    assert_eq!(ChannelKind::App.word(), "Apps");
     // Without it, every block is "Out".
     let m = matrix(&ds, &MatrixOptions::default());
     assert!(m.receives[0]
@@ -762,7 +775,7 @@ fn not_grouped_the_device_connected_to_is_first_and_an_unknown_one_changes_nothi
     }
 }
 
-/// A computer's sound outputs are groups of columns: the Speakers, the card (App) and the others,
+/// A computer's sound outputs are groups of columns: the Speakers, the card (Apps) and the others,
 /// each by its own numbers; another computer's card is behind the fold with the others.
 #[test]
 fn a_computers_sound_outputs_are_groups_of_columns() {
@@ -786,9 +799,9 @@ fn a_computers_sound_outputs_are_groups_of_columns() {
         booth.blocks.iter().map(block).collect::<Vec<_>>()
     };
     let others = ["USB: 1 2 (more)", "TV: Lobby 2 (more)"];
-    let here = ["Speakers: 1 2", "APP: 1 2"];
+    let here = ["Speakers: 1 2", "Apps: 1 2"];
     assert_eq!(of(Some("b")), [&here[..], &others[..]].concat());
-    let away = ["Speakers: 1 2", "APP: 1 2 (more)"];
+    let away = ["Speakers: 1 2", "Apps: 1 2 (more)"];
     assert_eq!(of(Some("s")), [&away[..], &others[..]].concat());
 }
 
@@ -859,4 +872,101 @@ fn an_output_its_device_lacks_is_silent() {
     assert_eq!((blocks.len(), usb.gone), (4, false));
     let short: Vec<&str> = usb.channels.iter().map(|c| c.short.as_str()).collect();
     assert_eq!(short, ["1", "2"]);
+}
+
+/// A device found that sends nothing stands last, under what is so of it, not among the senders that
+/// have no location; one that says where it is stays there.
+#[test]
+fn devices_that_send_nothing_are_in_a_section_of_their_own() {
+    let dante = |name: &str, address: &str| anyway_control_face::wire::FoundDeviceEntry {
+        name: name.into(),
+        address: address.into(),
+        caps: 1 << anyway_control_face::numbers::caps::DANTE_FOUND,
+        ..Default::default()
+    };
+    let mut e = seeing(
+        card(engine("c", "Console"), false),
+        "Stage box : 1",
+        "192.0.2.21",
+    );
+    e.devices_found = vec![
+        dante("Stage right amp", "192.0.2.32"),
+        dante("Stage box", "192.0.2.21"),
+        dante("Stage left amp", "192.0.2.31"),
+    ];
+    let mut o = MatrixOptions {
+        by_location: true,
+        split_kind: true,
+        home: Some("c".into()),
+    };
+    let m = matrix(std::slice::from_ref(&e), &o);
+    let of = |l: &SendLocation| {
+        let names = l.devices.iter().map(|d| d.name.clone());
+        (l.name.clone(), names.collect::<Vec<_>>())
+    };
+    let rows: Vec<_> = m.sends.iter().map(of).collect();
+    assert_eq!(
+        rows,
+        [
+            ("This device".to_string(), vec!["Console".to_string()]),
+            ("No location".into(), vec!["Stage box".into()]),
+            (
+                "Not sending".into(),
+                vec!["Stage left amp".into(), "Stage right amp".into()]
+            ),
+        ]
+    );
+    assert_eq!(m.sends[2].devices[0].note, "no AES67 flow");
+    // An ordinary output needs no tag, wherever it stands.
+    assert_eq!(m.receives[0].devices[0].blocks[0].name, "");
+    assert_eq!(m.receives[0].devices[0].blocks[0].kind, BlockKind::Jack);
+    // In one list each says it by itself.
+    o.by_location = false;
+    let m = matrix(&[e], &o);
+    assert_eq!(m.sends.len(), 1);
+    assert_eq!(m.receives[0].devices[0].blocks[0].name, "");
+}
+
+/// "Out 1" is "1" over its column, under its device's name; a name that a person gave stays. Two
+/// outputs of one device never read alike, and in words each keeps its full name.
+#[test]
+fn an_outputs_number_stands_alone_and_never_for_two() {
+    let short = |names: &[&str]| -> Vec<String> {
+        let mut ports = Vec::new();
+        for (i, n) in names.iter().enumerate() {
+            ports.push(out_named(i as u16 + 1, n));
+        }
+        let m = flat(&[with_ports(engine("c", "Console"), ports)]);
+        let c = &receives_of(&m)[0].blocks[0].channels;
+        assert!(c.iter().zip(names).all(|(c, n)| c.label == *n));
+        c.iter().map(|c| c.short.clone()).collect()
+    };
+    assert_eq!(short(&["Out 1", "Out 2"]), ["1", "2"]);
+    assert_eq!(
+        short(&["Main L", "Out 2", "Out 1"]),
+        ["Main L", "2", "Out 1"]
+    );
+    assert_eq!(short(&["2", "Out 2"]), ["2", "Out 2"]);
+}
+
+/// A card without a tag that is gone is named, in red: else nothing over its columns would say so.
+#[test]
+fn a_card_without_a_tag_is_named_once_it_is_gone() {
+    let of = |state| {
+        let mut d = card(engine("b", "Booth"), false);
+        d.output_groups = vec![OutputGroupEntry {
+            name: "Card".into(),
+            state,
+            ..with_outputs("b", 1).output_groups[0].clone()
+        }];
+        let o = MatrixOptions {
+            split_kind: true,
+            ..Default::default()
+        };
+        let m = matrix(&[d], &o);
+        let b = &receives_of(&m)[0].blocks[0];
+        (b.name.clone(), b.gone)
+    };
+    assert_eq!(of(1), (String::new(), false));
+    assert_eq!(of(2), ("Card".into(), true));
 }

@@ -414,6 +414,11 @@ pub struct Line {
     pub delay_ms: u16,
     /// The engine that sends it, where that is heard.
     pub home: Id,
+    /// A person's word that its receiver is set up in Dante Controller ([`Line::is_set_up`]), or that it
+    /// is to be; nobody checked it. None in a file before 0.1.0-beta.9, and an older program passes over
+    /// it; a block has no receiver, and none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_up: Option<bool>,
     /// A beta.8 line's, made by [`Document::add_line`] alone: a block has none, and none is written.
     #[serde(default, skip_serializing_if = "Receiver::is_none")]
     pub receiver: Receiver,
@@ -905,6 +910,12 @@ impl Line {
 
     pub fn route(&self, channel: u16) -> Option<&Route> {
         self.routes.iter().find(|r| r.channel == channel)
+    }
+
+    /// Whether a person said that its receiver is set up in Dante Controller. A route says nothing of
+    /// it, but for a line made before the word was kept: one that is in use is not asked for.
+    pub fn is_set_up(&self) -> bool {
+        self.set_up.unwrap_or(!self.routes.is_empty())
     }
 
     /// Whether a person chose the same in both: the name, labels, delay, home, receiver, and what
@@ -1649,7 +1660,7 @@ impl Document {
         let line = self.made(own, origin, channels, avoid, random);
         let mut line = line.ok_or(LineError::TooManyLines { of: most })?;
         (line.name, line.receiver) = (line_name(line.number), receiver);
-        line.delay_ms = self.chain.delay_ms;
+        (line.delay_ms, line.set_up) = (self.chain.delay_ms, Some(false));
         line.mark();
         let uid = line.uid;
         self.lines.push(line);
@@ -1693,6 +1704,7 @@ impl Document {
             labels: vec![String::new(); usize::from(channels)],
             delay_ms: DELAYS_MS[0],
             home: own,
+            set_up: None,
             receiver: Receiver::default(),
             routes: Vec::new(),
         })
@@ -2037,6 +2049,11 @@ impl Document {
         }
         let i = self.lines.iter().position(|l| l.uid == uid);
         let line = &mut self.lines[i.ok_or(LineError::UnknownLine)?];
+        // One of before the word was kept: it stays as it was, whatever is routed from here on. A
+        // block has no receiver to set up.
+        if !line.receiver.is_none() {
+            line.set_up = Some(line.is_set_up());
+        }
         line.routes.retain(|r| r.channel != channel);
         line.routes.extend(route);
         line.routes.sort_by_key(|r| r.channel);
@@ -2050,7 +2067,22 @@ impl Document {
         Ok(true)
     }
 
-    /// A person says that `device` is the line's receiver from here on.
+    /// A person says that the line's receiver is set up in Dante Controller, or that it is not. False
+    /// when that was said already.
+    pub fn say_set_up(&mut self, own: Id, uid: Id, set_up: bool) -> Result<bool, LineError> {
+        let line = self.lines.iter_mut().find(|l| l.uid == uid);
+        let line = line.ok_or(LineError::UnknownLine)?;
+        if line.set_up == Some(set_up) {
+            return Ok(false);
+        }
+        line.set_up = Some(set_up);
+        self.count_line(own, uid);
+        self.settle();
+        Ok(true)
+    }
+
+    /// A person says that `device` is the line's receiver from here on. It has none of the settings of
+    /// the one before.
     pub fn accept_receiver(
         &mut self,
         own: Id,
@@ -2067,7 +2099,9 @@ impl Document {
             return Err(LineError::Paired(l.number));
         }
         let line = self.lines.iter_mut().find(|l| l.uid == uid);
-        let r = &mut line.ok_or(LineError::UnknownLine)?.receiver;
+        let line = line.ok_or(LineError::UnknownLine)?;
+        line.set_up = Some(false);
+        let r = &mut line.receiver;
         (r.device, r.paired_unix_ms) = (device, unix_ms);
         r.model = crate::patch::cut_text(model).to_string();
         if check_text("model", &r.model).is_err() {

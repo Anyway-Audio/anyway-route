@@ -1609,3 +1609,85 @@ fn a_version_3_document_is_newer() {
     let text = BETA8.replace("version = 1", "version = 3");
     assert_eq!(Document::parse(&text), Err(ReadError::Newer(3)));
 }
+
+/// "I have done this" is kept with the line, counted as a change, and passed on. A route is no such word:
+/// only a line of 0.1.0-beta.8, which could not keep one, counts as set up while it is in use, and after.
+#[test]
+fn a_line_is_set_up_by_a_persons_word_alone() {
+    let mut random = numbers(5);
+    let mut d = Document::new(own(), "Booth", &mut random);
+    let uid = add(&mut d, own(), 1, &mut random).unwrap();
+    assert!(!d.lines[0].is_set_up());
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    assert!(!d.lines[0].is_set_up(), "routed, and nobody said so");
+    let before = d.clone();
+    let count = d.lines[0].change_count();
+    assert_eq!(d.say_set_up(own(), uid, true), Ok(true));
+    assert_eq!(d.say_set_up(own(), uid, true), Ok(false), "said already");
+    assert!(d.lines[0].is_set_up());
+    assert_eq!(d.lines[0].change_count(), count + 1);
+    for text in [d.to_text().unwrap(), d.to_shared_text().unwrap()] {
+        assert!(Document::parse(&text).unwrap().lines[0].is_set_up());
+    }
+    // A copy that has the word is the newer one.
+    assert!(before.merge(&d).unwrap().lines[0].is_set_up());
+    d.set_route(own(), uid, 1, None, 32).unwrap();
+    assert!(d.lines[0].is_set_up(), "not asked for again");
+    assert_eq!(d.say_set_up(own(), uid, false), Ok(true));
+    assert!(!d.lines[0].is_set_up());
+    let nobody = Id([0x77; 16]);
+    assert_eq!(
+        d.say_set_up(own(), nobody, true),
+        Err(LineError::UnknownLine)
+    );
+}
+
+fn of_beta_8(d: &Document) -> Document {
+    let text = d.to_text().unwrap();
+    let kept = text.lines().filter(|l| !l.starts_with("set_up"));
+    Document::parse(&kept.collect::<Vec<_>>().join("\n")).unwrap()
+}
+
+#[test]
+fn a_line_of_a_file_before_the_word_counts_by_its_use() {
+    let mut random = numbers(5);
+    let mut d = Document::new(own(), "Booth", &mut random);
+    let uid = add(&mut d, own(), 1, &mut random).unwrap();
+    let mut idle = of_beta_8(&d);
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    let mut old = of_beta_8(&d);
+    assert!(old.lines[0].is_set_up());
+    old.set_route(own(), uid, 1, None, 32).unwrap();
+    assert!(old.lines[0].is_set_up(), "in use once");
+    // One that was not in use when this version took the file over.
+    assert!(!idle.lines[0].is_set_up());
+    idle.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    assert!(!idle.lines[0].is_set_up());
+}
+
+/// The replacement has none of the settings: whatever was said, and whatever is routed, it is to be set up.
+#[test]
+fn a_replacement_is_to_be_set_up_again() {
+    let mut random = numbers(5);
+    let mut d = Document::new(own(), "Booth", &mut random);
+    let uid = add(&mut d, own(), 1, &mut random).unwrap();
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    let old = of_beta_8(&d);
+    d.say_set_up(own(), uid, true).unwrap();
+    for mut d in [d, old] {
+        assert!(d.lines[0].is_set_up());
+        d.accept_receiver(own(), uid, device(8), "New", 5).unwrap();
+        assert!(!d.lines[0].is_set_up());
+        let kept = Document::parse(&d.to_text().unwrap()).unwrap();
+        assert!(!kept.lines[0].is_set_up());
+        d.set_route(own(), uid, 2, Some(source("Desk", 2)), 32)
+            .unwrap();
+        assert!(!d.lines[0].is_set_up());
+        assert_eq!(d.say_set_up(own(), uid, true), Ok(true));
+        assert!(d.lines[0].is_set_up());
+    }
+}

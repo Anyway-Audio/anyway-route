@@ -40,7 +40,7 @@ use anyway_stream::clock::ClockSource;
 use anyway_stream::delivery::{RunCursor, SilenceCause};
 use anyway_stream::playout::LinkOffset;
 use anyway_stream::proto::sdp::StreamInfo;
-use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
+use anyway_stream_audio::{AddError, FeedConfig, FeedId, FeedStart, PlayerStats};
 
 pub use anyway_route::core::view::Ear;
 
@@ -170,12 +170,47 @@ impl Pairing {
         self.wanted.retain(|(s, _, _)| s != stream);
     }
 
-    /// The feed playing `ears`, the newest.
+    /// The feed heard on `ears`, or, where none is yet, the newest for them: one that waits to take
+    /// over counts what nobody hears.
     fn feed(&self, ears: &[Ear]) -> Option<&Feed> {
-        self.live
-            .iter()
-            .rev()
-            .find(|f| !ears.is_empty() && f.ears == ears)
+        let on = |f: &&Feed| !ears.is_empty() && f.ears == ears;
+        let heard = |f: &&Feed| on(f) && f.stats.start() == FeedStart::Began;
+        let newest = self.live.iter().rev();
+        newest
+            .clone()
+            .find(heard)
+            .or_else(|| newest.clone().find(on))
+    }
+
+    /// Feed `id` goes. A feed of the same receive that replaced it (a map change: the same session, so
+    /// the same clock) leads on; else a follower of it is alone now, for good.
+    fn gone(&mut self, id: FeedId) {
+        let Some(at) = self.live.iter().position(|f| f.id == id) else {
+            return;
+        };
+        let key = |f: &Feed| f.stream.as_ref().map(|(k, _)| k.clone());
+        let gone = key(&self.live.remove(at));
+        let successor = gone.and_then(|k| {
+            let mut newest = self.live.iter().rev();
+            newest.find(|f| key(f).as_ref() == Some(&k)).map(|f| f.id)
+        });
+        for f in &mut self.live {
+            if let Some(follow) = f.follows.as_mut().filter(|w| w.leader == Some(id)) {
+                follow.leader = successor;
+                if successor.is_none() {
+                    follow.paired.store(false, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// The feeds taken back before anybody heard them, or whose output is gone.
+    fn forget_unheard(&mut self) {
+        let never = self.live.iter();
+        let never = never.filter(|f| f.stats.start() == FeedStart::Never);
+        for id in never.map(|f| f.id).collect::<Vec<_>>() {
+            self.gone(id);
+        }
     }
 
     /// The follower whose leader still plays, and that leader.
@@ -313,38 +348,18 @@ impl Sink for Seam {
     }
 
     fn remove(&mut self, id: FeedId) {
-        {
-            let mut p = pairing(&self.pairing);
-            let key = |f: &Feed| f.stream.as_ref().map(|(k, _)| k.clone());
-            let gone = p
-                .live
-                .iter()
-                .position(|f| f.id == id)
-                .map(|i| p.live.remove(i));
-            // A feed of the same receive that replaced this one (a map change: the same session,
-            // so the same clock) leads on; else a follower of this one is alone now, for good.
-            let successor = gone.and_then(|g| {
-                let k = key(&g)?;
-                p.live
-                    .iter()
-                    .rev()
-                    .find(|f| key(f) == Some(k.clone()))
-                    .map(|f| f.id)
-            });
-            for f in p.live.iter_mut() {
-                if let Some(follow) = f.follows.as_mut().filter(|w| w.leader == Some(id)) {
-                    follow.leader = successor;
-                    if successor.is_none() {
-                        follow.paired.store(false, Ordering::Relaxed);
-                    }
-                }
-            }
-        }
+        pairing(&self.pairing).gone(id);
         self.inner.remove(id)
     }
 
+    /// Its entry stays until the mixer has said that nobody has heard it: it may have begun, and lead.
+    fn remove_unheard(&mut self, id: FeedId) -> bool {
+        self.inner.remove_unheard(id)
+    }
+
     fn collect(&mut self) {
-        self.inner.collect()
+        self.inner.collect();
+        pairing(&self.pairing).forget_unheard();
     }
 
     fn failed(&self) -> Option<String> {
@@ -1238,6 +1253,77 @@ mod tests {
         assert_eq!(ears_of(&[None, Some(1)]), vec![Ear::Right]);
         assert_eq!(ears_of(&[Some(0), Some(0)]), vec![Ear::Left, Ear::Right]);
         assert_eq!(ears_of(&[None, None]), Vec::<Ear>::new());
+    }
+
+    /// The feed that leads is taken back before anybody heard it: until the output has answered, the
+    /// other ear follows it, and then it follows the one that plays on, of the same stream.
+    #[test]
+    fn a_leader_taken_back_unheard_leaves_the_other_ear_to_the_one_before_it() {
+        use anyway_stream::clock::{ClockModel, MediaClock};
+        use anyway_stream::proto::sdp::RefClock;
+
+        struct Fixed(ClockModel);
+        impl ClockSource for Fixed {
+            fn clock(&self) -> Option<ClockModel> {
+                Some(self.0)
+            }
+            fn try_clock(&self) -> Option<Option<ClockModel>> {
+                Some(Some(self.0))
+            }
+            fn stream_timed(&self) -> Option<bool> {
+                Some(true)
+            }
+        }
+        let sink = anyway_route::sink::TestSink::new(2, 48_000);
+        let paired: Paired = Arc::new(Mutex::new(Pairing::new()));
+        let of = |name: &str, port| StreamInfo {
+            ref_clock: RefClock::PtpTraceable,
+            media_clock_offset: Some(0),
+            ..fixture(name, port)
+        };
+        pairing(&paired).want("one", vec![Ear::Left], &of("one", 5004));
+        pairing(&paired).want("two", vec![Ear::Right], &of("two", 5006));
+        let mut seam = Seam {
+            inner: Box::new(sink.clone()),
+            active: Arc::new(AtomicBool::new(true)),
+            pairing: paired.clone(),
+        };
+        let mut add = |map: [Option<u16>; 2]| {
+            let (writer, reader) = anyway_stream::ring::ring(1, 65_536);
+            let clock = Arc::new(Fixed(ClockModel::fixed(0, 1_000_000_000)));
+            let media = MediaClock {
+                sample_rate: 48_000,
+                offset: 0,
+            };
+            let offset = LinkOffset::told(48_000, 480);
+            let config = FeedConfig::new(reader, clock, media, offset, 1, map.to_vec());
+            let id = seam.add(config).unwrap().0;
+            (id, writer)
+        };
+        let leads = |p: &Paired| {
+            let p = pairing(p);
+            let follow = p.live.iter().find_map(|f| f.follows.as_ref());
+            follow.map(|f| (f.leader, f.paired.load(Ordering::Relaxed)))
+        };
+        let (left, right) = ([Some(0), None], [None, Some(0)]);
+        // It begins alone on its output, though nothing is sent.
+        let (first, _a) = add(left);
+        (0..30).for_each(|_| drop(sink.render(480)));
+        // Another feed of the same stream (a change of its map), which waits; the other ear follows
+        // that, as the newest.
+        let (second, _b) = add(left);
+        let (_, _c) = add(right);
+        assert_eq!(leads(&paired), Some((Some(second), true)));
+        assert!(seam.remove_unheard(second));
+        assert_eq!(
+            leads(&paired),
+            Some((Some(second), true)),
+            "not answered yet"
+        );
+        sink.render(480);
+        seam.collect();
+        assert_eq!(leads(&paired), Some((Some(first), true)));
+        assert_eq!(pairing(&paired).live.len(), 2);
     }
 
     /// A description of a stream nothing is sent to (on loopback, so no group is joined).

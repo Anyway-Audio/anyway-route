@@ -26,6 +26,13 @@ import {
   foundDevices,
   hostDetail,
   isDanteFound,
+  peerSnapshot,
+  LINE_STANDS_BY,
+  LINE_WORD,
+  Network,
+  Peer,
+  lineWords,
+  noteLine,
   decodeAnswer,
 } from "../page.mjs";
 
@@ -132,23 +139,24 @@ test("every Dante device found is a Send device by its name, with or without a s
     v.sends.map((d) => [d.name, d.kind, d.note, d.groups.map((g) => g.name)]),
     [
       ["Pi 1 route engine", "engine", "no sends", []],
-      ["AVIOAO2-0d0e0f", "host", DANTE_ONLY_SHORT, []],
-      ["AVIOUSBC-101112", "host", DANTE_ONLY_SHORT, []],
       // The stream's sender by its Dante name, not "192.0.2.26".
       ["AVIOUSBC-1a2b3c", "host", "", ["AVIOUSBC-1a2b3c : 2"]],
+      // Those that send nothing are last, in a section of their own ("Not sending").
+      ["AVIOAO2-0d0e0f", "host", DANTE_ONLY_SHORT, []],
+      ["AVIOUSBC-101112", "host", DANTE_ONLY_SHORT, []],
     ],
   );
-  assert.equal(DANTE_ONLY, "Dante only: if it has inputs, turn on AES67 and add a multicast flow in Dante Controller");
+  assert.equal(DANTE_ONLY, "To hear it here, turn on AES67 and create a multicast flow in Dante Controller");
   // The Send side says it short; the whole hint is the note's title (and the device view's).
-  assert.equal(DANTE_ONLY_SHORT, "Dante only");
+  assert.equal(DANTE_ONLY_SHORT, "no AES67 flow");
   assert.deepEqual(
     v.sends.map((d) => d.noteTitle),
-    ["", DANTE_ONLY, DANTE_ONLY, ""],
+    ["", "", DANTE_ONLY, DANTE_ONLY],
   );
   // Each opens read-only by its address.
   assert.deepEqual(
     v.sends.slice(1).map((d) => d.key),
-    ["\u0002host\u0001192.0.2.116", "\u0002host\u0001192.0.2.44", "\u0002host\u0001192.0.2.26"],
+    ["\u0002host\u0001192.0.2.26", "\u0002host\u0001192.0.2.116", "\u0002host\u0001192.0.2.44"],
   );
   // Nothing to route to: no receive, no route.
   assert.equal(v.receives.length, 1);
@@ -236,4 +244,77 @@ test("a red Dante line's crosspoint offers the delay the engine's words ask for,
   assert.equal(lateRemedy("Mic: its packets are 4 ms long: choose 10 ms", 5), 10);
   assert.equal(lateRemedy("", 5), null);
   assert.equal(lateRemedy(undefined, undefined), null);
+});
+
+// "I have done this" is this browser's word until an engine keeps it: it is told to the core as the
+// engine's flag would be, for that line alone, and what the peer has read stays as it was.
+const lineOf = (uid, deviceId, channel = 0) => ({ uid, flags: 2, receiver: { deviceId }, channels: [{ source: { channel } }] });
+
+test("a line that this browser was told is set up says so to the core", () => {
+  const p = engine({ danteLines: { lines: [lineOf("a1", "d1"), lineOf("b2", "d2")] } });
+  const flags = () => peerSnapshot(p).danteLines.lines.map((l) => l.flags);
+  assert.deepEqual(flags(), [2, 2]);
+  lineWords.set("a1 d1", LINE_WORD.setUp);
+  try {
+    assert.deepEqual(flags(), [10, 2]);
+    assert.equal(p.danteLines.lines[0].flags, 2);
+  } finally {
+    lineWords.clear();
+  }
+});
+
+test("a route is no word that a line is set up, and a replacement is to be set up again", () => {
+  try {
+    // In use when first seen: not asked for, and nobody said that it is done.
+    assert.equal(noteLine(lineOf("a1", "d1", 1)), true);
+    assert.equal(lineWords.get("a1 d1"), LINE_WORD.inUse);
+    // Added here: to do, routed or not, until somebody says so.
+    noteLine(lineOf("b2", "d2", 1), new Set(["d2"]));
+    assert.equal(lineWords.get("b2 d2"), LINE_WORD.toDo);
+    assert.equal(noteLine(lineOf("b2", "d2", 1)), false);
+    // Nothing is known of one that another browser added.
+    assert.equal(noteLine(lineOf("c3", "d3")), false);
+    lineWords.set("b2 d2", LINE_WORD.setUp);
+    // Another unit in its place, whoever accepted it.
+    for (const uid of ["a1", "b2"]) {
+      noteLine(lineOf(uid, "d9", 1));
+      assert.equal(lineWords.get(`${uid} d9`), LINE_WORD.toDo);
+    }
+    // A second computer's old copy of the line changes nothing of it.
+    lineWords.set("b2 d9", LINE_WORD.setUp);
+    assert.equal(noteLine(lineOf("b2", "d2", 1)), false);
+    assert.equal(noteLine(lineOf("b2", "d9", 1)), false);
+    assert.equal(lineWords.get("b2 d9"), LINE_WORD.setUp);
+  } finally {
+    lineWords.clear();
+  }
+});
+
+test("a Dante device is removed from the copies first, and a copy alone", async () => {
+  const uid = "ab".repeat(16);
+  const peer = (key, aid, state, more = {}) => ({ key, reachable: true, deviceInfo: { aid }, danteLines: { lines: [{ uid, state }] }, ...more });
+  const removed = async (peers, from) => {
+    const told = [];
+    const all = new Map(peers.map((p) => [p.key, p]));
+    await Network.prototype.removeLine.call({ peers: all, peer: (k) => all.get(k), changeLines: async (...call) => told.push(call) }, from, uid);
+    assert.ok(told.every((c) => c[1] === "removeDanteLine" && c[2][0] === "a" && c[2][1] === uid));
+    return told.map((c) => c[0]);
+  };
+  const rack = peer("rack", "06", 1);
+  const booth = peer("booth", "05", LINE_STANDS_BY);
+  assert.deepEqual(await removed([rack, booth, peer("no lines", "07", 0, { danteLines: null })], "rack"), ["booth", "rack"]);
+  assert.deepEqual(await removed([rack, booth], "booth"), ["booth"], "what is sent stays");
+  assert.deepEqual(await removed([rack, { ...booth, reachable: false }], "rack"), ["rack"]);
+  assert.deepEqual(await removed([rack, { ...rack, key: "rack again" }], "rack"), ["rack"], "one engine, under two addresses");
+});
+
+test("a computer that stands by takes no route for a Dante device: only its copy would change", async () => {
+  assert.equal(numbers.dante_line.not_our_turn, LINE_STANDS_BY);
+  const uid = "ab".repeat(16);
+  const press = (state) => {
+    const peer = { danteLines: { lines: [{ uid, state }] }, callEngine: async () => "called", readMember() {} };
+    return Peer.prototype.callOp.call(peer, { method: "SetDanteRoute", args: [uid, 1, { stream: "FOH mix", origin: "192.0.2.20", session: "7", channel: 1 }] });
+  };
+  await assert.rejects(press(LINE_STANDS_BY), /^Error: another computer sends to it: change it there$/);
+  assert.equal(await press(1), "called");
 });

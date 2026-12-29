@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { deviceHash, newSendPlan, normalUrl, outputColKey, pickPlan, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
-import { pageOf } from "./e2e-take.mjs";
+import { BEGIN, pageOf } from "./e2e-take.mjs";
 
 export async function hands(browser, t) {
   const { ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, lockTo } = t;
@@ -196,7 +196,7 @@ export async function hands(browser, t) {
     await shut();
     await page.open(3, { keep: true });
     l = await page.lock();
-    ok(l.word === "Locked" && l.line === "", `failed: seen, a reload ends it (${js(l)})`);
+    ok(l.word === "Locked" && l.line === BEGIN, `failed: seen, a reload ends it (${js(l)})`);
   });
 
   // --- 3. slid off the button with it still down: nothing, however long it stays down
@@ -390,9 +390,9 @@ export async function hands(browser, t) {
     await plan([["Stage 1", col(C, 1)]]);
     await lose(false, "w.close()");
     await page.press();
-    await until("the result", async () => /Off as before/.test((await page.list())?.text ?? ""), 30000).catch(() => {});
+    await until("the result", async () => /Stays off/.test((await page.list())?.text ?? ""), 30000).catch(() => {});
     list = await page.list();
-    ok(list?.text.includes(`${WARNS} Off as before`) && !list.text.includes(".."), `unsure: the list says it, and what plays (${js(list)})`);
+    ok(list?.text.includes(`${WARNS} Stays off`) && !list.text.includes(".."), `unsure: the list says it, and what plays (${js(list)})`);
     // On a phone the whole warning is in sight.
     const seen = () => ev(`(() => { const s = document.getElementById('status'), r = s.getBoundingClientRect(), x = document.createRange(), w = document.createTreeWalker(s, NodeFilter.SHOW_TEXT); let out = ''; for (let n; (n = w.nextNode()); ) for (let i = 0; i < n.length; i++) { x.setStart(n, i); x.setEnd(n, i + 1); if (x.getBoundingClientRect().right <= r.right + 0.5) out += n.data[i]; } return out; })()`);
     for (const width of [390, 360]) {
@@ -636,7 +636,7 @@ export async function hands(browser, t) {
     await sleep(300);
     const gap = await ev(`(() => { const d = document.getElementById('direct').getBoundingClientRect(), x = d.left + d.width / 2; const at = (y) => document.elementFromPoint(x, y); const c = [...document.querySelectorAll('nav.tabs a')].find((a) => /clocks/i.test(a.textContent)); let foot = 0, top = 0; for (let y = c.getBoundingClientRect().top; y < d.bottom; y += 1) { if (c.contains(at(y))) foot = y; if (!top && at(y)?.id === 'direct') top = y; } return { gap: top - foot, high: Math.round(d.bottom + 11 - top) }; })()`);
     ok(gap.gap >= 8 && gap.high >= 24, `phone: DIRECT keeps its distance from CLOCKS (${js(gap)})`);
-    if (t.touch) {
+    {
       await lockTo(browser, "locked");
       await sleep(900);
       const p = await page.box("#lock");

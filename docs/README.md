@@ -18,6 +18,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [conformance/](conformance/README.md): what is claimed for each standard, with every departure known; the AMWA NMOS statement is [conformance/nmos.md](conformance/nmos.md).
 - [hardware-test-results.md](hardware-test-results.md): what has been run against hardware.
 - [help-wanted.md](help-wanted.md): what could not be tried.
+- [../words/](../words/README.md): the sentences people see and their languages, and how to add or change one.
 - [design/](design): the designs the project is built from.
 - [engine-receive-open-items.md](engine-receive-open-items.md): what the first build decided and left open.
 - [RELEASING.md](RELEASING.md): how a release is made.

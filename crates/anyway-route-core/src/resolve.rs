@@ -202,6 +202,11 @@
 //!   to the clock it names. Every other rule holds as it is: what may be played may be sent on, and
 //!   nothing else. "Receiving" then says that its audio came to a line. Rule 26 counts from when a
 //!   source is first held for a line, as a start of the engine adds them all.
+//! - **Rule 28, two unicast paths.** They take any sender (rule 21), and whoever brings the stream first
+//!   is the one. While that one is silent, another that sends there is not played, also when the
+//!   subscription is joined again: it is said who sends ([`Stranger::NotIts`]), and a person who routes
+//!   it again plays that one. If it is the device itself, at another address, its own announcements give that
+//!   address, and once no older one gives another it is joined again at once. On one path of two it is said to be there ([`PathState::Another`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -262,8 +267,10 @@ pub const RESYNCING_WINDOW_MS: u64 = 10_000;
 /// Rule 20: how long after its announcement the sender of a name that took another's place at one
 /// announcer's address must be there to be told from the older one's, which may send again.
 pub const RENAMED_MS: u64 = 3_000;
-/// Rule 16: the most sources held; a new one past this is not looked at.
-pub const MAX_SOURCES: usize = 1024;
+/// Rule 16: the most sources held; a new one past this is not looked at. Discovery tells each
+/// announcement once: one left out here would be missing for as long as it is announced. So there is
+/// room for all it can hold ([`crate::profile::Profile::heard`]).
+pub const MAX_SOURCES: usize = crate::profile::Profile::Ordinary.heard();
 /// Rule 14: how long one path of two brings nothing while the other brings the stream before
 /// it is said to be down.
 pub const PATH_DOWN_MS: u64 = 1_000;
@@ -449,6 +456,9 @@ pub enum Stranger {
     /// It sends from the address that the subscription's device had, and DNS-SD finds only another
     /// device there (rule 22).
     Another(Ipv4Addr),
+    /// It sends to the two unicast addresses of the subscription, and is not the one that played from
+    /// there (rule 28).
+    NotIts(Ipv4Addr),
     /// Both its name and this one are announced there, and neither tells whose the sender is.
     Contested(String),
     /// Its announcer gave the address this name before, and nothing tells whose the sender is: a
@@ -530,6 +540,9 @@ pub struct Report {
     pub look: Look,
     /// Rule 26: the newest window at the address asked for with [`Action::Beside`].
     pub beside: Option<Window>,
+    /// Rule 28: on two unicast paths, nobody brings the stream but another sender than the one that
+    /// has: this one, which is not played.
+    pub not_its_sender: Option<Ipv4Addr>,
 }
 
 /// Rule 26: who sent to one address in a window of [`LISTEN_MS`].
@@ -571,6 +584,8 @@ pub enum PathState {
     /// It brings packets the merge leaves out: another stream, or copies whose bytes disagree
     /// with the other path's.
     Disagrees,
+    /// Rule 28: another sender is on it, and not played.
+    Another(Ipv4Addr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1523,6 +1538,13 @@ impl Sub {
                                 path + 1,
                                 2 - path
                             ),
+                            PathState::Another(a) => entry!(
+                                Warn,
+                                Stream,
+                                "path {} down: another sender, {}, is on it",
+                                path + 1,
+                                a
+                            ),
                             _ => entry!(Warn, Stream, "path {} down", path + 1),
                         };
                         self.set_flag(pick, true, line);
@@ -1807,6 +1829,14 @@ impl Sub {
             }
             self.set_fine(Fine::Missing, "missing");
         }
+    }
+
+    /// Rule 28: whether every announcement of its name where it is joined gives `a` as the sender.
+    fn is_announced_from(&self, sources: &[Source], a: Ipv4Addr) -> bool {
+        let at = self.joined.as_ref().map(|j| address(&j.stream));
+        let own = sources.iter().filter(|s| s.stream.name == self.name);
+        let mut there = own.filter(|s| at.is_some_and(|at| is_at(s, at))).peekable();
+        there.peek().is_some() && there.all(|s| sender(&s.stream) == a)
     }
 
     /// Rule 11 (retry) and rule 12 (holdover running out, "clock changed" ending), from time alone.
@@ -4279,8 +4309,7 @@ impl Resolver {
             devices: self.devices.clone(),
             devices_new: false,
             sightings: self.sightings,
-            // Said by the other one.
-            full_said: true,
+            full_said: self.full_said,
             most: self.most,
         };
         r.derive();
@@ -4355,7 +4384,7 @@ impl Resolver {
             i = self.held.iter().position(by_another);
         }
         if i.is_none() && self.held.len() >= self.most {
-            if self.full_said {
+            if self.full_said || self.for_lines {
                 return Vec::new();
             }
             self.full_said = true;
@@ -4647,6 +4676,8 @@ impl Resolver {
         if self.held.len() == before {
             return Vec::new();
         }
+        // Full again after a tenth has gone, it is said again; not at each one that comes and goes.
+        self.full_said &= self.held.len() >= self.most - self.most / 10;
         self.derive();
         self.evaluate_all(now_ms, Vec::new())
     }
@@ -4669,7 +4700,12 @@ impl Resolver {
             (sub.renewed_ms, sub.elsewhere) = (None, None);
             (sub.silence, sub.begun, sub.another) = (None, None, false);
             sub.before = None;
-            sub.not_rival = sub.rival;
+            // What was answered before of another one stands while the same sender plays, also where
+            // that other one is off now.
+            let plays = sub.joined.as_ref().and_then(|j| j.from[0]);
+            let person = sub.unit.as_ref().is_some_and(|u| u.by == Some(By::Person));
+            let same = person && plays.is_some() && plays == sub.known_unit();
+            sub.not_rival = sub.rival.or(sub.not_rival.filter(|_| same));
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
@@ -4679,6 +4715,10 @@ impl Resolver {
                     Some(Stranger::Moved(a)) => Some(a),
                     _ => None,
                 };
+                if let Some(Stranger::NotIts(_)) = sub.state.stranger {
+                    // Rule 28: whoever sends there now is the right one, in a session that knows nobody.
+                    sub.leave(&mut acts);
+                }
                 sub.forget_unit();
                 sub.person_moved = shown;
                 // Rule 25: whoever announces it now, for whomever.
@@ -4922,6 +4962,37 @@ impl Resolver {
             );
         }
         sub.check_missing(now_ms);
+        // Rule 28.
+        let moved = report.not_its_sender.is_some_and(|a| {
+            let sources = view(&self.views, &self.sources, sub.id);
+            sub.is_announced_from(sources, a)
+        });
+        if moved {
+            // It is the device, at another address: joined at once, in a session that knows nobody.
+            if matches!(sub.state.stranger, Some(Stranger::NotIts(_))) {
+                sub.state.stranger = None;
+            }
+            let since = sub.joined.as_ref().map(|j| now_ms.saturating_sub(j.at_ms));
+            if sub.state.fine == Fine::Missing && since.is_some_and(|ms| ms >= RETRY_MS) {
+                sub.say("its device is announced from another address: joining it again");
+                sub.restart(&mut acts, now_ms, false);
+            }
+        }
+        let not_its = report.not_its_sender.filter(|_| !moved);
+        let not_its = not_its.map(Stranger::NotIts);
+        if not_its.is_some() && sub.state.fine == Fine::Missing && sub.state.stranger != not_its {
+            sub.state.stranger = not_its;
+            if let Some(a) = report.not_its_sender {
+                let name = line::name(&sub.name);
+                sub.say(entry!(
+                    Warn,
+                    Stream,
+                    "not played: {} sends to its addresses, and is not the one that sent {}",
+                    a,
+                    name
+                ));
+            }
+        }
         // Rule 7: fallen silent, it may follow a stream that moved while it played.
         let went_missing = !was_missing && sub.state.fine == Fine::Missing;
         if went_missing {
@@ -5168,6 +5239,26 @@ impl Resolver {
     pub fn announced_as<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a StreamInfo> {
         let named = move |a: &&Arc<Announced>| a.stream.name == name;
         self.held.iter().filter(named).map(|a| &a.stream)
+    }
+
+    /// Whether another name than the stream's is announced at one of its addresses, and was told since
+    /// `since_ms`: who sends there now may be another device. (By its own host: rule 25.)
+    pub fn is_another_there(
+        &self,
+        of: &StreamInfo,
+        second: Option<&StreamInfo>,
+        since_ms: u64,
+    ) -> bool {
+        let at = |a: &Announced| {
+            [Some(of), second]
+                .into_iter()
+                .flatten()
+                .any(|s| is_at(a, address(s)))
+        };
+        self.held.iter().any(|a| {
+            let new = a.at_ms >= since_ms && a.stream.name != of.name;
+            new && announced_by_another(&a.key).is_none() && at(a)
+        })
     }
 
     /// The stream of this name that is announced now by this unit: the device that DNS-SD finds at
