@@ -361,7 +361,7 @@ fn one_picked_elsewhere_that_is_not_seen_here_is_said() {
     assert_eq!(all_alerts(&r), "");
     let joins = r.joins;
     let mut there = doc_of(&r);
-    there.set_delay(computer(2), 10).unwrap();
+    there.set_block_delay(computer(2), uid, 10).unwrap();
     give(&mut r, &there).unwrap();
     r.run(3_000);
     assert_eq!((r.joins, all_alerts(&r)), (joins, String::new()));
@@ -527,9 +527,9 @@ fn two_versions_that_say_the_same_are_not_said() {
     let mut there = doc_of(&r);
     let same = Some(source("Ours", 1));
     there.set_route(computer(2), uid, 1, same, 32).unwrap();
-    there.set_delay(computer(2), 10).unwrap();
+    there.set_block_delay(computer(2), uid, 10).unwrap();
     r.route(uid, 1, Some(("Ours", 1)));
-    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
     assert_eq!(give(&mut r, &there), Ok(Holds::Joined));
     r.run(1_000);
     assert_eq!(r.alert(AlertKind::LineVersions), None);
@@ -566,8 +566,8 @@ fn a_line_under_another_name_is_no_source() {
 #[test]
 fn a_damaged_file_is_said_in_plain_words() {
     let mut r = Rig::new("second-damaged", &[]);
-    r.add(1);
-    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    let uid = r.add(1);
+    r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
     fs::write(r.d.0.join(DANTE_FILE), "x").unwrap();
     r.restart_as_killed();
     r.run(1_000);

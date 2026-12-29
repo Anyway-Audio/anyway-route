@@ -212,7 +212,6 @@ fn document(o: &Options) -> Result<(), Failed> {
     let ids: Vec<Id> = dirs.iter().map(|_| Id::random(&mut random)).collect();
     let own = *ids.first().ok_or("--dir is needed")?;
     let mut doc = Document::new(own, "Lab 1", &mut random);
-    doc.set_delay(own, delay).map_err(|e| e.to_string())?;
     doc.chain.computers = (1..)
         .zip(&ids)
         .map(|(n, id)| Computer {
@@ -250,6 +249,8 @@ fn document(o: &Options) -> Result<(), Failed> {
             &mut random,
         );
         let uid = uid.map_err(|e| e.to_string())?;
+        doc.set_block_delay(own, uid, delay)
+            .map_err(|e| e.to_string())?;
         let mut from = Vec::new();
         for channel in 1..=channels {
             let count = match named.is_empty() {

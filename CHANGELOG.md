@@ -19,6 +19,9 @@ listed at its end.
   SetDanteDelay and SetDanteSetUp. A page made for beta.8's lines has to be updated with the engine.
 - **A rename or a label opens the block's send again** on the same session, with a short gap; a Dante
   receiver keeps its subscription.
+- **Each block has its own delay, 5 or 10 ms** (SetDanteBlockDelay, 3.33): the one block is opened
+  again, the others play on. A line of beta.8 keeps the delay its file had. "choose 10 ms" is said
+  of the channel of the block that needs it.
 - **Limits by profile:** 16 blocks and 128 channels on the ordinary profile, 4 and 32 on the small
   one; the 17th is refused in words ("16 of 16 Dante output blocks on Pi 2. Add a conductor, or put
   the block on another engine").

@@ -237,7 +237,10 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
     };
     assert_eq!(set(uid, 1, looped, 32), LineError::Loop);
 
-    assert_eq!(d.set_delay(own(), 7), Err(LineError::BadDelay(7)));
+    assert_eq!(
+        d.set_block_delay(own(), uid, 7),
+        Err(LineError::BadDelay(7))
+    );
     let one = |n: u8| Computer {
         id: computer(n),
         name: "x".into(),
@@ -303,22 +306,22 @@ fn each_change_is_counted_once_and_learning_is_not() {
     assert_eq!(d.lines[0].routes[0].unit, None);
     // Nothing where there is nothing, and the delay it has, change nothing.
     assert_eq!(d.set_route(own(), uid, 2, None, 32), Ok(false));
-    assert_eq!(d.set_delay(own(), 5), Ok(false));
-    assert_eq!(d.set_delay(own(), 10), Ok(true));
-    assert_eq!(count(&d), (3, 2));
+    assert_eq!(d.set_block_delay(own(), uid, 5), Ok(false));
+    assert_eq!(d.set_block_delay(own(), uid, 10), Ok(true));
+    assert_eq!(count(&d), (4, 1), "a change of the block, not of the chain");
     d.accept_receiver(own(), uid, device(8), "New", 5).unwrap();
-    assert_eq!(count(&d), (4, 2));
+    assert_eq!(count(&d), (5, 1));
     assert_eq!(
         d.lines[0].receiver.name, "Amp left",
         "it answers to that name"
     );
     assert_eq!(d.set_route(own(), uid, 1, None, 32), Ok(true));
-    assert_eq!((count(&d), d.lines[0].routes.len()), ((5, 2), 0));
+    assert_eq!((count(&d), d.lines[0].routes.len()), ((6, 1), 0));
     // On another computer: a count of its own.
     d.set_route(computer(2), uid, 1, Some(source("A", 1)), 32)
         .unwrap();
     let line = &d.lines[0];
-    assert_eq!((line.changes[&own()], line.changes[&computer(2)]), (5, 1));
+    assert_eq!((line.changes[&own()], line.changes[&computer(2)]), (6, 1));
     assert_eq!(line.by, computer(2));
 }
 
@@ -626,16 +629,12 @@ fn random_histories_come_to_one_document() {
                     }
                 }
                 6 => {
-                    let ms = DELAYS_MS[(random() % 2) as usize];
-                    copies[i].set_delay(me, ms).unwrap();
-                    if random().is_multiple_of(4) {
-                        let to = Computer {
-                            id: computer(1 + (random() % u64::from(computers)) as u8),
-                            name: String::new(),
-                            ..Computer::default()
-                        };
-                        copies[i].set_chain(me, vec![to]).unwrap();
-                    }
+                    let to = Computer {
+                        id: computer(1 + (random() % u64::from(computers)) as u8),
+                        name: String::new(),
+                        ..Computer::default()
+                    };
+                    copies[i].set_chain(me, vec![to]).unwrap();
                 }
                 7 => {
                     let s = format!("S{}", random() % 5);
@@ -822,13 +821,12 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
 
     // Of two chains, the one that holds can be chosen again, which settles it.
     let (mut a, mut b) = (doc(1), doc(1));
-    a.set_delay(own(), 10).unwrap();
+    a.set_chain(own(), vec![one(3)]).unwrap();
     b.set_chain(computer(2), vec![one(2)]).unwrap();
     let mut m = a.merge(&b).unwrap();
     assert_eq!(m.kept_chains.len(), 1);
-    let (ms, who) = (m.chain.delay_ms, m.chain.computers.clone());
-    assert_eq!(m.clone().set_chain(own(), who), Ok(true));
-    assert_eq!(m.set_delay(own(), ms), Ok(true));
+    let who = m.chain.computers.clone();
+    assert_eq!(m.set_chain(own(), who), Ok(true));
     assert!(m.kept_chains.is_empty());
 }
 
@@ -1072,7 +1070,9 @@ fn a_document_changed_hundreds_of_times_can_be_given_to_a_small_device() {
             let s = source(&format!("Stage box {:02} : 1", (n * 8 + k % 8) % 32), c);
             d.set_route(by, *uid, c, Some(s), 32).unwrap();
         }
-        d.set_delay(by, DELAYS_MS[1 - k % 2]).unwrap();
+        for uid in &uids {
+            d.set_block_delay(by, *uid, DELAYS_MS[1 - k % 2]).unwrap();
+        }
     }
     for n in 0..32 {
         d.learn_source(&format!("Stage box {n:02} : 1"), Some(unit), None);

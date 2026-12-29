@@ -1091,12 +1091,12 @@ fn a_copied_folder_sends_nothing() {
 #[test]
 fn a_damaged_file_is_said_and_a_newer_one_is_left_alone() {
     let mut r = Rig::new("lines-damaged", &[]);
-    r.add(1);
-    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    let uid = r.add(1);
+    r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
     let file = r.d.0.join(DANTE_FILE);
     fs::write(&file, "x").unwrap();
     r.restart();
-    let delay = |r: &Rig| r.c.lines().unwrap().document.map(|d| d.chain.delay_ms);
+    let delay = |r: &Rig| r.c.lines().unwrap().lines.first().map(|l| l.delay_ms);
     assert_eq!(delay(&r), Some(5), "the copy before it");
     assert!(r
         .alert(AlertKind::LinesFile)
@@ -1164,7 +1164,7 @@ fn a_change_that_cannot_be_saved_changes_nothing() {
     };
     not(r.c.route_line(now, now, uid, 1, s));
     not(r.c.remove_line(now, now, uid));
-    not(r.c.set_line_delay(now, now, 10));
+    not(r.c.set_block_delay(now, now, uid, 10));
     not(r.c.add_amp(now, 2, 2).map(drop));
     assert_eq!(r.c.lines().unwrap().document.cloned(), before);
     r.run(3_000);
@@ -1278,7 +1278,7 @@ fn a_pinned_engine_changes_no_line() {
     assert_eq!(c.lines().unwrap().why_not, None, "it carries what is there");
     let t = 100_000;
     assert_eq!(c.remove_line(t, t, uid), Err(Refused::Pinned));
-    assert_eq!(c.set_line_delay(t, t, 10), Err(Refused::Pinned));
+    assert_eq!(c.set_block_delay(t, t, uid, 10), Err(Refused::Pinned));
     assert_eq!(c.add_amp(t, 2, 2), Err(Refused::Pinned));
 }
 

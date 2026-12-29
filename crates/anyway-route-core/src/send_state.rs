@@ -370,6 +370,12 @@ pub struct Carried {
     pub late_ms: Option<u32>,
 }
 
+/// How long after its timestamp a block of `delay_ms` sends a frame, in frames at 48 kHz: the
+/// delay less what a Dante receiver adds ([`DANTE_AES67_LATENCY_MS`]).
+pub fn line_shift_frames(delay_ms: u16) -> u32 {
+    u32::from(delay_ms.saturating_sub(DANTE_AES67_LATENCY_MS)) * 48
+}
+
 /// What a channel whose audio comes too late for a delay of `delay_ms` says after "its audio comes"
 /// or "its packets come", by how late its source is measured to be (`late_ms`): 10 ms is offered
 /// only where it covers that. A line sends a frame `delay_ms` less [`DANTE_AES67_LATENCY_MS`] after
@@ -1576,18 +1582,12 @@ impl SendMachine {
         self.finish(acts)
     }
 
-    /// S10: a Dante line added, or changed as a whole (its delay). `id`: its send's.
-    pub fn upsert_line(
-        &mut self,
-        now_ms: u64,
-        id: u32,
-        line: &DanteLine,
-        delay_ms: u16,
-    ) -> Vec<SendAction> {
-        let shift = u32::from(delay_ms.saturating_sub(DANTE_AES67_LATENCY_MS)) * 48;
+    /// S10: a Dante line added, or changed as a whole (its own delay, its name, its labels). `id`:
+    /// its send's.
+    pub fn upsert_line(&mut self, now_ms: u64, id: u32, line: &DanteLine) -> Vec<SendAction> {
         let feed = Feed::Line {
             channels: line.channels,
-            shift_frames: shift,
+            shift_frames: line_shift_frames(line.delay_ms),
             ssrc: line.ssrc(),
             origin: line.origin,
             channel_names: channel_names(line),

@@ -809,7 +809,7 @@ fn a_unit_accepted_on_the_other_computer_is_the_one_here() {
 #[test]
 fn a_file_that_can_be_read_again_is() {
     let mut r = Rig::new("found-unread", &[]);
-    r.add(1);
+    let uid = r.add(1);
     r.add(2);
     r.c.stopping(r.now, r.now);
     let file = r.d.0.join(DANTE_FILE);
@@ -821,21 +821,21 @@ fn a_file_that_can_be_read_again_is() {
     assert_eq!(r.open.len(), 1, "the copy before it, with one line");
     let said = r.alert(AlertKind::LinesFile).unwrap();
     assert!(said.contains("no line can be changed"), "{said}");
-    let refused = r.c.set_line_delay(r.now, r.now, 10);
+    let refused = r.c.set_block_delay(r.now, r.now, uid, 10);
     assert!(refused.is_err());
     fs::remove_dir(&file).unwrap();
     fs::write(&file, text).unwrap();
     r.run(31_000);
     assert_eq!((r.open.len(), r.opened), (2, 2), "the first goes on");
     assert_eq!(r.alerts(), [""; 0]);
-    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
 }
 
 #[test]
 fn lines_that_were_lost_are_said_at_each_start_until_there_are_lines_again() {
     let mut r = Rig::new("found-lost", &[]);
-    r.add(1);
-    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    let uid = r.add(1);
+    r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
     for f in [DANTE_FILE, "dante.toml.previous"] {
         fs::write(r.d.0.join(f), "x").unwrap();
     }

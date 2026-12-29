@@ -1544,7 +1544,8 @@ fn sounding(heard: &[Heard]) -> Vec<LineHeard> {
 impl Sim {
     fn line(&mut self, delay_ms: u16) -> Vec<SendAction> {
         self.call(|m, now| {
-            let acts = m.upsert_line(now, LINE, &line(), delay_ms);
+            let line = Line { delay_ms, ..line() };
+            let acts = m.upsert_line(now, LINE, &line);
             m.line_lacks(LINE, true, false);
             acts
         })
@@ -1617,7 +1618,7 @@ fn a_block_is_announced_under_its_own_name() {
         "a name that is not the legacy one"
     );
     sim.call(|m, now| {
-        let acts = m.upsert_line(now, LINE, &block, 5);
+        let acts = m.upsert_line(now, LINE, &block);
         m.line_lacks(LINE, true, false);
         acts
     });

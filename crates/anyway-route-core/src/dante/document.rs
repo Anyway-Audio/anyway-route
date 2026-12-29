@@ -318,9 +318,10 @@ pub struct Document {
 pub struct Chain {
     /// By which rules packets are made ([`RULES`]): all the computers that send must know them.
     pub rules: u32,
-    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`]. Version 1's, for
-    /// what still sends by it until each block's [`Line::delay_ms`] is used: written only where it is
-    /// not the first of them (expand, then contract: it goes with its last reader).
+    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`]. Version 1's: each
+    /// block sends by its own [`Line::delay_ms`], and nothing sends by this or changes it any more;
+    /// written only where it is not the first of them (expand, then contract: it goes with its last
+    /// reader).
     #[serde(default = "first_delay", skip_serializing_if = "is_first_delay")]
     pub delay_ms: u16,
     /// The computers that carry the lines, first to last. The first version knows one.
@@ -2092,20 +2093,6 @@ impl Document {
         }
         self.count_line(own, uid);
         Ok(())
-    }
-
-    /// False when it was so already.
-    pub fn set_delay(&mut self, own: Id, ms: u16) -> Result<bool, LineError> {
-        if !DELAYS_MS.contains(&ms) {
-            return Err(LineError::BadDelay(ms));
-        }
-        // Of two versions, the one that holds, chosen again, settles it.
-        if self.chain.delay_ms == ms && self.kept_chains.is_empty() {
-            return Ok(false);
-        }
-        self.chain.delay_ms = ms;
-        self.count_chain(own);
-        Ok(true)
     }
 
     /// The computers that carry the lines, first to last. The first version knows one.

@@ -117,6 +117,10 @@ impl Lines {
         self.call(en::SET_DANTE_BLOCK_HOME, &(uid, home))
     }
 
+    fn delay(&mut self, uid: [u8; 16], ms: u16) -> Result<(), OcaStatus> {
+        self.call(en::SET_DANTE_BLOCK_DELAY, &(uid, ms))
+    }
+
     fn route(
         &mut self,
         uid: [u8; 16],
@@ -282,11 +286,12 @@ fn a_block_is_added_renamed_labelled_routed_and_removed_and_each_change_is_one_s
     let changes = |l: &Lines| l.file().0.lines[0].change_count();
     let first = changes(&l);
     // Each change one save and one change of the block; the same again, none.
-    let steps: [(&str, Step); 4] = [
+    let steps: [(&str, Step); 5] = [
         ("rename", |l, uid| l.rename(uid, "Foyer")),
         ("label", |l, uid| l.label(uid, 1, "Amp L")),
         ("label cleared", |l, uid| l.label(uid, 1, "")),
         ("home", |l, uid| l.home(uid, OWN)),
+        ("delay", |l, uid| l.delay(uid, 10)),
     ];
     let mut count = first;
     for (what, step) in steps {
@@ -304,9 +309,14 @@ fn a_block_is_added_renamed_labelled_routed_and_removed_and_each_change_is_one_s
     }
     let now = l.blocks().blocks.remove(0);
     assert_eq!(
-        (now.name.as_str(), now.channels[0].label.as_str()),
-        ("Foyer", "")
+        (
+            now.name.as_str(),
+            now.channels[0].label.as_str(),
+            now.delay_ms
+        ),
+        ("Foyer", "", 10)
     );
+    assert_eq!(l.delay(made.uid, 7), Err(OcaStatus::ParameterOutOfRange));
     l.label(made.uid, 2, "Amp R").unwrap();
     assert_eq!(l.blocks().blocks[0].channels[1].label, "Amp R");
     let history = said(&l.core);
@@ -315,6 +325,7 @@ fn a_block_is_added_renamed_labelled_routed_and_removed_and_each_change_is_one_s
         "Stage amps renamed Foyer",
         "Foyer channel 1 labelled Amp L",
         "Foyer channel 1: no label",
+        "Foyer: delay to Dante 10 ms",
     ] {
         assert!(history.contains(words), "{words}: {history}");
     }

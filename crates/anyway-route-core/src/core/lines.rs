@@ -507,6 +507,9 @@ fn changed_by(was: Option<&Document>, now: &Document) -> (Vec<Words>, Vec<Words>
         if line.receiver.device != new.receiver.device {
             said.push(entry!(Info, Control, "{} is for another unit", named(line)));
         }
+        if line.delay_ms != new.delay_ms {
+            said.push(delay_words(new));
+        }
         let kept = |d: &Document| d.kept_lines.iter().filter(|l| l.uid == line.uid).count();
         if was.is_some_and(|d| kept(d) < kept(now)) {
             said.push(entry!(
@@ -523,9 +526,6 @@ fn changed_by(was: Option<&Document>, now: &Document) -> (Vec<Words>, Vec<Words>
         }
     }
     if let Some(was) = was {
-        if was.chain.delay_ms != now.chain.delay_ms {
-            said.push(delay_words(now.chain.delay_ms));
-        }
         if was.chain.computers != now.chain.computers {
             said.push(carried_by(&carrier(now)));
         }
@@ -533,8 +533,15 @@ fn changed_by(was: Option<&Document>, now: &Document) -> (Vec<Words>, Vec<Words>
     (said, away)
 }
 
-fn delay_words(ms: u16) -> Words {
-    entry!(Info, Control, "delay to Dante: {} ms", ms)
+/// "Stage amps: delay to Dante 10 ms".
+fn delay_words(line: &Line) -> Words {
+    entry!(
+        Info,
+        Control,
+        "{}: delay to Dante {} ms",
+        own(line),
+        line.delay_ms
+    )
 }
 
 fn carried_by(name: &str) -> Words {
@@ -1279,11 +1286,23 @@ impl Core {
         Ok(())
     }
 
-    /// The delay of every line, 5 or 10 ms: each is opened again, with a short gap.
-    pub fn set_line_delay(&mut self, now_ms: u64, unix_ms: u64, ms: u16) -> Result<(), Refused> {
-        let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.set_delay(own, ms));
-        self.said(unix_ms, "the delay to Dante was not changed", done)?;
-        self.say(unix_ms, 0, delay_words(ms));
+    /// A block's delay, 5 or 10 ms, from a source's timestamp to its receivers' output: that block
+    /// alone is opened again (the same session), with a short gap; the others play on.
+    pub fn set_block_delay(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        uid: Id,
+        ms: u16,
+    ) -> Result<(), Refused> {
+        let was = self.block_name(uid);
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| {
+            doc.set_block_delay(own, uid, ms)
+        });
+        let what = self.block_words(&was, "was not given another delay".into());
+        if self.said(unix_ms, what, done)? {
+            self.say_line(unix_ms, uid, delay_words);
+        }
         Ok(())
     }
 
@@ -1852,7 +1871,7 @@ impl Core {
                 continue;
             };
             let Some(why) = self.why_silent(l, line, r, *state) else {
-                let long = self.packets_too_long(l, r, doc.chain.delay_ms);
+                let long = self.packets_too_long(l, r, line.delay_ms);
                 let loses = self.sends.line_loses(id, channel);
                 let loses =
                     loses.map(|w| entry!(Error, Stream, "{}: {}", line::name(&r.stream), w));
@@ -2337,11 +2356,10 @@ impl Core {
                 l.ids.insert(*uid, id);
             }
         }
-        let delay = l.doc.as_ref().map_or(0, |d| d.chain.delay_ms);
         for line in sent {
             let id = l.ids[&line.uid];
             self.line_names.insert(id, line.name.clone());
-            let acts = self.sends.upsert_line(now_ms, id, line, delay);
+            let acts = self.sends.upsert_line(now_ms, id, line);
             self.apply_sends(unix_ms, acts);
         }
         let ids = l
@@ -2869,12 +2887,10 @@ impl Core {
             let text = entry!(
                 Warn,
                 File,
-                "who carries the Dante lines, or their delay, was changed on two computers while they were apart. It is {} and {} ms; {} chose {} and {} ms. Choose again",
+                "who carries the Dante lines was changed on two computers while they were apart. It is {}; {} chose {}. Choose again",
                 line::name(carrier(doc)),
-                doc.chain.delay_ms,
                 name_of(doc, kept.by, l.own),
-                line::name(kept.computers.first().map_or("", |c| c.name.as_str())),
-                kept.delay_ms
+                line::name(kept.computers.first().map_or("", |c| c.name.as_str()))
             );
             out.push((AlertKind::LineVersions, text));
         }
@@ -2967,12 +2983,10 @@ fn overtaken(was: &Document, now: &Document, here: Id) -> Vec<Words> {
         out.push(entry!(
             Warn,
             File,
-            "{} was to carry the Dante lines at {} ms, as chosen here; a document more than {} changes ahead came, and it is {} and {} ms now. Look whether that is right, and choose again",
+            "{} was to carry the Dante lines, as chosen here; a document more than {} changes ahead came, and it is {} now. Look whether that is right, and choose again",
             line::name(carrier(was)),
-            was.chain.delay_ms,
             MAX_BEFORE,
-            line::name(carrier(now)),
-            now.chain.delay_ms
+            line::name(carrier(now))
         ));
     }
     out

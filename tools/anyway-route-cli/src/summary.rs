@@ -141,7 +141,6 @@ fn dante_lines(core: &Core) -> Vec<(u32, Line)> {
         return Vec::new();
     };
     let why_not = now.why_not.map(|why| entry!(Info, Stream, "; {}", why));
-    let delay_ms = now.document.map_or(0, |d| d.chain.delay_ms);
     let (mut well, all) = (0, now.lines.len());
     let mut each = Vec::new();
     for l in &now.lines {
@@ -156,7 +155,15 @@ fn dante_lines(core: &Core) -> Vec<(u32, Line)> {
             (true, false) => "another computer sends it".into(),
             (false, _) => entry!(Info, Stream, "{}", line::joined(&wrong, "; ")),
         };
-        let line = entry!(Info, Stream, "{}Dante line {}: {}", SUMMARY, name, how);
+        let line = entry!(
+            Info,
+            Stream,
+            "{}Dante line {}, {} ms: {}",
+            SUMMARY,
+            name,
+            l.delay_ms,
+            how
+        );
         let level = match wrong.is_empty() {
             true => line::Level::Info,
             false => line::Level::Warn,
@@ -166,11 +173,10 @@ fn dante_lines(core: &Core) -> Vec<(u32, Line)> {
     let head = entry!(
         Info,
         Stream,
-        "{}Dante lines: {} of {} are well, {} ms{}",
+        "{}Dante lines: {} of {} are well{}",
         SUMMARY,
         well,
         all,
-        delay_ms,
         why_not
     );
     each.insert(0, (0, head));
@@ -364,9 +370,9 @@ mod tests {
         }
         let all = of_lines(&core);
         assert_eq!(all.len(), 17, "{all:#?}");
-        assert_eq!(all[0], "the state now: Dante lines: 0 of 16 are well, 5 ms");
+        assert_eq!(all[0], "the state now: Dante lines: 0 of 16 are well");
         for (n, l) in (1..).zip(&all[1..]) {
-            let of = format!("{SUMMARY}Dante line Amp {n}: ");
+            let of = format!("{SUMMARY}Dante line Amp {n}, 5 ms: ");
             assert!(l.starts_with(&of) && l.len() > of.len() + 5, "{l}");
             assert_eq!((l.level, l.area), (line::Level::Warn, line::Area::Stream));
             assert!(l.is_of_work());

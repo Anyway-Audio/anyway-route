@@ -76,7 +76,9 @@ pub(super) fn edit(
     let mut later =
         |what: &'static str| Err(core.line_refused(unix_ms, LineError::NotBuilt(what).into()));
     Some(match change {
-        Change::SetDanteBlockDelay { .. } => later("a block's own delay"),
+        Change::SetDanteBlockDelay { uid, ms } => {
+            done(core.set_block_delay(now_ms, unix_ms, Id(*uid), *ms))
+        }
         Change::TakeOverDanteBlocks(_) => later("Take over now"),
         Change::SetDanteBlockOrder { .. } => later("the order of the blocks"),
         Change::RebalanceDanteBlocks => later("Rebalance"),

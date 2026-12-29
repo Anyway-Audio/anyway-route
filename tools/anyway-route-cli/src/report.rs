@@ -524,10 +524,9 @@ fn dante(t: &mut String, place: &Place, blank: &mut Blank) {
     let line = entry!(
         Info,
         Stream,
-        "version {}, rules {}, {} ms, carried by {}",
+        "version {}, rules {}, carried by {}",
         doc.version,
         doc.chain.rules,
-        doc.chain.delay_ms,
         line::joined(&computers, ", ")
     );
     let _ = writeln!(t, "{}", blank.line(&line));
@@ -579,11 +578,12 @@ fn dante_line(l: &document::Line) -> Line {
     entry!(
         Info,
         Stream,
-        "{} (number {}){}, {} channels to {}:{}, from {}{}{}",
+        "{} (number {}){}, {} channels, {} ms, to {}:{}, from {}{}{}",
         line::name(&l.name),
         l.number,
         receiver,
         l.channels,
+        l.delay_ms,
         l.group,
         l.port,
         l.origin,
@@ -1142,7 +1142,7 @@ mod tests {
             core.refuse_document(now);
             core.take_lines(now, now, "Mallory is no document")
                 .unwrap_err();
-            core.set_line_delay(now, now, 10).unwrap();
+            core.set_block_delay(now, now, uids[0], 10).unwrap();
             // Another unit has a receiver's name; then nobody has any.
             core.set_engines(now, found(&receivers, 40));
         });
@@ -1208,10 +1208,10 @@ mod tests {
         clean(&told);
         // What helps the search is there: which lines, how each stands and why.
         for kept in [
-            "== Dante lines\nversion 2, rules 1, 10 ms, carried by name-",
-            "name-1 (number 1), 2 channels to 239.69.",
+            "== Dante lines\nversion 2, rules 1, carried by name-",
+            "name-1 (number 1), 2 channels, 10 ms, to 239.69.",
             ", from addr-5; labels: 1 name-7; channel 1: name-",
-            "Dante lines: 0 of 3 are well, 10 ms",
+            "Dante lines: 0 of 3 are well",
             "Dante line name-",
             "already sends to name-6's address",
             "E stream [0] alert: another device sends to a Dante line's address: ",
