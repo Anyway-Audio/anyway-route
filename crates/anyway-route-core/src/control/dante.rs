@@ -57,6 +57,10 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         | LineError::NoDocument(_)
         | LineError::Namesake { .. } => FaceRefused::InTheWay,
         LineError::NoAddress | LineError::Newer(_) => FaceRefused::Failed,
+        LineError::TooManyBlocks { .. } | LineError::TooManyChannels { .. } => FaceRefused::TooMany,
+        LineError::BadSize(_) | LineError::BadOrder => FaceRefused::OutOfRange,
+        LineError::BadName | LineError::BadLabel => FaceRefused::BadText,
+        LineError::NameTaken(_) | LineError::HomeOfBlocks(_) => FaceRefused::InTheWay,
     }
 }
 

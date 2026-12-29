@@ -1031,6 +1031,7 @@ fn a_copied_folder_sends_nothing() {
     let me = Computer {
         id: other,
         name: "Rack".into(),
+        ..Computer::default()
     };
     c.set_line_carriers(20_000, 20_000, vec![me]).unwrap();
     assert!(c
@@ -1066,7 +1067,7 @@ fn a_damaged_file_is_said_and_a_newer_one_is_left_alone() {
         .unwrap()
         .contains("the lines are lost"));
 
-    let text = "version = 2\n";
+    let text = "version = 3\n";
     fs::write(&file, text).unwrap();
     r.restart();
     r.run(LOOK_FIRST_MS);

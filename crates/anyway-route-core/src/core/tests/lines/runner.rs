@@ -239,6 +239,7 @@ fn the_runner_can_tell_what_is_for_a_line() {
     let other = vec![Computer {
         id: computer(9),
         name: "Rack".into(),
+        ..Computer::default()
     }];
     r.c.set_line_carriers(r.now, r.now, other).unwrap();
     assert!(!r.c.sends_lines());

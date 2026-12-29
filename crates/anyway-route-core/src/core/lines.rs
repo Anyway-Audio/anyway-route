@@ -1163,7 +1163,15 @@ impl Core {
         let may = self.may_carry(now_ms, id).map_err(Refused::from);
         self.said(unix_ms, "who carries the Dante lines was not changed", may)?;
         let name = self.computer_name(id);
-        self.set_line_carriers(now_ms, unix_ms, vec![Computer { id, name }])
+        self.set_line_carriers(
+            now_ms,
+            unix_ms,
+            vec![Computer {
+                id,
+                name,
+                ..Computer::default()
+            }],
+        )
     }
 
     fn may_carry(&self, now_ms: u64, id: Id) -> Result<(), LineError> {
@@ -1236,6 +1244,8 @@ impl Core {
             sources: self.patch.profile.line_sources(),
             lines: self.patch.profile.lines(),
             bytes: self.patch.profile.document_bytes(),
+            blocks: self.patch.profile.lines(),
+            channels: self.patch.profile.block_channels(),
         };
         let l = self.lines.as_mut().ok_or(LineError::NotHere)?;
         if let Some(why) = &l.not_read {

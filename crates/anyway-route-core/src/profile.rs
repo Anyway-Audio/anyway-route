@@ -51,6 +51,12 @@ impl Profile {
         self.of(16, 4)
     }
 
+    /// The channels of the Dante output blocks it sends, all together: as many as its lines'
+    /// places ([`Profile::lines`]) of 8 channels each.
+    pub fn block_channels(self) -> usize {
+        self.of(128, 32)
+    }
+
     /// Streams received for Dante lines alone, beside the patch's.
     pub fn line_sources(self) -> usize {
         self.of(MAX_SUBSCRIPTIONS, 4)

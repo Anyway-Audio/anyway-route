@@ -11,7 +11,11 @@ use crate::profile::Profile;
 
 fn one(id: Id, name: &str) -> Vec<Computer> {
     let name = name.to_string();
-    vec![Computer { id, name }]
+    vec![Computer {
+        id,
+        name,
+        ..Computer::default()
+    }]
 }
 
 /// A line made on computer `by`, which was apart.

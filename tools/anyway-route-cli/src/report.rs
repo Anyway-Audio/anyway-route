@@ -1199,7 +1199,7 @@ mod tests {
         clean(&told);
         // What helps the search is there: which lines, how each stands and why.
         for kept in [
-            "== Dante lines\nversion 1, rules 1, 10 ms, carried by name-",
+            "== Dante lines\nversion 2, rules 1, 10 ms, carried by name-",
             "Anyway Out 1 for name-",
             "Dante lines: 0 of 3 are well, 10 ms",
             "Dante line Anyway Out 1 for name-",
@@ -1227,7 +1227,7 @@ mod tests {
         let told = report(&mut Blank::new(false, None));
         clean(&told);
         assert!(
-            told.contains("this is the copy before it:\nversion 1"),
+            told.contains("this is the copy before it:\nversion 2"),
             "{told}"
         );
         let second = log("two");

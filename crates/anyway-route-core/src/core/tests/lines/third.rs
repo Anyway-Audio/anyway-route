@@ -215,6 +215,7 @@ fn after_the_last_line_of_another_computer_a_new_one_can_be_made() {
     let other = Computer {
         id: Id([9; 16]),
         name: "Rack".into(),
+        ..Computer::default()
     };
     r.c.set_line_carriers(r.now, r.now, vec![other]).unwrap();
     r.c.remove_line(r.now, r.now, uid).unwrap();

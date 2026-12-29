@@ -9,6 +9,13 @@ beside the [patch file](patch-file.md). There is none until the first line is ma
 real Dante device has been tried with them yet. The format has a version number of its own; from
 0.1.0-beta.8 on, a change that an older program could not read gets a new number.
 
+**Version 2: Dante output blocks.** From the release after 0.1.0-beta.8 the file is version 2. A line
+becomes a **block**: one stream with a fixed address, session and SSRC as before, now with a name, a
+label per channel, a delay and a home engine of its own, and no receiver. The blocks have an order,
+their priority. A version 1 file is read as blocks and written back as version 2, which beta.8 does
+not read; it is kept first ([Back to beta.8](#back-to-beta8)). What is said below of lines holds for
+blocks unless the section on version 2 says otherwise.
+
 **One computer carries the lines.** What is said below of two computers with one line, and of copies that
 meet, is built and tried in the lab, and out of reach in a release: no document is taken from another
 computer, and a file that names two computers sends nothing and says so.
@@ -17,7 +24,122 @@ computer, and a file that names two computers sends nothing and says so.
 there, a file that does not match it counts as damaged: one changed digit could be another
 address or another channel.
 
-## One document for a system
+## Version 2
+
+```toml
+version = 2
+system = "9f3a5c0e7b2d4a6188c1d0e2f4a6b8c0"  # as in version 1 (below), and so are
+own_id = "0123456789abcdef0123456789abcdef"  # last_number, gone, [chain] but for its delay_ms
+last_number = 3
+
+[chain]
+rules = 1
+by = "0123456789abcdef0123456789abcdef"
+
+[[chain.computers]]
+id = "0123456789abcdef0123456789abcdef"
+name = "Rack PC"
+kind = "conductor"                           # or "node", which is not written
+rank = "primary"                             # or "secondary"; none is not written
+
+[[chain.computers]]
+id = "fedcba9876543210fedcba9876543210"
+name = "Pi 2"
+max_blocks = 4                               # its profile's; 0, not written: the ordinary 16
+max_channels = 32                            # 0, not written: the ordinary 128
+
+[chain.changes]
+0123456789abcdef0123456789abcdef = 2
+
+[chain.past]
+mark = "2-11223344"
+before = ["1-88776655"]
+
+[order]                                      # the blocks' priority, a version as the chain is
+blocks = ["c4ca4238a0b923820dcc509a6f75849b"]
+rebalance = 1                                # how often Rebalance was pressed
+by = "0123456789abcdef0123456789abcdef"
+
+[order.changes]
+0123456789abcdef0123456789abcdef = 3
+
+[order.past]
+mark = "3-0badf00d"
+before = ["2-12345678", "1-9abcdef0"]
+
+[[line]]                                     # a block
+uid = "c4ca4238a0b923820dcc509a6f75849b"
+number = 3                                   # never shown; numbers stay as in version 1
+session_id = 123456
+origin = "192.0.2.10"
+group = "239.69.12.7"
+port = 5004
+channels = 2                                 # a new block: 1, 2, 4 or 8; one read from version 1: 1 to 8
+name = "Stage amps"                          # what Dante Controller lists: the session's name
+labels = ["Amp L", ""]                       # one per channel; "" where there is none
+delay_ms = 5                                 # 5 or 10, of this block
+home = "0123456789abcdef0123456789abcdef"    # the engine that sends it where that is heard
+by = "0123456789abcdef0123456789abcdef"
+
+[line.changes]                               # [line.changes], [line.past] and [[line.route]] as
+0123456789abcdef0123456789abcdef = 7         # in version 1; no [line.receiver]
+
+[line.past]
+mark = "7-00c0ffee"
+before = ["6-01234567", "5-fedcba98"]
+forgotten = 4
+
+[[line.route]]
+channel = 1
+stream = "Stage box : 1"
+from = 2
+```
+
+`kept_orders` holds orders set on another computer while the two were apart, as `kept_chains` does.
+
+- **Names.** A block's name is 1 to 63 bytes of text. Two names that differ only in case, in spaces
+  around them or in how many between their words are one name: Dante Controller lists transmitters by
+  name, so a name like another block's, or like a stream's that is announced, is refused, naming the
+  other. Renaming asks nothing: a Dante receiver kept its subscription when the session's name changed
+  (MEASURED 2026-12-29).
+- **Labels** are up to 40 bytes of text, without a comma, CR or LF (they are written in the
+  description's `i=` line, as a Dante device writes its own).
+- **Limits** are per home engine: 16 blocks and 128 channels, 4 and 32 with `--profile small`. A block
+  takes one place whatever its size. One past either is refused before anything changes, the blocks
+  first, then the channels: "16 of 16 Dante output blocks on Pi 2. Add a conductor, or put the block on
+  another engine". A home that is not in the chain yet is put at its end with its name and limits.
+- **The order.** `blocks` lists blocks top first. A block it does not name (a new one) comes after
+  those it names, by number; a removed one is passed over. Setting it names each block once, and only
+  blocks that are there. Two orders set apart are both kept; the one set on the computer that stands
+  earlier in the chain holds, by the same rule as the chain's, so every engine ends with the same.
+  Each rename, label, delay, home, order and Rebalance is one change; what an engine learns is none.
+- `[chain] delay_ms` is version 1's: it is written only while it is 10, for what still sends by it, and
+  goes away once each block's own is used.
+
+### From version 1
+
+Each line becomes one block, and keeps its `uid` (so its SSRC), number, session, origin, group, port,
+channels, routes, counts and marks. It gets the name of its receiver (of two receivers of one name,
+the second's has " 2" after it, the third's " 3", by number), empty labels, the chain's `delay_ms`, and
+the chain's first computer as its home; the order is the lines by number. Its receiver is not kept. A
+line of 3, 5, 6 or 7 channels stays so. Every engine that reads the same file makes the same blocks.
+
+### Back to beta.8
+
+0.1.0-beta.8 refuses a version 2 file as newer and sends nothing, so every receiver subscribed to its
+lines goes silent. The first time Anyway Route loads a version 1 `dante.toml` (or recovers from a version
+1 `dante.toml.previous`), it keeps that file byte for byte beside it as **`dante-v1.toml`**, before
+anything is saved. Nothing writes it again; where it cannot be written, nothing is written at all and
+no block can be changed. To go back:
+
+1. Stop Anyway Route.
+2. Put `dante-v1.toml` in the place of `dante.toml` (rename it), and delete `dante.toml.previous`.
+3. Install and start 0.1.0-beta.8. Its lines have their old addresses, so the receivers play again.
+
+What was changed since the upgrade (blocks, names, routes) is not in that file. Upgrading again reads it
+as blocks once more; the `dante-v1.toml` that is there stays.
+
+## One document for a system (version 1, as 0.1.0-beta.8 wrote it)
 
 The file is the same on every computer of a system but for `own_id`. That is why a line is known by
 its `uid`, never by its number, and a source by its stream's name, never by a subscription of one
@@ -170,7 +292,8 @@ addresses, and every receiver is subscribed again in Dante Controller.
   is there is not written over: it is from before the first document that took something. Once a person
   has changed the lines here it is `dante.toml.before.seen`, until the next.
 - A `version` that is newer than the program is left alone: no line is sent, and none can be
-  changed.
+  changed. A version 1 file is read as blocks; it is kept as `dante-v1.toml` first ([Back to
+  beta.8](#back-to-beta8)).
 - What the engine learns (`unit`, `sdp`, a receiver's new name) is saved at most once a second and is no
   change of a person's: it is not counted.
 

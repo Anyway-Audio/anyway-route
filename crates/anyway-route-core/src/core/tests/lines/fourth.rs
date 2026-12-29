@@ -276,6 +276,7 @@ fn an_alert_of_another_computers_line_names_a_button_only_where_it_is() {
     let rack = Computer {
         id: Id([9; 16]),
         name: "Rack".into(),
+        ..Computer::default()
     };
     let button = format!("press {CARRY_HERE} under Dante lines on this computer's own page");
     let mut r = Rig::new("fourth-words", &[]);

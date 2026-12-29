@@ -212,6 +212,7 @@ fn document(o: &Options) -> Result<(), Failed> {
         .map(|(n, id)| Computer {
             id: *id,
             name: format!("Lab {n}"),
+            ..Computer::default()
         })
         .collect();
     let mut plan = String::new();

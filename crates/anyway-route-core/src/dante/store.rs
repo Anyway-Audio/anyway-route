@@ -8,6 +8,11 @@
 //! damaged, since a changed digit could be another group or another channel. So does one that has
 //! another address or session for a line than the copy before it: those never change. There is none
 //! until the first line is made.
+//!
+//! **Version 1**, beta.8's, is read as blocks and written as version 2, which beta.8 does not read.
+//! So the first time a version 1 file is loaded it is kept as it is, byte for byte, beside it as
+//! `dante-v1.toml`: going back to beta.8 is putting that back as `dante.toml`. Nothing writes it
+//! again.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +27,9 @@ use crate::store::{
 
 /// The file beside the patch file.
 pub const DANTE_FILE: &str = "dante.toml";
+
+/// The version 1 file as it was before this program first read it: the way back to beta.8.
+pub const V1_FILE: &str = "dante-v1.toml";
 
 /// The most bytes of it that are read: far past what its limits come to.
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -167,7 +175,7 @@ impl DanteStore {
         }
         let (why, damaged) = match (file, &copy) {
             (Read::Document(d), Read::Document(before)) => match d.agrees(before) {
-                Ok(()) => return Loaded::Document(d),
+                Ok(()) => return self.keeping_v1(&self.path.clone(), Loaded::Document(d)),
                 Err(n) => {
                     let why = entry!(
                         Error,
@@ -179,7 +187,9 @@ impl DanteStore {
                     (why, true)
                 }
             },
-            (Read::Document(d), _) => return Loaded::Document(d),
+            (Read::Document(d), _) => {
+                return self.keeping_v1(&self.path.clone(), Loaded::Document(d))
+            }
             (Read::LeftAlone(why), _) => return self.leave_alone(why),
             (Read::Unreadable(why), _) => {
                 self.left_alone = true;
@@ -201,7 +211,7 @@ impl DanteStore {
                 if damaged && !self.set_aside(&self.path) {
                     return self.leave_alone(why);
                 }
-                Loaded::Recovered(d, why)
+                self.keeping_v1(&previous, Loaded::Recovered(d, why))
             }
             Read::Absent if !damaged => match self.lost_before() {
                 Some(why) => Loaded::Lost(entry!(Error, File, "{}: {}", why, LOST)),
@@ -217,6 +227,68 @@ impl DanteStore {
                 self.lost(why, &[&both[0], &both[1]])
             }
         }
+    }
+
+    /// What was loaded from file `from`, its version 1 text kept first ([`DanteStore::keep_v1`]).
+    /// Where that cannot be kept nothing is written, so that no save takes the way back: what was
+    /// read is sent, and no line can be changed.
+    fn keeping_v1(&mut self, from: &Path, loaded: Loaded) -> Loaded {
+        #[derive(serde::Deserialize)]
+        struct VersionOnly {
+            version: u32,
+        }
+        let text = std::fs::read_to_string(from).unwrap_or_default();
+        let version = toml::from_str::<VersionOnly>(&text).map(|v| v.version);
+        if self.mode != Mode::Normal || version != Ok(1) {
+            return loaded;
+        }
+        match self.keep_v1(&text) {
+            Ok(()) => loaded,
+            Err(e) => {
+                self.left_alone = true;
+                let doc = match loaded {
+                    Loaded::Document(d) | Loaded::Recovered(d, _) => Some(d),
+                    _ => None,
+                };
+                let kept = self.v1_path();
+                let at = line::path(&kept);
+                let why = entry!(
+                    Error,
+                    File,
+                    "{} could not be written: {}",
+                    at,
+                    line::other(e)
+                );
+                Loaded::NotRead(why, doc)
+            }
+        }
+    }
+
+    fn v1_path(&self) -> PathBuf {
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        dir.join(V1_FILE)
+    }
+
+    /// Writes `text`, a version 1 file as it was read, beside the file as [`V1_FILE`], whole or not
+    /// at all; never where one is there already, and nothing in a mode that writes nothing.
+    pub fn keep_v1(&self, text: &str) -> io::Result<()> {
+        let kept = self.v1_path();
+        if self.mode != Mode::Normal || kept.symlink_metadata().is_ok() {
+            return Ok(());
+        }
+        let tmp = with_suffix(&kept, ".tmp");
+        let written = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &kept)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        sync_folder(&kept);
+        written
     }
 
     /// A damaged file of an earlier start that nothing has taken the place of since.

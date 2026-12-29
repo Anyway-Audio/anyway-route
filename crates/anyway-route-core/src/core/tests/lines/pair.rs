@@ -105,6 +105,7 @@ impl Net {
             .map(|k| Computer {
                 id: computer(k),
                 name: format!("C{k}"),
+                ..Computer::default()
             })
             .collect();
         let machine = |k: u8| {

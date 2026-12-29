@@ -401,7 +401,7 @@ fn a_line_that_is_not_sent_says_why() {
             put_file(r, &d);
         }, "rules 2"),
         ("another carries them and is not there", |r| {
-            let rack = Computer { id: computer(9), name: "Rack".into() };
+            let rack = Computer { id: computer(9), name: "Rack".into(), ..Computer::default() };
             r.c.set_line_carriers(r.now, r.now, vec![rack]).unwrap();
         }, "Rack carries the Dante lines, and it is not heard"),
         ("this computer with a new device ID", |r| {
@@ -463,6 +463,7 @@ fn a_line_that_another_computer_sends_is_not_silent() {
     let rack = Computer {
         id: computer(9),
         name: "Rack".into(),
+        ..Computer::default()
     };
     r.c.set_line_carriers(r.now, r.now, vec![rack]).unwrap();
     r.take();

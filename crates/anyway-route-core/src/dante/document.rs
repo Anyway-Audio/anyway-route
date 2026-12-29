@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The system's Dante lines as one document (docs/dante-lines-file.md): the computers that carry
-//! them, the delay, each line with its receiver and what its channels carry. Every computer of a
-//! system keeps a copy, so what is written here means the same on each: a line is known by its
-//! `uid`, a source by its stream's name.
+//! The system's Dante output blocks as one document (docs/dante-lines-file.md): the computers that
+//! carry them, each block with its name, labels, delay, home and what its channels carry, and the
+//! blocks' order, which is their priority. Every computer of a system keeps a copy, so what is
+//! written here means the same on each: a block is known by its `uid`, a source by its stream's name.
+//! In Rust a block keeps the name of what it was before version 2, [`Line`]; version 1, beta.8's
+//! lines for one receiver each, is read by [`v1`].
 //!
-//! **Which copy is newer** is counted, not timed. The chain, and each line, hold a count of
+//! **Names** are compared by [`name_key`], as Dante Controller lists transmitters by name: "Stage
+//! Amps" is the name of "Stage amps".
+//!
+//! **Which copy is newer** is counted, not timed. The chain, the order and each line hold a count of
 //! persons' changes for each computer that made some, and the marks of the versions they came from
 //! ([`Past`]). A version is newer than another when it came from it: none of its counts is lower, and
 //! it names the other's mark. (Counts alone do not tell a computer that was put back to an old copy,
@@ -34,11 +39,27 @@ use crate::entry;
 use crate::ident::session_id_from;
 use crate::line::{self, Level};
 use crate::patch::{check_sdp, check_text, MAX_ROUTE_CHANNEL, SEND_PORT};
-use crate::profile::{audio_bytes, in_mb};
+use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::unit::{By, Likeness, Unit};
 
-/// The version of the document's form this program writes, and the newest it reads.
-pub const DOCUMENT_VERSION: u32 = 1;
+/// The version of the document's form this program writes, and the newest it reads. 1 is beta.8's
+/// lines, read as blocks ([`v1`]).
+pub const DOCUMENT_VERSION: u32 = 2;
+/// The sizes a new block may have, in channels (Task 0, MEASURED 12-29: a Dante receiver took any
+/// channel of an 8-channel flow). A block read from version 1 keeps the size its line had, 1 to 8.
+pub const BLOCK_SIZES: [u16; 4] = [1, 2, 4, 8];
+/// What a block read from a version 1 line is called (Task 0, MEASURED 12-29: Dante Controller kept
+/// a subscription when the session's name changed).
+pub const MIGRATED_NAME: MigratedName = MigratedName::Receiver;
+/// What a block's description says it is (`a=keywds`), in Anyway Stream's words too.
+pub const BLOCK_KEYWORDS: &str = "Anyway Dante out";
+/// Whether a block's labels are written in its description (`i=`), as a Dante device writes its own
+/// (Task 0, T-B1: Dante Controller shows channel numbers, and the flows had no `i=`).
+pub const LABELS_IN_SDP: bool = true;
+/// The bytes of a block's name at most.
+pub const MAX_NAME_BYTES: usize = 63;
+/// The bytes of a channel's label at most.
+pub const MAX_LABEL_BYTES: usize = 40;
 /// The rules by which packets are made that this program knows. 1: L24 at 48 kHz, 48 frames a
 /// packet; a packet's sequence number is its first media frame divided by 48, by the full count;
 /// the SSRC is the first four bytes of the line's `uid` (1 when they are zero).
@@ -72,6 +93,45 @@ pub const DANTE_AES67_LATENCY_MS: u16 = 2;
 pub const MOST_NUMBER: u16 = 3_190;
 /// A line's name, before its number.
 pub const LINE_NAME: &str = "Anyway Out";
+
+/// How a block read from a version 1 line is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigratedName {
+    /// "Anyway Out 3", the session's name as it was.
+    LineName,
+    /// After its receiver; of two receivers of one name, the second's gets " 2".
+    Receiver,
+}
+
+/// What kind of engine a computer of the chain is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// On a Pi or a small device.
+    #[default]
+    Node,
+    /// On a PC.
+    Conductor,
+}
+
+/// Which of two conductors takes over first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rank {
+    #[default]
+    None,
+    Primary,
+    Secondary,
+}
+
+pub mod v1;
+
+/// What tells two names apart for a person reading a list: not case, not spaces around them, not
+/// how many between their words. One function for every check of a name.
+pub fn name_key(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
 
 /// An identity of 16 bytes, written as 32 lower-case hexadecimal digits: a computer's or a
 /// receiver's device ID, a line's `uid`, a system's number.
@@ -236,6 +296,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "is_no_number")]
     pub last_number: u16,
     pub chain: Chain,
+    /// The blocks' priority, top first.
+    pub order: Order,
     /// By number, then `uid`.
     #[serde(default, rename = "line", skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Line>,
@@ -246,6 +308,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_chains: Vec<Chain>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_orders: Vec<Order>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_lines: Vec<Line>,
 }
 
@@ -254,7 +318,10 @@ pub struct Document {
 pub struct Chain {
     /// By which rules packets are made ([`RULES`]): all the computers that send must know them.
     pub rules: u32,
-    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`].
+    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`]. Version 1's, for
+    /// what still sends by it until each block's [`Line::delay_ms`] is used: written only where it is
+    /// not the first of them (expand, then contract: it goes with its last reader).
+    #[serde(default = "first_delay", skip_serializing_if = "is_first_delay")]
     pub delay_ms: u16,
     /// The computers that carry the lines, first to last. The first version knows one.
     pub computers: Vec<Computer>,
@@ -264,10 +331,61 @@ pub struct Chain {
     pub past: Past,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+fn first_delay() -> u16 {
+    DELAYS_MS[0]
+}
+
+fn is_first_delay(ms: &u16) -> bool {
+    *ms == DELAYS_MS[0]
+}
+
+/// An engine of the chain, as it wrote itself in when it joined.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Computer {
     pub id: Id,
     pub name: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: Kind,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rank: Rank,
+    /// The blocks it sends at most; 0: the ordinary profile's ([`Computer::limits`]).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub max_blocks: u16,
+    /// Their channels at most; 0: the ordinary profile's.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub max_channels: u16,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+impl Computer {
+    /// The blocks, and their channels, it sends at most.
+    pub fn limits(&self) -> (usize, usize) {
+        let ordinary = Profile::Ordinary;
+        let or = |n: u16, of: usize| if n == 0 { of } else { usize::from(n) };
+        (
+            or(self.max_blocks, ordinary.lines()),
+            or(self.max_channels, ordinary.block_channels()),
+        )
+    }
+}
+
+/// The blocks' priority, top first: which are kept first when engines go offline. One setting of
+/// the system, a version as the chain is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Order {
+    /// Blocks by `uid`, top first; one removed since is passed over, and one it does not name comes
+    /// after those it does ([`Document::block_order`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<Id>,
+    /// How often a person pressed Rebalance.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rebalance: u64,
+    pub changes: Changes,
+    pub by: Id,
+    pub past: Past,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -288,6 +406,16 @@ pub struct Line {
     /// changed elsewhere (the chain): the higher one holds, whoever stands first by then.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub confirmed: u64,
+    /// What Dante Controller lists it by, its session's name ([`name_key`]).
+    pub name: String,
+    /// One for each channel; "" where there is none.
+    pub labels: Vec<String>,
+    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`].
+    pub delay_ms: u16,
+    /// The engine that sends it, where that is heard.
+    pub home: Id,
+    /// A beta.8 line's, made by [`Document::add_line`] alone: a block has none, and none is written.
+    #[serde(default, skip_serializing_if = "Receiver::is_none")]
     pub receiver: Receiver,
     /// By channel.
     #[serde(default, rename = "route", skip_serializing_if = "Vec::is_empty")]
@@ -295,7 +423,7 @@ pub struct Line {
 }
 
 /// The Dante device a line is for.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Receiver {
     /// As [`crate::unit::Unit::device`] has it: Dante's 8 bytes, then 8 zero bytes.
     pub device: Id,
@@ -420,6 +548,28 @@ pub enum LineError {
     NoAddress,
     /// The engine does not carry Dante lines.
     NotHere,
+    /// A new block has 1, 2, 4 or 8 channels ([`BLOCK_SIZES`]).
+    BadSize(u16),
+    /// A block's name is empty, past [`MAX_NAME_BYTES`] or not text.
+    BadName,
+    /// A channel's label is past [`MAX_LABEL_BYTES`], not text, or has a comma, CR or LF.
+    BadLabel,
+    /// Another block, or a stream announced, has this name ([`name_key`]).
+    NameTaken(String),
+    /// The engine of this name sends `of` blocks already, the most.
+    TooManyBlocks {
+        on: String,
+        of: usize,
+    },
+    /// The same for their channels.
+    TooManyChannels {
+        on: String,
+        of: usize,
+    },
+    /// The engine is the home of these blocks.
+    HomeOfBlocks(Vec<String>),
+    /// An order names a block twice, or one that is not there.
+    BadOrder,
 }
 
 /// The words of a refusal.
@@ -528,6 +678,41 @@ impl LineError {
             LineError::Unreadable(why) => refusal!("{}", line::other(why)),
             LineError::NoAddress => refusal!("this computer has no network address"),
             LineError::NotHere => refusal!("this engine carries no Dante lines"),
+            LineError::BadSize(n) => refusal!(
+                "a Dante output block has 1, 2, 4 or 8 channels, not {}",
+                n
+            ),
+            LineError::BadName => refusal!(
+                "a block's name is 1 to {} bytes of text",
+                MAX_NAME_BYTES
+            ),
+            LineError::BadLabel => refusal!(
+                "a channel's label is up to {} bytes of text, without a comma or a line break",
+                MAX_LABEL_BYTES
+            ),
+            LineError::NameTaken(name) => refusal!(
+                "{} is taken: Dante Controller would list the two alike. Give the block another name",
+                line::name(name)
+            ),
+            LineError::TooManyBlocks { on, of } => refusal!(
+                "{} of {} Dante output blocks on {}. Add a conductor, or put the block on another engine",
+                of,
+                of,
+                line::name(on)
+            ),
+            LineError::TooManyChannels { on, of } => refusal!(
+                "{} of {} Dante output channels on {}. Add a conductor, or put the block on another engine",
+                of,
+                of,
+                line::name(on)
+            ),
+            LineError::HomeOfBlocks(names) => refusal!(
+                "it is the home of {}: give them another home first",
+                line::name(names.join(", "))
+            ),
+            LineError::BadOrder => {
+                refusal!("the order names a block twice, or one that is not there")
+            }
         }
     }
 }
@@ -575,6 +760,10 @@ pub struct Most {
     pub lines: usize,
     /// Bytes of the text it passes on.
     pub bytes: usize,
+    /// Blocks it sends, where it is their home.
+    pub blocks: usize,
+    /// Their channels.
+    pub channels: usize,
 }
 
 /// A part of the document that is changed as a whole.
@@ -600,6 +789,22 @@ impl Version for Chain {
         self.clone()
     }
     fn learn(&mut self, _: &Chain) {}
+    fn of(&self) -> Id {
+        Id::default()
+    }
+}
+
+impl Version for Order {
+    fn changes(&self) -> &Changes {
+        &self.changes
+    }
+    fn past(&self) -> &Past {
+        &self.past
+    }
+    fn chosen(&self) -> Order {
+        self.clone()
+    }
+    fn learn(&mut self, _: &Order) {}
     fn of(&self) -> Id {
         Id::default()
     }
@@ -701,7 +906,8 @@ impl Line {
         self.routes.iter().find(|r| r.channel == channel)
     }
 
-    /// Whether a person chose the same in both: the receiver, and what each channel carries.
+    /// Whether a person chose the same in both: the name, labels, delay, home, receiver, and what
+    /// each channel carries.
     pub fn says_the_same(&self, other: &Line) -> bool {
         let of = |l: &Line| -> Vec<(u16, String, u16)> {
             let routes = l.routes.iter();
@@ -709,7 +915,11 @@ impl Line {
                 .map(|r| (r.channel, r.stream.clone(), r.from))
                 .collect()
         };
-        self.receiver.device == other.receiver.device && of(self) == of(other)
+        let set = |l: &Line| {
+            let named = (l.name.clone(), l.labels.clone());
+            (named, l.delay_ms, l.home, l.receiver.device)
+        };
+        set(self) == set(other) && of(self) == of(other)
     }
 
     /// The SSRC of its packets (rules 1).
@@ -763,8 +973,24 @@ impl Line {
                 self.channels
             ));
         }
-        if self.receiver.device.is_none() {
-            return fail("its receiver has no device ID".into());
+        if check_name(&self.name).is_err() || self.name.trim() != self.name {
+            return fail("its name is empty, too long or not text".into());
+        }
+        if self.labels.len() != usize::from(self.channels) {
+            return fail(format!(
+                "{} labels for {} channels",
+                self.labels.len(),
+                self.channels
+            ));
+        }
+        if self.labels.iter().any(|l| check_label(l).is_err()) {
+            return fail("a label is too long or not text".into());
+        }
+        if !DELAYS_MS.contains(&self.delay_ms) {
+            return fail(format!("delay_ms {} is not 5 or 10", self.delay_ms));
+        }
+        if self.home.is_none() {
+            return fail("it has no home".into());
         }
         let text = |what, t: &str| check_text(what, t).map_err(|e| format!("line {n}: {e}"));
         text("receiver's name", &self.receiver.name)?;
@@ -800,6 +1026,28 @@ fn check_changes(changes: &Changes, by: Id) -> Result<(), String> {
 
 pub fn line_name(number: u16) -> String {
     format!("{LINE_NAME} {number}")
+}
+
+/// A block's name as a person may give it, without the spaces around it.
+fn check_name(name: &str) -> Result<&str, LineError> {
+    let name = name.trim();
+    let ok = !name.is_empty() && name.len() <= MAX_NAME_BYTES && check_text("name", name).is_ok();
+    ok.then_some(name).ok_or(LineError::BadName)
+}
+
+/// A channel's label: also no comma, which Anyway Stream's list of them would split at.
+fn check_label(label: &str) -> Result<(), LineError> {
+    let ok = label.len() <= MAX_LABEL_BYTES
+        && !label.contains([',', '\r', '\n'])
+        && check_text("label", label).is_ok();
+    ok.then_some(()).ok_or(LineError::BadLabel)
+}
+
+impl Receiver {
+    /// None: a block's.
+    pub fn is_none(&self) -> bool {
+        self.device.is_none()
+    }
 }
 
 /// Whether two units, as [`crate::unit::Unit::to_text`] writes them, are told apart. False where one
@@ -841,7 +1089,12 @@ pub fn is_line_name(name: &str) -> bool {
 impl Chain {
     /// Whether a person chose the same in both.
     pub fn says_the_same(&self, other: &Chain) -> bool {
-        let ids = |c: &Chain| c.computers.iter().map(|c| c.id).collect::<Vec<_>>();
+        let ids = |c: &Chain| {
+            c.computers
+                .iter()
+                .map(|c| (c.id, c.rank))
+                .collect::<Vec<_>>()
+        };
         self.delay_ms == other.delay_ms && ids(self) == ids(other)
     }
 
@@ -850,6 +1103,33 @@ impl Chain {
             return Err(format!("delay_ms {} is not 5 or 10", self.delay_ms));
         }
         check_computers(&self.computers).map_err(|e| format!("chain: {e}"))?;
+        check_changes(&self.changes, self.by)?;
+        self.past.check(&self.changes)
+    }
+
+    /// The mark of the version it has become.
+    fn mark(&mut self) {
+        self.past.mark = Mark {
+            count: changes_in(&self.changes),
+            id: 0,
+        };
+        self.past.mark.id = hash(&tie(self));
+    }
+}
+
+impl Order {
+    fn check(&self) -> Result<(), String> {
+        let fail = |why: &str| Err(format!("the order: {why}"));
+        if self.blocks.len() > MAX_LINES_HELD {
+            return fail("more blocks than a document holds");
+        }
+        let mut seen = BTreeSet::new();
+        if self.blocks.iter().any(|b| b.is_none() || !seen.insert(*b)) {
+            return fail("a block is there twice, or has no uid");
+        }
+        if self.rebalance > MAX_COUNT {
+            return fail("its count of Rebalance is out of range");
+        }
         check_changes(&self.changes, self.by)?;
         self.past.check(&self.changes)
     }
@@ -894,7 +1174,15 @@ impl Document {
                 computers: vec![Computer {
                     id: own,
                     name: crate::patch::cut_text(name).to_string(),
+                    ..Computer::default()
                 }],
+                changes: Changes::from([(own, 1)]),
+                by: own,
+                past: Past::default(),
+            },
+            order: Order {
+                blocks: Vec::new(),
+                rebalance: 0,
                 changes: Changes::from([(own, 1)]),
                 by: own,
                 past: Past::default(),
@@ -902,9 +1190,11 @@ impl Document {
             lines: Vec::new(),
             gone: Vec::new(),
             kept_chains: Vec::new(),
+            kept_orders: Vec::new(),
             kept_lines: Vec::new(),
         };
         doc.chain.mark();
+        doc.order.mark();
         doc
     }
 
@@ -920,7 +1210,10 @@ impl Document {
         if v.version > DOCUMENT_VERSION {
             return Err(ReadError::Newer(v.version));
         }
-        let mut doc: Document = toml::from_str(text).map_err(syntax)?;
+        let mut doc: Document = match v.version {
+            1 => v1::read(text, MIGRATED_NAME)?,
+            _ => toml::from_str(text).map_err(syntax)?,
+        };
         doc.check().map_err(ReadError::Contradicts)?;
         doc.settle();
         Ok(doc)
@@ -951,8 +1244,11 @@ impl Document {
         }
         self.chain.check()?;
         self.kept_chains.iter().try_for_each(Chain::check)?;
+        self.order.check()?;
+        self.kept_orders.iter().try_for_each(Order::check)?;
         if self.lines.len() > MAX_LINES_HELD
             || self.kept_chains.len() > MAX_KEPT
+            || self.kept_orders.len() > MAX_KEPT
             || self.gone.len() > MAX_GONE
         {
             return Err("more lines than a document holds".into());
@@ -989,6 +1285,10 @@ impl Document {
         if joined(chains.chain([&self.chain.changes])).len() >= MAX_CHANGERS {
             return Err("the chain: changed on too many computers".into());
         }
+        let orders = self.kept_orders.iter().map(|o| &o.changes);
+        if joined(orders.chain([&self.order.changes])).len() >= MAX_CHANGERS {
+            return Err("the order: changed on too many computers".into());
+        }
         if self.gone.iter().any(|g| uids.contains(g)) {
             return Err("a line is there and removed".into());
         }
@@ -1004,6 +1304,15 @@ impl Document {
         chains.sort_by_cached_key(|c| (place(&c.computers, c.by), c.by, tie(c)));
         self.chain = chains.remove(0);
         self.kept_chains = chains;
+
+        let mut orders = vec![self.order.clone()];
+        orders.append(&mut self.kept_orders);
+        let mut orders = newest(orders);
+        // By the chain that holds, as a line's versions are.
+        let computers = &self.chain.computers;
+        orders.sort_by_cached_key(|o| (place(computers, o.by), o.by, tie(o)));
+        self.order = orders.remove(0);
+        self.kept_orders = orders;
 
         let mut by_line: BTreeMap<Id, Vec<Line>> = BTreeMap::new();
         for line in self.lines.drain(..).chain(self.kept_lines.drain(..)) {
@@ -1049,7 +1358,9 @@ impl Document {
     fn top(&self) -> u64 {
         let lines = self.lines.iter().chain(&self.kept_lines);
         let chains = self.kept_chains.iter().chain([&self.chain]);
+        let orders = self.kept_orders.iter().chain([&self.order]);
         let all = lines.map(|l| &l.changes).chain(chains.map(|c| &c.changes));
+        let all = all.chain(orders.map(|o| &o.changes));
         all.flat_map(BTreeMap::values).copied().max().unwrap_or(0)
     }
 
@@ -1155,6 +1466,8 @@ impl Document {
         let mut both = self.clone();
         both.kept_chains.push(other.chain.clone());
         both.kept_chains.extend(other.kept_chains.iter().cloned());
+        both.kept_orders.push(other.order.clone());
+        both.kept_orders.extend(other.kept_orders.iter().cloned());
         both.kept_lines.extend(other.lines.iter().cloned());
         both.kept_lines.extend(other.kept_lines.iter().cloned());
         both.gone.extend(&other.gone);
@@ -1332,18 +1645,37 @@ impl Document {
         if self.lines.len() >= most {
             return Err(LineError::TooManyLines { of: most });
         }
+        let line = self.made(own, origin, channels, avoid, random);
+        let mut line = line.ok_or(LineError::TooManyLines { of: most })?;
+        (line.name, line.receiver) = (line_name(line.number), receiver);
+        line.delay_ms = self.chain.delay_ms;
+        line.mark();
+        let uid = line.uid;
+        self.lines.push(line);
+        self.settle();
+        Ok(uid)
+    }
+
+    /// A new line or block, not yet marked: a number, session, group and `uid` that nobody has. Its
+    /// name is its number's, its home the computer it is made on. None when every number is taken.
+    fn made(
+        &self,
+        own: Id,
+        origin: Ipv4Addr,
+        channels: u16,
+        avoid: &Avoid<'_>,
+        random: &mut dyn FnMut() -> u64,
+    ) -> Option<Line> {
         let free =
             |n: &u16| !self.lines.iter().any(|l| l.number == *n) && !(avoid.name)(&line_name(*n));
         let new = self.last_number.saturating_add(1)..=MOST_NUMBER;
-        let number = new.chain(1..=MOST_NUMBER).find(free);
-        let number = number.ok_or(LineError::TooManyLines { of: most })?;
+        let number = new.chain(1..=MOST_NUMBER).find(free)?;
         let mut taken = avoid.sessions.clone();
         taken.extend(self.lines.iter().map(|l| l.session_id));
         let mut groups = avoid.groups.clone();
         groups.extend(self.lines.iter().map(|l| l.group));
-        let uid = Id::random(random);
-        let mut line = Line {
-            uid,
+        Some(Line {
+            uid: Id::random(random),
             number,
             session_id: session_id_from(&mut || random() as u32, &taken),
             origin,
@@ -1354,13 +1686,260 @@ impl Document {
             by: own,
             past: Past::default(),
             confirmed: 0,
-            receiver,
+            name: line_name(number),
+            labels: vec![String::new(); usize::from(channels)],
+            delay_ms: DELAYS_MS[0],
+            home: own,
+            receiver: Receiver::default(),
             routes: Vec::new(),
+        })
+    }
+
+    /// A Dante output block of `channels` named `name`, silent, made on computer `own` at address
+    /// `origin`, to be sent by `home`: one of the chain, or put at its end with its name and limits.
+    /// It comes last in the order. Refused before anything changes where `home` has no room: the
+    /// blocks it sends first, then their channels; `most` is this computer's own.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_block(
+        &mut self,
+        own: Id,
+        origin: Ipv4Addr,
+        name: &str,
+        channels: u16,
+        home: &Computer,
+        most: Most,
+        avoid: &Avoid<'_>,
+        random: &mut dyn FnMut() -> u64,
+    ) -> Result<Id, LineError> {
+        if !BLOCK_SIZES.contains(&channels) {
+            return Err(LineError::BadSize(channels));
+        }
+        let name = self.free_name(None, name, avoid)?;
+        let known = self.chain.computers.iter().find(|c| c.id == home.id);
+        if known.is_none() && check_computers(std::slice::from_ref(home)).is_err() {
+            return Err(LineError::BadChain);
+        }
+        if known.is_none() && self.chain.computers.len() >= MAX_CHAIN {
+            return Err(LineError::BadChain);
+        }
+        let at = known.unwrap_or(home);
+        let limits = match at.id == own {
+            true => (most.blocks, most.channels),
+            false => at.limits(),
         };
+        self.room_on(at, limits, channels)?;
+        if self.lines.len() >= MAX_LINES_HELD {
+            return Err(LineError::TooManyLines { of: MAX_LINES_HELD });
+        }
+        let line = self.made(own, origin, channels, avoid, random);
+        let mut line = line.ok_or(LineError::TooManyLines { of: MAX_LINES_HELD })?;
+        (line.name, line.home) = (name, home.id);
         line.mark();
+        let uid = line.uid;
         self.lines.push(line);
-        self.settle();
+        match known {
+            Some(_) => self.settle(),
+            None => {
+                self.chain.computers.push(home.clone());
+                self.count_chain(own);
+            }
+        }
         Ok(uid)
+    }
+
+    /// Where `on`, which sends `limits` at most, has room for one more block of `channels`.
+    fn room_on(
+        &self,
+        on: &Computer,
+        limits: (usize, usize),
+        channels: u16,
+    ) -> Result<(), LineError> {
+        let (blocks, used) = self.blocks_on(on.id);
+        let name = || on.name.clone();
+        if blocks >= limits.0 {
+            return Err(LineError::TooManyBlocks {
+                on: name(),
+                of: limits.0,
+            });
+        }
+        if used + usize::from(channels) > limits.1 {
+            return Err(LineError::TooManyChannels {
+                on: name(),
+                of: limits.1,
+            });
+        }
+        Ok(())
+    }
+
+    /// The blocks whose home `home` is, and their channels.
+    pub fn blocks_on(&self, home: Id) -> (usize, usize) {
+        let on = self.lines.iter().filter(|l| l.home == home);
+        on.fold((0, 0), |(n, c), l| (n + 1, c + usize::from(l.channels)))
+    }
+
+    /// `name` as block `except` (None: a new one) may have it: no other block's, and no stream's
+    /// announced, by [`name_key`]. Its own in other letters is its own.
+    fn free_name(
+        &self,
+        except: Option<Id>,
+        name: &str,
+        avoid: &Avoid<'_>,
+    ) -> Result<String, LineError> {
+        let name = check_name(name)?;
+        let key = name_key(name);
+        let other = |l: &&Line| Some(l.uid) != except && name_key(&l.name) == key;
+        if let Some(l) = self.lines.iter().find(other) {
+            return Err(LineError::NameTaken(l.name.clone()));
+        }
+        let its = except.and_then(|uid| self.line(uid));
+        if !its.is_some_and(|l| name_key(&l.name) == key) && (avoid.name)(name) {
+            return Err(LineError::NameTaken(name.to_string()));
+        }
+        Ok(name.to_string())
+    }
+
+    /// Whether another computer's version of block `uid` is kept beside the one that holds.
+    fn has_kept(&self, uid: Id) -> bool {
+        self.kept_lines.iter().any(|l| l.uid == uid)
+    }
+
+    /// Changes block `uid` by `change`, one change of a person's on `own`; false where it was so
+    /// already and no other version is kept beside it (chosen again, that one settles it).
+    fn change_block(
+        &mut self,
+        own: Id,
+        uid: Id,
+        change: impl FnOnce(&mut Line) -> bool,
+    ) -> Result<bool, LineError> {
+        let kept = self.has_kept(uid);
+        let line = self.lines.iter_mut().find(|l| l.uid == uid);
+        let changed = change(line.ok_or(LineError::UnknownLine)?);
+        if !changed && !kept {
+            return Ok(false);
+        }
+        self.count_line(own, uid);
+        self.settle();
+        Ok(true)
+    }
+
+    /// What Dante Controller lists the block by from now on. Asks nothing: a Dante receiver keeps
+    /// its subscription when the session's name changes (Task 0, T-B2).
+    pub fn rename_block(
+        &mut self,
+        own: Id,
+        uid: Id,
+        name: &str,
+        avoid: &Avoid<'_>,
+    ) -> Result<bool, LineError> {
+        self.line(uid).ok_or(LineError::UnknownLine)?;
+        let name = self.free_name(Some(uid), name, avoid)?;
+        self.change_block(own, uid, |l| {
+            l.name != name && {
+                l.name = name;
+                true
+            }
+        })
+    }
+
+    /// The label of channel `channel` (from 1) of a block; "" takes it away.
+    pub fn set_label(
+        &mut self,
+        own: Id,
+        uid: Id,
+        channel: u16,
+        label: &str,
+    ) -> Result<bool, LineError> {
+        let line = self.line(uid).ok_or(LineError::UnknownLine)?;
+        if channel == 0 || channel > line.channels {
+            return Err(LineError::UnknownChannel(channel));
+        }
+        check_label(label)?;
+        let i = usize::from(channel - 1);
+        self.change_block(own, uid, |l| {
+            l.labels[i] != label && {
+                l.labels[i] = label.to_string();
+                true
+            }
+        })
+    }
+
+    /// From a source's timestamp to the block's receivers' output: one of [`DELAYS_MS`].
+    pub fn set_block_delay(&mut self, own: Id, uid: Id, ms: u16) -> Result<bool, LineError> {
+        if !DELAYS_MS.contains(&ms) {
+            return Err(LineError::BadDelay(ms));
+        }
+        self.change_block(own, uid, |l| {
+            l.delay_ms != ms && {
+                l.delay_ms = ms;
+                true
+            }
+        })
+    }
+
+    /// The engine of the chain that sends the block where it is heard, if it has room.
+    pub fn set_home(&mut self, own: Id, uid: Id, home: Id) -> Result<bool, LineError> {
+        let line = self.line(uid).ok_or(LineError::UnknownLine)?;
+        let known = self.chain.computers.iter().find(|c| c.id == home);
+        let at = known.ok_or(LineError::NobodyHere)?;
+        if line.home != home {
+            self.room_on(at, at.limits(), line.channels)?;
+        }
+        self.change_block(own, uid, |l| {
+            l.home != home && {
+                l.home = home;
+                true
+            }
+        })
+    }
+
+    /// The blocks' priority from now on, top first. Those it does not name follow, by number.
+    pub fn set_order(&mut self, own: Id, blocks: &[Id]) -> Result<bool, LineError> {
+        let mut seen = BTreeSet::new();
+        if blocks
+            .iter()
+            .any(|b| self.line(*b).is_none() || !seen.insert(*b))
+        {
+            return Err(LineError::BadOrder);
+        }
+        if self.order.blocks == blocks && self.kept_orders.is_empty() {
+            return Ok(false);
+        }
+        self.order.blocks = blocks.to_vec();
+        self.count_order(own);
+        Ok(true)
+    }
+
+    /// A person pressed Rebalance: one change of the order.
+    pub fn rebalance(&mut self, own: Id) -> bool {
+        self.order.rebalance = (self.order.rebalance + 1).min(MAX_COUNT);
+        self.count_order(own);
+        true
+    }
+
+    /// Every block once, top first: those the order names that are here, then the others by
+    /// number and `uid`.
+    pub fn block_order(&self) -> Vec<Id> {
+        let mut out: Vec<Id> = Vec::with_capacity(self.lines.len());
+        for uid in &self.order.blocks {
+            if self.line(*uid).is_some() && !out.contains(uid) {
+                out.push(*uid);
+            }
+        }
+        let named: BTreeSet<Id> = out.iter().copied().collect();
+        let rest = self.lines.iter().filter(|l| !named.contains(&l.uid));
+        out.extend(rest.map(|l| l.uid));
+        out
+    }
+
+    fn count_order(&mut self, own: Id) {
+        let versions = || std::iter::once(&self.order).chain(&self.kept_orders);
+        let mut changes = joined(versions().map(|o| &o.changes));
+        count(&mut changes, own);
+        let past = Past::after(versions().map(|o| &o.past));
+        self.kept_orders.clear();
+        (self.order.changes, self.order.by, self.order.past) = (changes, own, past);
+        self.order.mark();
+        self.settle();
     }
 
     pub fn remove_line(&mut self, uid: Id) -> Result<Line, LineError> {
