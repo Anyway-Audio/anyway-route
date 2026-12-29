@@ -2381,8 +2381,10 @@ fn an_own_send_is_heard_at_listen_until_the_page_goes() {
             tokio::spawn(async move {
                 let model = anyway_stream::clock::ClockModel::fixed(0, 0);
                 let samples = vec![0.5f32; 96];
-                for p in 0i64.. {
+                let mut p = 0i64;
+                loop {
                     slot.put(p * 48, &model, &samples, p + 1);
+                    p += 1;
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             })
