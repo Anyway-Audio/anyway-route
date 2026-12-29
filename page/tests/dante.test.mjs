@@ -17,6 +17,7 @@ import {
   CAPS,
   DANTE_ONLY,
   DANTE_ONLY_SHORT,
+  lateRemedy,
   KNOWN,
   NO_AID,
   ROUTE_MODEL,
@@ -137,7 +138,7 @@ test("every Dante device found is a Send device by its name, with or without a s
       ["AVIOUSBC-1a2b3c", "host", "", ["AVIOUSBC-1a2b3c : 2"]],
     ],
   );
-  assert.equal(DANTE_ONLY, "Dante only: turn on AES67 and add a multicast flow in Dante Controller");
+  assert.equal(DANTE_ONLY, "Dante only: if it has inputs, turn on AES67 and add a multicast flow in Dante Controller");
   // The Send side says it short; the whole hint is the note's title (and the device view's).
   assert.equal(DANTE_ONLY_SHORT, "Dante only");
   assert.deepEqual(
@@ -221,4 +222,18 @@ test("a Dante device whose clock an engine follows is the leader, in its view an
     v2.clocks.filter((c) => c.key.startsWith("clock:")).map((c) => c.name),
     ["Other clock 00-1D-C1-FF-FE-99-99-99"],
   );
+});
+
+test("a red Dante line's crosspoint offers the delay the engine's words ask for, and no other", () => {
+  // The engine's words (send_state::too_late), with "; last heard" after them as the page adds it.
+  assert.equal(lateRemedy("Mic: its packets come too late for a delay of 5 ms: choose 10 ms (up to 6 ms late)", 5), 10);
+  assert.equal(lateRemedy("about 2 % of its audio comes too late for a delay of 5 ms: choose 10 ms (up to 8 ms late); last heard 22:30", 5), 10);
+  // Already so, measured too late for any, not measured yet, or long packets set at the sender.
+  assert.equal(lateRemedy("too late for a delay of 5 ms: choose 10 ms (up to 6 ms late)", 10), null);
+  assert.equal(lateRemedy("its packets come up to 25 ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it", 5), null);
+  assert.equal(lateRemedy("its packets come too late for a delay of 5 ms; how late is not measured yet", 5), null);
+  assert.equal(lateRemedy("Mic: its packets are 20 ms long, too long for a Dante line: set it to 1 ms", 5), null);
+  assert.equal(lateRemedy("Mic: its packets are 4 ms long: choose 10 ms", 5), 10);
+  assert.equal(lateRemedy("", 5), null);
+  assert.equal(lateRemedy(undefined, undefined), null);
 });

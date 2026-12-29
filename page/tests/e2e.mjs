@@ -337,7 +337,7 @@ function sendOpen(ws, message, rej) {
 }
 
 /** The keys the steps hold down: their code, their number and what they write. */
-const KEY_CODES = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40], Control: ["ControlLeft", 17] };
+const KEY_CODES = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], s: ["KeyS", 83, "s"], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40], Control: ["ControlLeft", 17] };
 
 async function startChrome(folder = "chrome") {
   const profile = join(temp, folder);
@@ -1445,8 +1445,23 @@ async function main() {
   ok(aUnder === "This device", `the matrix keeps A under "This device", whatever its location (${aUnder})`);
   await cb.setRole("");
   await until("B's location cleared", () => cb.role === "");
-  // A send's name.
-  await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
+  // A send's name, typed and Entered: the question it raises stays open (the same Enter pressed
+  // its first button, Keep, and nothing was renamed: 12-28). Escape first puts it back.
+  const NAME = '#device input[data-edit="send-name"][data-id="1"]';
+  // Its last letter typed by a key (a value set by a script raises no change when the field is left).
+  const typeName = async (v) => {
+    await browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(NAME)}); i.focus(); i.value = ${JSON.stringify(v.slice(0, -1))}; i.setSelectionRange(i.value.length, i.value.length); return true; })()`);
+    await browser.keyDown(v.at(-1));
+    await browser.keyUp(v.at(-1));
+  };
+  await typeName("Not thiss");
+  await key(browser, "Escape", "Escape", 27);
+  const back = await browser.evaluate(`[document.querySelector(${JSON.stringify(NAME)}).value, document.getElementById('confirm').open]`);
+  await typeName("Studio mics");
+  await key(browser, "Enter", "Enter", 13);
+  await sleep(300);
+  const nameAsked = await browser.evaluate(`document.getElementById('confirm').open`);
+  ok(back[1] === false && back[0] !== "Not thiss" && nameAsked, `a send's name: Escape puts it back, Enter asks and the question stays (${JSON.stringify([back, nameAsked])})`);
   await confirmYes();
   ok(await until("A's send renamed", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.name === "Studio mics"), "a send is renamed, once asked (SetEndpointUserLabel)");
   // A send's pick of inputs, in the device view: channel 1 carries input 2, then a third channel.

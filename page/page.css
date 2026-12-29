@@ -836,6 +836,17 @@ button.name:hover {
   display: none;
 }
 
+/* To the Dante lines, under the matrix: in black, where Focus is. */
+.side .go {
+  display: block;
+  margin-top: calc(3 * var(--u));
+  color: var(--fg);
+}
+
+.side .go[hidden] {
+  display: none;
+}
+
 /* Shown, not editable. Locked, Focus is dimmed (opacity set, so every browser draws it alike);
    From here's device, while From here is off, is drawn as the mockups draw it. */
 .side select:disabled {
@@ -898,6 +909,7 @@ details.block:not([open]) > .body {
 /* --- the matrix */
 
 .matrix-wrap {
+  position: relative;
   overflow: auto;
   max-height: 80vh;
 }
@@ -2289,6 +2301,25 @@ body.phone .matrix thead th.corner {
 
 .callout p {
   margin: 0;
+}
+
+/* A Dante line's red crosspoint: why, and the delay that mends it. It takes a press. */
+.callout.late {
+  pointer-events: auto;
+}
+
+.callout.late .then button {
+  color: var(--fg);
+  text-decoration: underline;
+}
+
+.callout.late .then button:disabled {
+  color: var(--mute);
+  text-decoration: none;
+}
+
+.callout.late .detail {
+  color: var(--mute);
 }
 
 .callout .from {

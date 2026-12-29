@@ -103,7 +103,7 @@ use crate::line::{self, Area, Level, Line};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-use crate::dante::document::{Line as DanteLine, DANTE_AES67_LATENCY_MS};
+use crate::dante::document::{Line as DanteLine, DANTE_AES67_LATENCY_MS, DELAYS_MS};
 use crate::patch::{Format, SendStream};
 use crate::resolve::{
     on_line, Heard, LineGroup, LineHeard, OnLine, Sound, Stands, LINE_ALONE_MS, LINE_COVERS_MS,
@@ -345,6 +345,38 @@ pub struct Carried {
     pub lost: u64,
     /// Silent: not there for another reason (not timed by PTP, its channel not kept, no packet).
     pub not_held: u64,
+    /// How late its source's audio is here, measured by the runner: the most its newest frame lagged
+    /// behind the clock in the last second, in ms. None: not measured (no clock, no packet yet).
+    pub late_ms: Option<u32>,
+}
+
+/// What a channel whose audio comes too late for a delay of `delay_ms` says after "its audio comes"
+/// or "its packets come", by how late its source is measured to be (`late_ms`): 10 ms is offered
+/// only where it covers that. A line sends a frame `delay_ms` less [`DANTE_AES67_LATENCY_MS`] after
+/// its time; a source later than the longest delay covers is too late for any.
+fn too_late(late_ms: Option<u32>, delay_ms: u32) -> Line {
+    let covers = |d: u32| d.saturating_sub(u32::from(DANTE_AES67_LATENCY_MS));
+    let most = DELAYS_MS.iter().copied().map(u32::from).max().unwrap_or(10);
+    let cures = DELAYS_MS
+        .iter()
+        .copied()
+        .map(u32::from)
+        .filter(|d| *d > delay_ms);
+    let Some(ms) = late_ms else {
+        return entry!(
+            Error,
+            Stream,
+            "too late for a delay of {} ms; how late is not measured yet",
+            delay_ms
+        );
+    };
+    if ms > covers(most) {
+        return entry!(Error, Stream, "up to {} ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it", ms);
+    }
+    match cures.into_iter().find(|d| ms <= covers(*d)) {
+        Some(d) if ms > covers(delay_ms) => entry!(Error, Stream, "too late for a delay of {} ms: choose {} ms (up to {} ms late)", delay_ms, d, ms),
+        _ => entry!(Error, Stream, "too late for a delay of {} ms now and then: look at the network between it and this computer", delay_ms),
+    }
 }
 
 /// S10: what a line does with a channel's source.
@@ -728,8 +760,7 @@ impl Flow {
             if late + lost > 0 {
                 let how = part(late + lost, all);
                 self.some = Some(match late >= lost {
-                    true if delay_ms <= 5 => entry!(Error, Stream, "{} of its audio comes too late for a delay of {} ms: choose 10 ms", how, delay_ms),
-                    true => entry!(Error, Stream, "{} of its audio comes too late even for a delay of {} ms: look at the network between it and this computer", how, delay_ms),
+                    true => entry!(Error, Stream, "{} of its audio comes {}", how, too_late(c.late_ms, delay_ms)),
                     false => entry!(Error, Stream, "{} of its audio is lost on its way: look at the network between it and this computer", how),
                 });
             } else if self.whole >= WHOLE_SPANS {
@@ -750,17 +781,11 @@ impl Flow {
         }
         match late.max(lost).max(not_held) {
             0 => "nothing of it goes out".into(),
-            n if n == late && delay_ms <= 5 => entry!(
-                Error,
-                Stream,
-                "its packets come too late for a delay of {} ms: choose 10 ms",
-                delay_ms
-            ),
             n if n == late => entry!(
                 Error,
                 Stream,
-                "its packets come too late even for a delay of {} ms: look at the network between it and this computer",
-                delay_ms
+                "its packets come {}",
+                too_late(self.now.late_ms, delay_ms)
             ),
             n if n == lost => {
                 "its packets are lost on their way: look at the network between it and this computer"

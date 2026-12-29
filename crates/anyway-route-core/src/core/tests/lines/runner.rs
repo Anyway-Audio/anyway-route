@@ -68,9 +68,49 @@ fn what_arrives_and_does_not_go_out_is_not_sent() {
     r.run(3_000);
     let word = r.word(uid, 1).1.unwrap();
     assert!(
-        word.contains("too late even for a delay of 10 ms"),
+        word.contains("too late for a delay of 10 ms now and then: look at the network"),
         "{word}"
     );
+}
+
+/// 10 ms is offered only where it covers how late the source is measured to be (8 ms after the
+/// timestamps, with Dante's 2 ms): a source 25 ms late (as an old sender's was) is too late for any
+/// delay, and one not measured yet is offered none.
+#[test]
+fn ten_ms_is_offered_only_where_it_cures_the_lateness() {
+    let cases = [
+        (
+            Some(8),
+            "too late for a delay of 5 ms: choose 10 ms (up to 8 ms late)",
+        ),
+        (
+            Some(9),
+            "up to 9 ms late, too late for any delay: its sender sends late (an old one may)",
+        ),
+        (
+            Some(25),
+            "up to 25 ms late, too late for any delay: its sender sends late (an old one may)",
+        ),
+        (
+            None,
+            "too late for a delay of 5 ms; how late is not measured yet",
+        ),
+    ];
+    for (n, (late_ms, words)) in cases.into_iter().enumerate() {
+        let (mut r, uid) = playing(&format!("runner-late-{n}"));
+        r.source_late_ms = late_ms;
+        r.relay = Relay::Late;
+        r.run(2_500);
+        let word = r.word(uid, 1).1.unwrap();
+        assert!(word.contains(words), "{late_ms:?}: {word}");
+        assert_eq!(word.contains("choose 10 ms"), n == 0, "{word}");
+    }
+    let (mut r, uid) = playing("runner-late-some");
+    r.source_late_ms = Some(25);
+    r.relay = Relay::SomeLate;
+    r.run(30_000);
+    let word = r.word(uid, 1).1.unwrap();
+    assert_eq!(word, "about 2 % of its audio comes up to 25 ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it");
 }
 
 /// Some of it too late: it is sent, and that is there to be read; an alert where it is more than one in a
@@ -80,7 +120,7 @@ fn what_goes_out_in_part_says_so() {
     let (mut r, uid) = playing("runner-some");
     r.relay = Relay::FewLate;
     r.run(60_000);
-    let few = "less than 1 % of its audio comes too late for a delay of 5 ms: choose 10 ms";
+    let few = "less than 1 % of its audio comes too late for a delay of 5 ms: choose 10 ms (up to 6 ms late)";
     assert_eq!(r.word(uid, 1), (SourceState::Sent, Some(few.into())));
     assert_eq!(all_alerts(&r), "");
     r.relay = Relay::SomeLate;
@@ -88,7 +128,8 @@ fn what_goes_out_in_part_says_so() {
     assert_eq!(all_alerts(&r), "", "not for a moment");
     r.run(20_000);
     let (state, word) = r.word(uid, 1);
-    let much = "about 2 % of its audio comes too late for a delay of 5 ms: choose 10 ms";
+    let much =
+        "about 2 % of its audio comes too late for a delay of 5 ms: choose 10 ms (up to 6 ms late)";
     assert_eq!((state, word.as_deref()), (SourceState::Sent, Some(much)));
     let said = r.alert(AlertKind::LineLoses).unwrap();
     assert_eq!(

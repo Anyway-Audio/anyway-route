@@ -1395,7 +1395,12 @@ impl Pass {
             return;
         }
         let (now, unix) = (self.now_ms(), unix_ms());
-        let carried = self.relays.carried(self.sends.as_mut());
+        let mut carried = self.relays.carried(self.sends.as_mut());
+        for c in carried.iter_mut().flat_map(|(_, _, all)| all.iter_mut()) {
+            c.late_ms = c
+                .from
+                .and_then(|(id, _)| self.runner.line_source_late_ms(id));
+        }
         let mut core = lock(&self.core);
         for (id, generation, channels) in &carried {
             core.line_carries(now, *id, *generation, channels);
@@ -1458,6 +1463,7 @@ impl Pass {
     /// what each channel of them carries. Nothing at all while there is no line.
     fn follow_lines(&mut self) {
         let now_ns = local_now_ns();
+        self.runner.measure_line_lateness(now_ns);
         let windows = self.runner.line_windows(now_ns);
         if !windows.is_empty() {
             let (now, unix) = (self.now_ms(), unix_ms());

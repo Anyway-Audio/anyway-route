@@ -320,7 +320,8 @@ impl Matrix {
 
 /// What a Dante device with no stream says (the page's `DANTE_ONLY_SHORT`), and its title.
 const DANTE_ONLY_SHORT: &str = "Dante only";
-const DANTE_ONLY: &str = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+const DANTE_ONLY: &str =
+    "Dante only: if it has inputs, turn on AES67 and add a multicast flow in Dante Controller";
 /// A value not known yet.
 const NONE: &str = "—";
 

@@ -262,7 +262,24 @@ pub(super) struct LineSide {
     shares: Option<(u64, u64)>,
     /// For the engine to say ([`Runner::take_line_notes`]).
     notes: Vec<(u32, Words)>,
+    /// How late each source's audio is here ([`Runner::measure_line_lateness`]).
+    lateness: BTreeMap<u32, Lateness>,
 }
+
+/// How far a source's newest frame lags behind the clock: the most in a second, in frames, and the
+/// last second's, in ms.
+#[derive(Clone, Copy, Debug, Default)]
+struct Lateness {
+    since_ns: i64,
+    most: Option<i32>,
+    late_ms: Option<u32>,
+}
+
+/// How long one measure of a source's lateness is taken over.
+const LATENESS_NS: i64 = 1_000_000_000;
+/// A newest frame older than this is of a stream that has stopped, not a late one: 100 ms, as a
+/// relay takes it.
+const STOPPED_FRAMES: i32 = 4_800;
 
 impl LineSide {
     pub(super) fn joins(&self) -> impl Iterator<Item = &Held> {
@@ -312,6 +329,44 @@ impl Runner {
     pub fn give_lines_a_share(&mut self, patch: u64, lines: u64) {
         self.lines.shares = Some((patch, lines));
         self.lines.bound(0);
+    }
+
+    /// Once a pass: how far each source's newest frame lags behind the clock now, the time the relay
+    /// sends a frame on being its timestamp plus the shift. What a relay needs for its shift to cover
+    /// it: the most in a second (a source that comes 25 ms after its timestamps is late for any delay).
+    pub fn measure_line_lateness(&mut self, now_ns: i64) {
+        let LineSide {
+            sources, lateness, ..
+        } = &mut self.lines;
+        lateness.retain(|id, _| sources.contains_key(id));
+        for (id, s) in sources.iter() {
+            let session = s.held.session.as_ref().filter(|x| !x.stream_timed());
+            let clock = s.held.domain.and_then(|d| self.ptp.get(&d));
+            let clock = clock.and_then(|c| c.service.clock());
+            let head = session.and_then(|x| x.reader().head());
+            let (Some(session), Some(clock), Some(head)) = (session, clock, head) else {
+                lateness.remove(id);
+                continue;
+            };
+            let now = session.media().timestamp_at(clock.ptp_ns(local_now_ns()));
+            let age = now.wrapping_sub(head) as i32;
+            let l = lateness.entry(*id).or_insert(Lateness {
+                since_ns: now_ns,
+                ..Lateness::default()
+            });
+            if age <= STOPPED_FRAMES {
+                l.most = Some(l.most.map_or(age, |m| m.max(age)));
+            }
+            if now_ns.saturating_sub(l.since_ns) >= LATENESS_NS {
+                l.late_ms = l.most.map(|f| (f.max(0) as u32).div_ceil(48));
+                (l.since_ns, l.most) = (now_ns, None);
+            }
+        }
+    }
+
+    /// How late source `id`'s audio is here, in ms, as last measured; None when it is not.
+    pub fn line_source_late_ms(&self, id: u32) -> Option<u32> {
+        self.lines.lateness.get(&id).and_then(|l| l.late_ms)
     }
 
     /// The sources received for lines.

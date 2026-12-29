@@ -155,6 +155,8 @@ struct Rig {
     /// The path of the lines leaves from an address the engine was not given.
     odd_address: bool,
     relay: Relay,
+    /// How late the sources' audio is measured to be, in ms.
+    source_late_ms: Option<u32>,
     /// The channels of each open line, as the runner counts them.
     carried: BTreeMap<u32, Vec<Carried>>,
     /// Why no session can run.
@@ -252,6 +254,7 @@ impl Rig {
             late: 0,
             odd_address: false,
             relay: Relay::Goes,
+            source_late_ms: Some(6),
             carried: BTreeMap::new(),
             failed: None,
         };
@@ -543,6 +546,7 @@ impl Rig {
             for (n, c) in all.iter_mut().enumerate() {
                 let to = routes.get(n).copied().flatten();
                 c.no_tap = None;
+                c.late_ms = self.source_late_ms;
                 if self.relay == Relay::Old && c.from.is_some() {
                     c.audio += FRAMES;
                     continue;

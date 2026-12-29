@@ -76,8 +76,13 @@ export const MAX_SETTABLE_PORTS = 64;
 export const portsSettable = (peer) =>
   Boolean(peer && peer.deviceInfo) && ((Number(peer.deviceInfo.caps) >>> CAPS.settablePorts) & 1) === 1;
 export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
-export const DANTE_ONLY = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+export const DANTE_ONLY = "Dante only: if it has inputs, turn on AES67 and add a multicast flow in Dante Controller";
 export const DANTE_ONLY_SHORT = "Dante only";
+export function lateRemedy(reason, now) {
+  const m = /\bchoose (\d+) ms\b/.exec(String(reason ?? ""));
+  const ms = m ? Number(m[1]) : null;
+  return ms !== null && ms !== Number(now) ? ms : null;
+}
 export function danteClockIdentity(aid) {
   return core.danteClockIdentity(String(aid ?? ""));
 }
@@ -1070,7 +1075,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "5dbcd5e37dcc47af";
+export const PAGE_ID = "2a37b856a07c9df8";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2605,6 +2610,7 @@ function start() {
     lines: $("lines"),
     linesBody: $("lines-body"),
     linesKey: $("lines-key"),
+    linesGo: $("lines-go"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -3319,7 +3325,8 @@ function start() {
             h3.append(foot);
             continue;
           }
-          const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
+          const th2 = withEdge(el("th", "blk"), inBlock[0]);
+          th2.dataset.kind = blk.kind;
           th2.append(el("span", "vb", blk.name));
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
@@ -4176,6 +4183,7 @@ function start() {
     location.hash = deviceHash(kind, key);
   }
   function act(what, promise, after) {
+    lockDo("pressed");
     say(`${what} …`);
     promise
       .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
@@ -4274,21 +4282,24 @@ function start() {
   function showCallout(b) {
     const x = JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
     if (!x) return null;
-    const wrap = ui.matrix.parentElement;
     const callout = el("div", "callout");
     callout.setAttribute("role", "tooltip");
     callout.append(el("p", "from", x.from), el("p", "", x.to), el("p", "then", x.then));
-    wrap.append(callout);
     b.parentElement.classList.add("tapped");
+    placeOver(callout, b);
+    return callout;
+  }
+  function placeOver(box, b) {
+    const wrap = ui.matrix.parentElement;
+    wrap.append(box);
     const w = wrap.getBoundingClientRect();
     const c = b.getBoundingClientRect();
-    const k = callout.getBoundingClientRect();
+    const k = box.getBoundingClientRect();
     const left = Math.max(wrap.scrollLeft, Math.min(c.left - w.left + wrap.scrollLeft + c.width / 2 - k.width / 2, wrap.scrollLeft + w.width - k.width));
     let top = c.top - w.top + wrap.scrollTop - k.height - 4;
     if (top < wrap.scrollTop) top = c.bottom - w.top + wrap.scrollTop + 4;
-    callout.style.left = `${left}px`;
-    callout.style.top = `${top}px`;
-    return callout;
+    box.style.left = `${left}px`;
+    box.style.top = `${top}px`;
   }
   const shownAtCell = ({ dataset: { row, col } }) => `${routeAt(row, col) !== null}${marks.get(crossKey(row, col))?.[0] ?? ""}`;
   const pressedCell = () => {
@@ -4658,6 +4669,7 @@ function start() {
   function drawLines(v) {
     const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
     ui.lines.hidden = !able;
+    ui.linesGo.hidden = !able;
     ui.linesKey.hidden = !v.receives.some((d) => d.line);
     if (!able || !ui.lines.open) return;
     if (!needRest(queueDraw)) {
@@ -4777,6 +4789,107 @@ function start() {
     (on(had) ?? on(`name ${had.split(" ")[1]}`) ?? ui.lines.querySelector("summary")).focus({ preventScroll: true });
   }
   ui.lines.addEventListener("toggle", () => queueDraw());
+  ui.linesGo.addEventListener("click", () => {
+    ui.lines.open = true;
+    draw();
+    ui.lines.scrollIntoView({ block: "start" });
+    ui.lines.querySelector("summary").focus({ preventScroll: true });
+  });
+  const TIP_MS = 300;
+  let tip = null;
+  let tipOpen = 0;
+  let tipClose = 0;
+  function redLine(b) {
+    const c = cols.get(b?.dataset.col);
+    const route = c?.device?.line ? routeAt(b.dataset.row, b.dataset.col) : null;
+    if (!route || (route.kind !== "dropouts" && route.kind !== "nosound")) return null;
+    return { route, engine: c.ch?.col.engine ?? "" };
+  }
+  function hideTip(back = false) {
+    clearTimeout(tipOpen);
+    clearTimeout(tipClose);
+    if (!tip) return;
+    const { box, b } = tip;
+    tip = null;
+    box.remove();
+    if (b.dataset.tipTitle !== undefined && !b.hasAttribute("title")) b.title = b.dataset.tipTitle;
+    delete b.dataset.tipTitle;
+    if (back && b.isConnected) b.focus({ preventScroll: true });
+  }
+  function showTip(b) {
+    const red = redLine(b);
+    if (!red || (tip && tip.b === b)) return;
+    hideTip();
+    const x = JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
+    const peer = network.peer(red.engine);
+    const now = peer?.danteLines?.delay;
+    const ms = lateRemedy(red.route.reason, now);
+    const box = el("div", "callout late");
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Why it is red");
+    box.append(el("p", "from", x ? `${red.route.words} · ${x.short}` : red.route.words), el("p", "", red.route.reason || NONE));
+    if (ms !== null) {
+      const go = el("button", "text", `Use ${ms} ms`);
+      go.type = "button";
+      go.dataset.delay = String(ms);
+      const free = mode !== "locked" && Boolean(peer?.reachable);
+      go.disabled = !free;
+      if (mode === "locked") go.title = LOCKED_WHY;
+      go.addEventListener("click", () => {
+        hideTip(true);
+        act(`delay to Dante ${ms} ms`, network.changeLines(red.engine, "setDanteDelay", ["h", ms]));
+      });
+      const then = el("p", "then");
+      then.append(go, " ", el("span", "detail", "every Dante line, with a short gap"));
+      box.append(then);
+    }
+    box.addEventListener("pointerenter", () => clearTimeout(tipClose));
+    box.addEventListener("pointerleave", () => closeTipSoon());
+    box.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      hideTip(true);
+    });
+    b.dataset.tipTitle = b.title;
+    b.removeAttribute("title");
+    tip = { box, b };
+    placeOver(box, b);
+  }
+  const closeTipSoon = () => {
+    clearTimeout(tipClose);
+    tipClose = setTimeout(() => {
+      if (tip && !tip.box.matches(":hover") && !tip.box.contains(document.activeElement)) hideTip();
+    }, TIP_MS);
+  };
+  ui.matrix.addEventListener("pointerover", (ev) => {
+    if (ev.pointerType === "touch") return;
+    const b = ev.target.closest("button.x");
+    if (tip && b === tip.b) return clearTimeout(tipClose);
+    if (tip) closeTipSoon();
+    clearTimeout(tipOpen);
+    if (b && redLine(b)) tipOpen = setTimeout(() => b.isConnected && b.matches(":hover") && showTip(b), TIP_MS);
+  });
+  ui.matrix.addEventListener("pointerout", (ev) => {
+    const b = ev.target.closest("button.x");
+    if (b && !b.contains(ev.relatedTarget)) clearTimeout(tipOpen);
+    if (tip && b === tip.b && !tip.box.contains(ev.relatedTarget)) closeTipSoon();
+  });
+  ui.matrix.addEventListener("focusin", (ev) => {
+    const b = ev.target.closest?.("button.x");
+    if (b && ev.target.matches(":focus-visible") && redLine(b)) showTip(b);
+    else if (tip && !tip.box.contains(ev.target)) hideTip();
+  });
+  ui.matrix.addEventListener("focusout", (ev) => {
+    if (tip && !tip.box.contains(ev.relatedTarget) && ev.relatedTarget !== tip.b) closeTipSoon();
+  });
+  ui.matrix.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && tip) hideTip(true);
+  });
+  ui.matrix.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button.x");
+    if (b && mode === "locked" && redLine(b)) showTip(b);
+  });
   function ask(question, go, yes = "Remove", no = () => {}) {
     const dialog = ui.dialog;
     const from = ui.linesBody.contains(document.activeElement) ? document.activeElement : null;
@@ -5462,6 +5575,7 @@ function start() {
       if (ev.key === "Enter") {
         const at = open && list.querySelector("li[aria-selected='true'] button");
         if (at) t.value = at.dataset.text;
+        ev.preventDefault();
         deviceEdit(t);
         t.blur();
         return;
@@ -5480,8 +5594,10 @@ function start() {
         return;
       }
     }
-    if (ev.key === "Enter") t.blur();
-    else if (ev.key === "Escape") {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      t.blur();
+    } else if (ev.key === "Escape") {
       t.value = t.dataset.was;
       t.blur();
     }

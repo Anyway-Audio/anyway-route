@@ -130,6 +130,8 @@ impl Relays {
                 late: n.late,
                 lost: n.lost,
                 not_held: n.not_held,
+                // The runner's to say (Engine::read_send_reports).
+                late_ms: None,
             });
             out.push((id, generation, all.collect()));
         }

@@ -165,8 +165,20 @@ export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.dante
  * What a Dante device that sends no AES67 stream says: `DANTE_ONLY_SHORT` on the Send side (a
  * link to its view, the whole hint in its title), the whole hint `DANTE_ONLY` in its view.
  */
-export const DANTE_ONLY = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+export const DANTE_ONLY = "Dante only: if it has inputs, turn on AES67 and add a multicast flow in Dante Controller";
 export const DANTE_ONLY_SHORT = "Dante only";
+
+/**
+ * The delay to Dante that the engine's words for a Dante line's channel ask for (`reason`: "… too
+ * late for a delay of 5 ms: choose 10 ms"), when the lines have another now (`now`, ms); else
+ * null. The engine offers one only where it covers how late the source is measured to be; "too
+ * late for any delay", or not measured yet, asks for none.
+ */
+export function lateRemedy(reason, now) {
+  const m = /\bchoose (\d+) ms\b/.exec(String(reason ?? ""));
+  const ms = m ? Number(m[1]) : null;
+  return ms !== null && ms !== Number(now) ? ms : null;
+}
 
 /**
  * A Dante device's clock identity, as the engines write one (`00-1D-C1-FF-FE-12-34-56`), from its
@@ -3682,6 +3694,7 @@ function start() {
     lines: $("lines"),
     linesBody: $("lines-body"),
     linesKey: $("lines-key"),
+    linesGo: $("lines-go"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -4544,7 +4557,10 @@ function start() {
             h3.append(foot);
             continue;
           }
-          const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
+          // The kind is no class: "line" is the status line's, which made a Dante line's head a flex
+          // box that no longer stuck, and the grid showed through it.
+          const th2 = withEdge(el("th", "blk"), inBlock[0]);
+          th2.dataset.kind = blk.kind;
           th2.append(el("span", "vb", blk.name));
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
@@ -5536,6 +5552,9 @@ function start() {
   }
 
   function act(what, promise, after) {
+    // A change made is a press: unlocked, five minutes with none lock the page (Take::beat), and
+    // a person at work in the Dante lines or a device's view made none of the matrix's.
+    lockDo("pressed");
     say(`${what} …`);
     promise
       .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
@@ -5650,22 +5669,26 @@ function start() {
   function showCallout(b) {
     const x = JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
     if (!x) return null;
-    const wrap = ui.matrix.parentElement;
     const callout = el("div", "callout");
     callout.setAttribute("role", "tooltip");
     callout.append(el("p", "from", x.from), el("p", "", x.to), el("p", "then", x.then));
-    wrap.append(callout);
     b.parentElement.classList.add("tapped");
-    // Over the cell, kept inside the grid's width; below it where there is no room above.
+    placeOver(callout, b);
+    return callout;
+  }
+
+  /** `box` put in the grid over cell `b`, kept inside the grid's width; below it where there is no room above. */
+  function placeOver(box, b) {
+    const wrap = ui.matrix.parentElement;
+    wrap.append(box);
     const w = wrap.getBoundingClientRect();
     const c = b.getBoundingClientRect();
-    const k = callout.getBoundingClientRect();
+    const k = box.getBoundingClientRect();
     const left = Math.max(wrap.scrollLeft, Math.min(c.left - w.left + wrap.scrollLeft + c.width / 2 - k.width / 2, wrap.scrollLeft + w.width - k.width));
     let top = c.top - w.top + wrap.scrollTop - k.height - 4;
     if (top < wrap.scrollTop) top = c.bottom - w.top + wrap.scrollTop + 4;
-    callout.style.left = `${left}px`;
-    callout.style.top = `${top}px`;
-    return callout;
+    box.style.left = `${left}px`;
+    box.style.top = `${top}px`;
   }
 
   /** What a crosspoint shows: its route, on or off, and what is planned there. */
@@ -6102,6 +6125,8 @@ function start() {
     // Nothing of it for a person without Dante.
     const able = v.receives.length > 0 && network.snapshots().some((p) => p.danteLines && (p.danteLines.lines.length > 0 || p.devicesFound?.some(isDanteFound)));
     ui.lines.hidden = !able;
+    // Beside the matrix too: under it, the list was not looked for.
+    ui.linesGo.hidden = !able;
     ui.linesKey.hidden = !v.receives.some((d) => d.line);
     if (!able || !ui.lines.open) return;
     if (!needRest(queueDraw)) {
@@ -6227,6 +6252,119 @@ function start() {
     (on(had) ?? on(`name ${had.split(" ")[1]}`) ?? ui.lines.querySelector("summary")).focus({ preventScroll: true });
   }
   ui.lines.addEventListener("toggle", () => queueDraw());
+  ui.linesGo.addEventListener("click", () => {
+    ui.lines.open = true;
+    draw();
+    ui.lines.scrollIntoView({ block: "start" });
+    ui.lines.querySelector("summary").focus({ preventScroll: true });
+  });
+
+  // --- a Dante line's red crosspoint: why, and the delay that mends it, at the crosspoint (the
+  // panel's delay under the matrix was not seen). On a pointer that stays on it, on the keyboard's
+  // focus, and Locked on a click as well.
+
+  const TIP_MS = 300;
+  /** The tip shown, `{box, b}` (its cell), or null; and the timers that open and close it. */
+  let tip = null;
+  let tipOpen = 0;
+  let tipClose = 0;
+
+  /** What a red crossing of a Dante line says: the route, its column, and the engine of the line. */
+  function redLine(b) {
+    const c = cols.get(b?.dataset.col);
+    const route = c?.device?.line ? routeAt(b.dataset.row, b.dataset.col) : null;
+    if (!route || (route.kind !== "dropouts" && route.kind !== "nosound")) return null;
+    return { route, engine: c.ch?.col.engine ?? "" };
+  }
+
+  function hideTip(back = false) {
+    clearTimeout(tipOpen);
+    clearTimeout(tipClose);
+    if (!tip) return;
+    const { box, b } = tip;
+    tip = null;
+    box.remove();
+    if (b.dataset.tipTitle !== undefined && !b.hasAttribute("title")) b.title = b.dataset.tipTitle;
+    delete b.dataset.tipTitle;
+    if (back && b.isConnected) b.focus({ preventScroll: true });
+  }
+
+  function showTip(b) {
+    const red = redLine(b);
+    if (!red || (tip && tip.b === b)) return;
+    hideTip();
+    const x = JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
+    const peer = network.peer(red.engine);
+    const now = peer?.danteLines?.delay;
+    const ms = lateRemedy(red.route.reason, now);
+    const box = el("div", "callout late");
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Why it is red");
+    box.append(el("p", "from", x ? `${red.route.words} · ${x.short}` : red.route.words), el("p", "", red.route.reason || NONE));
+    if (ms !== null) {
+      const go = el("button", "text", `Use ${ms} ms`);
+      go.type = "button";
+      go.dataset.delay = String(ms);
+      const free = mode !== "locked" && Boolean(peer?.reachable);
+      go.disabled = !free;
+      if (mode === "locked") go.title = LOCKED_WHY;
+      go.addEventListener("click", () => {
+        hideTip(true);
+        act(`delay to Dante ${ms} ms`, network.changeLines(red.engine, "setDanteDelay", ["h", ms]));
+      });
+      const then = el("p", "then");
+      then.append(go, " ", el("span", "detail", "every Dante line, with a short gap"));
+      box.append(then);
+    }
+    box.addEventListener("pointerenter", () => clearTimeout(tipClose));
+    box.addEventListener("pointerleave", () => closeTipSoon());
+    box.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      hideTip(true);
+    });
+    // The cell's own title would stand over it.
+    b.dataset.tipTitle = b.title;
+    b.removeAttribute("title");
+    tip = { box, b };
+    placeOver(box, b);
+  }
+  const closeTipSoon = () => {
+    clearTimeout(tipClose);
+    tipClose = setTimeout(() => {
+      if (tip && !tip.box.matches(":hover") && !tip.box.contains(document.activeElement)) hideTip();
+    }, TIP_MS);
+  };
+  ui.matrix.addEventListener("pointerover", (ev) => {
+    if (ev.pointerType === "touch") return;
+    const b = ev.target.closest("button.x");
+    if (tip && b === tip.b) return clearTimeout(tipClose);
+    if (tip) closeTipSoon();
+    clearTimeout(tipOpen);
+    if (b && redLine(b)) tipOpen = setTimeout(() => b.isConnected && b.matches(":hover") && showTip(b), TIP_MS);
+  });
+  ui.matrix.addEventListener("pointerout", (ev) => {
+    const b = ev.target.closest("button.x");
+    if (b && !b.contains(ev.relatedTarget)) clearTimeout(tipOpen);
+    if (tip && b === tip.b && !tip.box.contains(ev.relatedTarget)) closeTipSoon();
+  });
+  ui.matrix.addEventListener("focusin", (ev) => {
+    const b = ev.target.closest?.("button.x");
+    if (b && ev.target.matches(":focus-visible") && redLine(b)) showTip(b);
+    else if (tip && !tip.box.contains(ev.target)) hideTip();
+  });
+  ui.matrix.addEventListener("focusout", (ev) => {
+    if (tip && !tip.box.contains(ev.relatedTarget) && ev.relatedTarget !== tip.b) closeTipSoon();
+  });
+  ui.matrix.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && tip) hideTip(true);
+  });
+  // Locked, a click on it opens the trace, and says why here too.
+  ui.matrix.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button.x");
+    if (b && mode === "locked" && redLine(b)) showTip(b);
+  });
 
   /** A question before something that interrupts audio; `yes` names the button that goes on. */
   function ask(question, go, yes = "Remove", no = () => {}) {
@@ -6987,6 +7125,7 @@ function start() {
         const at = open && list.querySelector("li[aria-selected='true'] button");
         if (at) t.value = at.dataset.text;
         // Taken here, not left to the change its leaving raises (which a value set by a script may not).
+        ev.preventDefault();
         deviceEdit(t);
         t.blur();
         return;
@@ -7005,8 +7144,13 @@ function start() {
         return;
       }
     }
-    if (ev.key === "Enter") t.blur();
-    else if (ev.key === "Escape") {
+    // Enter writes it (by the change its leaving raises), and that key is spent: a question it
+    // opens (a send's new name) has its first button under the focus, which the same Enter would
+    // press, and the name was put back unasked.
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      t.blur();
+    } else if (ev.key === "Escape") {
       t.value = t.dataset.was;
       t.blur();
     }

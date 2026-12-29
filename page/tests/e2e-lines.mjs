@@ -142,6 +142,31 @@ export async function danteLines(browser, t) {
     await browser.evaluate(`document.activeElement.click()`);
     const heads = await browser.evaluate(`[...document.querySelectorAll('#matrix thead th')].map((x) => x.textContent.trim())`);
     ok(heads.some((h) => h.includes("Dante lines")) && heads.some((h) => h.includes("Stage left amp")) && heads.includes("Out 1"), "lines: it is a Receive column under the receiver's name, in a section of its own");
+    // The list is found from the matrix: a control beside it opens the panel and goes there.
+    await browser.evaluate(`document.getElementById('lines').open = false`);
+    const go = await browser.evaluate(`(() => { const b = document.getElementById('lines-go'); if (b.hidden) return null; b.click(); return [b.textContent, document.getElementById('lines').open, document.activeElement?.tagName]; })()`);
+    ok(go && go[1] === true && go[2] === "SUMMARY", `lines: the matrix has a way to the list (${JSON.stringify(go)})`);
+    // The heads of the lines' columns stick with the others, opaque: "line" was a class of the
+    // status line too, which made their block a flex box that did not stick, and the grid
+    // showed through it (12-28).
+    const stuck = await browser.evaluate(`(async () => {
+      const w = document.querySelector('.matrix-wrap');
+      w.style.maxHeight = '430px';
+      w.scrollTop = 90;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const rows = [...document.querySelectorAll('#matrix thead tr')].map((tr) => {
+        const cells = [...tr.cells];
+        return { tops: [...new Set(cells.map((c) => Math.round(c.getBoundingClientRect().top)))], shown: [...new Set(cells.map((c) => getComputedStyle(c).display))] };
+      });
+      const scrolled = w.scrollTop;
+      w.scrollTop = 0;
+      w.style.maxHeight = '';
+      return { scrolled, rows };
+    })()`);
+    ok(
+      stuck.scrolled > 0 && stuck.rows.every((r) => r.tops.length === 1 && r.shown.join() === "table-cell"),
+      `lines: scrolled, every head cell of a row stands at one height, a table cell (${JSON.stringify(stuck)})`,
+    );
     // A press routes; another takes it off.
     const col = `o\u0001${normalUrl(`ws://${HERE}:${A.web}/`)}\u000140000`;
     const on = async (row) => {
@@ -179,6 +204,14 @@ export async function danteLines(browser, t) {
     await peer.call("ApplyEndpointCommand", [1, "Stop"]);
     await until("the line says why it is silent", async () => (await panel()).includes("channel 1: Console mix"), 60000);
     ok(true, "lines: a source that is gone is said in the panel");
+    // At the red crosspoint itself: why, under the pointer.
+    const red = await until("the crosspoint is red", () => browser.evaluate(`(() => { const b = document.querySelector('#matrix button.x[aria-pressed="true"][data-col^="o"]'); return b && ['dropouts', 'nosound'].includes(b.dataset.kind) ? true : null; })()`), 30000);
+    const redCell = await browser.evaluate(`(() => { const r = document.querySelector('#matrix button.x[aria-pressed="true"][data-col^="o"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await browser.move(redCell);
+    const tip = await until("the tip", () => browser.evaluate(`document.querySelector('.callout.late')?.textContent ?? null`), 5000);
+    ok(red && tip.includes("Console mix"), `lines: a pointer on the red crosspoint says why there ("${tip}")`);
+    await browser.move({ x: 5, y: 5 });
+    await until("the tip goes", () => browser.evaluate(`!document.querySelector('.callout.late')`), 5000);
     if (SHOTS) await browser.evaluate("window.scrollTo(0, 0)");
     if (SHOTS) await screenshot(browser, join(SHOTS, "dante-lines-fault.png"));
     // Refused: the engine's own words, not a number.

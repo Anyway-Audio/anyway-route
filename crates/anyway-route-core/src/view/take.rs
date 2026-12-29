@@ -1000,7 +1000,8 @@ impl Take {
         }
     }
 
-    /// A press in the matrix in Direct, or a change to a device's field: its time.
+    /// A press in the matrix in Direct, or a change the page makes (a device's field, the Dante
+    /// lines' delay): its time.
     pub fn pressed(&mut self, now: u64) {
         self.pressed_at = now;
     }
