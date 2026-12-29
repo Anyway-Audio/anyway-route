@@ -729,7 +729,7 @@ mod tests {
             loop {
                 let now = began.elapsed().as_millis() as u64;
                 let status = clock.status();
-                hearing.read(1, &clock.receive_counts(), status.role == Role::Master, now);
+                hearing.read(1, &clock.receive_counts(), status.role == Role::Leader, now);
                 if done(hearing, now) {
                     return now;
                 }

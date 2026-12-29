@@ -145,7 +145,7 @@ impl Lab {
             }
         };
         wait("it never served", &mut || {
-            gm.clock().is_some() && gm.status().role == Role::Master
+            gm.clock().is_some() && gm.status().role == Role::Leader
         });
         let stop = Arc::new(AtomicBool::new(false));
         let mut streams = Vec::new();

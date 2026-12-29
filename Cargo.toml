@@ -97,3 +97,12 @@ opt-level = 2
 
 [profile.dev.package.anyway-stream-audio]
 opt-level = 2
+
+# TEMP: Stream and proto from worktrees (feat/description-words: SendConfig::keywords and channel_names;
+# the proto's beta.16 line: Sdp::keywords, Words). Goes when the batch's betas are cut (plan, Global Constraints).
+[patch.crates-io]
+anyway-stream = { path = "/home/chase/projects/wt/stream-desc-words/crates/anyway-stream" }
+anyway-stream-audio = { path = "/home/chase/projects/wt/stream-desc-words/crates/anyway-stream-audio" }
+anyway-stream-proto = { path = "/home/chase/projects/wt/base-desc-words-b16/crates/anyway-stream-proto" }
+# The proto takes anyway-dns from its own workspace; one copy of it, the same.
+anyway-dns = { path = "/home/chase/projects/wt/base-desc-words-b16/crates/anyway-dns" }

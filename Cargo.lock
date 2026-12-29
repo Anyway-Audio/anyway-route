@@ -254,8 +254,6 @@ dependencies = [
 [[package]]
 name = "anyway-dns"
 version = "0.1.0-beta.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c6961c5838c78b6d5d2d7d155eb68097ad786ab54a3cc5abf6d4080c22b2445"
 dependencies = [
  "if-addrs 0.16.0",
  "libc",
@@ -378,8 +376,6 @@ dependencies = [
 [[package]]
 name = "anyway-stream"
 version = "0.1.0-beta.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcca09044da5c7b6b1417765a66aaaa9444bc4ba556b0661373752e4da3a6fd5"
 dependencies = [
  "anyway-conformance",
  "anyway-dns",
@@ -396,8 +392,6 @@ dependencies = [
 [[package]]
 name = "anyway-stream-audio"
 version = "0.1.0-beta.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18961152f89dd18370eb1d3598f0a9c8a0909dfd22d8a17550759fcdb06cb57d"
 dependencies = [
  "anyway-stream",
  "cpal",
@@ -408,8 +402,6 @@ dependencies = [
 [[package]]
 name = "anyway-stream-proto"
 version = "0.1.0-beta.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6744f77422e44b126d374870bd4398caf2b2abc022ca36be90eaed278f33c4fe"
 dependencies = [
  "anyway-dns",
 ]

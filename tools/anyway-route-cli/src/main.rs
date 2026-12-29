@@ -785,7 +785,7 @@ impl Run {
     fn ptp_unicast(&self) -> Result<UnicastConfig, String> {
         let why = |option: &str, e: UnicastAddressError| format!("{option}: {e}");
         let mut by_address = UnicastConfig::default();
-        by_address.masters = UnicastTable::new(&self.ptp_unicast_leader)
+        by_address.leaders = UnicastTable::new(&self.ptp_unicast_leader)
             .map_err(|e| why("--ptp-unicast-leader", e))?;
         by_address.clients = UnicastClients::new(&self.ptp_unicast_client)
             .map_err(|e| why("--ptp-unicast-client", e))?;
@@ -4198,7 +4198,7 @@ mod tests {
         let all: Vec<IpAddr> = two
             .ptp_unicast()
             .unwrap()
-            .masters
+            .leaders
             .iter()
             .map(|a| a.ip())
             .collect();

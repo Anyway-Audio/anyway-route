@@ -87,7 +87,7 @@ pub fn send_link(interface: Ipv4Addr, kind: net::LinkKind) -> LinkKind {
 /// has no lock (listening, or following without a lock yet).
 pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
     match role {
-        Role::Master => PtpState::Serving,
+        Role::Leader => PtpState::Serving,
         Role::Follower if locked => PtpState::Following,
         // `Role` is `#[non_exhaustive]`: a role this program does not know is not a lock.
         Role::Follower | Role::Listening => PtpState::Unlocked,
@@ -419,17 +419,17 @@ fn counts_of(
         delay_resps: r.delay_resps_heard,
         delay_reqs_sent: s.delay_reqs_sent,
         delay_resps_missing: s.delay_resps_missing,
-        master_syncs: s.master_syncs,
-        master_announces: s.master_announces,
-        master_sync_log_interval: s.master_sync_log_interval,
-        master_announce_log_interval: s.master_announce_log_interval,
+        master_syncs: s.leader_syncs,
+        master_announces: s.leader_announces,
+        master_sync_log_interval: s.leader_sync_log_interval,
+        master_announce_log_interval: s.leader_announce_log_interval,
         management_received: s.management.received,
         management_answered: s.management.answered,
         management_not_supported: s.management.not_supported,
         management_ignored: s.management.ignored,
         management_rate_limited: s.management.rate_limited,
         master: (s.role == anyway_stream::ordinary_clock::Role::Follower)
-            .then_some(s.follower.master)
+            .then_some(s.follower.leader)
             .flatten()
             .map(|m| m.clock.0),
     }
@@ -461,7 +461,7 @@ fn clock_from(
 ) -> ClockState {
     let own = identity.to_string();
     let role = match role {
-        Role::Master => ClockRole::Leading,
+        Role::Leader => ClockRole::Leading,
         Role::Follower => ClockRole::Following,
         // Listening, or a role a later Anyway Stream adds: neither leading nor following.
         _ => ClockRole::Alone,
@@ -1336,7 +1336,7 @@ impl Pass {
             service: self.send_ptp_number,
             counts: service.receive_counts(),
             identity: status.identity,
-            master: status.role == Role::Master,
+            master: status.role == Role::Leader,
         };
         let loopback_judged = cfg!(target_os = "linux");
         let Some(line) = self.guard.judge(
@@ -2066,10 +2066,10 @@ mod tests {
         let mut status = clock.status();
         status.delay_reqs_sent = 50;
         status.delay_resps_missing = 3;
-        status.master_syncs = 320;
-        status.master_announces = 40;
-        status.master_sync_log_interval = Some(-3);
-        status.master_announce_log_interval = Some(1);
+        status.leader_syncs = 320;
+        status.leader_announces = 40;
+        status.leader_sync_log_interval = Some(-3);
+        status.leader_announce_log_interval = Some(1);
         status.management.received = 9;
         status.management.answered = 4;
         status.management.not_supported = 2;
@@ -2531,7 +2531,7 @@ mod tests {
         );
         assert_eq!(locking.jitter_ns, None, "no jitter before the lock");
 
-        let leading = clock_from(3, (Role::Master, true, own), None, (0.0, Some(9)));
+        let leading = clock_from(3, (Role::Leader, true, own), None, (0.0, Some(9)));
         assert_eq!((leading.domain, leading.role), (3, ClockRole::Leading));
         assert_eq!(leading.leader, leading.own_identity, "it leads itself");
         assert_eq!(leading.path_delay_ns, None, "no path delay while leading");
@@ -2936,8 +2936,8 @@ mod tests {
         assert_eq!(send_ptp_state(Role::Follower, false), PtpState::Unlocked);
         assert_eq!(send_ptp_state(Role::Listening, false), PtpState::Unlocked);
         // Serving when no other master is heard (the service's role is Master).
-        assert_eq!(send_ptp_state(Role::Master, true), PtpState::Serving);
-        assert_eq!(send_ptp_state(Role::Master, false), PtpState::Serving);
+        assert_eq!(send_ptp_state(Role::Leader, true), PtpState::Serving);
+        assert_eq!(send_ptp_state(Role::Leader, false), PtpState::Serving);
     }
 
     /// The send flags of send 1, as AnywayDevice's SendStates carry them.
