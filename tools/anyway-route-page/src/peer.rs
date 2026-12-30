@@ -15,7 +15,7 @@
 //! field order: an array is read by place in that order (the positional form).
 
 use anyway_control_device::model::{
-    OcaIODirection, OcaMediaStreamEndpoint, OcaMediaStreamEndpointState,
+    OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMediaStreamEndpointState,
     OcaMediaStreamEndpointStatus, OcaPort, OcaPortID,
 };
 use anyway_control_face::numbers::time_source;
@@ -312,6 +312,7 @@ struct Endpoint {
     user_label: String,
     channel_map: Vec<(u16, PortId)>,
     adaptation_data: Vec<u8>,
+    stream_cast_mode: u8,
     redundant_set_id: u16,
 }
 
@@ -327,6 +328,9 @@ impl Endpoint {
         e.direction = OcaIODirection::try_from(self.direction).ok()?;
         e.user_label = self.user_label;
         e.adaptation_data = self.adaptation_data;
+        // Unicast is a send to a phone, which the matrix leaves out.
+        e.stream_cast_mode =
+            OcaMediaStreamCastMode::try_from(self.stream_cast_mode).unwrap_or(e.stream_cast_mode);
         Some(e)
     }
 }
@@ -508,6 +512,7 @@ members!(lenient Endpoint {
     "UserLabel" => user_label: text,
     "ChannelMap" => channel_map: |v| list(v, |x| pair(x, u16_, record::<PortId>)),
     "AdaptationData" => adaptation_data: |v| list(v, u8_),
+    "StreamCastMode" => stream_cast_mode: num,
     "RedundantSetID" => redundant_set_id: num,
 });
 members!(lenient EndpointStatus { "State" => state: num, "ErrorCode" => error_code: num });

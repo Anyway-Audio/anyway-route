@@ -700,6 +700,15 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
     out
 }
 
+/// Whether engine `d`'s endpoint `id` is a send to a phone (docs/aes70.md): the only unicast
+/// send an engine makes. It is that phone's copy of a stream, not another source to route.
+pub fn is_to_phone(d: &Device, id: u32) -> bool {
+    d.endpoints
+        .iter()
+        .flatten()
+        .any(|e| e.id_internal == id && e.stream_cast_mode == OcaMediaStreamCastMode::Unicast)
+}
+
 /// Why a stream name cannot be given to an engine (the page's `nameProblem`).
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if is_blank(name) {
@@ -1142,7 +1151,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
     }
     for (i, p) in engines.iter().enumerate() {
         for send in sends_of(p) {
-            if send.destination.is_empty() {
+            if send.destination.is_empty() || is_to_phone(p, send.id) {
                 continue;
             }
             let at = stream(&mut streams, &send.name, &send.destination);

@@ -56,7 +56,7 @@ fn endpoint_json(e: &OcaMediaStreamEndpoint) -> Value {
         "AlignmentLevel": 0,
         "CurrentStreamMode": { "FrameFormat": 0, "EncodingType": "", "SamplingRate": 0, "ChannelCount": 0, "PacketTime": 0 },
         "SecurityType": 0,
-        "StreamCastMode": 0,
+        "StreamCastMode": e.stream_cast_mode as u8,
         "AdaptationData": e.adaptation_data,
         "RedundantSetID": e.redundant_set_id,
     })
