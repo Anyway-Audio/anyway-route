@@ -13,7 +13,7 @@
 //! list before it. The engines need nothing new for a take: [`take_plan`] makes all of one
 //! engine's edits into the fewest of the calls every engine has.
 
-use super::lines::is_line;
+use super::blocks::is_block;
 use super::lock::{cross, receive_words, Mode};
 use super::matrix::{col_key, output_fault, BlockKind, Matrix, RowKind};
 use super::trace::{input_step, rows_of, send_of, RowAt};
@@ -97,7 +97,7 @@ impl Known {
 /// is under way, or was cut short.
 pub(super) fn plays(k: &Known, d: &Device, output: u16) -> Vec<Plays> {
     let mut out = Vec::new();
-    if let Some((name, channel, destination)) = super::lines::plays(d, output) {
+    if let Some((name, channel, destination)) = super::blocks::plays(d, output) {
         out.push(Plays {
             name,
             channel,
@@ -263,12 +263,12 @@ pub(super) fn planned(
         grown: bool,
     }
     readable(d)?;
-    // Those of Dante lines are each a call of its own, and bring nothing else.
+    // Those of Dante output blocks are each a call of its own, and bring nothing else.
     let mut on_lines = Vec::new();
     let mut others: Vec<Line> = Vec::new();
     for (output, to) in lines {
-        if is_line(*output) {
-            on_lines.extend(super::lines::call(d, *output, to.as_ref())?);
+        if is_block(*output) {
+            on_lines.extend(super::blocks::call(d, *output, to.as_ref())?);
         } else {
             others.push((*output, to.clone()));
         }
@@ -279,7 +279,7 @@ pub(super) fn planned(
             false => planned(k, d, &others)?,
         };
         let mut also = also.into_iter();
-        let mut of = |output: u16| match is_line(output) {
+        let mut of = |output: u16| match is_block(output) {
             true => Also::default(),
             false => also.next().unwrap_or_default(),
         };
@@ -460,9 +460,10 @@ fn who(d: &Device) -> String {
     }
 }
 
-/// The same of what `output` is of: a Dante line's, the line too, as its number may be another's later.
+/// The same of what `output` is of: a Dante output block's, the line too, as its number may be
+/// another's later.
 fn who_at(d: &Device, output: u16) -> String {
-    match super::lines::line_at(d, output) {
+    match super::blocks::block_at(d, output) {
         Some((l, _)) => [&who(d), LINE, &crate::ident::hex(&l.uid)].concat(),
         None => who(d),
     }
@@ -555,7 +556,7 @@ impl Edit {
         if !first && device_of(&e.who) != device_of(&self.who) {
             return not(Fit::Changed, &self.device_name, ANOTHER);
         }
-        if super::lines::port(d, self.output).is_none() {
+        if super::blocks::port(d, self.output).is_none() {
             return not(Fit::Gone, &self.receive(), NOT_FOUND);
         }
         // Another line has its number.
@@ -609,8 +610,8 @@ impl Edit {
             return not(f, &self.receive(), SINCE);
         }
         let to = receive_words(devices, &self.device, self.output);
-        // (A Dante line's is the Dante device's name, without the computer's.)
-        let out = to.strip_prefix(&d.name).filter(|_| !is_line(self.output));
+        // (A Dante output block's is the Dante device's name, without the computer's.)
+        let out = to.strip_prefix(&d.name).filter(|_| !is_block(self.output));
         e.out = out.unwrap_or(&to).trim_start().to_string();
         e.device_name.clone_from(&d.name);
         e.was_words = plays_words(rows.unwrap_or_default(), devices, &e.was);
@@ -708,7 +709,7 @@ impl Edit {
     }
 
     fn receive(&self) -> String {
-        match is_line(self.output) {
+        match is_block(self.output) {
             true => self.out.clone(),
             false => [&self.device_name, " ", &self.out].concat(),
         }
@@ -1012,7 +1013,8 @@ impl Take {
         }
     }
 
-    /// A press in the matrix in Direct, or a change to a device's field: its time.
+    /// A press in the matrix in Direct, or a change the page makes (a device's field, the Dante
+    /// lines' delay): its time.
     pub fn pressed(&mut self, now: u64) {
         self.pressed_at = now;
     }
@@ -1716,9 +1718,9 @@ pub fn column_words(m: &Matrix, col: &str) -> Option<(String, String)> {
                         rest.push_str(t);
                     }
                 }
-                // A Dante line's is called by the device's name already.
+                // A Dante output block's is called by the device's name already.
                 let what = match b.kind {
-                    BlockKind::Line => c.label.clone(),
+                    BlockKind::DanteOut => c.label.clone(),
                     _ => [&d.name, " · ", &c.label].concat(),
                 };
                 return Some((what, rest));

@@ -2036,6 +2036,7 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
         }));
     }
     let sighting = |at: usize, frames_per_packet: u32| Sighting {
+        keywords: None,
         stream: StreamInfo {
             frames_per_packet,
             ..streams[at].clone()
@@ -2182,6 +2183,7 @@ fn a_stream_with_longer_packets_than_described_is_played() {
         let mut whole = Whole::start(&dir);
         whole.edit(|core, now, unix| {
             let sighting = Sighting {
+                keywords: None,
                 stream: stream.clone(),
                 key: "sap 127.0.0.1 9".into(),
                 heard_from: Some(Ipv4Addr::LOCALHOST),

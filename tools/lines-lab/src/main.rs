@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What a test of the Dante lines needs beside the engine, each a command of its own, so that each can
-//! run on another computer, or in another network namespace (scripts/test-dante-lines.py):
+//! What a test of the Dante output blocks needs beside the engine, each a command of its own, so
+//! that each can run on another computer, or in another network namespace
+//! (scripts/test-dante-lines.py):
 //!
 //! - `clock`: a PTP grandmaster.
 //! - `source`: streams timed by PTP whose every sample says which stream, channel and moment it is of.
@@ -24,8 +25,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use anyway_control_client::model::OcaLongBlob;
+use anyway_control_client::ocp1::Params;
+use anyway_control_client::{Call, Caller, Limits};
+use anyway_control_device::model::MethodId;
+use anyway_control_face::numbers::{engine as en, objects};
+use anyway_control_net::controller::{connect_stream, Client};
 use anyway_route_core::dante::document::{
-    Avoid, Computer, Document, Id, Receiver, Source, DANTE_AES67_LATENCY_MS,
+    Avoid, Computer, Document, Id, Most, Rank, Source, DANTE_AES67_LATENCY_MS,
 };
 use anyway_route_core::dante::store::DanteStore;
 use anyway_route_core::store::Mode;
@@ -76,7 +83,10 @@ fn main() {
         "source" => source(&o),
         "document" => document(&o),
         "receive" => receive(&o),
-        _ => Err("lines-lab clock | source | document | receive, each with --options".into()),
+        "press" => press(&o),
+        _ => {
+            Err("lines-lab clock | source | document | receive | press, each with --options".into())
+        }
     });
     if let Err(e) = done {
         eprintln!("lines-lab {command}: {e}");
@@ -194,6 +204,9 @@ struct Planned {
 /// `--dir` for each computer, first to last in the chain; `--address` of the first; `--lines`,
 /// `--channels`, `--streams` and `--wide` (the channels of a stream) say what is routed: channel after
 /// channel, stream after stream. `--stream NAME` once or more names real streams instead.
+/// The blocks' document and each engine's own ID, in the directories given: the engines of the chain, first
+/// to last. `--home N`, more than once: the engine (from 1) that is a block's home, in turn; the first
+/// without it. `--primary N`: the engine of that rank.
 fn document(o: &Options) -> Result<(), Failed> {
     let origin: Ipv4Addr = o.get("address", None)?;
     let (lines, channels): (u16, u16) = (o.get("lines", Some(1))?, o.get("channels", Some(2))?);
@@ -212,33 +225,52 @@ fn document(o: &Options) -> Result<(), Failed> {
     let ids: Vec<Id> = dirs.iter().map(|_| Id::random(&mut random)).collect();
     let own = *ids.first().ok_or("--dir is needed")?;
     let mut doc = Document::new(own, "Lab 1", &mut random);
-    doc.set_delay(own, delay).map_err(|e| e.to_string())?;
     doc.chain.computers = (1..)
         .zip(&ids)
         .map(|(n, id)| Computer {
             id: *id,
             name: format!("Lab {n}"),
+            rank: match o.all("primary").any(|p| p == n.to_string()) {
+                true => Rank::Primary,
+                false => Rank::None,
+            },
+            ..Computer::default()
         })
         .collect();
+    let homes: Vec<usize> = o.all("home").map(str::parse).collect::<Result<_, _>>()?;
     let mut plan = String::new();
     let mut next = 0u32;
     for n in 1..=lines {
-        let mut device = [0; 16];
-        device[..8].copy_from_slice(&[0x02, 0, 0, 0xff, 0xfe, 0, (n >> 8) as u8, n as u8]);
-        let receiver = Receiver {
-            device: Id(device),
-            name: format!("Lab Amp {n}"),
-            model: String::new(),
-            paired_unix_ms: 0,
-        };
         let avoid = Avoid {
             groups: Default::default(),
             sessions: Vec::new(),
-            name: &|_| false,
+            name: &|_| None,
         };
-        let most = usize::from(lines);
-        let uid = doc.add_line(own, origin, receiver, channels, most, &avoid, &mut random);
+        let most = Most {
+            audio: u64::MAX,
+            sources: usize::MAX,
+            lines: usize::from(lines),
+            bytes: usize::MAX,
+            blocks: usize::from(lines),
+            channels: usize::from(lines) * 8,
+        };
+        let home = homes.get((usize::from(n) - 1) % homes.len().max(1));
+        let home = home.map_or(0, |h| h - 1);
+        let home = doc.chain.computers.get(home).ok_or("no such home")?.clone();
+        let name = format!("Lab Amp {n}");
+        let uid = doc.add_block(
+            own,
+            origin,
+            &name,
+            channels,
+            &home,
+            most,
+            &avoid,
+            &mut random,
+        );
         let uid = uid.map_err(|e| e.to_string())?;
+        doc.set_block_delay(own, uid, delay)
+            .map_err(|e| e.to_string())?;
         let mut from = Vec::new();
         for channel in 1..=channels {
             let count = match named.is_empty() {
@@ -280,6 +312,66 @@ fn document(o: &Options) -> Result<(), Failed> {
     }
     print!("{plan}");
     Ok(())
+}
+
+/// One call to an engine's AES70 face that answers nothing.
+async fn told<P: Params>(c: &Client, method: MethodId, params: &P) -> Result<(), Failed> {
+    let call = Call::new(
+        objects::ENGINE,
+        method,
+        params,
+        <() as Params>::decode_params,
+    );
+    Ok(c.call(call).await?)
+}
+
+/// What a person presses on the routing page, given to the engine `--to`: `--take-over DEVICE-ID`,
+/// `--rebalance yes`, or `--order 3,1,2` (the blocks by their numbers in the lab, top first), with
+/// `--over yes` where the dragged block is to take another's place. Then the order that engine holds, by
+/// the same numbers.
+fn press(o: &Options) -> Result<(), Failed> {
+    let to: std::net::SocketAddr = o.get("to", None)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let all = async {
+        let c = connect_stream(tokio::net::TcpStream::connect(to).await?, Limits::default());
+        for id in o.all("take-over") {
+            let id = Id::parse(id).ok_or("--take-over needs a device ID")?;
+            told(&c, en::TAKE_OVER_DANTE_BLOCKS, &(id.0,)).await?;
+        }
+        if o.all("rebalance").any(|w| w == "yes") {
+            told(&c, en::REBALANCE_DANTE_BLOCKS, &()).await?;
+        }
+        let read = || async {
+            let call = Call::new(objects::ENGINE, en::GET_DANTE_DOCUMENT, &(), |n, bytes| {
+                <(OcaLongBlob,) as Params>::decode_params(n, bytes).map(|(b,)| b)
+            });
+            let OcaLongBlob(bytes) = c.call(call).await?;
+            let doc = Document::parse(&String::from_utf8(bytes)?);
+            Ok::<_, Failed>(doc.map_err(|e| format!("{e:?}"))?)
+        };
+        for order in o.all("order") {
+            let doc = read().await?;
+            let named = |n: &str| {
+                let name = format!("Lab Amp {n}");
+                doc.lines.iter().find(|b| b.name == name).map(|b| b.uid.0)
+            };
+            let uids: Option<Vec<[u8; 16]>> = order.split(',').map(named).collect();
+            let uids = uids.ok_or("--order names a block that is not there")?;
+            let over = o.all("over").any(|w| w == "yes");
+            told(&c, en::SET_DANTE_BLOCK_ORDER, &(uids, over)).await?;
+        }
+        let doc = read().await?;
+        let numbers = doc.block_order().into_iter().filter_map(|b| {
+            let name = &doc.line(b)?.name;
+            Some(name.trim_start_matches("Lab Amp ").to_string())
+        });
+        println!("{}", numbers.collect::<Vec<_>>().join(","));
+        Ok::<_, Failed>(())
+    };
+    let wait = Duration::from_secs(5);
+    runtime.block_on(async { tokio::time::timeout(wait, all).await })?
 }
 
 fn read_plan(path: &Path) -> Result<Vec<Planned>, Failed> {

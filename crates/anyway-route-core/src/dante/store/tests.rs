@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-use super::super::document::tests::{doc, own, route};
+use super::super::document::tests::{doc, own, route, BETA8};
+use super::super::document::DOCUMENT_VERSION;
 use super::*;
 
 struct Dir(PathBuf);
@@ -85,13 +86,21 @@ fn a_damaged_file_comes_back_from_its_copy_and_with_both_gone_that_is_said() {
 }
 
 #[test]
-fn a_newer_programs_file_is_left_alone() {
+fn a_version_3_file_is_left_alone_in_words() {
     let d = Dir::new("newer");
     let file = d.0.join(DANTE_FILE);
-    let text = "version = 2\nwhat = \"nobody knows yet\"\n";
+    let text = "version = 3\nwhat = \"nobody knows yet\"\n";
     std::fs::write(&file, text).unwrap();
     let mut store = d.store();
-    assert!(matches!(store.load(), Loaded::NotRead(why, None) if why.contains("version 2")));
+    let loaded = store.load();
+    let Loaded::NotRead(why, None) = &loaded else {
+        panic!("{loaded:?}");
+    };
+    assert!(
+        why.to_string()
+            .ends_with("is version 3, written by a newer Anyway Route"),
+        "{why}"
+    );
     assert!(store.save(&doc(1)).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     assert_eq!(d.names(), [DANTE_FILE]);
@@ -207,4 +216,59 @@ fn a_file_that_cannot_be_read_is_left_and_its_copy_is_used() {
     std::fs::write(&file, text).unwrap();
     assert_eq!(store.load(), Loaded::Document(Box::new(two.clone())));
     store.save(&two).unwrap();
+}
+
+/// Review Focus 1: beta.8 does not read version 2, so the way back is the version 1 file as it was.
+/// It is kept at the first load, before any save can make it `dante.toml.previous` and then
+/// write over that; and nothing writes it again.
+#[test]
+fn the_first_load_keeps_the_v1_file_byte_for_byte_and_nothing_later_overwrites_it() {
+    let d = Dir::new("v1");
+    let file = d.0.join(DANTE_FILE);
+    let kept = d.0.join(V1_FILE);
+    std::fs::write(&file, BETA8).unwrap();
+    let mut store = d.store();
+    let Loaded::Document(doc) = store.load() else {
+        panic!("the beta.8 file does not load");
+    };
+    assert_eq!(doc.version, DOCUMENT_VERSION);
+    assert_eq!(std::fs::read(&kept).unwrap(), BETA8.as_bytes());
+    assert_eq!(d.names(), [V1_FILE, DANTE_FILE]);
+    // Saved twice, the version 1 file is gone from dante.toml and dante.toml.previous, and kept.
+    let mut changed = (*doc).clone();
+    changed.rebalance(own());
+    store.save(&doc).unwrap();
+    store.save(&changed).unwrap();
+    for f in [file.clone(), with_suffix(&file, ".previous")] {
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("\nversion = 2\n"), "{text}");
+    }
+    assert_eq!(std::fs::read(&kept).unwrap(), BETA8.as_bytes());
+    assert_eq!(d.store().load(), Loaded::Document(Box::new(changed)));
+    assert_eq!(std::fs::read(&kept).unwrap(), BETA8.as_bytes());
+    // Back to beta.8 and up again: the first one kept is not written over.
+    let later = BETA8.replace("last_number = 2", "last_number = 9");
+    let later = later.split(CHECKSUM_PREFIX).next().unwrap().to_string();
+    let later = format!("{later}{}", checksum_line(&later));
+    std::fs::write(&file, &later).unwrap();
+    assert!(matches!(d.store().load(), Loaded::Document(doc) if doc.last_number == 9));
+    assert_eq!(std::fs::read(&kept).unwrap(), BETA8.as_bytes());
+    // A version 1 copy recovered when dante.toml is damaged is kept as well.
+    let e = Dir::new("v1-copy");
+    let file = e.0.join(DANTE_FILE);
+    std::fs::write(with_suffix(&file, ".previous"), BETA8).unwrap();
+    std::fs::write(&file, "x").unwrap();
+    assert!(matches!(e.store().load(), Loaded::Recovered(..)));
+    assert_eq!(std::fs::read(e.0.join(V1_FILE)).unwrap(), BETA8.as_bytes());
+}
+
+#[test]
+fn a_mode_that_writes_nothing_keeps_no_v1_file_either() {
+    let d = Dir::new("v1-pinned");
+    std::fs::write(d.0.join(DANTE_FILE), BETA8).unwrap();
+    for mode in [Mode::Pinned, Mode::ReadOnly] {
+        let mut store = DanteStore::beside(&d.0.join("patch.toml"), mode);
+        assert!(matches!(store.load(), Loaded::Document(_)));
+        assert_eq!(d.names(), [DANTE_FILE]);
+    }
 }

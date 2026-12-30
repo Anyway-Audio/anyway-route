@@ -29,6 +29,7 @@ pub mod log;
 pub mod mac_card;
 pub mod mixer_front;
 pub mod outputs;
+pub mod peers;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_card;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]

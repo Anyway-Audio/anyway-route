@@ -133,6 +133,7 @@ fn a_forged_announcement_neither_silences_nor_blocks_a_source() {
         r.run(5_000);
         let forged = |r: &mut Rig, stream: StreamInfo, key: &str| {
             let sighting = Sighting {
+                keywords: None,
                 stream,
                 key: key.into(),
                 heard_from: Some(host(66)),
@@ -164,6 +165,48 @@ fn a_forged_announcement_neither_silences_nor_blocks_a_source() {
     }
 }
 
+/// Another host announces a source's name, or its very session, with a Dante output block's keywords
+/// (a=keywds): the source's channels were Loop, its subscription dropped, the line silent. Only the
+/// source's own announcement makes it a block.
+#[test]
+fn a_forged_block_announcement_does_not_silence_a_source() {
+    let mut r = Rig::new("third-forged-block", &[Unit::new("Desk", 1)]);
+    let uid = r.add(1);
+    r.route(uid, 1, Some(("Desk", 1)));
+    r.run(5_000);
+    assert_eq!(r.audio(r.line())[0], Some((0, 1)));
+    let block = |stream: StreamInfo, key: &str, from: u8| Sighting {
+        keywords: Some(BLOCK_KEYWORDS.into()),
+        stream,
+        key: key.into(),
+        heard_from: Some(host(from)),
+        second: None,
+        addresses: Vec::new(),
+    };
+    // Its name, from another host's session; its own session, told by another host.
+    let mut theirs = r.units[0].stream();
+    theirs.origin = host(66);
+    theirs.destination = group(7);
+    let forged = [
+        block(theirs, "sap 192.0.2.66 5", 66),
+        block(r.units[0].stream(), "sap 192.0.2.1 1 by 192.0.2.66", 66),
+    ];
+    for sighting in forged {
+        let key = sighting.key.clone();
+        r.c.found(r.now, r.now, sighting);
+        for _ in 0..50 {
+            r.run(100);
+            assert_eq!(r.audio(r.line())[0], Some((0, 1)), "{key}");
+        }
+        assert_eq!(r.states(uid)[0], SourceState::Sent, "{key}");
+    }
+    // Its own announcement says it is a block now.
+    let key = r.units[0].key();
+    r.c.found(r.now, r.now, block(r.units[0].stream(), &key, 1));
+    r.run(3_000);
+    assert_eq!(r.states(uid)[0], SourceState::Loop);
+}
+
 /// The SSRC is in every packet, so anybody can send it: with one computer to carry the lines, nobody
 /// takes one that it sends, whatever the address and whatever sounds.
 #[test]
@@ -181,7 +224,7 @@ fn nobody_takes_the_line_of_the_only_computer() {
         }
         assert_eq!(r.opened, 1);
         let said = r.alert(AlertKind::LineAddressShared).unwrap();
-        let at = format!("{} sends Anyway Out 1, though", host(from));
+        let at = format!("{} sends Amp 1, though", host(from));
         assert!(said.contains(&at), "{said}");
     }
 }
@@ -198,7 +241,7 @@ fn a_line_whose_packets_leave_late_is_said() {
     r.run(25_000);
     let said = r.alert(AlertKind::LineLoses).unwrap();
     assert!(
-        said.contains("Anyway Out 1: about 5 % of its packets leave this computer too late"),
+        said.contains("Amp 1: about 5 % of its packets leave this computer too late"),
         "{said}"
     );
     // (The count since the open rises by none for a while.)
@@ -215,6 +258,7 @@ fn after_the_last_line_of_another_computer_a_new_one_can_be_made() {
     let other = Computer {
         id: Id([9; 16]),
         name: "Rack".into(),
+        ..Computer::default()
     };
     r.c.set_line_carriers(r.now, r.now, vec![other]).unwrap();
     r.c.remove_line(r.now, r.now, uid).unwrap();

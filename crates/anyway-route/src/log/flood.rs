@@ -14,7 +14,7 @@ use anyway_route_core::entry;
 use anyway_route_core::line::{other, Level, Line};
 
 /// Of one kind, a minute: as many as there may be streams, those of a patch (32 received, 16 sent) and
-/// of its Dante lines (32 and 16).
+/// of its Dante output blocks (32 and 16).
 const MOST: u32 = 96;
 /// Of what is no fault. Only a program that went wrong says more.
 const MOST_OF_WORK: u32 = 2_000;

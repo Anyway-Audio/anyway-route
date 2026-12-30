@@ -31,6 +31,7 @@ fn of(name: &str, n: u8, group: &str) -> StreamInfo {
 fn announced(s: StreamInfo, seen: u64) -> Source {
     Source {
         says: Arc::new(Announced {
+            keywords: None,
             key: format!("sap {} {}", s.origin, s.session_id),
             heard_from: None,
             second: None,
@@ -1048,6 +1049,7 @@ fn what_a_controller_set_stands_per_path_until_it_is_announced() {
     };
     let announce = |sim: &mut Sim, first: StreamInfo, second: StreamInfo| {
         let sighting = Sighting {
+            keywords: None,
             key: key(1, 1),
             heard_from: None,
             second: Some(second),
@@ -1296,6 +1298,7 @@ fn a_second_path_that_moves_takes_its_new_source_filter() {
     let mut sim = super::sim(&[patch]);
     let mut tell = |second: StreamInfo| {
         let sighting = Sighting {
+            keywords: None,
             stream: of("Pulpit", 1, GROUP),
             key: key(1, 1),
             heard_from: None,
@@ -2741,6 +2744,7 @@ fn a_device_found_after_its_announcement_is_followed_at_the_next_tick() {
     r.set_devices(found(&[(1, "aa")]));
     for n in [1, 7] {
         let sighting = Sighting {
+            keywords: None,
             stream: filtered(n),
             key: key(n, 1),
             heard_from: None,

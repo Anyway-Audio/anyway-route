@@ -1985,6 +1985,7 @@ mod is05 {
             s
         });
         crate::resolve::Sighting {
+            keywords: None,
             stream,
             key: format!("sap 192.0.2.2{n} 7{n}"),
             heard_from: None,
@@ -2840,6 +2841,7 @@ mod is05 {
             s
         });
         crate::resolve::Sighting {
+            keywords: None,
             stream,
             key: format!("sap {n}"),
             heard_from: None,
@@ -3237,6 +3239,7 @@ mod is05 {
             0,
             1_500,
             crate::resolve::Sighting {
+                keywords: None,
                 stream,
                 key: key.into(),
                 heard_from: None,
@@ -3843,6 +3846,7 @@ mod is08 {
             let old = b.stream(name);
             let found = |b: &Bench, sdp: &str, key: &str| {
                 let seen = Sighting {
+                    keywords: None,
                     stream: stream(sdp),
                     key: key.into(),
                     heard_from: None,
@@ -4013,6 +4017,7 @@ mod is08 {
             let id = b.patch().subscriptions[0].id;
             let found = |b: &Bench, sdp: &str, ms: u64| {
                 let seen = Sighting {
+                    keywords: None,
                     stream: stream(sdp),
                     key: "sap 1".into(),
                     heard_from: None,

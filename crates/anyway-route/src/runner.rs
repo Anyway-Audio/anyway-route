@@ -161,11 +161,18 @@ fn not_serving_words(why: NotServing) -> String {
 pub fn may_take_role(priority1: u8, target: u8, role: Role, locked: bool) -> bool {
     target >= priority1
         || match role {
-            Role::Master => true,
+            Role::Leader => true,
             Role::Follower => locked,
             // Listening, or a role a later Anyway Stream adds: wait.
             _ => false,
         }
+}
+
+/// Whether a clock that follows in this state is locked for [`may_take_role`]: only
+/// [`LockState::Locked`]. One [`LockState::Unsure`] of its time (up to 1 ms off, Anyway Stream
+/// says) has a time to give, but taking the lead with it could step the network.
+pub fn locked_to_lead(state: LockState) -> bool {
+    state == LockState::Locked
 }
 
 /// A domain's running clock.
@@ -449,7 +456,7 @@ pub struct Runner {
     level_hub: Option<Arc<LevelHub>>,
     /// The computer's other sound outputs, until the engine takes them (see set_outputs).
     outputs: Option<Outputs>,
-    /// What the Dante lines receive and hear.
+    /// What the Dante output blocks receive and hear.
     lines: lines::LineSide,
 }
 
@@ -2215,7 +2222,7 @@ impl Runner {
         if let Some(clock) = self.ptp.get(&domain) {
             return Ok(clock.service.clone());
         }
-        let by_address = !self.ptp_unicast.masters.is_empty();
+        let by_address = !self.ptp_unicast.leaders.is_empty();
         if by_address && domain != self.domain {
             let own = self.domain;
             return Err(format!(
@@ -2255,7 +2262,7 @@ impl Runner {
     /// serving domain; automatic where the role can be taken later, else the pinned role.
     fn start_role(&self, domain: u8) -> Option<ClockPin> {
         // One that follows a clock by its address follows only.
-        let follows = domain == self.domain && !self.ptp_unicast.masters.is_empty();
+        let follows = domain == self.domain && !self.ptp_unicast.leaders.is_empty();
         (self.serve == Some(domain) && !follows).then_some(if self.set_priority1.is_some() {
             ClockPin::Auto
         } else {
@@ -2333,7 +2340,7 @@ impl Runner {
             && !self.domains_joined().any(|d| d == domain)
     }
 
-    /// The PTP domains of the joins held, the Dante lines' sources too.
+    /// The PTP domains of the joins held, the Dante output blocks' sources too.
     fn domains_joined(&self) -> impl Iterator<Item = u8> + '_ {
         let joins = self.held.values().chain(self.lines.joins());
         joins.filter_map(|h| h.domain)
@@ -2363,7 +2370,7 @@ impl Runner {
         let now = priority1(clock.taken.unwrap_or(ClockPin::Auto));
         let target = priority1(pin);
         let status = clock.service.status();
-        let locked = status.follower.state == LockState::Locked;
+        let locked = locked_to_lead(status.follower.state);
         if !may_take_role(now, target, status.role, locked) {
             return None;
         }
@@ -5395,6 +5402,7 @@ pub(crate) mod tests {
 
         fn announce(&mut self, s: &StreamInfo, second: Option<StreamInfo>, key: &str) {
             let sighting = Sighting {
+                keywords: None,
                 stream: s.clone(),
                 key: key.into(),
                 heard_from: None,
@@ -7212,20 +7220,33 @@ pub(crate) mod tests {
 
     #[test]
     fn a_role_that_raises_a_clock_waits_for_it_to_serve_or_lock_and_one_that_lowers_it_does_not() {
-        use anyway_stream::ordinary_clock::Role::{Follower, Listening, Master};
+        use anyway_stream::ordinary_clock::Role::{Follower, Leader, Listening};
         // Raised (automatic to pinned, backup to primary): only serving, or following locked.
         for (now, target) in [(250, 1), (250, 2), (2, 1)] {
             assert!(!may_take_role(now, target, Listening, false));
             assert!(!may_take_role(now, target, Follower, false));
             assert!(may_take_role(now, target, Follower, true));
-            assert!(may_take_role(now, target, Master, false));
+            assert!(may_take_role(now, target, Leader, false));
         }
         // Lowered (unpinned, primary to backup) or the same: at once, whatever it does.
         for (now, target) in [(1, 250), (2, 250), (1, 2), (250, 250)] {
-            for role in [Listening, Follower, Master] {
+            for role in [Listening, Follower, Leader] {
                 assert!(may_take_role(now, target, role, false));
             }
         }
+    }
+
+    /// A clock unsure of the time it follows has a time to give, but does not take the lead with it.
+    #[test]
+    fn only_a_locked_clock_takes_the_lead() {
+        assert!(locked_to_lead(LockState::Locked));
+        for state in [LockState::NoLeader, LockState::Locking, LockState::Unsure] {
+            assert!(!locked_to_lead(state), "{state:?}");
+        }
+        assert!(
+            LockState::Unsure.has_time(),
+            "Unsure has a time, and still waits"
+        );
     }
 
     /// A setter that records each priority1 asked for, answering `answer`.
@@ -7277,7 +7298,7 @@ pub(crate) mod tests {
             }
         };
         wait("the backup never served", &|| {
-            backup.status().role == Role::Master
+            backup.status().role == Role::Leader
         });
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -7296,10 +7317,10 @@ pub(crate) mod tests {
             assert_eq!(runner.take_roles(), None, "Stream took the role");
             let status = primary.status();
             if runner.running_role(0) == Some(ClockPin::Primary) {
-                assert_eq!(status.follower.state, LockState::Locked, "pinned unlocked");
+                assert!(status.follower.state.has_time(), "pinned unlocked");
                 break;
             }
-            assert_ne!(status.role, Role::Master, "it served before it was pinned");
+            assert_ne!(status.role, Role::Leader, "it served before it was pinned");
             assert_eq!(primary.advertised().map(|a| a.priority1), Some(250));
             assert!(std::time::Instant::now() < deadline, "it never locked");
             std::thread::sleep(Duration::from_millis(50));
@@ -7307,7 +7328,7 @@ pub(crate) mod tests {
         assert_eq!(runner.running_role(0), Some(ClockPin::Primary));
         assert_eq!(primary.advertised().map(|a| a.priority1), Some(1));
         wait("the pinned primary never took the lead", &|| {
-            primary.status().role == Role::Master && backup.status().role == Role::Follower
+            primary.status().role == Role::Leader && backup.status().role == Role::Follower
         });
         assert_eq!(
             primary.status().identity,
@@ -7320,7 +7341,7 @@ pub(crate) mod tests {
         assert_eq!(runner.take_roles(), None);
         assert_eq!(primary.advertised().map(|a| a.priority1), Some(250));
         wait("the backup never led again", &|| {
-            backup.status().role == Role::Master
+            backup.status().role == Role::Leader
         });
         assert_eq!(asked.lock().unwrap().len(), 1, "never started again");
     }
@@ -7362,7 +7383,7 @@ pub(crate) mod tests {
         };
         let first = gm(0);
         wait("the grandmaster never served", 30, &mut || {
-            first.status().role == Role::Master
+            first.status().role == Role::Leader
         });
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -7451,7 +7472,7 @@ pub(crate) mod tests {
             let mut by_address = UnicastConfig::default();
             if follows {
                 let at = [Ipv4Addr::new(192, 0, 2, 7).into()];
-                by_address.masters = UnicastTable::new(&at).unwrap();
+                by_address.leaders = UnicastTable::new(&at).unwrap();
             } else {
                 by_address.serve = true;
             }
@@ -7601,7 +7622,7 @@ pub(crate) mod tests {
             }
         };
         wait("the grandmaster never served", 30, &mut || {
-            gm.status().role == Role::Master
+            gm.status().role == Role::Leader
         });
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -7657,7 +7678,7 @@ pub(crate) mod tests {
                 .expect("the grandmaster starts"),
         );
         let serving = Instant::now();
-        while gm.clock().is_none() || gm.status().role != Role::Master {
+        while gm.clock().is_none() || gm.status().role != Role::Leader {
             assert!(
                 serving.elapsed() < Duration::from_secs(30),
                 "it never served"
@@ -7752,7 +7773,7 @@ pub(crate) mod tests {
         // Not before it serves: polled as the engine does, every 50 ms.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
-            let serving = held.status().role == Role::Master;
+            let serving = held.status().role == Role::Leader;
             assert_eq!(runner.take_roles(), None);
             if serving {
                 break;
@@ -7815,7 +7836,7 @@ pub(crate) mod tests {
             PtpService::start_for_test(Ipv4Addr::LOCALHOST, PtpConfig::prefer(0, 2), network)
                 .expect("the backup starts");
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while backup.status().role != Role::Master {
+        while backup.status().role != Role::Leader {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the backup never served"
@@ -7837,10 +7858,10 @@ pub(crate) mod tests {
         let mut followed = false;
         loop {
             let status = primary.status();
-            let locked = status.follower.state == LockState::Locked;
+            let locked = locked_to_lead(status.follower.state);
             followed |= status.role == Role::Follower;
             // Never served on its own: the backup is better than automatic.
-            assert_ne!(status.role, Role::Master, "it served before it was pinned");
+            assert_ne!(status.role, Role::Leader, "it served before it was pinned");
             assert_eq!(runner.take_roles(), None);
             if locked {
                 break;

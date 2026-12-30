@@ -12,6 +12,7 @@
 //! docs/aes70.md.
 
 mod dante;
+pub use dante::{presence_entry, presence_of};
 pub mod host;
 mod levels;
 
