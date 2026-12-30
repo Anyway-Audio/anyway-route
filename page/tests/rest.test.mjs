@@ -43,6 +43,8 @@ const instantiateRest = (bytes = restBytes, ns = `first-${id}`) => new WebAssemb
 /** The second part as another build would have made it: the same code under another ID. */
 const OTHER = "0123456789abcdef";
 function ofAnotherBuild() {
+  // Without one the search below would never end.
+  assert.ok(id, "page.mjs is as scripts/page.sh built it, with its ID");
   const bytes = Buffer.from(restBytes);
   let n = 0;
   for (let at = bytes.indexOf(id); at >= 0; at = bytes.indexOf(id, at + 1)) {
