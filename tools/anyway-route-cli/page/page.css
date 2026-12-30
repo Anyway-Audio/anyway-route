@@ -76,6 +76,8 @@ html {
 }
 
 header.top {
+  /* The page's margins too: a grid that reaches them scrolls under, not past. */
+  box-shadow: 0 0 0 var(--bg), calc(2 * var(--u)) 0 0 var(--bg), calc(-2 * var(--u)) 0 0 var(--bg);
   position: sticky;
   top: 0;
   z-index: 7;
@@ -512,6 +514,7 @@ body.phone nav.tabs a {
 /* On the phone it stays in sight under the header, however far the page is scrolled: why a press
    did nothing is said there. */
 body.phone .line {
+  box-shadow: calc(2 * var(--u)) 0 0 var(--bg), calc(-2 * var(--u)) 0 0 var(--bg);
   position: sticky;
   top: 50px;
   z-index: 6;
@@ -1274,6 +1277,22 @@ table {
   width: calc(6 * var(--u));
 }
 
+/* An output's, on end over its number, filled from below. */
+.lv.up {
+  position: relative;
+  display: block;
+  bottom: auto;
+  width: 5px;
+  height: 22px;
+  margin: 0 auto 4px;
+  background-position: bottom;
+}
+
+.strip .lv.up {
+  height: 14px;
+  margin: 0;
+}
+
 .lv[data-l="none"] {
   background: none;
   border-bottom: 1px dotted var(--mute);
@@ -1288,6 +1307,12 @@ table {
   background: var(--red);
 }
 
+.lv.up[data-l="none"] {
+  border-bottom: 0;
+  border-left: 1px dotted var(--mute);
+  width: 1px;
+}
+
 .lv[data-l="clip"]::after {
   content: "";
   position: absolute;
@@ -1296,6 +1321,15 @@ table {
   width: 6px;
   height: 8px;
   background: var(--red);
+}
+
+.lv.up[data-l="clip"]::after {
+  right: auto;
+  left: -1px;
+  top: 0;
+  bottom: auto;
+  width: 7px;
+  height: 5px;
 }
 
 
@@ -2297,14 +2331,14 @@ body.phone .matrix th.ch .v {
   max-height: calc(8 * var(--u));
 }
 
-/* The phone's tall header scrolls away with the rows; over its last 48 px the short one stands
+/* The tall header scrolls away with the rows; over its last 108 px the short one stands
    (page.mjs, drawStrip). */
-body.phone .matrix thead th {
+body .matrix.matrix thead th {
   position: relative;
   top: auto;
 }
 
-body.phone .matrix thead th.corner {
+body .matrix.matrix thead th.corner {
   position: sticky;
   left: 0;
   top: auto;
@@ -2329,7 +2363,7 @@ body.phone .matrix thead th.corner {
 
 .strip .in {
   display: flex;
-  height: calc(6 * var(--u));
+  height: 108px;
   /* Over the table's own last line. */
   padding-right: 3px;
   background: var(--bg);
@@ -2350,43 +2384,53 @@ body.phone .matrix thead th.corner {
 
 .strip .d {
   border-bottom: 2px solid var(--rule);
+  border-left: 1px solid var(--rule);
 }
 
 .strip .nm {
-  position: relative;
-  height: calc(3 * var(--u));
-  text-align: center;
-  white-space: nowrap;
-  letter-spacing: -0.02em;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 60px;
+  color: var(--fg);
+  font-weight: 700;
 }
 
-/* A fine line under each name, over its outputs. */
-.strip .nm::after {
-  content: "";
-  position: absolute;
-  left: 3px;
-  right: 3px;
-  bottom: 0;
-  border-bottom: 1px solid var(--mute);
+.strip .nm .vb {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  height: 56px;
+  overflow: hidden;
+  line-height: 14px;
+  overflow-wrap: anywhere;
 }
 
 .strip .ns {
   display: flex;
 }
 
-.strip .ns span {
+.strip .ns > span {
+  display: flex;
   flex: none;
-  height: calc(3 * var(--u));
-  text-align: center;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 46px;
+  padding-bottom: 3px;
+}
+
+.strip .ns .v {
+  max-height: 28px;
+  overflow: hidden;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
 }
 
 /* The column touched last. */
 .strip .d.at .nm {
-  color: var(--fg);
-}
-
-.strip .d.at .nm::after {
-  border-color: var(--fg);
+  background: var(--line);
 }
 
 .strip span.at {

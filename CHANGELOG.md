@@ -7,6 +7,12 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+- **The matrix shows what each output receives:** a level over its number, as the iPhone app does.
+- **Scrolled down, the matrix keeps a short header** on every screen, not only on a phone: each device's
+  name over its outputs' levels and numbers. The grid's lines no longer show through beside it.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:
