@@ -37,6 +37,8 @@ pub enum Ask {
     Forget(String),
     /// All that do not answer: the list the person was asked about, by its number.
     ForgetLost(u64),
+    /// The clock page, or (false) the engines.
+    Clocks(bool),
     /// The button of the line on alerts, or (false) its other one.
     Alerts(bool),
 }
@@ -164,6 +166,7 @@ impl Guard {
             .or_else(|| one("address").map(Ask::Address))
             .or_else(|| one("forget").map(Ask::Forget))
             .or_else(|| one("alerts").map(|v| Ask::Alerts(v == "yes")))
+            .or_else(|| one("clocks").map(|v| Ask::Clocks(v == "yes")))
             .or_else(|| one("forget-lost")?.parse().ok().map(Ask::ForgetLost))
     }
 }

@@ -21,7 +21,6 @@ final class ShotsUITests: XCTestCase {
             ("matrix", ["-open-lock", "locked", "-open-view", "matrix"]),
             ("direct", ["-open-lock", "direct", "-open-view", "matrix"]),
             ("planned", ["-open-lock", "edit", "-open-view", "matrix", "-open-press", "vox-lobby"]),
-            ("asks", ["-open-lock", "edit", "-open-view", "matrix", "-fake-other", "lobby", "-open-press", "vox-lobby"]),
             ("tree", ["-open-lock", "locked", "-open-view", "tree"]),
             ("device", ["-open-lock", "direct", "-open-device", "l"]),
         ]

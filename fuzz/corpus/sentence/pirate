@@ -1,0 +1,1 @@
+{count, plural, one {Shiver me timbers! The PTP leader’s time jumped by {by}, leader {leader} (the largest o’ {count} step; last {last}, leader {last_leader})} other {Shiver me timbers! The PTP leader’s time jumped by {by}, leader {leader} (the largest o’ {count} steps; last {last}, leader {last_leader})}}

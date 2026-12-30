@@ -7,7 +7,7 @@ expression is as its manifest gives it; the texts follow the list,
 each identical text once.
 
 - anyhow 1.0.105: MIT OR Apache-2.0 (https://github.com/dtolnay/anyhow)
-- anyway-conformance 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
+- anyway-conformance 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
 - anyway-control-client 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
 - anyway-control-device 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
 - anyway-control-discovery 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
@@ -18,11 +18,11 @@ each identical text once.
 - anyway-control-ocp1 0.1.0-beta.14: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-control)
 - anyway-dns 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
 - anyway-http 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
-- anyway-link-core 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
-- anyway-ptp-servo 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
-- anyway-stream 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-stream)
-- anyway-stream-audio 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-stream)
-- anyway-stream-proto 0.1.0-beta.15: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
+- anyway-link-core 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
+- anyway-ptp-servo 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
+- anyway-stream 0.1.0-beta.17: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-stream)
+- anyway-stream-audio 0.1.0-beta.17: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-stream)
+- anyway-stream-proto 0.1.0-beta.16: AGPL-3.0-or-later (https://github.com/Anyway-Audio/anyway-base)
 - askama 0.16.1: MIT OR Apache-2.0 (https://github.com/askama-rs/askama)
 - bitflags 2.13.2: MIT OR Apache-2.0 (https://github.com/bitflags/bitflags)
 - block-buffer 0.12.3: MIT OR Apache-2.0 (https://github.com/RustCrypto/utils)
@@ -337,7 +337,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: anyway-conformance 0.1.0-beta.15 (LICENSE), anyway-control-client 0.1.0-beta.14 (LICENSE), anyway-control-device 0.1.0-beta.14 (LICENSE), anyway-control-discovery 0.1.0-beta.14 (LICENSE), anyway-control-face 0.1.0-beta.14 (LICENSE), anyway-control-model 0.1.0-beta.14 (LICENSE), anyway-control-net 0.1.0-beta.14 (LICENSE), anyway-control-nmos 0.1.0-beta.14 (LICENSE), anyway-control-ocp1 0.1.0-beta.14 (LICENSE), anyway-dns 0.1.0-beta.16 (LICENSE), anyway-http 0.1.0-beta.16 (LICENSE), anyway-link-core 0.1.0-beta.15 (LICENSE), anyway-ptp-servo 0.1.0-beta.15 (LICENSE), anyway-stream 0.1.0-beta.15 (LICENSE), anyway-stream-audio 0.1.0-beta.15 (LICENSE), anyway-stream-proto 0.1.0-beta.15 (LICENSE)
+Used by: anyway-conformance 0.1.0-beta.16 (LICENSE), anyway-control-client 0.1.0-beta.14 (LICENSE), anyway-control-device 0.1.0-beta.14 (LICENSE), anyway-control-discovery 0.1.0-beta.14 (LICENSE), anyway-control-face 0.1.0-beta.14 (LICENSE), anyway-control-model 0.1.0-beta.14 (LICENSE), anyway-control-net 0.1.0-beta.14 (LICENSE), anyway-control-nmos 0.1.0-beta.14 (LICENSE), anyway-control-ocp1 0.1.0-beta.14 (LICENSE), anyway-dns 0.1.0-beta.16 (LICENSE), anyway-http 0.1.0-beta.16 (LICENSE), anyway-link-core 0.1.0-beta.16 (LICENSE), anyway-ptp-servo 0.1.0-beta.16 (LICENSE), anyway-stream 0.1.0-beta.17 (LICENSE), anyway-stream-audio 0.1.0-beta.17 (LICENSE), anyway-stream-proto 0.1.0-beta.16 (LICENSE)
 ========================================================================
 
                     GNU AFFERO GENERAL PUBLIC LICENSE

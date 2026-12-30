@@ -14,8 +14,8 @@ use anyway_route_core::view::status::{Status, StatusKind};
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
-    address_host, alerts, dante_found, dante_key, device_page, display_name, fold, location, lock,
-    sample, trace, trace_view, tree, Device,
+    address_host, alerts, clock_page, dante_found, dante_key, device_page, display_name, fold,
+    location, lock, sample, trace, trace_view, tree, Device,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -74,23 +74,33 @@ pub struct RouteView {
     pub(crate) matrix: Matrix,
     /// By id of a device that is connected and does not answer: the line that says so.
     old: Arc<BTreeMap<String, String>>,
+    /// Where each device is, by id.
+    at: Arc<BTreeMap<String, String>>,
+    /// By device: the connection since which another may answer for it ([`crate::take::Lock`]).
+    pub(crate) moves: Arc<BTreeMap<String, u64>>,
     /// Whether any device is connected and answers ([`crate::take::Lock`]).
     pub(crate) live: bool,
 }
 
 impl RouteView {
     pub(crate) fn of(devices: Vec<Device>, listen: ListenOptions) -> Arc<RouteView> {
-        RouteView::of_old(devices, BTreeMap::new(), listen, BTreeMap::new())
+        RouteView::of_old(
+            (devices, BTreeMap::new(), BTreeMap::new()),
+            listen,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
     }
 
     /// [`RouteView::of`] where the devices in `old` do not answer, each with the line that says
-    /// so: their routes are shown as they were, and no state of them. `twins`: the device ID of
-    /// each that has none in `devices` because another one there says the same.
+    /// so: their routes are shown as they were, and no state of them. The first three are the
+    /// snapshot's ([`crate::control::Control::snapshot_and_twins`]). `at`: where each
+    /// is, which its id does not say of one that has moved.
     pub(crate) fn of_old(
-        mut devices: Vec<Device>,
-        twins: BTreeMap<String, [u8; 16]>,
+        (mut devices, twins, moves): crate::control::Snapshot,
         listen: ListenOptions,
         old: BTreeMap<String, String>,
+        at: BTreeMap<String, String>,
     ) -> Arc<RouteView> {
         for d in devices.iter_mut().filter(|d| old.contains_key(&d.id)) {
             d.states.clear();
@@ -127,6 +137,8 @@ impl RouteView {
             asked,
             matrix,
             old: Arc::new(old),
+            at: Arc::new(at),
+            moves: Arc::new(moves),
             live,
         })
     }
@@ -166,6 +178,8 @@ impl RouteView {
             asked: Arc::clone(&self.asked),
             matrix: fold::focus(&self.matrix, &device),
             old: Arc::clone(&self.old),
+            at: Arc::clone(&self.at),
+            moves: Arc::clone(&self.moves),
             live: self.live,
         })
     }
@@ -229,12 +243,26 @@ impl RouteView {
         to_json(&alerts::alert_list(&self.devices))
     }
 
+    /// The clock page (`clock_page::ClockPage`): whether everyone keeps one time, who leads, who
+    /// follows and how far off, and who does not say. A device that does not answer says nothing.
+    pub fn clocks(&self) -> String {
+        to_json(&clock_page::clock_page(
+            &self.devices,
+            |id| self.old.contains_key(id),
+            true,
+        ))
+    }
+
     /// Engine `id` opened; None for a device that is no engine.
     pub fn device_page(&self, id: String) -> Option<String> {
         let mut page = device_page::device_page(&self.matrix, &self.devices, &id)?;
         if let Some(line) = self.old.get(&id) {
             let state = page.facts.iter_mut().filter(|f| f.label == "State");
             state.for_each(|f| (f.value, f.problem) = (line.clone(), false));
+        }
+        if let Some(at) = self.at.get(&id) {
+            let address = page.facts.iter_mut().filter(|f| f.label == "Address");
+            address.for_each(|f| f.value = at.clone());
         }
         page.facts = device_page::told(std::mem::take(&mut page.facts));
         Some(to_json(&page))
@@ -430,6 +458,14 @@ mod tests {
     }
 
     const LEFT: &str = "o\u{1}\u{2}listen\u{1}1";
+
+    /// The sample's clocks, which the app's sample view shows.
+    #[test]
+    fn the_samples_clocks_are_a_page() {
+        let page: Value = serde_json::from_str(&RouteView::sample().clocks()).unwrap();
+        assert_eq!(page["title"], "Everyone is in step");
+        assert_eq!(page["clocks"][0]["follow"][1]["off"], "12 µs");
+    }
 
     #[test]
     fn the_sample_view_draws_listen_first_and_its_json_is_the_cores() {

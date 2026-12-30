@@ -1111,6 +1111,52 @@ fn a_channel_patched_only_to_left_plays_only_in_the_left_ear() {
     listener.stop();
 }
 
+/// The marks at This phone's Left and Right are of what it plays itself: an ear with nothing is
+/// not measured, and neither is any once the listening is stopped or its session is away.
+#[test]
+fn the_ears_levels_are_of_what_the_phone_plays() {
+    use anyway_route_app::levels::LevelState;
+    use anyway_route_core::view::matrix::{col_key, LISTEN_DEVICE};
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("ears");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let group = Ipv4Addr::new(239, 69, 252, 53);
+    let sender = Sender::start(interface, "Ears", group, 5169);
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    let ears = [1, 2].map(|output| col_key(LISTEN_DEVICE, output));
+    let are = || {
+        let now = core.levels().now();
+        let of = |key: &String| now.iter().find(|m| m.key == *key).unwrap().state;
+        [of(&ears[0]), of(&ears[1])]
+    };
+    core.levels().show(ears.clone());
+    assert_eq!(are(), [LevelState::NotMeasured; 2]);
+    core.set_listen(patch(source(&id, 1), None)).unwrap();
+    card.until("the left ear's level", || {
+        are() == [LevelState::Signal, LevelState::NotMeasured]
+    });
+    // What was sent, to the step of the bar.
+    let bar = core.levels().now().iter().map(|m| m.bar).max().unwrap();
+    let sent = anyway_route_core::levels::Presence::of(LEVEL_DB);
+    assert_eq!(anyway_route_core::levels::Presence::Signal(bar), sent);
+    // An interruption: a call comes in.
+    core.set_audio_active(false);
+    card.until("nothing plays", || are() == [LevelState::NotMeasured; 2]);
+    core.set_audio_active(true);
+    core.set_listen(patch(source(&id, 1), source(&id, 2)))
+        .unwrap();
+    card.until("both ears", || are() == [LevelState::Signal; 2]);
+    core.stop();
+    card.until("stopped", || are() == [LevelState::NotMeasured; 2]);
+}
+
 #[test]
 fn two_streams_play_one_in_each_ear() {
     let Some(interface) = discover::loopback() else {
@@ -1952,7 +1998,6 @@ fn act_on_a_listen_cell_toggles_the_ear() {
         serde_json::json!({
             "said": "\u{2068}Act test\u{2069} 1 → \u{2068}Listen\u{2069} \u{2068}Left\u{2069} · done",
             "open": null,
-            "ask": null
         })
     );
     assert_eq!(core.listen_patch(), patch(source(&id, 1), source(&id, 1)));

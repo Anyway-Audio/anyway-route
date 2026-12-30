@@ -9,6 +9,9 @@
 //! A value that opens something is a [`Said`] with `opens`: the screen draws it linked, and a
 //! tap on it goes through [`super::lock::tap`].
 
+// `drawn` gives a String to the phone and what it was given to the page.
+#![cfg_attr(not(feature = "phone"), allow(clippy::borrow_deref_ref))]
+
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "phone")]
@@ -155,6 +158,15 @@ fn say(text: impl Into<String>) -> Line {
 
 pub(super) fn kind_word(k: Option<ChannelKind>) -> &'static str {
     k.unwrap_or(ChannelKind::Jack).word()
+}
+
+/// An output's kind and its name on its device. A Dante line's is the Dante device's, not the
+/// computer's that sends to it: "1" alone would read as an output of that computer.
+pub(super) fn output_words(s: &Step) -> (&'static str, String) {
+    match super::lines::is_line(s.index) {
+        true => ("Dante", format!("{} {}", s.device_name, s.label)),
+        false => (kind_word(s.channel_kind), s.label.clone()),
+    }
 }
 
 /// A channel of a step in words, as its block is named: an app's "app 1", a jack's "in 1" or
@@ -489,14 +501,11 @@ impl View<'_> {
             Mark::NotMeasured => level(output_key(&s.device, s.index)),
             m => line(vec![plain(s.words.clone())], None, m == Mark::Problem),
         };
+        let (kind, name) = output_words(s);
         StepView {
-            kind: match super::lines::is_line(s.index) {
-                true => "Dante",
-                false => kind_word(s.channel_kind),
-            }
-            .into(),
+            kind: kind.into(),
             what: vec![plain(match super::lines::is_line(s.index) {
-                true => format!("{} {}", s.device_name, s.label),
+                true => name,
                 false => format!("{} {}", s.device_name, channel_of(s, "out")),
             })],
             lines: vec![line],
@@ -585,17 +594,16 @@ fn of_kind(line: &[Step], k: StepKind) -> Option<&Step> {
 /// Whether a step of kind `k` is where a line is received: an engine's receive, or one of the
 /// phone's ears (feature `phone`). A line has one at most.
 fn is_receiver(k: StepKind) -> bool {
-    match k {
-        StepKind::Receive => true,
-        #[cfg(feature = "phone")]
-        StepKind::Listen => true,
-        _ => false,
+    #[cfg(feature = "phone")]
+    if k == StepKind::Listen {
+        return true;
     }
+    k == StepKind::Receive
 }
 
 /// Whether a step of kind `k` is at the end of a line: a receive, an output, an ear.
 fn at_end(k: StepKind) -> bool {
-    k == StepKind::Output || is_receiver(k)
+    is_receiver(k) || k == StepKind::Output
 }
 
 /// The step of a line where an engine receives it, or the phone's ear does.
@@ -673,14 +681,13 @@ pub fn trace_view(
             let label = end.map(|s| s.label.clone()).unwrap_or_default();
             // An ear is said by its own name, "Listen Left", not as an output of the phone.
             let iso = super::drawn;
-            let to = if listening {
-                iso(&label)
-            } else {
-                format!("{} {}", iso(&name), iso(&label))
+            let of = match listening {
+                true => String::new(),
+                false => [&*iso(&name), " "].concat(),
             };
             out.what = match send {
-                Some(s) => format!("{} → {to}", super::send_drawn(&s.label)),
-                None => to,
+                Some(s) => [&*super::send_drawn(&s.label), " → ", &of, &*iso(&label)].concat(),
+                None => [&of, &*iso(&label)].concat(),
             };
             out.sub = format!(
                 "{}, upstream to where the sound starts",

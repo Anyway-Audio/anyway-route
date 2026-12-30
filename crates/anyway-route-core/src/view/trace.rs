@@ -192,11 +192,11 @@ pub(super) fn cols_of(m: &Matrix, devices: &[Device]) -> Vec<(String, String, u1
             for b in &d.blocks {
                 for c in &b.channels {
                     let (device, output) = match &c.target {
-                        ColTarget::Output { device, index } => (device.clone(), *index),
+                        ColTarget::Output { device, index } => (device.as_str(), *index),
                         #[cfg(feature = "phone")]
-                        ColTarget::Listen { ear } => (LISTEN_DEVICE.to_string(), ear.output()),
+                        ColTarget::Listen { ear } => (LISTEN_DEVICE, ear.output()),
                     };
-                    out.push((c.key.clone(), device, output));
+                    out.push((c.key.clone(), device.to_owned(), output));
                 }
             }
         }

@@ -36,12 +36,11 @@ it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
   is done, its warning when a press is refused, heavy when the lock goes to
   Direct. (An iPad has no haptics, and Settings can turn them off.)
 - **Every device that is found can be used at once.** Nothing is added or
-  allowed first. The app asks only where another device answers under the name
-  or at the address of one this phone has used, and states another device ID:
-  "Another device answers as Stage left. Use it?", once, at the tap, before
-  anything is planned on it. **Not now** is not asked again; the line says what
-  is there, with **Use it** beside it. Until then nothing is changed on it and
-  nothing of it is played. A device that states no ID is told by its name.
+  allowed first, and nothing is asked. A device that answers where another
+  was has a row of its own, under its own name. One that was added or used
+  stays, grey, "not found", and lives again when it is back, at any address;
+  one only found leaves the list after ten silent minutes. A device that
+  states no ID is told by its name and address.
 - **Long press.** A finger held on a crossing names both ends, its state and
   what letting go will do; drag away to do nothing.
 - **The trace.** A sheet over the matrix following one signal from end to

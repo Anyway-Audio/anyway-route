@@ -128,6 +128,16 @@ impl ClockSource for FollowClock {
     fn stream_timed(&self) -> Option<bool> {
         Some(true)
     }
+
+    /// Of the clock it reads: a feed listens to a clock that has just begun, and the two ears end at one
+    /// delay only if both listen as long.
+    fn began_ns(&self) -> Option<i64> {
+        let leads = || self.leader.try_clock().is_none_or(|m| m.is_some());
+        if self.paired.load(Ordering::Relaxed) && leads() {
+            return self.leader.began_ns();
+        }
+        self.own.began_ns()
+    }
 }
 
 /// Why two streams are timed by arrival.
@@ -286,5 +296,106 @@ mod tests {
         let f = FollowClock::new(leader, own, 48, 48_000, Arc::new(AtomicBool::new(true)));
         assert_eq!(f.clock(), Some(ClockModel::fixed(0, 5)));
         assert_eq!(f.try_clock(), Some(Some(ClockModel::fixed(0, 5))));
+    }
+
+    /// A clock of its own that began at a given time.
+    struct Began(ClockModel, Option<i64>);
+
+    impl ClockSource for Began {
+        fn clock(&self) -> Option<ClockModel> {
+            self.1.map(|_| self.0)
+        }
+        fn try_clock(&self) -> Option<Option<ClockModel>> {
+            Some(self.clock())
+        }
+        fn stream_timed(&self) -> Option<bool> {
+            Some(true)
+        }
+        fn began_ns(&self) -> Option<i64> {
+            self.1
+        }
+    }
+
+    #[test]
+    fn a_follow_clock_says_when_the_clock_it_reads_began() {
+        let clock = |began| Arc::new(Began(ClockModel::fixed(0, 1), began));
+        let paired = Arc::new(AtomicBool::new(true));
+        let of = |leader, own| FollowClock::new(leader, own, 0, 48_000, paired.clone());
+        let both = of(clock(Some(70)), clock(Some(30)));
+        assert_eq!(both.began_ns(), Some(70));
+        assert_eq!(of(clock(None), clock(Some(30))).began_ns(), Some(30));
+        paired.store(false, Ordering::Relaxed);
+        assert_eq!(both.began_ns(), Some(30));
+    }
+
+    /// The two ears, added together on a card whose delay is another in each block, play at one delay:
+    /// both listen to it for as long, whenever the leader's clock and the follower's own began.
+    #[test]
+    fn two_ears_added_together_are_at_one_delay() {
+        use anyway_stream::clock::MediaClock;
+        use anyway_stream::net::local_now_ns;
+        use anyway_stream::playout::LinkOffset;
+        use anyway_stream_audio::mixer::{feed_state, Mixer, MixerCommand};
+        use anyway_stream_audio::{FeedConfig, FeedId};
+        use std::sync::mpsc::sync_channel;
+
+        const BLOCK: usize = 480;
+        let media = MediaClock {
+            sample_rate: 48_000,
+            offset: 0,
+        };
+        let mut random = 7u64;
+        let mut next = |most: i64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random % most as u64) as i64
+        };
+        for pair in 0..400 {
+            let start = local_now_ns();
+            let model = ClockModel::fixed(start, 1_797_000_000_000_000_000);
+            let (tx, rx) = sync_channel(8);
+            let (retired, _gone) = sync_channel(8);
+            let mut mixer = Mixer::new(2, 48_000, rx, retired);
+            let mut writers = Vec::new();
+            let mut readers = Vec::new();
+            for _ in 0..2 {
+                let (writer, reader) = anyway_stream::ring::ring(1, 96_000);
+                writers.push(writer);
+                readers.push(reader);
+            }
+            let first = media.frame(model.ptp_ns(start));
+            let mut stats = Vec::new();
+            let adds = 40 + next(20);
+            for block in 0..100i64 {
+                let now = start + block * 10_000_000;
+                for writer in &mut writers {
+                    let at = media.timestamp(first + block * BLOCK as i64);
+                    writer.put(at, &[0.5; BLOCK]);
+                }
+                if block == adds {
+                    // Either may have begun just now, or long ago.
+                    let began = [now - next(300) * 1_000_000, now - next(300) * 1_000_000];
+                    let [leader, own] = began.map(|at| Arc::new(Began(model, Some(at))));
+                    let paired = Arc::new(AtomicBool::new(true));
+                    let follows = FollowClock::new(leader.clone(), own, 0, 48_000, paired);
+                    let clocks: [Arc<dyn ClockSource>; 2] = [leader, Arc::new(follows)];
+                    for (n, clock) in (0u32..).zip(clocks) {
+                        let map = vec![(n == 0).then_some(0), (n == 1).then_some(0)];
+                        let reader = readers[n as usize].clone();
+                        let offset = LinkOffset::told(48_000, 2_880);
+                        let config = FeedConfig::new(reader, clock, media, offset, 1, map);
+                        let feed = feed_state(config, 48_000, 2).unwrap();
+                        stats.push(feed.stats());
+                        tx.try_send(MixerCommand::Add(FeedId(n), feed)).unwrap();
+                    }
+                }
+                let ahead = 5_000_000 + next(3_000_000);
+                mixer.render(&mut [0.0; 2 * BLOCK], now + ahead, ahead);
+            }
+            let delays = [&stats[0], &stats[1]].map(|s| s.offset().map(|(ms, _)| ms));
+            assert!(delays[0].is_some());
+            assert_eq!(delays[0], delays[1], "pair {pair}");
+        }
     }
 }

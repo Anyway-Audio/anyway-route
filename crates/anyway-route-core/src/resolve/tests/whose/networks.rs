@@ -79,10 +79,13 @@ fn is_said(r: &Resolver) -> bool {
         |p: usize| j.from[p].is_some() && at[p].is_some_and(|at| s.known_at(p, at) == j.from[p]);
     let unit = s.unit.clone().unwrap_or_default();
     let its = unit.from.is_none() || j.from[0].is_none() || unit.from == j.from[0];
+    // Where what plays is sent: the second path's address while that plays alone.
+    let here = at[1].filter(|_| j.from[0].is_none());
+    let here = here.unwrap_or(address(&j.stream));
     let own = r
         .sources
         .iter()
-        .any(|a| a.stream.name == s.name && is_at(a, address(&j.stream)));
+        .any(|a| a.stream.name == s.name && is_at(a, here));
     let mut described = [&s.stored, &s.second].into_iter().flatten();
     let described = described.any(|d| Some(d.origin) == j.from[0]);
     // DNS-SD finds the very device it is known by where it sends.
@@ -655,11 +658,13 @@ fn never(t: &Tally) {
 }
 
 /// Networks in which a spare played with alert 24 gone once DNS-SD found the unit it stands in for
-/// somewhere else, and two in which only the second path played, told by its own announcement.
+/// somewhere else, and three in which only the second path played, told by its own announcement; in
+/// the last its name is announced there, from another address of its own, and nothing is known of
+/// its unit.
 #[test]
 fn a_spare_is_still_said_when_the_unit_it_replaced_turns_up() {
     let mut t = Tally::default();
-    for seed in [443, 5255, 8562, 10_267, 3_622, 12_294] {
+    for seed in [443, 5255, 8562, 10_267, 3_622, 12_294, 360_009_273] {
         run(seed, 1_800, &mut t);
     }
     never(&t);

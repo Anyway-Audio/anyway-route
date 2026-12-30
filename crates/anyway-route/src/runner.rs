@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,30 +18,41 @@ use anyway_route_core::resolve::{
     self, Action, Heard, Look, PathState, Report, SecondPath, StreamClockWhy, Window, LISTEN_MS,
     LOOK_EVERY_MS,
 };
+use anyway_stream::clock::{ClockSource, MediaClock};
 use anyway_stream::follower::LockState;
 use anyway_stream::link::Membership;
-use anyway_stream::net::{self, local_now_ns};
+use anyway_stream::net;
+#[cfg(not(test))]
+use anyway_stream::net::local_now_ns;
 use anyway_stream::ordinary_clock::{AllowedGrandmasters, NotServing, Role};
 use anyway_stream::playout::Playout;
 use anyway_stream::playout::{LinkOffset, MAX_OFFSET_MS};
 use anyway_stream::proto::ptp::ClockIdentity;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 use anyway_stream::ptp_service::{PtpConfig, PtpService};
+use anyway_stream::ptp_unicast::UnicastConfig;
 use anyway_stream::receive_session::{
     choose_timing, Health, Leg, LegState, ReceiveClock, ReceiveOptions, ReceiveSession,
     RedundancyOptions, StreamDescription, Timing, Why, NETWORK_ALLOWANCE_MS, STREAM_ALLOWANCE_MS,
 };
 use anyway_stream::receiver::ReceiveCounts;
 use anyway_stream::resample::TAPS;
-use anyway_stream::ring::ChannelSet;
-use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats, MAX_FEEDS};
+use anyway_stream::ring::{ChannelSet, RingReader};
+use anyway_stream_audio::mixer::MAX_FEEDS;
+use anyway_stream_audio::{AddError, FeedConfig, FeedId, FeedStart, PlayerStats};
 
 use crate::levels::{LevelHub, Points, ReceivePoint};
 use crate::outputs::Outputs;
 use crate::sink::Sink;
 
+#[cfg(test)]
+mod judge;
+#[cfg(test)]
+mod judge2;
 mod lines;
+mod play;
 pub use lines::channel_set;
+use play::{Driven, Hush, Output, Play};
 
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
 ///
@@ -181,6 +192,12 @@ const FADE_WAIT: Duration = Duration::from_millis(250);
 /// Numbers each session and feed started, so that a sample says whose counts it carries.
 static STARTED: AtomicU64 = AtomicU64::new(1);
 
+/// For tests: the time of the judge whose world this thread runs in, if any.
+#[cfg(test)]
+fn local_now_ns() -> i64 {
+    judge::now_ns().unwrap_or_else(net::local_now_ns)
+}
+
 fn next_number() -> u64 {
     STARTED.fetch_add(1, Ordering::Relaxed)
 }
@@ -203,29 +220,60 @@ pub const BLOCK_OUTPUTS: usize = anyway_route_core::patch::BLOCK_OUTPUTS as usiz
 /// is only silent (and since when each of those is there). What is routed to it stays joined and keeps its memory, so that nothing takes
 /// that meanwhile, and it sounds as soon as the device is back.
 #[derive(Default)]
-struct Cards(BTreeMap<usize, Box<dyn Sink>>, bool, BTreeMap<usize, i64>);
+struct Cards(
+    BTreeMap<usize, Box<dyn Sink>>,
+    bool,
+    BTreeMap<usize, i64>,
+    /// By the patch's outputs, whole blocks: what is heard on each, and who is to play it.
+    Vec<Output>,
+    /// By block: outputs that are switched off, and heard, as the mixer has no room.
+    BTreeMap<usize, Off>,
+);
+
+/// Outputs of a device that are switched off and heard yet: what is heard there is on others too, and the
+/// mixer has no place for each feed that would go on without them.
+#[derive(Default)]
+struct Off {
+    /// Since when; None: there are none, or they are about to be silent.
+    since_ns: Option<i64>,
+    hush: Option<Hush>,
+}
 
 /// How long a device of [`Runner::set_card`] has to find its time once it is there: what its player
 /// skips and lacks meanwhile is its start, not a stream with dropouts (which is shown for a
 /// minute).
 const STARTS_NS: i64 = 3_000_000_000;
 
-/// What the player of a feed has counted while its device started.
+/// What the player of a feed has counted that is told of nothing: while nobody heard it, and while its
+/// device started.
 #[derive(Clone, Copy, Default)]
 struct Start {
-    feed: u64,
     gaps: u64,
     resyncs: u64,
     underrun_frames: u64,
 }
 
 impl Cards {
+    /// Every feed on the device of `block` is to go: that of silence too.
+    fn end_hush(&mut self, block: usize) {
+        let hush = self.4.remove(&block).and_then(|off| off.hush);
+        if let (Some(hush), Some((sink, table))) = (hush, self.both(block)) {
+            hush.end(sink, table);
+        }
+    }
+
     fn get(&self, block: usize) -> Option<&dyn Sink> {
         self.0.get(&block).map(|s| &**s as &dyn Sink)
     }
 
-    fn get_mut(&mut self, block: usize) -> Option<&mut (dyn Sink + 'static)> {
-        self.0.get_mut(&block).map(|s| &mut **s)
+    /// A device, and its outputs.
+    fn both(&mut self, block: usize) -> Option<(&mut (dyn Sink + 'static), &mut [Output])> {
+        let sink = self.0.get_mut(&block)?;
+        let (from, to) = (block * BLOCK_OUTPUTS, (block + 1) * BLOCK_OUTPUTS);
+        if self.3.len() < to {
+            self.3.resize(to, Output::default());
+        }
+        Some((&mut **sink, &mut self.3[from..to]))
     }
 
     /// Whether what `map` plays can be played, now or as soon as its device is there.
@@ -257,47 +305,6 @@ fn plays_elsewhere(map: &[Option<u16>]) -> bool {
     map.get(BLOCK_OUTPUTS..).is_some_and(plays)
 }
 
-/// What a join plays on one sound device: its feed there, and those the feed replaced.
-#[derive(Default)]
-struct Play {
-    feed: Option<(FeedId, Arc<PlayerStats>)>,
-    /// What that feed plays of the stream on each output of the device. The join's map may say less:
-    /// a feed that goes on after all has memory for a part of it ([`goes_on`]), and must be
-    /// replaced before another device's change brings those channels back ([`Play::stale`]).
-    feed_map: Vec<Option<u16>>,
-    /// Feeds a map change replaced, oldest first, each playing on until one after it sounds
-    /// (the mixer hands their outputs over with a crossfade) or its own OUTGOING_NS is over,
-    /// then removed: so an output the change keeps plays on without a gap.
-    outgoing: Vec<Replaced>,
-    /// Since when what is heard is to be replaced, by a feed that has not sounded.
-    changing_since_ns: Option<i64>,
-    /// Whether `feed` has sounded yet.
-    sounded: Sounded,
-    /// The mixer had no room for the change of map when it was last tried: the feed it had
-    /// plays on, and the change is made at a later report, by the map as it is then.
-    refused: bool,
-    /// Feeds the mixer had no room for since the last report, each counted once however often
-    /// it was tried (see `Runner::say_waits`).
-    mixer_full: u32,
-    /// The feed's number; 0 before the first.
-    feed_number: u64,
-    /// Not counted of it.
-    start: Start,
-    /// The sink was busy, or was replaced: the feed is added on the next report.
-    add_pending: bool,
-    /// Its feed went over to the join that takes its place ([`Play::hand_over`]).
-    gave_feed: bool,
-    /// A change here was put off by [`settle`], and not for want of memory.
-    put_off: bool,
-    /// Every feed that plays or played here since the last sample, and the audio frames counted
-    /// of it.
-    counted: Vec<(Arc<PlayerStats>, u64)>,
-    /// The resampler's reach for this stream at a device rate, `(device rate, frames)`: made
-    /// once (a `Playout` holds a kernel table and buffers) and made again only when the device
-    /// rate changes.
-    reach: Option<(u32, u32)>,
-}
-
 /// One subscription's join.
 struct Held {
     stream: StreamInfo,
@@ -306,12 +313,18 @@ struct Held {
     /// The sender each path's packets are taken from, as the resolver says (its rule 21). None:
     /// the path is closed, or, a unicast one, takes any.
     from: [Option<Ipv4Addr>; 2],
+    /// On two unicast paths: who sends there though the stream's own senders are silent, and those: for as
+    /// long as they are, nobody else is let in, by a session made anew either (the resolver's rule 28).
+    not_its: Option<(Ipv4Addr, [Option<Ipv4Addr>; 2])>,
     /// No session yet: it says who sends, until the resolver says whom to take.
     listening: bool,
     /// Who sends is looked at now and then, though every path plays.
     watch: bool,
-    /// Sessions replaced by one that has not sounded yet: they feed the feeds in `outgoing`.
-    replaced: Vec<ReceiveSession>,
+    /// Sessions replaced by another, with their numbers: they stay while a feed of theirs is left on any
+    /// device, heard or not yet answered for.
+    replaced: Vec<(u64, ReceiveSession)>,
+    /// The unicast ports that those are at ([`unicast_ports`]), or were: while any is left.
+    old_ports: Vec<(Ipv4Addr, u16)>,
     /// Who sends to the paths.
     ear: Ear,
     /// Why the session runs on one path, when a second was asked for and both could not be
@@ -360,6 +373,18 @@ struct Held {
     misread: Misread,
 }
 
+/// A stream heard on outputs that are to play something else, which is not there yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StillHeard {
+    pub name: String,
+    /// The origin its description gives.
+    pub from: Ipv4Addr,
+    /// The patch's outputs, from 0.
+    pub outputs: Vec<usize>,
+    /// It is what the outputs' subscription is to play, by another session, or another channel of it.
+    pub own: bool,
+}
+
 pub struct Runner {
     interface: Ipv4Addr,
     /// The interface a second path is received on (None: `interface`).
@@ -380,6 +405,11 @@ pub struct Runner {
     /// and a sound device that goes away a Leave, with the Join once it is back: kept until the
     /// end of a pass with a device.
     left: BTreeMap<u32, Left>,
+    /// Subscriptions that a person or a controller has just given another stream.
+    chosen: BTreeSet<u32>,
+    /// Joins that were left for that, or whose outputs were given to others: with nothing to play of
+    /// their own, but for what is still heard of them until its successor is there.
+    leaving: Vec<(u32, Held)>,
     /// One per domain, started by the first join or send that names it, with the role it
     /// serves in (None: it follows only). Kept while the runner lives, except one started in a
     /// role that no longer matches `serve` and `pin` and that nothing else holds (see
@@ -398,6 +428,10 @@ pub struct Runner {
     ptp_policy: PtpPolicy,
     /// The step guard given to every clock started (see set_ptp_max_step).
     ptp_max_step_ns: Option<i64>,
+    /// PTP by address, for the clock of the engine's domain (see set_ptp_unicast).
+    ptp_unicast: UnicastConfig,
+    /// What of it a clock was started without, for the engine to say ([`Runner::take_ptp_note`]).
+    ptp_note: Option<String>,
     /// The trusted-leader list given to every clock (see set_trusted_leaders); None: off.
     trusted: Option<Vec<ClockIdentity>>,
     #[cfg(feature = "ptp")]
@@ -453,8 +487,8 @@ fn open_both(
         None => Leg::new(interface, stream),
     };
     let legs = [
-        leg(interfaces.first, &held.stream, held.from[0]),
-        leg(interfaces.second, second, held.from[1]),
+        leg(interfaces.first, &held.stream, held.takes(0)),
+        leg(interfaces.second, second, held.takes(1)),
     ];
     ReceiveSession::start_redundant(
         &legs,
@@ -524,6 +558,12 @@ struct Ear {
     /// Each with its membership, joined again when the cable is back (`anyway_stream::link`): a
     /// stream that went missing has no session, so this socket alone waits for it.
     sockets: [Option<(UdpSocket, Membership)>; 2],
+    /// Each path's group and interface, with the membership of the last time it was open. All
+    /// that hold a group leave it together when the cable is back, or the system has nothing to
+    /// tell the switch; and a membership that begins only then (this one does, beside a session
+    /// silent for a second) takes the cable for never away. `anyway-stream` 0.1.0-beta.17 and
+    /// before; later ones see to it themselves.
+    known: [Option<(Ipv4Addr, Ipv4Addr, Membership)>; 2],
     /// Why a path cannot be heard: its group cannot be joined on its interface.
     refused: [Option<String>; 2],
     table: [Vec<Heard>; 2],
@@ -552,9 +592,18 @@ impl Ear {
             let opened = group.map(|(interface, s)| {
                 let socket = net::open_receiver(s.destination, s.port, interface, true)?;
                 socket.set_nonblocking(true)?;
-                let mut membership = Membership::joined(s.destination, interface);
+                let known = self.known[p].filter(|k| (k.0, k.1) == (s.destination, interface));
+                let mut membership = match known {
+                    Some((_, _, mut membership)) => {
+                        // Of another socket: this one is joined by it afresh.
+                        membership.change_sources(&socket, &[])?;
+                        membership
+                    }
+                    None => Membership::joined(s.destination, interface),
+                };
                 // It is told of every packet: silent until the first.
                 membership.heard(i64::MIN);
+                self.known[p] = Some((s.destination, interface, membership));
                 Ok::<_, std::io::Error>((socket, membership))
             });
             (self.sockets[p], self.refused[p]) = match opened {
@@ -570,7 +619,11 @@ impl Ear {
     }
 
     fn close(&mut self) {
-        self.sockets = [None, None];
+        for (socket, known) in self.sockets.iter_mut().zip(&mut self.known) {
+            if let (Some((_, membership)), Some(known)) = (socket.take(), known) {
+                known.2 = membership;
+            }
+        }
         self.table = Default::default();
     }
 
@@ -606,6 +659,22 @@ impl Ear {
             paths: std::mem::take(&mut self.table),
         };
         true
+    }
+
+    /// While a session plays and nobody else is listened to: opened once, for a pass, so that its
+    /// memberships know the cable as it is now (see `known`).
+    fn learn(&mut self, paths: [Option<(Ipv4Addr, &StreamInfo)>; 2], now_ns: i64) {
+        if self.is_open() {
+            self.read(now_ns);
+            self.close();
+        } else if self.known.iter().all(Option::is_none)
+            && paths
+                .iter()
+                .flatten()
+                .any(|(_, s)| s.destination.is_multicast())
+        {
+            self.look(paths, false, now_ns);
+        }
     }
 
     /// While a session runs: goes on with the window under way, or starts one that is due.
@@ -656,12 +725,12 @@ impl Held {
         let silent = session
             .last_packet_ns()
             .is_none_or(|t| now_ns.saturating_sub(t) >= QUIET_NS);
+        let second = self.second.as_ref().map(|s| (interfaces.second, s));
+        let paths = [Some((interfaces.first, &self.stream)), second];
         if self.watch || closed || legs || silent {
-            let second = self.second.as_ref().map(|s| (interfaces.second, s));
-            let paths = [Some((interfaces.first, &self.stream)), second];
             self.ear.look(paths, silent, now_ns);
         } else {
-            self.ear.close();
+            self.ear.learn(paths, now_ns);
         }
     }
 }
@@ -738,7 +807,7 @@ fn start(
                 });
                 waits.again_ns = now_ns;
             }
-            add_feeds(cards, held)
+            drive_all(cards, held, &BTreeSet::new(), true, now_ns)
         }
         Ok(_) => {
             held.retry_at_ns = None;
@@ -792,7 +861,7 @@ fn open(
     options.used = used;
     let first = interfaces.first;
     let Some(second) = held.second.clone() else {
-        return open_one(first, &held.stream, held.from[0], ptp, options);
+        return open_one(first, &held.stream, held.takes(0), ptp, options);
     };
     match held.alone {
         Some(1) if !plays_as(&second, &held.stream) => {
@@ -800,8 +869,8 @@ fn open(
                 "its second path is not like its first",
             ));
         }
-        Some(1) => return open_one(interfaces.second, &second, held.from[1], ptp, options),
-        Some(_) => return open_one(first, &held.stream, held.from[0], ptp, options),
+        Some(1) => return open_one(interfaces.second, &second, held.takes(1), ptp, options),
+        Some(_) => return open_one(first, &held.stream, held.takes(0), ptp, options),
         None => {}
     }
     let both = match open_both(interfaces, held, &second, ptp.clone(), options) {
@@ -811,13 +880,13 @@ fn open(
     held.second_refused = Some(both.to_string());
     held.retry_wait_ns = retry_ns.0;
     held.retry_at_ns = Some(now_ns.saturating_add(retry_ns.0));
-    match open_one(first, &held.stream, held.from[0], ptp.clone(), options) {
+    match open_one(first, &held.stream, held.takes(0), ptp.clone(), options) {
         Ok(session) => {
             held.alone = Some(0);
             Ok(session)
         }
         Err(first) if plays_as(&second, &held.stream) => {
-            let alone = open_one(interfaces.second, &second, held.from[1], ptp, options);
+            let alone = open_one(interfaces.second, &second, held.takes(1), ptp, options);
             held.alone = alone.is_ok().then_some(1);
             alone.map_err(|_| first)
         }
@@ -968,12 +1037,11 @@ fn decide_running(
     })
 }
 
-/// Keeps whether something of `goal`, what is to play of the newest map now, waits for room, after
-/// what plays was decided. An
+/// Keeps whether something of the newest map waits for room, after what plays was decided. An
 /// Err says that it does: at first, and once more after [`STILL_WAITS_NS`].
-fn mind_wait(held: &mut Held, goal: &[Option<u16>], now_ns: i64) -> Result<(), String> {
+fn mind_wait(held: &mut Held, now_ns: i64) -> Result<(), String> {
     let before = held.waits.take();
-    if held.map == goal {
+    if held.map == held.want {
         return Ok(());
     }
     let since_ns = before.map_or(now_ns, |w| w.since_ns);
@@ -1000,31 +1068,11 @@ fn mind_wait(held: &mut Held, goal: &[Option<u16>], now_ns: i64) -> Result<(), S
     line
 }
 
-/// Whether a session's newest map is not played yet, and not for want of memory: the change was
-/// put off by [`settle`].
-fn put_off(held: &Held) -> bool {
-    let whole = held.waits.is_none() && held.map != held.want;
-    let stale = || held.plays.keys().any(|block| stale(held, *block));
-    held.session.is_some() && (whole || held.plays.values().any(|p| p.put_off) || stale())
-}
-
-/// Whether the feed on the device of `block` plays more than the join's map says ([`Play::stale`]).
-fn stale(held: &Held, block: usize) -> bool {
-    let play = held.plays.get(&block);
-    play.is_some_and(|p| p.stale(part(&held.map, block)))
-}
-
-/// Has a running session play as much of its newest map as [`decide`] says. The feed it had
-/// plays on until the new one sounds (see `settle_outgoing`): an output on both keeps its
-/// audio.
+/// Has a running session play as much of its newest map as [`decide`] says: on each device at once,
+/// whatever changed before and however long ago ([`Play::drive`]). What is heard goes on until what is
+/// to come after it is there.
 ///
-/// The change is put off to a later report, with nothing decided and no memory taken for it,
-/// when MOST_OUTGOING feeds wait to go and what replaces them may be heard already (see
-/// [`drop_unheard`]), when a session that plays nothing waits for the mixer
-/// (`others_first`), or when the mixer has no room: `map` says what plays until then. Every
-/// change of a feed goes through here or [`mind_idle`], and so through [`Play::may_change`].
-///
-/// `asked`: the map was changed just now. A new try for what waited drops nothing: it would put
+/// `asked`: the map was changed just now. A new try for what waited takes nothing back: it would put
 /// off what the change before it already brings.
 fn settle(
     cards: &mut Cards,
@@ -1033,95 +1081,92 @@ fn settle(
     asked: bool,
     now_ns: i64,
 ) -> Result<(), String> {
-    if held.session.is_none() {
-        return Ok(());
-    }
-    settle_outgoing(cards, held, now_ns);
-    // What each device is to play now: the newest map, or, where its change is put off, what it
-    // does play.
-    let mut goal = held.want.clone();
-    let mut put_off = BTreeSet::new();
-    for block in held.blocks() {
-        let changes =
-            |held: &Held| part(&held.map, block) != part(&held.want, block) || stale(held, block);
-        let waits = others_first.contains(&block);
-        if changes(held) && asked && !waits {
-            drop_unheard(cards, held, block, now_ns);
-        }
-        let changes = changes(held);
-        let (play, sink) = (held.play(block), cards.get(block));
-        play.put_off = changes && sink.is_some_and(|sink| !play.may_change(sink, waits));
-        if play.put_off {
-            put_off.insert(block);
-            set_part(&mut goal, block, part(&held.map, block));
-        }
-    }
-    if put_off.iter().any(|block| stale(held, *block)) {
-        // It would play the channels that this change brings back: all waits until it can go.
-        return Ok(());
-    }
-    let none_stale = held.blocks().iter().all(|block| !stale(held, *block));
-    if held.map != held.want && goal == held.map && none_stale {
-        return Ok(());
-    }
+    settle_feeds(cards, held, now_ns);
     let Some(session) = held.session.as_ref() else {
         return Ok(());
     };
     let map = if held.idle {
         // It has no memory now, and asks for it with its first packet (`mind_idle`).
-        goal.clone()
+        held.want.clone()
     } else {
-        match decide_running(session, held, &goal) {
+        match decide_running(session, held, &held.want) {
             Ok(map) => map,
             Err(e) => {
-                let _ = mind_wait(held, &goal, now_ns);
+                let _ = mind_wait(held, now_ns);
                 return Err(format!("the stream could not be played: {e}"));
             }
         }
     };
-    let put = put_all(cards, held, &map, &put_off, now_ns);
-    if held
-        .plays
-        .iter()
-        .any(|(b, p)| p.refused && !put_off.contains(b))
-    {
-        // Given back: it is tried again whole.
-        held.waits = None;
-        return put;
-    }
-    combine([put, mind_wait(held, &goal, now_ns)])
+    held.map = map;
+    let put = drive_all(cards, held, others_first, asked, now_ns);
+    keep_memory(held);
+    combine([put, mind_wait(held, now_ns)])
 }
 
-/// Puts a feed on its part of `map` on each device whose part changes ([`put_on`]), but on those
-/// whose change is `put_off`.
-fn put_all(
+/// [`drive`] on every device. `asked`: what is asked for was chosen now, and what waits gives way.
+fn drive_all(
     cards: &mut Cards,
     held: &mut Held,
-    map: &[Option<u16>],
-    put_off: &BTreeSet<usize>,
+    others_first: &BTreeSet<usize>,
+    asked: bool,
     now_ns: i64,
 ) -> Result<(), String> {
-    let mut said = Vec::new();
-    let blocks = held.blocks();
-    // The map as a whole first: what one device's change gives back is what no other plays.
-    let before = held.map.clone();
-    for block in &blocks {
-        set_part(&mut held.map, *block, part(map, *block));
+    let blocks = held.blocks().into_iter();
+    let driven = blocks.map(|block| {
+        held.play(block).asked |= asked;
+        drive(cards, held, block, others_first, now_ns)
+    });
+    combine(driven.collect::<Vec<_>>())
+}
+
+/// Has the device of `block` play what the join's map has for it, by the session as it is now. Asked for
+/// at every report: it does what is still to be done. An Err with nothing failed says which outputs the
+/// device lacks; where no device takes the stream, nor is to, its session is stopped.
+fn drive(
+    cards: &mut Cards,
+    held: &mut Held,
+    block: usize,
+    others_first: &BTreeSet<usize>,
+    now_ns: i64,
+) -> Result<(), String> {
+    let map = part(&held.map, block).to_vec();
+    let source = held.source();
+    let play = held.play(block);
+    let Some((sink, table)) = cards.both(block) else {
+        // Its feed is added when there is a device.
+        play.pending = source.is_some() && plays(&map);
+        return Ok(());
+    };
+    let (Some(source), true) = (source, plays(&map)) else {
+        play.silence(sink, table, now_ns);
+        return Ok(());
+    };
+    let of = (source.session, map);
+    if play.refused.as_ref() == Some(&of) {
+        return Ok(());
     }
-    // A shorter map (a device has fewer outputs) is no other map for what it lacks.
-    held.map.resize(map.len(), None);
-    for block in blocks {
-        if part(&before, block) != part(map, block) || stale(held, block) {
-            said.push(put_on(cards, held, block, now_ns));
-        } else if !put_off.contains(&block) {
-            held.play(block).refused = false;
+    let (_, map) = &of;
+    let note = match fit_map(map, sink.channels()) {
+        Ok((_, note)) => note,
+        Err(why) => {
+            play.silence(sink, table, now_ns);
+            play.refused = Some(of);
+            // What another sound output lacks is silent, as if it were away: its alert says so.
+            return match block {
+                0 => held.none_plays(Err(why)),
+                _ => Ok(()),
+            };
+        }
+    };
+    let others_first = others_first.contains(&block);
+    match play.drive(sink, table, &source, map, others_first, now_ns) {
+        Ok(Driven::Added) if block == 0 => note.map_or(Ok(()), Err),
+        Ok(_) => Ok(()),
+        Err(e) => {
+            play.refused = Some(of);
+            held.none_plays(Err(format!("the stream could not be played: {e}")))
         }
     }
-    if said.is_empty() {
-        // Only its length may differ.
-        held.map = map.to_vec();
-    }
-    combine(said)
 }
 
 /// Whether a join played before and is about to again, with the memory it had: for a second it
@@ -1136,106 +1181,6 @@ fn plays(map: &[Option<u16>]) -> bool {
     map.iter().any(Option::is_some)
 }
 
-/// Puts a feed on what the map has for a device now, whose channels the session has, in place of
-/// the one that plays there; none where it has nothing. Asked for only where it [`Play::may_change`]. Where the mixer has no
-/// room all the same, the feed that plays stays the session's, with its map (`refused`).
-fn put_on(cards: &mut Cards, held: &mut Held, block: usize, now_ns: i64) -> Result<(), String> {
-    let here = plays(part(&held.map, block));
-    let number = held.session_number;
-    let Some(sink) = cards.get_mut(block) else {
-        // Its feed is added when there is a device.
-        held.play(block).add_pending = here;
-        keep_memory(held);
-        return Ok(());
-    };
-    let play = held.play(block);
-    if !here {
-        play.remove_feeds(sink);
-        play.add_pending = false;
-        settle_outgoing(cards, held, now_ns);
-        keep_memory(held);
-        return Ok(());
-    }
-    let waited = std::mem::take(&mut play.refused);
-    let mixer_full = play.mixer_full;
-    // With none of its own yet, what is heard is a replaced session's, which plays on till then.
-    let had_feed = play.feed.is_some();
-    play.outgo(number, now_ns);
-    let added = add_feed(cards, held, block);
-    let added = held.none_plays(added);
-    let play = held.play(block);
-    if had_feed && play.feed.is_none() && play.add_pending {
-        if let Some(old) = play.outgoing.pop() {
-            play.add_pending = false;
-            play.refused = true;
-            goes_on(held, block, old);
-            if waited {
-                held.play(block).mixer_full = mixer_full;
-                return Ok(());
-            }
-        }
-    }
-    if held.play(block).feed.is_none() {
-        settle_outgoing(cards, held, now_ns);
-    }
-    added
-}
-
-/// A replaced feed plays on after all, as the session's: its channels are taken again, and `map`
-/// says what of its own there is memory for.
-fn goes_on(held: &mut Held, block: usize, old: Replaced) {
-    set_part(&mut held.map, block, &old.map);
-    let play = held.play(block);
-    play.feed = Some((old.feed, old.stats));
-    play.feed_map = old.map;
-    play.feed_number = old.number;
-    play.sounded = old.sounded;
-    if keep_memory(held) {
-        return;
-    }
-    if let Some(session) = held.session.as_ref() {
-        let has = session.used_channels();
-        for channel in &mut held.map {
-            *channel = channel.filter(|c| has.has(*c));
-        }
-    }
-}
-
-/// Before a change: a feed that surely nobody has heard yet goes at once, and the one it was to
-/// replace, which is what is heard, is the session's again. The mixer listens to the card for
-/// [`SETTLES_MS`] of a feed, and lets it sound in the very next block. Only for [`DROPS_FOR_NS`] after what is heard was first
-/// to be replaced: changes that go on would else keep every one of them from being heard.
-fn drop_unheard(cards: &mut Cards, held: &mut Held, block: usize, now_ns: i64) {
-    let number = held.session_number;
-    let (play, Some(sink)) = (held.play(block), cards.get_mut(block)) else {
-        return;
-    };
-    let Some(feed) = play.unheard(sink, number, now_ns) else {
-        return;
-    };
-    if let Some(heard) = play.outgoing.pop() {
-        sink.remove(feed);
-        goes_on(held, block, heard);
-    }
-}
-
-/// Whether the mixer plays silence for a feed it has played `frames` device frames for, now and
-/// in the block after: the card may play one between this look and what follows from it.
-fn still_silent(frames: u64, rate: u32) -> bool {
-    frames * 1_000 / u64::from(rate.max(1)) + UNHEARD_MS < SETTLES_MS
-}
-
-/// For how long changes may each drop the one before unheard.
-const DROPS_FOR_NS: i64 = 400_000_000;
-
-/// How long before it may sound a feed is no longer dropped as unheard: what the card may play
-/// between the look at it and its going.
-const UNHEARD_MS: u64 = 40;
-
-/// For how long the mixer plays silence for a new feed, learning the card's delay (that it is so
-/// is tested, at every rate and block).
-const SETTLES_MS: u64 = LinkOffset::SETTLES_MS as u64;
-
 /// Gives a session's memory for audio back where another needs it and it has had no packet for
 /// [`IDLE_NS`], and takes it again with the first one; with no room then it is held like a
 /// stream that finds none at its start, listening on. Not while the memory is `reserved` for one
@@ -1248,18 +1193,6 @@ fn mind_idle(
     others_first: &BTreeSet<usize>,
     now_ns: i64,
 ) -> Result<(), String> {
-    // Until each feed that changes may be replaced, only what plays comes back.
-    let mut may = true;
-    if held.idle && held.map != held.want {
-        for block in held.blocks() {
-            let changes = part(&held.map, block) != part(&held.want, block) || stale(held, block);
-            if let (true, Some(sink)) = (changes, cards.get(block)) {
-                may &= held
-                    .play(block)
-                    .may_change(sink, others_first.contains(&block));
-            }
-        }
-    }
     let Some(session) = held.session.as_ref() else {
         return Ok(());
     };
@@ -1274,13 +1207,7 @@ fn mind_idle(
     if reserved || !held.idle || held.no_room.is_some_and(|n| now_ns < n.again_ns) {
         return Ok(());
     }
-    let decided = match may {
-        true => decide_running(session, held, &held.want),
-        false => session
-            .use_channels(used_channels(&held.map, ChannelSet::NONE))
-            .map(|()| held.map.clone()),
-    };
-    let map = match decided {
+    let map = match decide_running(session, held, &held.want) {
         Ok(map) if plays(&map) => map,
         _ => {
             held.no_room = Some(NoRoom::again(held.no_room, now_ns));
@@ -1288,18 +1215,15 @@ fn mind_idle(
         }
     };
     (held.idle, held.no_room) = (false, None);
-    let put = if map == held.map {
-        held.plays.values_mut().for_each(|p| p.refused &= !may);
-        Ok(())
-    } else {
-        put_all(cards, held, &map, &BTreeSet::new(), now_ns)
-    };
-    if !may || held.plays.values().any(|p| p.refused) {
-        return put;
-    }
-    let goal = held.want.clone();
-    combine([put, mind_wait(held, &goal, now_ns)])
+    held.map = map;
+    let put = drive_all(cards, held, others_first, false, now_ns);
+    keep_memory(held);
+    combine([put, mind_wait(held, now_ns)])
 }
+
+/// How long another sender is on a path before it counts: a device that gets another address without a
+/// pause is one for some 50 ms.
+const STRANGER_NS: i64 = 1_000_000_000;
 
 /// How many channels a set has.
 fn how_many(set: ChannelSet) -> u16 {
@@ -1313,7 +1237,7 @@ fn used_channels(map: &[Option<u16>], also: ChannelSet) -> ChannelSet {
 }
 
 /// Puts `session` in the place of the one that plays, which plays on until the new one sounds
-/// (see `settle_outgoing`; the mixer hands the outputs over with a crossfade): no gap. It has the
+/// (see [`Play`]; the mixer hands the outputs over with a crossfade): no gap. It has the
 /// memory for what of the map is still asked for; the rest of the newest map comes after.
 fn replace_session(
     cards: &mut Cards,
@@ -1321,25 +1245,16 @@ fn replace_session(
     session: ReceiveSession,
     now_ns: i64,
 ) -> Result<(), String> {
-    let still = stays(&held.map, &held.want);
-    held.map = still;
+    held.map = stays(&held.map, &held.want);
     let number = held.session_number;
-    for play in held.plays.values_mut() {
-        play.outgo(number, now_ns);
-        play.refused = false;
-    }
-    held.replaced.extend(held.session.replace(session));
+    held.old_ports = held.unicast_ports();
+    let old = held.session.replace(session);
+    held.replaced.extend(old.map(|old| (number, old)));
     held.session_number = next_number();
     (held.started_ns, held.idle, held.no_room) = (now_ns, false, None);
-    let added = add_feeds(cards, held);
-    if held
-        .plays
-        .values()
-        .any(|p| p.feed.is_none() && !p.add_pending)
-    {
-        settle_outgoing(cards, held, now_ns);
-    }
-    added
+    let driven = drive_all(cards, held, &BTreeSet::new(), true, now_ns);
+    held.let_sessions_go();
+    driven
 }
 
 /// A session on one path of two, because both could not be joined: once the wait is over both are
@@ -1470,331 +1385,78 @@ impl Misread {
     }
 }
 
-/// How long a feed a map change replaced plays on at most while nothing after it has sounded.
+/// How long what is chosen may take to be there before it is said that what was heard still is.
 const OUTGOING_NS: i64 = 2_000_000_000;
+
+/// How long what is heard on an output given to another stream may bring no packet before it is let go
+/// of: it is not heard then, and whoever sends to its address later may be another device.
+const GIVEN_QUIET_NS: i64 = resolve::MISSING_AFTER_MS as i64 * 1_000_000;
 
 /// How long a subscription has not waited for room before its waits are over and counted.
 const WAITS_OVER_NS: i64 = 10_000_000_000;
 
-/// How many replaced feeds of one session wait to go at most. What a block costs is how many
-/// feeds there are. At that many a map change drops the feed nobody has heard yet
-/// ([`drop_unheard`]), or waits; so changes made faster than a feed comes to sound come down to
-/// the newest.
-const MOST_OUTGOING: usize = 1;
-
-/// A feed another has replaced, still playing.
-struct Replaced {
-    feed: FeedId,
-    stats: Arc<PlayerStats>,
-    number: u64,
-    /// What it plays, and of which session: that one is in `Held::replaced` if another took its
-    /// place since.
-    map: Vec<Option<u16>>,
-    session: u64,
-    sounded: Sounded,
-    /// When it was replaced (local time).
-    since_ns: i64,
+/// The unicast addresses and ports of this computer that a stream's paths come in at. The system hands what
+/// is sent to one of them to any of the sockets that are open there, whoever they are to hear: one that is
+/// left has to be closed before another is opened, or it may get that one's packets, for ever.
+fn unicast_ports(stream: &StreamInfo, second: Option<&StreamInfo>) -> Vec<(Ipv4Addr, u16)> {
+    let paths = std::iter::once(stream).chain(second);
+    let own = paths.filter(|s| !s.destination.is_multicast());
+    own.map(|s| (s.destination, s.port)).collect()
 }
 
-impl Play {
-    /// The feed that plays, on `map` and of session number `session`, is to be replaced: it
-    /// plays on as an outgoing one.
-    fn outgo(&mut self, session: u64, now_ns: i64) {
-        let map = std::mem::take(&mut self.feed_map);
-        if let Some((feed, stats)) = self.feed.take() {
-            self.outgoing.push(Replaced {
-                feed,
-                stats,
-                number: self.feed_number,
-                map,
-                session,
-                sounded: std::mem::take(&mut self.sounded),
-                since_ns: now_ns,
-            });
-            self.changing_since_ns.get_or_insert(now_ns);
-        }
-    }
-
-    /// What goes over to the join that takes this one's place: the feed here plays on as an
-    /// outgoing one. [`Play::take_back`] undoes it.
-    fn hand_over(&mut self, session: u64, now_ns: i64) -> Play {
-        let changing_since_ns = self.changing_since_ns;
-        let had_feed = self.feed.is_some();
-        self.outgo(session, now_ns);
-        let over = Play {
-            changing_since_ns: self.changing_since_ns,
-            outgoing: std::mem::take(&mut self.outgoing),
-            counted: std::mem::take(&mut self.counted),
-            ..Play::default()
-        };
-        (self.changing_since_ns, self.gave_feed) = (changing_since_ns, had_feed);
-        over
-    }
-
-    /// The join that was to take its place could not be opened: what plays goes on here.
-    fn take_back(&mut self, over: Play) {
-        (self.outgoing, self.counted) = (over.outgoing, over.counted);
-        let gave_feed = std::mem::take(&mut self.gave_feed);
-        if let Some(o) = self.outgoing.pop_if(|_| gave_feed) {
-            self.feed = Some((o.feed, o.stats));
-            self.feed_map = o.map;
-            (self.feed_number, self.sounded) = (o.number, o.sounded);
-        }
-    }
-
-    /// Removes its feed and any that one replaced.
-    fn remove_feeds(&mut self, sink: &mut dyn Sink) {
-        self.refused = false;
-        let feed = self.feed.take().map(|(f, _)| f);
-        let replaced = self.outgoing.drain(..).map(|o| o.feed);
-        for feed in feed.into_iter().chain(replaced) {
-            sink.remove(feed);
-        }
-    }
-
-    /// Whether its feed plays anything else than `map`, what the join's map has for the device.
-    fn stale(&self, map: &[Option<u16>]) -> bool {
-        let long = map.len().max(self.feed_map.len());
-        let at = |m: &[Option<u16>], o: usize| m.get(o).copied().flatten();
-        self.feed.is_some() && (0..long).any(|o| at(map, o) != at(&self.feed_map, o))
-    }
-
-    /// Whether its feed may be replaced now (see [`settle`]).
-    fn may_change(&mut self, sink: &dyn Sink, others_first: bool) -> bool {
-        if self.feed.is_none() {
-            return true;
-        }
-        if self.outgoing.len() >= MOST_OUTGOING || others_first {
-            return false;
-        }
-        let room = sink.feeds() < MAX_FEEDS;
-        if !room && !std::mem::replace(&mut self.refused, true) {
-            self.mixer_full += 1;
-        }
-        room
-    }
-
-    /// Removes the replaced feeds that are done: those before one that has sounded (and so taken
-    /// their outputs; see [`Sounded`]), all of them once the feed itself has or is gone, and each
-    /// whose own OUTGOING_NS is over. While a feed still waits for room in the mixer the last of
-    /// them stays, and its time starts when that feed is in. Whether the last has just gone.
-    fn settle_outgoing(&mut self, sink: &mut dyn Sink, now_ns: i64) -> bool {
-        let rate = sink.rate();
-        let check = |sounded: &mut Sounded, stats: &PlayerStats| {
-            sounded.check(stats.offset(), stats.delivery().audio_frames, rate)
-        };
-        let waiting = self.feed.is_none() && self.add_pending;
-        let sounded = match self.feed.as_ref() {
-            None => !waiting,
-            Some((_, stats)) => check(&mut self.sounded, stats),
-        };
-        let count = self.outgoing.len();
-        let mut done = 0;
-        for (n, old) in self.outgoing.iter_mut().enumerate() {
-            if check(&mut old.sounded, &old.stats) {
-                done = n;
-            }
-            if waiting && n + 1 == count {
-                old.since_ns = now_ns;
-            }
-        }
-        if sounded {
-            done = count;
-        }
-        let mut n = 0;
-        self.outgoing.retain(|old| {
-            let keep = n >= done && now_ns.saturating_sub(old.since_ns) < OUTGOING_NS;
-            n += 1;
-            if !keep {
-                sink.remove(old.feed);
-            }
-            keep
-        });
-        if self.outgoing.is_empty() {
-            self.changing_since_ns = None;
-        }
-        count > 0 && self.outgoing.is_empty() && !waiting
-    }
-
-    /// The feed a session (its number) has here that surely nobody has heard yet, where the one
-    /// it is to replace is of the same session and is what is heard (see [`drop_unheard`]).
-    fn unheard(&self, sink: &dyn Sink, session: u64, now_ns: i64) -> Option<FeedId> {
-        let soon = |since: i64| now_ns.saturating_sub(since) < DROPS_FOR_NS;
-        // Not back to a session another has replaced: that one's memory and packets are not its own.
-        let own = |old: &Replaced| old.session == session;
-        if !self.outgoing.last().is_some_and(own) || !self.changing_since_ns.is_some_and(soon) {
-            return None;
-        }
-        let (feed, stats) = self.feed.as_ref()?;
-        let silent = || still_silent(stats.delivery().delivered_frames, sink.rate());
-        (stats.offset().is_none() && silent()).then_some(*feed)
-    }
-}
-
-/// Removes a held join's feeds and any they replaced, on every device.
-fn remove_feeds(cards: &mut Cards, held: &mut Held) {
+/// Removes a held join's feeds, on every device.
+fn remove_feeds(cards: &mut Cards, held: &mut Held, now_ns: i64) {
     for (block, play) in &mut held.plays {
-        if let Some(sink) = cards.get_mut(*block) {
-            play.remove_feeds(sink);
+        if let Some((sink, table)) = cards.both(*block) {
+            play.end(sink, table, now_ns);
         }
     }
-    held.replaced.clear();
+    held.let_sessions_go();
 }
 
-/// Whether a new feed has sounded, from its counts at each report: it has played audio for its
-/// link offset and SOUNDED_MS more since the offset last changed. A feed of a session already
-/// running plays its first blocks from audio received before it was added, but the mixer holds
-/// it unheard until it reaches the frames that were newest then (its link offset on, and the
-/// resampler's reach); a raise of the offset restarts its playout that much further back, so
-/// the audio played before a raise does not count.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct Sounded {
-    /// The offset (ms, times raised) last seen, and the audio frames played by then.
-    seen: Option<(f64, u64)>,
-    from_frames: u64,
-}
-
-impl Sounded {
-    /// One report: the feed's offset (None while the card is being learned), its audio frames
-    /// played so far, the device rate.
-    fn check(&mut self, offset: Option<(f64, u64)>, audio_frames: u64, rate: u32) -> bool {
-        let Some((offset_ms, raises)) = offset else {
-            return false;
-        };
-        match self.seen {
-            // First seen: nothing moved it before.
-            None if raises == 0 => {}
-            Some(seen) if seen == (offset_ms, raises) => {}
-            _ => self.from_frames = audio_frames,
-        }
-        self.seen = Some((offset_ms, raises));
-        let frames = (offset_ms + f64::from(SOUNDED_MS)) * f64::from(rate) / 1000.0;
-        audio_frames.saturating_sub(self.from_frames) as f64 >= frames
-    }
-}
-
-/// Removes the replaced feeds that are done ([`Play::settle_outgoing`]), and with the last of
-/// them the sessions replaced and the memory of their channels.
-fn settle_outgoing(cards: &mut Cards, held: &mut Held, now_ns: i64) {
+/// Takes in what the mixers have said ([`Play::settle`]). With the feeds that go, so do the sessions
+/// replaced and the memory of their channels.
+fn settle_feeds(cards: &mut Cards, held: &mut Held, now_ns: i64) {
     let mut gone = false;
     for (block, play) in &mut held.plays {
-        if let Some(sink) = cards.get_mut(*block) {
-            gone |= play.settle_outgoing(sink, now_ns);
+        if let Some((sink, table)) = cards.both(*block) {
+            gone |= play.settle(sink, table, now_ns);
         }
     }
-    if held.plays.values().all(|p| p.outgoing.is_empty()) {
-        held.replaced.clear();
-    }
-    if gone {
-        // Their channels go with them, and give their memory back.
-        keep_memory(held);
-    }
+    held.have_gone(gone);
 }
 
-/// Has the session keep the channels that are played, by the maps and by the feeds they replaced
-/// (as far as it still has those), and no more. False: there is no room for the maps' own.
-fn keep_memory(held: &Held) -> bool {
+/// Lets go of what is not heard any more, or is not to be ([`Play::trim`]).
+fn trim_feeds(cards: &mut Cards, held: &mut Held, now_ns: i64) {
+    let newest = held.session.as_ref().filter(|_| !held.idle);
+    let sessions = play::Sessions {
+        quiet: held.quiet(now_ns),
+        newest: newest.map(|s| (held.session_number, s.used_channels())),
+    };
+    let mut gone = false;
+    for (block, play) in &mut held.plays {
+        if let Some((sink, table)) = cards.both(*block) {
+            gone |= play.trim(sink, table, part(&held.map, *block), &sessions, now_ns);
+        }
+    }
+    held.have_gone(gone);
+}
+
+/// Has the session keep the channels that are played, by the map and by every feed that is still in a
+/// mixer, heard or not (as far as it still has those), and no more.
+fn keep_memory(held: &Held) {
     let (Some(session), false) = (held.session.as_ref(), held.idle) else {
-        return true;
+        return;
     };
     let has = session.used_channels();
-    let outgoing = held.plays.values().flat_map(|p| &p.outgoing);
-    let own = outgoing.filter(|o| o.session == held.session_number);
-    let fading = own.flat_map(|o| o.map.iter().flatten().copied());
-    let fading = ChannelSet::of(fading.filter(|c| has.has(*c)));
-    session
-        .use_channels(used_channels(&held.map, fading))
-        .is_ok()
-}
-
-/// How long past its link offset a new feed plays before the feeds it replaced go: the
-/// resampler's reach and two blocks of 10 ms.
-const SOUNDED_MS: u32 = 40;
-
-/// Adds the feed of a held session, as `paradiso receive --play` builds it, on the outputs the
-/// device has (an Err with nothing failed says which it lacks). A busy sink is tried again on
-/// the next report, and so is a full one; any other refusal, or a map with no output on the
-/// device, stops the session.
-fn add_feed(cards: &mut Cards, held: &mut Held, block: usize) -> Result<(), String> {
-    let map = part(&held.map, block).to_vec();
-    let (Some(session), true, Some(sink)) =
-        (held.session.as_ref(), plays(&map), cards.get_mut(block))
-    else {
-        // Nothing for now: its map waits for room, or its feed for the device.
-        let waits = held.session.is_some() && plays(&map);
-        held.play(block).add_pending = waits;
-        return Ok(());
-    };
-    let asked = map.clone();
-    let (map, note) = match fit_map(&map, sink.channels()) {
-        // What another sound output lacks is silent, as if it were away: its alert says so.
-        Ok((map, _)) if block > 0 => (map, None),
-        Err(_) if block > 0 => {
-            held.play(block).add_pending = false;
-            return Ok(());
-        }
-        Ok(fitted) => fitted,
-        Err(why) => return held.cannot_play(block, why),
-    };
-    let rate = held.stream.sample_rate;
-    let ms_to_frames = |ms: f64| (ms * rate as f64 / 1000.0).round() as u32;
-    let link_offset = if session.stream_timed() {
-        LinkOffset::told(rate, ms_to_frames(STREAM_ALLOWANCE_MS))
-    } else if session.leg_count() > 1 {
-        // On two paths the network's part is fixed at the start, covering the slower path
-        // (ST 2022-7: the delay is set at the start); late audio raising it would be the gap
-        // the second path is there to prevent.
-        LinkOffset::redundant(
-            rate,
-            ms_to_frames(RedundancyOptions::default().network_allowance_ms()),
-            ms_to_frames(f64::from(MAX_OFFSET_MS)),
-        )
-    } else {
-        LinkOffset::automatic(rate, ms_to_frames(NETWORK_ALLOWANCE_MS))
-    };
-    // `FeedConfig` is `#[non_exhaustive]`: `new` makes it, and the receive's own lateness counter
-    // replaces the fresh one.
-    let mut config = FeedConfig::new(
-        session.reader(),
-        session.clock(),
-        session.media(),
-        link_offset,
-        usize::from(held.stream.channels),
-        map,
-    );
-    config.running_late = session.running_late();
-    match sink.add(config) {
-        Ok(feed) => {
-            let play = held.play(block);
-            play.counted.push((feed.1.clone(), 0));
-            play.feed = Some(feed);
-            play.feed_map = asked;
-            play.sounded = Sounded::default();
-            play.feed_number = next_number();
-            play.add_pending = false;
-            note.map_or(Ok(()), Err)
-        }
-        Err(AddError::Busy) => {
-            held.play(block).add_pending = true;
-            note.map_or(Ok(()), Err)
-        }
-        // Replaced feeds fill it, which go in 2 s at most: no session is stopped for it.
-        Err(AddError::Full) => {
-            let play = held.play(block);
-            if !std::mem::replace(&mut play.add_pending, true) {
-                play.mixer_full += 1;
-            }
-            note.map_or(Ok(()), Err)
-        }
-        Err(e) => held.cannot_play(block, format!("the stream could not be played: {e}")),
+    let plays = held.plays.values();
+    let feeds = plays.flat_map(|p| p.channels_of(held.session_number));
+    let feeds = ChannelSet::of(feeds.filter(|c| has.has(*c)));
+    let used = used_channels(&held.map, feeds);
+    if used != has {
+        // Refused for the map's own, it keeps what it has: the map waits for them.
+        let _ = session.use_channels(used);
     }
-}
-
-/// [`add_feed`] on every device.
-fn add_feeds(cards: &mut Cards, held: &mut Held) -> Result<(), String> {
-    let blocks = held.blocks();
-    let added = combine(blocks.into_iter().map(|b| add_feed(cards, held, b)));
-    held.none_plays(added)
 }
 
 /// What a held join shows, at `now_ns` on Paradiso's local clock, and what its session and
@@ -1824,8 +1486,7 @@ fn heard_nowhere(cards: &Cards, held: &Held) -> bool {
     !there.is_empty() && there.iter().all(|there| !there)
 }
 
-/// Adds what each feed has played since the last look, also one removed since, which is then
-/// forgotten. With no device there is nothing to play, and so nothing it fails to: that time
+/// Adds what was heard since the last look, also of a feed removed since. With no device there is nothing to play, and so nothing it fails to: that time
 /// counts as played, and the output's own alert says that it is silent.
 fn count_played(cards: &Cards, held: &mut Held, now_ns: i64) {
     let since_ns = held.counted_ns.replace(now_ns);
@@ -1834,18 +1495,10 @@ fn count_played(cards: &Cards, held: &mut Held, now_ns: i64) {
     }
     let mut most = 0.0f64;
     for (block, play) in &mut held.plays {
-        let mut frames = 0;
-        for (stats, seen) in &mut play.counted {
-            let now = stats.delivery().audio_frames;
-            frames += now.saturating_sub(std::mem::replace(seen, now));
-        }
+        let frames = play.take_frames();
         if let Some(sink) = cards.get(*block) {
             most = most.max(frames as f64 * 1_000.0 / f64::from(sink.rate().max(1)));
         }
-        let feed = play.feed.iter().map(|(_, stats)| stats);
-        let playing: Vec<_> = feed.chain(play.outgoing.iter().map(|o| &o.stats)).collect();
-        play.counted
-            .retain(|(stats, _)| playing.iter().any(|p| Arc::ptr_eq(p, stats)));
     }
     held.played_ms += most;
 }
@@ -1856,41 +1509,36 @@ fn report(
     ptp: Option<&PtpService>,
     now_ns: i64,
 ) -> (Report, Sample) {
-    // Its counts are those of the first device it plays on.
-    let lead = held.plays.iter().find(|(_, p)| p.feed.is_some());
+    // Its counts are those of the first device it plays on, and of the feed that is heard there: one that
+    // waits to take over plays to nobody.
+    let lead = held.plays.iter().find(|(_, p)| p.shown().is_some());
     let lead = lead.map_or(0, |(block, _)| *block);
     let reach_frames = held.reach_frames(lead, cards.get(lead).map(|s| s.rate()));
     count_played(cards, held, now_ns);
     let nowhere = heard_nowhere(cards, held);
     let starts = cards.2.get(&lead);
     let starts = starts.is_some_and(|since| now_ns.saturating_sub(*since) < STARTS_NS);
-    let play = held.play(lead);
-    let number = play.feed_number;
-    if let Some((_, stats)) = play.feed.as_ref().filter(|_| starts) {
-        play.start = Start {
-            feed: number,
-            gaps: stats.gaps(),
-            resyncs: stats.read().2,
-            underrun_frames: stats.underrun_frames(),
-        };
+    let shown = held.play(lead).shown_mut();
+    if let Some(feed) = shown.filter(|f| starts || !f.heard) {
+        feed.count_from_now();
     }
-    let start = Some(play.start).filter(|s| s.feed == number);
-    let start = start.unwrap_or_default();
     let play = &held.plays[&lead];
+    let feed = play.shown();
+    let start = feed.map_or_else(Start::default, |f| f.uncounted);
     let session = held.session.as_ref();
-    let player = play.feed.as_ref().map(|(_, stats)| stats);
+    let player = feed.map(|f| &f.stats);
     // Until a session that replaces one has packets, those of the one that plays on count.
     let last_packet = session
         .into_iter()
-        .chain(&held.replaced)
+        .chain(held.replaced.iter().map(|(_, s)| s))
         .filter_map(ReceiveSession::last_packet_ns)
         .max();
     let packet_age_ms = last_packet.map(|t| (now_ns.saturating_sub(t).max(0) / 1_000_000) as u64);
     // The link offset is set once the feed's first blocks have played from a clock; with packets
-    // taken, its audio is at the output.
+    // taken, the audio of one that has begun is at the output.
     // Where the outputs it is for are away, it is received and nothing is amiss with it.
-    let playing =
-        last_packet.is_some() && (nowhere || player.is_some_and(|p| p.offset().is_some()));
+    let playing = last_packet.is_some()
+        && (nowhere || feed.is_some_and(|f| f.heard && f.stats.offset().is_some()));
     let grandmaster = ptp.and_then(|p| p.status().grandmaster());
     let grandmaster_changed =
         matches!((held.grandmaster, grandmaster), (Some(a), Some(b)) if a != b);
@@ -1933,9 +1581,15 @@ fn report(
             SecondPath::Played { paths }
         }
         (Some(s), Some(_)) if s.leg_count() > 1 => {
-            let state = |leg| match s.leg_state(leg) {
-                Some(LegState::Active) => PathState::Active,
-                Some(LegState::Disagrees) => PathState::Disagrees,
+            let other = |leg| {
+                let refused = s.leg_senders(leg).and_then(|l| l.refused);
+                let refused = refused.filter(|_| held.from[leg].is_none());
+                refused.filter(|r| now_ns.saturating_sub(r.since_ns) >= STRANGER_NS)
+            };
+            let state = |leg| match (s.leg_state(leg), other(leg)) {
+                (Some(LegState::Active), _) => PathState::Active,
+                (_, Some(r)) => PathState::Another(r.address),
+                (Some(LegState::Disagrees), _) => PathState::Disagrees,
                 // Absent, Silent, and a state this program does not know (`#[non_exhaustive]`).
                 _ => PathState::Silent,
             };
@@ -1979,11 +1633,7 @@ fn report(
         reordered: tally.map_or(0, |t| t.reordered),
         duplicates: tally.map_or(0, |t| t.duplicates),
         restarts: tally.map_or(0, |t| t.restarts),
-        feed: if player.is_some() {
-            play.feed_number
-        } else {
-            0
-        },
+        feed: feed.map_or(0, |f| f.number),
         resyncs: player.map_or(0, |p| p.read().2.saturating_sub(start.resyncs)),
         underrun_frames: player.map_or(0, |p| {
             p.underrun_frames().saturating_sub(start.underrun_frames)
@@ -2025,6 +1675,7 @@ fn report(
         second_path,
         look: held.ear.look.clone(),
         beside: None,
+        not_its_sender: held.not_its.map(|(a, _)| a),
     };
     (report, sample)
 }
@@ -2078,9 +1729,11 @@ impl Held {
             stream: stream.clone(),
             second: None,
             from: [None; 2],
+            not_its: None,
             listening: false,
             watch: false,
             replaced: Vec::new(),
+            old_ports: Vec::new(),
             ear: Ear::default(),
             second_refused: None,
             waiting: None,
@@ -2114,10 +1767,8 @@ impl Held {
         set_part(&mut self.map, block, part(&still, block));
         let pending = self.session.is_some() && plays(part(&self.map, block));
         let play = self.play(block);
-        play.feed = None;
-        play.outgoing.clear();
-        play.refused = false;
-        play.add_pending = pending;
+        play.lost();
+        play.pending = pending;
     }
 
     /// The blocks it plays on, or did, or is to.
@@ -2134,16 +1785,139 @@ impl Held {
         self.plays.entry(block).or_default()
     }
 
-    /// It can't be played on the device of `block`: said ([`Held::none_plays`] is asked next).
-    fn cannot_play(&mut self, block: usize, why: String) -> Result<(), String> {
-        self.play(block).add_pending = false;
-        Err(why)
+    /// The one sender to take path `p`'s packets from; None: any.
+    fn takes(&self, p: usize) -> Option<Ipv4Addr> {
+        self.from[p].or_else(|| self.not_its.and_then(|(_, own)| own[p]))
+    }
+
+    /// Looks at who sends on two unicast paths ([`Held::not_its`]).
+    fn look_at_senders(&mut self, now_ns: i64) {
+        let Some(session) = self.session.as_ref().filter(|s| s.leg_count() > 1) else {
+            return;
+        };
+        if [0, 1]
+            .iter()
+            .any(|l| session.leg_state(*l) == Some(LegState::Active))
+        {
+            self.not_its = None;
+        } else if self.not_its.is_none() && self.from == [None; 2] {
+            let on = [0, 1].map(|l| session.leg_senders(l).unwrap_or_default());
+            let known = on[0].playing.or(on[1].playing);
+            let mut others = on.iter().filter_map(|l| l.refused);
+            let other = others.find(|r| now_ns.saturating_sub(r.since_ns) >= STRANGER_NS);
+            let own = on.map(|l| l.playing.or(known));
+            self.not_its = other.filter(|_| known.is_some()).map(|r| (r.address, own));
+        }
+    }
+
+    /// Of its session, and of those that were replaced.
+    fn unicast_ports(&self) -> Vec<(Ipv4Addr, u16)> {
+        let mut ports = unicast_ports(&self.stream, self.second.as_ref());
+        ports.extend(&self.old_ports);
+        ports
+    }
+
+    /// Whether it is received at one of `ports` ([`unicast_ports`]).
+    fn is_at_one_of(&self, ports: &[(Ipv4Addr, u16)]) -> bool {
+        self.unicast_ports().iter().any(|p| ports.contains(p))
+    }
+
+    /// Whether a session that was replaced is at a port of the one in its place.
+    fn shares_a_port(&self) -> bool {
+        let own = unicast_ports(&self.stream, self.second.as_ref());
+        !self.replaced.is_empty() && own.iter().any(|p| self.old_ports.contains(p))
+    }
+
+    /// Whether it receives from the addresses of these.
+    fn is_at(&self, stream: &StreamInfo, second: Option<&StreamInfo>) -> bool {
+        let at = |s: &StreamInfo| (s.destination, s.port);
+        at(&self.stream) == at(stream) && self.second.as_ref().map(at) == second.map(at)
+    }
+
+    /// The audio of its session, for a feed.
+    fn source(&self) -> Option<play::Source> {
+        let session = self.session.as_ref()?;
+        let rate = self.stream.sample_rate;
+        let ms_to_frames = |ms: f64| (ms * rate as f64 / 1000.0).round() as u32;
+        let offset = if session.stream_timed() {
+            LinkOffset::told(rate, ms_to_frames(STREAM_ALLOWANCE_MS))
+        } else if session.leg_count() > 1 {
+            // On two paths the network's part is fixed at the start, covering the slower path
+            // (ST 2022-7: the delay is set at the start); late audio raising it would be the gap
+            // the second path is there to prevent.
+            LinkOffset::redundant(
+                rate,
+                ms_to_frames(RedundancyOptions::default().network_allowance_ms()),
+                ms_to_frames(f64::from(MAX_OFFSET_MS)),
+            )
+        } else {
+            LinkOffset::automatic(rate, ms_to_frames(NETWORK_ALLOWANCE_MS))
+        };
+        let source = play::Source {
+            session: self.session_number,
+            reader: session.reader(),
+            clock: session.clock(),
+            media: session.media(),
+            offset,
+            channels: usize::from(self.stream.channels),
+            has: (!self.idle).then(|| session.used_channels()),
+            running_late: session.running_late(),
+        };
+        #[cfg(test)]
+        let source = judge::source(&self.stream.name, source);
+        Some(source)
+    }
+
+    /// Whether any feed of it is left, or the mixer's answer to one.
+    fn is_played(&self) -> bool {
+        self.plays.values().any(Play::is_left)
+    }
+
+    /// When the session of this number had its last packet.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn last_packet_ns(&self, number: u64, session: &ReceiveSession) -> Option<i64> {
+        #[cfg(test)]
+        if let Some(last) = judge::last_packet_ns(&self.stream.name, number) {
+            return last;
+        }
+        session.last_packet_ns()
+    }
+
+    /// Its sessions that had no packet for [`GIVEN_QUIET_NS`].
+    fn quiet(&self, now_ns: i64) -> BTreeSet<u64> {
+        let newest = self.session.iter().map(|s| (self.session_number, s));
+        let all = newest.chain(self.replaced.iter().map(|(number, s)| (*number, s)));
+        let quiet = all.filter(|(number, session)| {
+            let last = self.last_packet_ns(*number, session);
+            last.is_none_or(|t| now_ns.saturating_sub(t) >= GIVEN_QUIET_NS)
+        });
+        quiet.map(|(number, _)| number).collect()
+    }
+
+    /// After feeds have gone, if any has: their sessions and channels are not needed any more.
+    fn have_gone(&mut self, gone: bool) {
+        if gone {
+            self.let_sessions_go();
+            keep_memory(self);
+        }
+    }
+
+    /// Ends the replaced sessions that no feed is left of, on any device.
+    fn let_sessions_go(&mut self) {
+        let plays = &self.plays;
+        self.replaced.retain(|(number, _)| {
+            let mut feeds = plays.values().flat_map(Play::feeds);
+            feeds.any(|f| f.source.session == *number)
+        });
+        if self.replaced.is_empty() {
+            self.old_ports.clear();
+        }
     }
 
     /// After feeds were added, with what was `said`: where no device took one, nor is to, the
     /// session is stopped, as failed.
     fn none_plays(&mut self, said: Result<(), String>) -> Result<(), String> {
-        let plays = |p: &Play| p.feed.is_some() || p.add_pending;
+        let plays = |p: &Play| p.pending || p.feeds().next().is_some();
         if let (Err(why), false) = (&said, self.plays.values().any(plays)) {
             self.session = None;
             self.failed = Some(why.clone());
@@ -2214,6 +1988,8 @@ impl Runner {
             held: BTreeMap::new(),
             beside: BTreeMap::new(),
             left: BTreeMap::new(),
+            chosen: BTreeSet::new(),
+            leaving: Vec::new(),
             ptp: BTreeMap::new(),
             serve: None,
             pin: ClockPin::Auto,
@@ -2221,6 +1997,8 @@ impl Runner {
             domain: 0,
             ptp_policy: PtpPolicy::default(),
             ptp_max_step_ns: None,
+            ptp_unicast: UnicastConfig::default(),
+            ptp_note: None,
             trusted: None,
             #[cfg(feature = "ptp")]
             ptp_start: Box::new(PtpService::start_with),
@@ -2437,9 +2215,26 @@ impl Runner {
         if let Some(clock) = self.ptp.get(&domain) {
             return Ok(clock.service.clone());
         }
+        let by_address = !self.ptp_unicast.masters.is_empty();
+        if by_address && domain != self.domain {
+            let own = self.domain;
+            return Err(format!(
+                "PTP in domain {domain} is not received: with --ptp-unicast-leader the engine has the clock of domain {own} alone"
+            ));
+        }
         let started = self.start_role(domain);
         let mut config = ptp_config(domain, started);
         config.max_step_ns = self.ptp_max_step_ns;
+        // One that only follows has no time to serve, and one that serves by address does not share the PTP
+        // ports with a clock of another domain that runs already.
+        let alone = self.ptp.is_empty();
+        if domain == self.domain && (by_address || started.is_some() && alone) {
+            config.unicast = self.ptp_unicast;
+        } else if domain == self.domain && self.ptp_unicast.serve && started.is_some() {
+            self.ptp_note = Some(format!(
+                "the clock of domain {domain} does not serve by address: a stream timed by another PTP domain was received first. Start the engine again without it"
+            ));
+        }
         config.allowed_grandmasters = self.trusted.as_deref().map(allow_list);
         let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
@@ -2459,7 +2254,9 @@ impl Runner {
     /// The role a clock of `domain` is started in now: None (following only) unless it is the
     /// serving domain; automatic where the role can be taken later, else the pinned role.
     fn start_role(&self, domain: u8) -> Option<ClockPin> {
-        (self.serve == Some(domain)).then_some(if self.set_priority1.is_some() {
+        // One that follows a clock by its address follows only.
+        let follows = domain == self.domain && !self.ptp_unicast.masters.is_empty();
+        (self.serve == Some(domain) && !follows).then_some(if self.set_priority1.is_some() {
             ClockPin::Auto
         } else {
             self.pin
@@ -2508,6 +2305,13 @@ impl Runner {
             let left = self.left.remove(&id);
             self.hold_failed(id, &stream, why, want, left);
         }
+        // Nor is what was left for another: its clock is gone.
+        for (_, held) in &mut self.leaving {
+            if held.domain == Some(domain) {
+                remove_feeds(&mut self.cards, held, local_now_ns());
+            }
+        }
+        self.leaving.retain(|(_, h)| h.domain != Some(domain));
         self.lines_lose_clock(domain, why);
         true
     }
@@ -2606,6 +2410,19 @@ impl Runner {
         self.ptp_policy = policy;
     }
 
+    /// PTP by address, for a network that passes no multicast (`--ptp-unicast-leader`,
+    /// `--ptp-unicast-serve`): the clock of the engine's domain follows the clocks at these addresses,
+    /// and serves nobody, or serves by address too while it leads. Off by default. Set before the engine
+    /// starts, after `set_domain`.
+    pub fn set_ptp_unicast(&mut self, unicast: UnicastConfig) {
+        self.ptp_unicast = unicast;
+    }
+
+    /// A line about PTP by address, once.
+    pub fn take_ptp_note(&mut self) -> Option<String> {
+        self.ptp_note.take()
+    }
+
     /// The opt-in step guard (`--ptp-max-step`, ER 1009 5.12): a step of the time of the
     /// grandmaster followed beyond `max_step_ns`, while its identity stays the same, is held
     /// (Anyway Stream's `PtpConfig::max_step_ns`) until it is accepted. `None`, the default,
@@ -2662,10 +2479,120 @@ impl Runner {
     }
 
     /// Stops a subscription's session, removing its feed, which fades.
+    ///
+    /// Where a person or a controller has given its outputs to others, or it another stream, what is
+    /// heard of it there goes on until its successor is there. Not where it is left for another reason:
+    /// its device may be another one now, say.
     fn leave(&mut self, id: u32) {
-        if let Some(mut held) = self.held.remove(&id) {
-            remove_feeds(&mut self.cards, &mut held);
+        let Some(mut held) = self.held.remove(&id) else {
+            return;
+        };
+        let now_ns = local_now_ns();
+        let has_outputs = self.cards.3.iter().any(|o| o.wanted == Some(id));
+        let goes_on = !has_outputs || self.chosen.remove(&id);
+        if !goes_on || self.is_received_at(&held.unicast_ports()) {
+            return remove_feeds(&mut self.cards, &mut held, now_ns);
         }
+        for (block, play) in &mut held.plays {
+            if let Some((sink, table)) = self.cards.both(*block) {
+                play.silence(sink, table, now_ns);
+            }
+        }
+        if held.is_played() {
+            let left = Held {
+                session: held.session,
+                session_number: held.session_number,
+                replaced: held.replaced,
+                old_ports: held.old_ports,
+                plays: held.plays,
+                idle: held.idle,
+                domain: held.domain,
+                second: held.second,
+                started_ns: now_ns,
+                ..Held::new(&held.stream, Vec::new(), None, false)
+            };
+            self.leaving.push((id, left));
+        }
+    }
+
+    /// Whether a stream that is wanted is received at one of `ports` ([`unicast_ports`]).
+    fn is_received_at(&self, ports: &[(Ipv4Addr, u16)]) -> bool {
+        let mut wanted = self.held.values().chain(self.lines.joins());
+        !ports.is_empty() && wanted.any(|h| h.is_at_one_of(ports))
+    }
+
+    /// Ends what was left and goes on for now at one of `ports` ([`unicast_ports`]), before another stream is
+    /// received there: silence for a moment, where that one's packets might go to the old session for good.
+    fn free_ports(&mut self, ports: &[(Ipv4Addr, u16)], now_ns: i64) {
+        if ports.is_empty() {
+            return;
+        }
+        for (_, held) in self
+            .leaving
+            .iter_mut()
+            .filter(|(_, h)| h.is_at_one_of(ports))
+        {
+            remove_feeds(&mut self.cards, held, now_ns);
+        }
+        self.leaving
+            .retain(|(_, h)| h.is_played() && !h.is_at_one_of(ports));
+        self.lines.free_ports(ports);
+    }
+
+    /// Which subscription is to play each of the patch's outputs, whether it can now or not, and which
+    /// of them were given another stream since the last call. To be told before the changes that come of
+    /// it are applied: from this it is known whether what is heard on an output goes on until its
+    /// successor is there, or is silent at once. Without it nothing goes on.
+    pub fn set_wanted(&mut self, wanted: Vec<Option<u32>>, chosen: BTreeSet<u32>) {
+        self.look();
+        let table = &mut self.cards.3;
+        if table.len() < wanted.len() {
+            let blocks = wanted.len().div_ceil(BLOCK_OUTPUTS);
+            table.resize(blocks * BLOCK_OUTPUTS, Output::default());
+        }
+        let wanted = wanted.into_iter().chain(std::iter::repeat(None));
+        for (output, wanted) in table.iter_mut().zip(wanted) {
+            output.no_room &= output.wanted == wanted;
+            output.wanted = wanted;
+        }
+        self.chosen = chosen;
+    }
+
+    /// Takes in which feeds the mixers have begun, for all that is played, before anything is decided.
+    fn look(&mut self) {
+        let left = self.leaving.iter_mut().map(|(_, h)| h);
+        for (block, play) in self
+            .held
+            .values_mut()
+            .chain(left)
+            .flat_map(|h| &mut h.plays)
+        {
+            if let Some((_, table)) = self.cards.both(*block) {
+                play.look(table);
+            }
+        }
+    }
+
+    /// What was left and is still heard on outputs given to others: each stream, its second path's, and for
+    /// how long, in ms.
+    pub fn left_heard(&self, now_ns: i64) -> Vec<(StreamInfo, Option<StreamInfo>, u64)> {
+        let left = self.leaving.iter().map(|(_, h)| {
+            let ms = now_ns.saturating_sub(h.started_ns).max(0) / 1_000_000;
+            (h.stream.clone(), h.second.clone(), ms as u64)
+        });
+        left.collect()
+    }
+
+    /// Those of [`Runner::left_heard`] for which `ends` says so are silent now: who sends to their address may
+    /// be another device.
+    pub fn end_left(&mut self, ends: impl Fn(&StreamInfo) -> bool) {
+        let now_ns = local_now_ns();
+        for (_, held) in &mut self.leaving {
+            if ends(&held.stream) {
+                remove_feeds(&mut self.cards, held, now_ns);
+            }
+        }
+        self.leaving.retain(|(_, h)| h.is_played());
     }
 
     /// Join: stop any session this id has (removing its feed, which fades), start a new one, add
@@ -2721,16 +2648,24 @@ impl Runner {
         // What plays on until the new session sounds: the session that ran, with its feed (or,
         // while that waits for room in the mixer, those before it). Anything else leaves below,
         // which removes its feeds: a feed whose Held is only dropped plays on for good.
+        let ports = unicast_ports(stream, second.as_ref());
+        let shares = |h: &Held| h.is_at_one_of(&ports);
         let goes_on = over && feed_map.as_ref().is_some_and(|m| self.fits(m).is_ok());
-        let playing = |h: &Held| {
-            let sounds = |p: &Play| p.feed.is_some() || !p.outgoing.is_empty();
-            h.session.is_some() && h.plays.values().any(sounds)
-        };
+        let playing = |h: &Held| h.session.is_some() && h.is_played();
         let mut old = match self.held.get(&id) {
-            Some(h) if goes_on && playing(h) => self.held.remove(&id),
+            Some(h) if goes_on && playing(h) && !shares(h) => self.held.remove(&id),
             _ => None,
         };
+        let known = old.as_ref().or(self.held.get(&id));
+        let known = known.filter(|h| h.is_at(stream, second.as_ref()));
+        // Unless the device is announced from there now: it has got another address.
+        let is_its = |a: Ipv4Addr| {
+            let mut paths = std::iter::once(stream).chain(second.as_ref());
+            paths.any(|s| s.source.unwrap_or(s.origin) == a)
+        };
+        let not_its = known.and_then(|h| h.not_its).filter(|(a, _)| !is_its(*a));
         self.leave_minding(id);
+        self.free_ports(&ports, local_now_ns());
         // What it played goes on first where there is no room for all it is to play now: only
         // of the same stream, and only as far as it is still asked for (see `decide`).
         let left = match &old {
@@ -2757,19 +2692,20 @@ impl Runner {
         held.go_on(left);
         held.second = second.clone();
         (held.listening, held.watch, held.from) = take;
+        held.not_its = not_its;
         let listen = held.listening;
         let waited = old.as_ref().and_then(|h| h.waiting.as_ref());
         let waited = waited.map(|w| w.wait_ns);
         if let Some(old) = old.as_mut() {
             // What it has played goes on counting: it plays on.
-            let now_ns = local_now_ns();
-            for (block, play) in &mut old.plays {
-                let over = play.hand_over(old.session_number, now_ns);
-                held.plays.insert(*block, over);
-            }
+            held.plays = std::mem::take(&mut old.plays);
             held.played_ms = old.played_ms;
+            held.counted_ns = old.counted_ns;
+            held.old_ports = old.unicast_ports();
             held.replaced = std::mem::take(&mut old.replaced);
-            held.replaced.extend(old.session.take());
+            let number = old.session_number;
+            held.replaced
+                .extend(old.session.take().map(|s| (number, s)));
         }
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
@@ -2817,11 +2753,9 @@ impl Runner {
             if old.want != held.want {
                 (old.want, old.waits) = (held.want, None);
             }
-            old.session = held.replaced.pop();
-            old.replaced = held.replaced;
-            for (block, over) in held.plays {
-                old.play(block).take_back(over);
-            }
+            old.session = held.replaced.pop().map(|(_, session)| session);
+            (old.replaced, old.plays) = (held.replaced, held.plays);
+            old.plays.values_mut().for_each(|p| p.asked = true);
             old.watch = held.watch;
             let (least, most) = self.second_retry_ns;
             let wait_ns = waited.map_or(least, |w| w.saturating_mul(2).clamp(least, most));
@@ -2840,7 +2774,7 @@ impl Runner {
     }
 
     /// A new feed from the same running session on the current map. The feed it replaces plays
-    /// on until the new one sounds (see `settle_outgoing`): an output on both keeps its audio.
+    /// on until the new one sounds (see [`Play`]): an output on both keeps its audio.
     /// The change may wait for a later report (see `settle`).
     fn refeed(&mut self, id: u32, feed_map: Option<Vec<Option<u16>>>) -> Result<(), String> {
         let Some(want) = feed_map else {
@@ -2884,10 +2818,10 @@ impl Runner {
             Action::Leave { id } => self.leave(*id),
             Action::Refeed { id } => {
                 if let Some(held) = self.held.get_mut(id) {
-                    remove_feeds(&mut self.cards, held);
+                    remove_feeds(&mut self.cards, held, local_now_ns());
                     held.session = None;
                     held.wait_until_ns = None;
-                    held.plays.values_mut().for_each(|p| p.add_pending = false);
+                    held.plays.values_mut().for_each(|p| p.pending = false);
                     held.failed = Some(why);
                 }
             }
@@ -2925,6 +2859,9 @@ impl Runner {
             self.left.clear();
         }
         self.try_waiting(now_ns);
+        self.look();
+        self.mind_off(now_ns);
+        self.trim_all(now_ns);
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
         let interfaces = self.interfaces();
@@ -2962,7 +2899,9 @@ impl Runner {
             }
             let woken = mind_idle(cards, held, needed, reserved, &others_first, now_ns);
             note(&mut self.notes, *id, held, woken);
-            let due = put_off(held) || held.waits.is_some_and(|w| now_ns >= w.again_ns);
+            // More of the newest map than what played before goes on first (`replace_session`).
+            let rest = held.session.is_some() && held.waits.is_none() && held.map != held.want;
+            let due = rest || held.waits.is_some_and(|w| now_ns >= w.again_ns);
             if due && !reserved && can_play {
                 let settled = settle(cards, held, &others_first, false, now_ns);
                 note(&mut self.notes, *id, held, settled);
@@ -2978,32 +2917,221 @@ impl Runner {
                 let retried = retry_both(interfaces, cards, ptp.clone(), held, now_ns, retry);
                 note(&mut self.notes, *id, held, retried);
             }
-            for block in held.blocks() {
-                if held.play(block).add_pending && cards.get(block).is_some() {
-                    let added = add_feed(cards, held, block);
-                    let added = held.none_plays(added);
-                    note(&mut self.notes, *id, held, added);
-                }
+            held.look_at_senders(now_ns);
+            // One on both paths in the place of one on a single unicast path (`retry_both`), which may still
+            // get what is sent there.
+            let long = now_ns.saturating_sub(held.started_ns) >= OUTGOING_NS;
+            if held.session.is_some() && long && held.shares_a_port() {
+                remove_feeds(cards, held, now_ns);
             }
-            settle_outgoing(cards, held, now_ns);
+            if held.session.is_some() {
+                let driven = drive_all(cards, held, &others_first, false, now_ns);
+                note(&mut self.notes, *id, held, driven);
+                held.let_sessions_go();
+                keep_memory(held);
+            }
             let (mut report, sample) = report(cards, held, ptp.as_deref(), now_ns);
             report.beside = window_beside(&mut self.beside, *id, interfaces.first, now_ns);
             reports.push((*id, report));
             self.samples.push((*id, sample));
         }
+        self.mind_room(now_ns);
         reports.sort_by_key(|(id, _)| *id);
         self.samples.sort_by_key(|(id, _)| *id);
         self.say_waits(now_ns);
         reports
     }
 
+    /// An output that is switched off is to be silent soon, however full the mixer is, and none that is to be
+    /// played silent for it. Where the feeds that are heard there and on others are more than there is room to
+    /// split, one of silence takes the outputs ([`Hush`]), before anything else is added. Its place is that of
+    /// a feed that waits for a stream that does not come; without one, an old one gives way before long
+    /// ([`Runner::gives_way`]).
+    fn mind_off(&mut self, now_ns: i64) {
+        let blocks: Vec<usize> = self.cards.0.keys().copied().collect();
+        for block in blocks {
+            let mut off = self.cards.4.remove(&block).unwrap_or_default();
+            let Some((sink, table)) = self.cards.both(block) else {
+                continue;
+            };
+            off.hush = off.hush.take_if(|h| h.waits(sink, table, now_ns));
+            if off.hush.is_none() {
+                let left = self.leaving.iter().map(|(_, h)| h);
+                let all = self.held.values().chain(left);
+                let plays: Vec<&Play> = all.filter_map(|h| h.plays.get(&block)).collect();
+                let heard: Vec<Vec<usize>> = plays.iter().flat_map(|p| p.off(table)).collect();
+                let places: usize = plays.iter().map(|p| p.places()).sum();
+                let free = MAX_FEEDS.saturating_sub(sink.feeds());
+                off.since_ns = (heard.len() > free).then(|| off.since_ns.unwrap_or(now_ns));
+                if off.since_ns.is_some() {
+                    let outputs = heard.into_iter().flatten().collect();
+                    off.hush = Hush::add(sink, table, &outputs, now_ns);
+                    if off.hush.is_some() {
+                        off.since_ns = None;
+                    } else if places >= MAX_FEEDS {
+                        let absent = |h: &&mut Held| {
+                            let play = h.plays.get(&block);
+                            play.is_some_and(|p| p.waits_for(h.session_number))
+                                && h.quiet(now_ns).contains(&h.session_number)
+                        };
+                        // The one that has not come for longest: another may be about to.
+                        let waits = self.held.values_mut().filter(absent);
+                        let play = waits.min_by_key(|h| h.started_ns);
+                        if let Some(play) = play.and_then(|h| h.plays.get_mut(&block)) {
+                            play.gives_back_place(sink);
+                        }
+                    }
+                }
+            }
+            self.cards.4.insert(block, off);
+        }
+    }
+
+    /// Where what is to play an output has found no room in this pass, what is heard there gives way: it
+    /// would wait for that for ever. For want of memory all of it does; in a full mixer, where any place
+    /// will do, as few as are needed ([`Runner::gives_way`]).
+    fn mind_room(&mut self, now_ns: i64) {
+        self.cards.3.iter_mut().for_each(|o| o.no_room = false);
+        for held in self.held.values() {
+            if held.no_room.is_none() && held.waits.is_none() {
+                continue;
+            }
+            for (o, _) in held.want.iter().enumerate().filter(|(_, c)| c.is_some()) {
+                if let Some(output) = self.cards.3.get_mut(o) {
+                    output.no_room = true;
+                }
+            }
+        }
+        if self.cards.3.iter().any(|o| o.no_room) {
+            self.trim_all(now_ns);
+        }
+        let blocks: Vec<usize> = self.cards.0.keys().copied().collect();
+        for block in blocks {
+            while let Some(number) = self.gives_way(block, now_ns) {
+                let left = self.leaving.iter_mut().map(|(_, h)| h);
+                for held in self.held.values_mut().chain(left) {
+                    let both = self.cards.both(block);
+                    let Some(((sink, table), play)) = both.zip(held.plays.get_mut(&block)) else {
+                        continue;
+                    };
+                    let gone = play.gives_way(number, sink, table, now_ns);
+                    held.have_gone(gone);
+                }
+            }
+        }
+        self.leaving.retain(|(_, h)| h.is_played());
+    }
+
+    /// The feed that gives its place in the mixer of `block` to one that waits for it, by its number: only
+    /// if more wait than places are free or are getting free, and only to those whose stream comes, so that
+    /// they can begin. It is one that is heard where something else is chosen, on the fewest outputs that
+    /// would stay silent, which are those that are not to be played by one that waits. None: none is to
+    /// go, or what is heard is what is chosen everywhere.
+    fn gives_way(&self, block: usize, now_ns: i64) -> Option<u64> {
+        let held = self.held.iter().map(|(id, h)| (Some(*id), h));
+        let left = self.leaving.iter().map(|(_, h)| (None, h));
+        let all: Vec<(Option<u32>, &Held, &Play)> = held
+            .chain(left)
+            .filter_map(|(id, h)| Some((id, h, h.plays.get(&block)?)))
+            .collect();
+        let comes = |h: &Held| h.session.is_some() && !h.quiet(now_ns).contains(&h.session_number);
+        let begins = |h: &Held, p: &Play| p.waits_for_room(now_ns) && comes(h);
+        let wait = all.iter().filter(|(_, h, p)| begins(h, p));
+        let wait: BTreeSet<u32> = wait.filter_map(|(id, ..)| *id).collect();
+        // All that is switched off takes one place, for a moment, and before what waits. So do splits.
+        let off = self.cards.4.get(&block).and_then(|off| off.since_ns);
+        let off = off.is_some_and(|since| now_ns.saturating_sub(since) >= play::ROOM_NS)
+            || all.iter().any(|(_, _, p)| p.split_waits(now_ns));
+        let needed = wait.len().max(usize::from(off));
+        let places: usize = all.iter().map(|(_, _, p)| p.places()).sum();
+        if needed == 0 || places + needed <= MAX_FEEDS {
+            return None;
+        }
+        let from = block * BLOCK_OUTPUTS;
+        let table = self.cards.3.get(from..)?;
+        let old = all.iter().flat_map(|(id, h, p)| {
+            p.old_ones().filter_map(|feed| {
+                let heard: Vec<usize> = feed.heard_on(table).collect();
+                let chosen = |o: &usize| {
+                    let want = h.want.get(from + o).copied().flatten();
+                    id.is_some() && table[*o].wanted == *id && feed.map[*o] == want
+                };
+                let silent = |o: &&usize| table[**o].wanted.is_some_and(|by| !wait.contains(&by));
+                let silent = heard.iter().filter(silent).count();
+                // What is switched off there is silent with it.
+                let other = heard.iter().all(|o| table[*o].wanted.is_some());
+                let cost = (silent, other, heard.len(), feed.number);
+                (!heard.iter().any(chosen)).then_some(cost)
+            })
+        });
+        old.min().map(|(.., number)| number)
+    }
+
+    /// Lets go of what is not heard any more, or is not to be: what is still heard on an output given to
+    /// another stays until that one has begun there, but not where nobody is to play it, where its successor
+    /// finds no room beside it ([`Runner::mind_room`]), or where its own stream has stopped.
+    fn trim_all(&mut self, now_ns: i64) {
+        let left = self.leaving.iter_mut().map(|(_, h)| h);
+        for held in self.held.values_mut().chain(left) {
+            settle_feeds(&mut self.cards, held, now_ns);
+            trim_feeds(&mut self.cards, held, now_ns);
+        }
+        self.leaving.retain(|(_, h)| h.is_played());
+    }
+
+    /// What is heard on outputs whose choice is not there yet.
+    pub fn still_heard(&self, now_ns: i64) -> Vec<StillHeard> {
+        let held = self.held.iter().map(|(id, h)| (Some(*id), h));
+        let left = self.leaving.iter().map(|(_, h)| (None, h));
+        let mut all = Vec::new();
+        for (id, held) in held.chain(left) {
+            let quiet = held.quiet(now_ns);
+            for (block, play) in &held.plays {
+                let from = block * BLOCK_OUTPUTS;
+                let table = self.cards.3.get(from..).unwrap_or_default();
+                let newest = play.feed.as_ref().map(|f| f.number);
+                for feed in play.feeds().filter(|f| !quiet.contains(&f.source.session)) {
+                    let chosen = |o: usize| {
+                        let want = held.want.get(from + o).copied().flatten();
+                        Some(feed.number) == newest && feed.map[o] == want
+                    };
+                    let told = feed.heard_on(table).filter_map(|o| {
+                        let own = id.is_some() && table[o].wanted == id;
+                        (table[o].wanted.is_some() && !(own && chosen(o)))
+                            .then_some((own, from + o))
+                    });
+                    let (own, others): (Vec<_>, Vec<_>) = told.partition(|(own, _)| *own);
+                    for (own, told) in [(true, own), (false, others)] {
+                        if !told.is_empty() {
+                            all.push(StillHeard {
+                                name: held.stream.name.clone(),
+                                from: held.stream.origin,
+                                outputs: told.into_iter().map(|(_, o)| o).collect(),
+                                own,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        all
+    }
+
     /// Whether a new session's feed waits for the mixer: the room that comes is its before any
     /// change's, or changes that go on would keep it silent (or, in place of another session,
     /// on that one, which may have nothing more to play).
+    ///
+    /// Not one whose stream does not come: it would hold up every change for as long.
     fn silent_waits(&self) -> BTreeSet<usize> {
-        let plays = self.held.values().flat_map(|h| &h.plays);
-        let waits = plays.filter(|(_, p)| p.add_pending && p.feed.is_none());
-        waits.map(|(block, _)| *block).collect()
+        let now_ns = local_now_ns();
+        let comes = |h: &&Held| !h.quiet(now_ns).contains(&h.session_number);
+        let plays = |h: &Held| {
+            let number = h.session_number;
+            let waits = move |p: &Play| p.pending && p.feeds().all(|f| f.source.session != number);
+            let blocks = h.plays.iter().filter(move |(_, p)| waits(p));
+            blocks.map(|(block, _)| *block).collect::<Vec<_>>()
+        };
+        self.held.values().filter(comes).flat_map(plays).collect()
     }
 
     /// Says that a subscription waits for room in the mixer: the first time in a line, and how
@@ -3018,7 +3146,7 @@ impl Runner {
                 self.waits.insert(*id, (new - 1, now_ns));
             } else if let Some((more, last_ns)) = self.waits.get_mut(id) {
                 *more = more.saturating_add(new);
-                let waits = |p: &Play| p.add_pending || p.refused;
+                let waits = |p: &Play| p.pending;
                 if new > 0 || held.plays.values().any(waits) {
                     *last_ns = now_ns;
                 }
@@ -3106,11 +3234,13 @@ impl Runner {
     /// Removes every feed from the engine's card, waiting for their fades (at most FADE_WAIT).
     /// Those on other devices play on.
     fn stop_card(&mut self) {
-        let Some(sink) = self.cards.get_mut(0) else {
+        self.cards.end_hush(0);
+        let (now_ns, Some((sink, table))) = (local_now_ns(), self.cards.both(0)) else {
             return;
         };
-        for held in self.held.values_mut() {
-            held.play(0).remove_feeds(sink);
+        let left = self.leaving.iter_mut().map(|(_, h)| h);
+        for held in self.held.values_mut().chain(left) {
+            held.play(0).end(sink, table, now_ns);
         }
         let began = std::time::Instant::now();
         loop {
@@ -3163,13 +3293,13 @@ impl Runner {
             return None;
         }
         self.offer_others();
-        if let Some(old) = self.cards.0.get_mut(&block) {
-            for play in self
-                .held
-                .values_mut()
-                .filter_map(|h| h.plays.get_mut(&block))
-            {
-                play.remove_feeds(&mut **old);
+        let now_ns = local_now_ns();
+        self.cards.end_hush(block);
+        if let Some((old, table)) = self.cards.both(block) {
+            let left = self.leaving.iter_mut().map(|(_, h)| h);
+            let all = self.held.values_mut().chain(left);
+            for play in all.filter_map(|h| h.plays.get_mut(&block)) {
+                play.end(old, table, now_ns);
             }
         }
         let old = self.lose(block);
@@ -3201,9 +3331,14 @@ impl Runner {
     /// The device of `block` is gone, with the feeds on it.
     fn lose(&mut self, block: usize) -> Option<Box<dyn Sink>> {
         let lost = self.cards.0.remove(&block);
-        for held in self.held.values_mut() {
+        let table = self.cards.3.iter_mut().skip(block * BLOCK_OUTPUTS);
+        table.take(BLOCK_OUTPUTS).for_each(Output::lost);
+        self.cards.4.remove(&block);
+        let left = self.leaving.iter_mut().map(|(_, h)| h);
+        for held in self.held.values_mut().chain(left) {
             if held.plays.contains_key(&block) {
                 held.play_anew(block);
+                held.let_sessions_go();
                 keep_memory(held);
             }
         }
@@ -3227,8 +3362,13 @@ impl Runner {
     /// Removes every feed, waits for their fades until the sink has retired them (at most
     /// FADE_WAIT), stops the sessions.
     pub fn stop_all(&mut self) {
-        for held in self.held.values_mut() {
-            remove_feeds(&mut self.cards, held);
+        let now_ns = local_now_ns();
+        let left = self.leaving.iter_mut().map(|(_, h)| h);
+        for held in self.held.values_mut().chain(left) {
+            remove_feeds(&mut self.cards, held, now_ns);
+        }
+        for block in 0..self.cards.3.len().div_ceil(BLOCK_OUTPUTS) {
+            self.cards.end_hush(block);
         }
         let began = std::time::Instant::now();
         loop {
@@ -3240,6 +3380,7 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.held.clear();
+        self.leaving.clear();
         self.stop_lines();
         self.collect();
     }
@@ -3274,6 +3415,8 @@ pub(crate) mod tests {
     const BLOCK: usize = 480;
     const LEVEL_DB: f64 = -20.0;
     const DEADLINE: Duration = Duration::from_secs(10);
+    /// A card that came later than this has not judged what it played: the machine stood still.
+    const LATE_MS: u64 = 40;
 
     /// The interface every test here opens sockets on: loopback (127.0.0.1), never a real
     /// interface; None, with a message on stderr, where multicast out of loopback is not heard.
@@ -3831,6 +3974,9 @@ pub(crate) mod tests {
         fn remove(&mut self, id: FeedId) {
             self.sink.remove(id)
         }
+        fn remove_unheard(&mut self, id: FeedId) -> bool {
+            self.sink.remove_unheard(id)
+        }
         fn collect(&mut self) {
             self.sink.collect()
         }
@@ -3840,6 +3986,51 @@ pub(crate) mod tests {
         fn feeds(&self) -> usize {
             self.sink.feeds()
         }
+    }
+
+    /// Beside a stream that plays its groups are joined once, for one pass, and what is learned of the cable then
+    /// is kept for every later time: all sockets on a group leave it together when the cable is back. One
+    /// that takes the cable for never away stays, and the system tells the switch nothing
+    /// (`scripts/test-short-break.sh`: up to 30 s of silence).
+    #[test]
+    fn what_is_known_of_the_cable_is_kept_from_one_look_to_the_next() {
+        let Some(interface) = interface() else { return };
+        let of = |n| StreamInfo {
+            destination: Ipv4Addr::new(239, 69, 250, n),
+            ..unsent(interface, "anyway-route cable known", 77, 5177)
+        };
+        let (s, other) = (of(100), of(101));
+        let paths = [Some((interface, &s)), None];
+        let mut ear = Ear::default();
+        let start = net::local_now_ns();
+        let ms = |n: i64| start + n * 1_000_000;
+        let (mut opened, mut passes) = (0, 0);
+        for pass in 0..300 {
+            let was = ear.is_open();
+            ear.learn(paths, ms(pass * 10));
+            opened += usize::from(ear.is_open() && !was);
+            passes += usize::from(ear.is_open());
+        }
+        assert_eq!((opened, passes), (1, 1), "in 3 s");
+        let known = |ear: &Ear| ear.known[0].map(|(_, _, m)| m).unwrap();
+        let mut fresh = Membership::joined(s.destination, interface);
+        fresh.heard(i64::MIN);
+        let kept = known(&ear);
+        assert_ne!(kept, fresh, "it has looked at the cable");
+        // Silent for a second: listened to, with what was known, and as a member.
+        ear.open(paths, ms(3_000));
+        let (socket, membership) = ear.sockets[0].as_ref().unwrap();
+        assert_ne!(*membership, fresh);
+        let again = socket.join_multicast_v4(&s.destination, &interface);
+        assert!(again.is_err(), "it is a member already");
+        ear.read(ms(3_100));
+        ear.close();
+        assert_ne!(known(&ear), kept, "the last look counts");
+        // Of another group nothing is known.
+        ear.open([Some((interface, &other)), None], ms(3_200));
+        let mut fresh = Membership::joined(other.destination, interface);
+        fresh.heard(i64::MIN);
+        assert_eq!(ear.sockets[0].as_ref().unwrap().1, fresh);
     }
 
     /// Packets that are not as described for a part of each second are one misread stream, not one
@@ -3869,6 +4060,16 @@ pub(crate) mod tests {
         assert_eq!(m.seen(0, true, true, 0), None);
         assert_eq!(m.seen(0, true, true, ms(1_999)), None);
         assert_eq!(m.seen(0, true, true, ms(2_000)), Some(0));
+    }
+
+    /// So it is of the listener beside a stream that plays, within a second or so of its start.
+    #[test]
+    fn a_stream_that_plays_knows_the_cable_before_it_is_first_out() {
+        let Some(mut g) = Given::new(186) else { return };
+        g.run(150);
+        let ear = &g.runner.held[&1].ear;
+        assert!(ear.known[0].is_some() && !ear.is_open());
+        g.runner.stop_all();
     }
 
     /// The looks at 64 streams that play are spread over the second, one a second each.
@@ -3968,9 +4169,8 @@ pub(crate) mod tests {
                 last = Some(r);
             }
             let said = last.unwrap().misread_ms.is_some();
-            // The second path wrong: the first plays on. The first wrong: what it brings comes
-            // before the second's copies, and the pair is silent.
-            let mute = which & 1 != 0;
+            // One path wrong, whichever: the other plays on. Both wrong: the pair is silent.
+            let mute = which == 3;
             assert_eq!(silent, if mute { 300 } else { 0 }, "wrong {which}");
             assert_eq!(said, mute, "wrong {which}");
             // Said within the first second, and until 3 s after the last.
@@ -4059,19 +4259,86 @@ pub(crate) mod tests {
     /// at 1.3 times its level: two feeds that start in one block swell to 1.25 for 10 ms (the
     /// mixer fades the first in and out at once), which is no click.
     fn broken(samples: &[f32]) -> Option<String> {
+        broken_but(samples, &Apart::default())
+    }
+
+    /// How far apart the feeds of subscription 1 played their stream, block by block. Where packets run late
+    /// by a changing amount, the time taken from them is corrected in a stream's first seconds: a feed that
+    /// plays steers there slowly, and a new one starts there. In the 5 ms in which they cross over a tone is
+    /// then added to itself a little later, and no audio is lost.
+    #[derive(Default)]
+    struct Apart(Vec<(usize, f64)>);
+
+    impl Apart {
+        /// After a block is rendered and before the runner is told: both feeds are there yet.
+        fn look(&mut self, runner: &Runner, card: &Card) {
+            let feeds = runner.held[&1].plays[&0].feeds();
+            let off: Vec<f64> = feeds.map(|f| f.stats.read().1).collect();
+            let most = off.iter().copied().fold(f64::MIN, f64::max);
+            let least = off.iter().copied().fold(f64::MAX, f64::min);
+            let ms = card.out.len() / card.channels / 48;
+            self.0.push((ms, (most - least).max(0.0)));
+        }
+
+        /// What is left of a 1 kHz tone in the middle of a fade at this ms, from how far apart the two were
+        /// in that block and the next: |1 + e^(i 2 pi f d)| / 2.
+        fn left(&self, ms: usize) -> f32 {
+            let near = self.0.iter().filter(|(at, _)| (ms..ms + 20).contains(at));
+            let apart = near.map(|(_, d)| *d).fold(0.0, f64::max);
+            (std::f64::consts::PI * apart.min(0.5)).cos() as f32
+        }
+    }
+
+    /// [`broken`], but for the dips that `apart` accounts for.
+    fn broken_but(samples: &[f32], apart: &Apart) -> Option<String> {
         let peak_level = 10f32.powf(LEVEL_DB as f32 / 20.0);
         let step = peak_level * std::f32::consts::TAU * 1000.0 / RATE as f32;
-        let low = |period: &[f32; 48]| peak(period) <= 0.9 * peak_level;
         let periods = samples.as_chunks::<48>().0;
-        if let Some(n) = periods.iter().position(low) {
-            let lasts = periods[n..].iter().take_while(|p| low(p)).count();
-            return Some(format!("{n} ms in, the tone is low for {lasts} ms"));
+        let low = |n: &usize| peak(&periods[*n]) <= 0.9 * peak_level * apart.left(*n);
+        if let Some(n) = (0..periods.len()).find(low) {
+            let lasts = (n..periods.len()).take_while(low).count();
+            let (is, left) = (peak(&periods[n]) / peak_level, apart.left(n));
+            return Some(format!(
+                "{n} ms in, the tone is low for {lasts} ms: {is:.2} of it, where {left:.2} is left"
+            ));
         }
         let moved = |pair: &[f32]| (pair[1] - pair[0]).abs();
+        let dip = |n: &usize| peak(&periods[*n]) <= 0.9 * peak_level;
+        if let Some(n) = (0..periods.len()).find(dip) {
+            let left = apart.left(n);
+            println!("measured: {n} ms in two feeds cross over, {left:.2} of the tone is left");
+        }
         let click = samples
             .windows(2)
             .position(|pair| moved(pair) >= 1.3 * step);
         click.map(|n| format!("a click at frame {n}"))
+    }
+
+    /// Two feeds that cross over a third of a ms apart: accounted for by that, and by nothing less; and a
+    /// hole is none of it.
+    #[test]
+    fn a_dip_is_allowed_for_by_how_far_apart_two_feeds_are() {
+        let level = 10f64.powf(LEVEL_DB / 20.0);
+        let tone = |n: f64| level * (n * std::f64::consts::TAU / 48.0).sin();
+        let crossed = |apart_ms: f64| -> Vec<f32> {
+            let of = |n: usize| {
+                let new = ((n as f64 - 4_800.0) / 240.0).clamp(0.0, 1.0);
+                let old = tone(n as f64 + apart_ms * 48.0);
+                (tone(n as f64) * new + old * (1.0 - new)) as f32
+            };
+            (0..9_600).map(of).collect()
+        };
+        let apart = |ms: f64| Apart((0..20).map(|b| (b * 10, ms)).collect());
+        assert_eq!(broken(&crossed(0.0)), None);
+        for ms in [0.2, 0.3, 0.4] {
+            let samples = crossed(ms);
+            assert!(broken(&samples).is_some());
+            assert!(broken_but(&samples, &apart(ms / 2.0)).is_some(), "{ms}");
+            assert_eq!(broken_but(&samples, &apart(ms)), None, "{ms}");
+        }
+        let mut hole = crossed(0.3);
+        hole[4_800..4_896].fill(0.0);
+        assert!(broken_but(&hole, &apart(0.3)).is_some());
     }
 
     fn whole(samples: &[f32], what: &str) {
@@ -4096,8 +4363,7 @@ pub(crate) mod tests {
     }
 
     /// One run of `changes_under_a_playing_output`. An Err when output 1 broke and the machine
-    /// stood still: the card came later than SOUNDED_MS allows for (a replaced feed then goes
-    /// before the next one sounds), or output 3 broke too, which another subscription plays
+    /// stood still: the card came later than the streams' delay allows for, or output 3 broke too, which another subscription plays
     /// that nobody changes.
     fn steady_changes(
         last: u8,
@@ -4145,6 +4411,7 @@ pub(crate) mod tests {
         let before = packets(&runner, 1);
 
         let from = card.out.len();
+        let mut apart = Apart::default();
         let from_block = card.took_us.len();
         let began = Instant::now();
         let (mut made, mut most) = (0, 0);
@@ -4157,6 +4424,7 @@ pub(crate) mod tests {
                     .unwrap_or_else(|e| panic!("change {made}: {e}"));
             }
             card.run_blocks(1);
+            apart.look(&runner, &card);
             let now = &both(&mut runner)[0];
             assert_eq!(now.failed, None, "after change {made}");
             assert!(now.joined, "the session was stopped by change {made}");
@@ -4184,20 +4452,19 @@ pub(crate) mod tests {
                 sink.feeds()
             );
             card.run_blocks(1);
+            apart.look(&runner, &card);
             both(&mut runner);
             runner.collect();
         }
         card.run_blocks(20);
         let out = &card.out[from..];
-        if let Some(why) = broken(&Card::channel(out, 0, 3)) {
+        apart.0.iter_mut().for_each(|(ms, _)| *ms -= from / 3 / 48);
+        if let Some(why) = broken_but(&Card::channel(out, 0, 3), &apart) {
             let late = card.latest * 10;
             let unchanged = broken(&Card::channel(out, 2, 3));
             runner.stop_all();
             let said = format!("output 1: {why}; the card came {late} ms late at most");
-            assert!(
-                late > u64::from(SOUNDED_MS) || unchanged.is_some(),
-                "{said}"
-            );
+            assert!(late > LATE_MS || unchanged.is_some(), "{said}");
             return Err(format!("{said}; output 3: {unchanged:?}"));
         }
         let second = Card::channel(&out[out.len() - 10 * BLOCK * 3..], 1, 3);
@@ -4207,10 +4474,7 @@ pub(crate) mod tests {
             assert!(second.iter().all(|s| *s == 0.0), "output 2 sounds");
         }
         // The feed that plays, those that wait, and those fading out.
-        assert!(
-            most <= 2 * (MOST_OUTGOING + 1) + 1,
-            "{most} feeds were held"
-        );
+        assert!(most <= play::MOST_ASKED + 3, "{most} feeds were held");
         assert!(packets(&runner, 1) > before, "the session was restarted");
         runner.stop_all();
         sender.stop();
@@ -4237,70 +4501,6 @@ pub(crate) mod tests {
         changes_under_a_playing_output(143, 5243, 71, 10, true);
     }
 
-    /// What [`still_silent`] says of a new feed holds in the mixer, and in one block more, at
-    /// every rate and block a card has: if Anyway Stream's mixer ever lets a feed sound sooner,
-    /// this fails, and SETTLES_MS has to follow.
-    #[test]
-    fn a_feed_said_to_be_silent_yet_is_silent_for_one_block_more() {
-        struct Fixed(ClockModel);
-        impl anyway_stream::clock::ClockSource for Fixed {
-            fn clock(&self) -> Option<ClockModel> {
-                Some(self.0)
-            }
-            fn try_clock(&self) -> Option<Option<ClockModel>> {
-                Some(Some(self.0))
-            }
-        }
-        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
-            for block in [48, 480, 512, 1_024, 2_048, 4_096] {
-                let sink = TestSink::new(1, rate);
-                let (mut writer, reader) = anyway_stream::ring::ring(1, 262_144);
-                let model = ClockModel::fixed(net::local_now_ns(), 1_000_000_000_000);
-                let media = anyway_stream::clock::MediaClock {
-                    sample_rate: RATE,
-                    offset: 0,
-                };
-                // A second of audio when the feed begins, and more as it plays.
-                let (now, _) = media.position(model.ptp_ns(net::local_now_ns()));
-                let first = media.timestamp(now).wrapping_sub(RATE);
-                writer.put(first, &vec![0.5; RATE as usize]);
-                let mut sent = u64::from(RATE);
-                let clock = Arc::new(Fixed(model));
-                let offset = LinkOffset::told(RATE, 480);
-                let config = FeedConfig::new(reader, clock, media, offset, 1, vec![Some(0)]);
-                let mut adds: Box<dyn Sink> = Box::new(sink.clone());
-                let (_, stats) = adds.add(config).unwrap();
-                let what = format!("{rate} Hz, blocks of {block}");
-                let mut said_silent = 0;
-                let sounded = loop {
-                    let played = stats.delivery().delivered_frames;
-                    if stats.offset().is_none() && still_silent(played, rate) {
-                        said_silent = played;
-                    }
-                    let ahead = (played + 2 * block as u64) * u64::from(RATE) / u64::from(rate);
-                    let due = u64::from(RATE) + ahead;
-                    writer.put(
-                        first.wrapping_add(sent as u32),
-                        &vec![0.5; (due - sent) as usize],
-                    );
-                    sent = due;
-                    if sink.render(block).iter().any(|s| *s != 0.0) {
-                        break played;
-                    }
-                    assert!(played < 2 * u64::from(rate), "{what}: it never sounds");
-                };
-                println!("measured: {what}: silent at {said_silent}, sounds from {sounded}");
-                assert!(
-                    said_silent + block as u64 <= sounded,
-                    "{what}: said to be silent at {said_silent} frames, and sounds at {sounded}"
-                );
-                // Nor so careful that a press 100 ms on would have to wait.
-                let had_100_ms = (u64::from(rate) / 10).div_ceil(block as u64) * block as u64;
-                assert!(still_silent(had_100_ms, rate) || block == 4_096, "{what}");
-            }
-        }
-    }
-
     /// A sink that refuses every add while `refuse` holds an error.
     struct RefusingSink {
         sink: TestSink,
@@ -4322,6 +4522,9 @@ pub(crate) mod tests {
         }
         fn remove(&mut self, id: FeedId) {
             self.sink.remove(id)
+        }
+        fn remove_unheard(&mut self, id: FeedId) -> bool {
+            self.sink.remove_unheard(id)
         }
         fn collect(&mut self) {
             self.sink.collect()
@@ -4384,17 +4587,22 @@ pub(crate) mod tests {
             .all(|s| *s == 0.0));
 
         *refuse.lock().unwrap() = None;
+        let mut apart = Apart::default();
         let began = Instant::now();
         loop {
             assert!(began.elapsed() < DEADLINE, "the change was never made");
             report(&mut runner);
             runner.collect();
             let block = card.run_blocks(1).to_vec();
+            apart.look(&runner, &card);
             if sink.feeds() == 1 && peak(&Card::channel(&block, 1, 2)) > 0.05 {
                 break;
             }
         }
-        whole(&Card::channel(&card.out[from..], 0, 2), "output 1");
+        apart.0.iter_mut().for_each(|(ms, _)| *ms -= from / 2 / 48);
+        if let Some(why) = broken_but(&Card::channel(&card.out[from..], 0, 2), &apart) {
+            panic!("output 1: {why}");
+        }
         runner.stop_all();
         sender.stop();
     }
@@ -4426,6 +4634,9 @@ pub(crate) mod tests {
         }
         fn remove(&mut self, id: FeedId) {
             self.sink.remove(id)
+        }
+        fn remove_unheard(&mut self, id: FeedId) -> bool {
+            self.sink.remove_unheard(id)
         }
         fn collect(&mut self) {
             self.sink.collect()
@@ -4540,7 +4751,7 @@ pub(crate) mod tests {
             if let Some(why) = broken(&Card::channel(samples, n, 4)) {
                 runner.stop_all();
                 let said = format!("output {}: {why}; the card came {late} ms late", n + 1);
-                assert!(late > u64::from(SOUNDED_MS), "{said}");
+                assert!(late > LATE_MS, "{said}");
                 return Err(said);
             }
         }
@@ -4815,27 +5026,6 @@ pub(crate) mod tests {
         assert!(packets(&runner, 1) > before, "the session was restarted");
         runner.stop_all();
         sender.stop();
-    }
-
-    /// macOS CI: a new feed's offset raised after a report has seen it. The audio it played
-    /// before the raise does not count: the old feed is kept until it has played the raised
-    /// offset and SOUNDED_MS from the raise.
-    #[test]
-    fn a_new_feed_whose_offset_is_raised_has_not_sounded_until_past_the_raised_offset() {
-        let ms = |ms: u64| ms * u64::from(RATE) / 1000;
-        let mut s = Sounded::default();
-        assert!(!s.check(None, ms(50), RATE), "the card not learned yet");
-        assert!(!s.check(Some((250.0, 0)), ms(100), RATE));
-        // Raised to 450 ms when it had played 300 ms.
-        assert!(!s.check(Some((450.0, 1)), ms(300), RATE));
-        // 500 ms played in all, 200 since the raise: not yet (it would be by the total).
-        assert!(!s.check(Some((450.0, 1)), ms(500), RATE));
-        assert!(!s.check(Some((450.0, 1)), ms(300 + 480), RATE));
-        assert!(s.check(Some((450.0, 1)), ms(300 + 490), RATE));
-        // Not raised: its offset and SOUNDED_MS from the start.
-        let mut s = Sounded::default();
-        assert!(!s.check(Some((250.0, 0)), ms(289), RATE));
-        assert!(s.check(Some((250.0, 0)), ms(290), RATE));
     }
 
     #[test]
@@ -5295,7 +5485,7 @@ pub(crate) mod tests {
                 it.report();
             }
             let held = it.runner.held.get(&1).unwrap();
-            assert!(held.replaced.is_empty() && held.plays[&0].outgoing.is_empty());
+            assert!(held.replaced.is_empty() && held.plays[&0].earlier.is_empty());
             assert_eq!(it.report().counters[2..], [0, 0]);
             assert_never_silent(&card);
             // The path that was there alone can go now, with no join.
@@ -5419,8 +5609,7 @@ pub(crate) mod tests {
             }
             assert_eq!(sink.feeds(), 1, "a feed was left behind");
             assert!(
-                runner.held[&1].replaced.is_empty()
-                    && runner.held[&1].plays[&0].outgoing.is_empty()
+                runner.held[&1].replaced.is_empty() && runner.held[&1].plays[&0].earlier.is_empty()
             );
             let out = Card::channel(&card.out[from..], 0, 2);
             for (n, block) in out.as_chunks::<BLOCK>().0.iter().enumerate() {
@@ -5542,6 +5731,793 @@ pub(crate) mod tests {
             assert!(peak(block) > 0.05, "block {n} after the start is silent");
         }
         runner.stop_all();
+    }
+
+    /// A session in the place of one that plays, which brings nothing: what plays is heard, counted and
+    /// told of as before, for however long; and once another is chosen that does, nothing of either is
+    /// left.
+    #[test]
+    fn a_session_that_brings_nothing_never_takes_the_place_of_one_that_plays() {
+        let Some(interface) = interface() else { return };
+        let group = Ipv4Addr::new(239, 69, 251, 79);
+        let sender = Sender::start(interface, "anyway-route runner goes on", group, 5179);
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let map = Some(vec![Some(0), None]);
+        runner.apply(&join(&sender.stream), map.clone()).unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        card.run_blocks(40);
+        let over = |stream: &StreamInfo| {
+            let mut action = join(stream);
+            if let Action::Join { over_running, .. } = &mut action {
+                *over_running = true;
+            }
+            action
+        };
+        let from = card.out.len();
+        let before = report(&mut runner);
+        let sample = runner.samples()[0].1.clone();
+        let began = Instant::now();
+        // Twice: one that waits gives way to the next.
+        for n in [80, 81] {
+            let nobody = unsent(interface, "anyway-route runner nobody", n, 5180);
+            runner.apply(&over(&nobody), map.clone()).unwrap();
+            for _ in 0..150 {
+                card.run_blocks(1);
+                let now = report(&mut runner);
+                assert!(now.playing);
+                assert_eq!((now.delay_ms, now.player), (before.delay_ms, before.player));
+                runner.collect();
+            }
+            assert_eq!(
+                runner.held[&1].replaced.len(),
+                1,
+                "what plays, and nothing else"
+            );
+            assert_eq!(sink.feeds(), 2);
+        }
+        let played = runner.samples()[0].1.played_ms - sample.played_ms;
+        let took = began.elapsed().as_secs_f64() * 1_000.0;
+        assert!(
+            (2_900.0..took + 100.0).contains(&played),
+            "{played} ms of {took}"
+        );
+        runner.apply(&over(&sender.stream), map).unwrap();
+        for _ in 0..30 {
+            card.run_blocks(1);
+            report(&mut runner);
+            runner.collect();
+        }
+        assert!(runner.held[&1].replaced.is_empty());
+        assert_eq!(sink.feeds(), 1);
+        assert_ne!(report(&mut runner).player, before.player);
+        whole(&Card::channel(&card.out[from..], 0, 2), "all the while");
+        runner.stop_all();
+    }
+
+    /// A stream on two sound devices, one of which stands still: a new session is heard on the other at
+    /// once, and the old one stays for as long as the first may still play it. Pulled out, it holds
+    /// nothing back.
+    #[test]
+    fn each_sound_device_changes_over_by_itself() {
+        let Some(interface) = interface() else { return };
+        let group = Ipv4Addr::new(239, 69, 251, 82);
+        let sender = Sender::start(interface, "anyway-route runner two devices", group, 5182);
+        for pulled_out in [false, true] {
+            let (first, second) = (TestSink::new(2, RATE), TestSink::new(2, RATE));
+            let mut runner = Runner::new(interface, opener(&first));
+            runner.set_card(1, Some(Box::new(second.clone())));
+            let mut map = vec![None; BLOCK_OUTPUTS + 1];
+            (map[0], map[BLOCK_OUTPUTS]) = (Some(0), Some(1));
+            let mut again = join(&sender.stream);
+            runner.apply(&again, Some(map.clone())).unwrap();
+            let (mut card, mut other) = (Card::new(&first, 2), Card::new(&second, 2));
+            let began = Instant::now();
+            while !(report(&mut runner).playing
+                && second.feeds() == 1
+                && began.elapsed().as_millis() > 500)
+            {
+                card.run();
+                other.run();
+            }
+            if let Action::Join { over_running, .. } = &mut again {
+                *over_running = true;
+            }
+            runner.apply(&again, Some(map.clone())).unwrap();
+            for _ in 0..60 {
+                card.run_blocks(1);
+                report(&mut runner);
+                runner.collect();
+            }
+            let number = |runner: &Runner, block| {
+                let play = &runner.held[&1].plays[&block];
+                play.heard().map(|f| f.source.session)
+            };
+            let new = runner.held[&1].session_number;
+            assert_eq!(first.feeds(), 1);
+            assert_eq!(number(&runner, 0), Some(new));
+            assert_ne!(number(&runner, 1), Some(new));
+            assert_eq!(runner.held[&1].replaced.len(), 1);
+            if pulled_out {
+                drop(runner.set_card(1, None));
+                report(&mut runner);
+            } else {
+                // It goes on, and changes over.
+                for _ in 0..30 {
+                    other.run_blocks(1);
+                    report(&mut runner);
+                    runner.collect();
+                }
+                assert_eq!(number(&runner, 1), Some(new));
+                assert_eq!(second.feeds(), 1);
+            }
+            assert!(runner.held[&1].replaced.is_empty());
+            runner.stop_all();
+        }
+    }
+
+    /// The same, but it is the device itself, which has got another address.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_device_of_two_unicast_paths_plays_from_another_address_once_it_is_announced_there() {
+        let Some(interface) = interface() else { return };
+        let of = |port| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            ..unsent(interface, "anyway-route pair stranger", 90, port)
+        };
+        let (first, second) = (of(5291), of(5293));
+        // Per path: 0 nobody, else the last number of the address that sends.
+        let sends = Arc::new([AtomicUsize::new(1), AtomicUsize::new(1)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let sending = {
+            let (sends, stop) = (sends.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let from =
+                    [1, 2].map(|n| UdpSocket::bind((Ipv4Addr::new(127, 0, 0, n), 0)).unwrap());
+                let (began, mut n) = (Instant::now(), 0u32);
+                while !stop.load(Ordering::Relaxed) {
+                    while u128::from(n) <= began.elapsed().as_millis() {
+                        for (who, port) in sends.iter().zip([5291, 5293]) {
+                            let who = who.load(Ordering::Relaxed);
+                            if who == 0 {
+                                continue;
+                            }
+                            let mut out = vec![0u8; 12 + 48 * 6];
+                            anyway_stream::proto::rtp::RtpHeader {
+                                marker: false,
+                                payload_type: 97,
+                                sequence: (n as u16).wrapping_add(1_000 * who as u16),
+                                timestamp: n.wrapping_mul(48),
+                                ssrc: 70 + who as u32,
+                            }
+                            .write(&mut out);
+                            // The first is at an eighth of full scale, the second at a quarter.
+                            for sample in out[12..].as_chunks_mut::<3>().0 {
+                                *sample = [0x10 * who as u8, 0, 0];
+                            }
+                            let _ = from[who - 1].send_to(&out, (Ipv4Addr::LOCALHOST, port));
+                        }
+                        n += 1;
+                    }
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+            })
+        };
+        let set = |a: usize, b: usize| {
+            sends[0].store(a, Ordering::Relaxed);
+            sends[1].store(b, Ordering::Relaxed);
+        };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let mut card = Card::new(&sink, 2);
+        let map = Some(vec![Some(0), None]);
+        let mut any = join_both(&first, &second);
+        if let Action::Join { from, .. } = &mut any {
+            *from = [None; 2];
+        }
+        runner.apply(&any, map.clone()).unwrap();
+        until_playing(&mut runner, &mut card);
+        let run = |runner: &mut Runner, card: &mut Card, blocks: usize| {
+            let mut last = None;
+            for _ in 0..blocks {
+                card.run_blocks(1);
+                last = Some(report(runner));
+            }
+            last.unwrap()
+        };
+        let is = |card: &Card, level: f32| {
+            let last = Card::channel(&card.out[card.out.len() - 20 * BLOCK * 2..], 0, 2);
+            last.iter().all(|s| (s - level).abs() < 0.01)
+        };
+        let other = Ipv4Addr::new(127, 0, 0, 2);
+        run(&mut runner, &mut card, 60);
+        assert!(is(&card, 0.125));
+
+        // The same device gets another address: until it is announced from there it may be anybody.
+        set(2, 2);
+        let r = run(&mut runner, &mut card, 300);
+        assert_eq!(r.not_its_sender, Some(other), "{r:?}");
+        runner.apply(&any, map.clone()).unwrap();
+        run(&mut runner, &mut card, 100);
+        assert!(is(&card, 0.0), "joined again by the old description");
+        let moved = |s: &StreamInfo| StreamInfo {
+            origin: other,
+            session_version: s.session_version + 1,
+            ..s.clone()
+        };
+        let mut again = join_both(&moved(&first), &moved(&second));
+        if let Action::Join { from, .. } = &mut again {
+            *from = [None; 2];
+        }
+        runner.apply(&again, map).unwrap();
+        let r = run(&mut runner, &mut card, 200);
+        assert_eq!(r.not_its_sender, None, "{r:?}");
+        assert!(is(&card, 0.25));
+        runner.stop_all();
+        stop.store(true, Ordering::Relaxed);
+        let _ = sending.join();
+    }
+
+    const NOBODY: usize = 9;
+
+    /// Two senders on loopback, each with a socket and a stream of its own, of which the one that the number
+    /// says sends stereo packets of 1 ms to `port`, until it is [`NOBODY`]. The channels of the first have
+    /// 0.125 and 0.375, those of the second 0.25 and 0.5.
+    fn unicast_senders(port: u16, sends: Arc<AtomicUsize>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let from = [0, 1].map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+            let (began, mut n) = (Instant::now(), 0u32);
+            loop {
+                while u128::from(n) <= began.elapsed().as_millis() {
+                    let who = sends.load(Ordering::Relaxed);
+                    if who == NOBODY {
+                        return;
+                    }
+                    let mut out = vec![0u8; 12 + 48 * 6];
+                    anyway_stream::proto::rtp::RtpHeader {
+                        marker: false,
+                        payload_type: 97,
+                        sequence: n as u16,
+                        timestamp: n.wrapping_mul(48),
+                        ssrc: 70 + who as u32,
+                    }
+                    .write(&mut out);
+                    let samples = out[12..].as_chunks_mut::<3>().0;
+                    for (c, sample) in samples.iter_mut().enumerate() {
+                        *sample = [0x10 * (who as u8 + 1) + 0x20 * (c % 2) as u8, 0, 0];
+                    }
+                    let _ = from[who].send_to(&out, (Ipv4Addr::LOCALHOST, port));
+                    n += 1;
+                }
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        })
+    }
+
+    /// Two unicast streams to one address and port of this computer share a socket's place, and the system
+    /// hands the packets of both to either: what is heard there ends before another is received there,
+    /// whichever of the two is told first, and also where it is the same stream, described anew.
+    #[test]
+    fn a_unicast_stream_ends_before_another_is_received_at_its_port() {
+        let of = |name: &str| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            channels: 2,
+            ..unsent(Ipv4Addr::LOCALHOST, name, 90, 5195)
+        };
+        let (a, b) = (
+            of("anyway-route port first"),
+            of("anyway-route port second"),
+        );
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Way {
+            LeaveFirst,
+            JoinFirst,
+            Anew,
+        }
+        for way in [Way::LeaveFirst, Way::JoinFirst, Way::Anew] {
+            // Who sends: the first stream, or the second.
+            let sends = Arc::new(AtomicUsize::new(0));
+            let sending = unicast_senders(5195, sends.clone());
+            let sink = TestSink::new(2, RATE);
+            let mut runner = Runner::new(Ipv4Addr::LOCALHOST, opener(&sink));
+            let mut card = Card::new(&sink, 2);
+            let action = |s: &StreamInfo, id: u32, over: bool| {
+                let mut j = join(s);
+                if let Action::Join {
+                    id: its,
+                    from,
+                    over_running,
+                    ..
+                } = &mut j
+                {
+                    (*its, *from, *over_running) = (id, [None; 2], over);
+                }
+                j
+            };
+            let (first, second) = (Some(vec![Some(0), None]), Some(vec![Some(1), None]));
+            runner.set_wanted(vec![Some(1), None], BTreeSet::new());
+            runner.apply(&action(&a, 1, false), first.clone()).unwrap();
+            until_playing(&mut runner, &mut card);
+            card.run_blocks(40);
+            report(&mut runner);
+            let mut level = 0.5;
+            match way {
+                Way::Anew => {
+                    let mut again = a.clone();
+                    again.session_version = 2;
+                    runner.apply(&action(&again, 1, true), first).unwrap();
+                    level = 0.125;
+                }
+                Way::LeaveFirst => {
+                    sends.store(1, Ordering::Relaxed);
+                    runner.set_wanted(vec![Some(1), None], BTreeSet::from([1]));
+                    runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+                    runner.apply(&action(&b, 1, false), second).unwrap();
+                }
+                Way::JoinFirst => {
+                    sends.store(1, Ordering::Relaxed);
+                    runner.set_wanted(vec![Some(2), None], BTreeSet::from([1, 2]));
+                    runner.apply(&action(&b, 2, false), second).unwrap();
+                    runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+                }
+            }
+            let left = |r: &Runner| {
+                r.leaving.len() + r.held.values().map(|h| h.replaced.len()).sum::<usize>()
+            };
+            assert_eq!(left(&runner), 0, "{way:?}: a session is left at the port");
+            let from = card.out.len();
+            for _ in 0..100 {
+                card.run_blocks(1);
+                runner.reports(net::local_now_ns());
+            }
+            let last = Card::channel(&card.out[card.out.len() - 20 * BLOCK * 2..], 0, 2);
+            let heard = last[last.len() / 2];
+            assert!(
+                (heard - level).abs() < 0.01,
+                "{way:?}: {heard}, not {level}"
+            );
+            let after = Card::channel(&card.out[from..], 0, 2);
+            let blocks = after.as_chunks::<BLOCK>().0.iter();
+            let silent = blocks.filter(|b| peak(*b) < 0.01).count() * BLOCK * 1_000 / RATE as usize;
+            println!("measured, {way:?}: {silent} ms silent");
+            assert!(silent < 400, "{way:?}: {silent} ms silent");
+            runner.stop_all();
+            sends.store(NOBODY, Ordering::Relaxed);
+            let _ = sending.join();
+        }
+    }
+
+    /// A unicast stream chosen in place of another at its address and port. Not announced yet, so not joined:
+    /// the first plays on. Joined, and nothing comes: silence, which is said to be that, with nothing said to
+    /// be still heard; and the first is heard again at once when it is chosen again.
+    #[test]
+    fn a_unicast_stream_that_never_comes_is_silence_and_the_one_before_can_be_had_again() {
+        let of = |name: &str| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            channels: 2,
+            ..unsent(Ipv4Addr::LOCALHOST, name, 90, 5203)
+        };
+        let (a, b) = (of("anyway-route port held"), of("anyway-route port empty"));
+        let action = |s: &StreamInfo, to: u32| {
+            let mut j = join(s);
+            if let Action::Join { id, from, .. } = &mut j {
+                (*id, *from) = (to, [None; 2]);
+            }
+            j
+        };
+        let map = Some(vec![Some(0), None]);
+        let sends = Arc::new(AtomicUsize::new(0));
+        let sending = unicast_senders(5203, sends.clone());
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::LOCALHOST, opener(&sink));
+        let mut card = Card::new(&sink, 2);
+        runner.set_wanted(vec![Some(1), None], BTreeSet::new());
+        runner.apply(&action(&a, 1), map.clone()).unwrap();
+        until_playing(&mut runner, &mut card);
+        let mut run = |runner: &mut Runner, blocks: usize| {
+            let from = card.out.len();
+            let mut last = None;
+            for _ in 0..blocks {
+                card.run_blocks(1);
+                last = runner.reports(net::local_now_ns()).pop();
+                runner.collect();
+            }
+            (Card::channel(&card.out[from..], 0, 2), last)
+        };
+        run(&mut runner, 40);
+        // Another subscription is to play there, whose stream nobody announces.
+        runner.set_wanted(vec![Some(2), None], BTreeSet::from([1]));
+        runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+        let (heard, _) = run(&mut runner, 250);
+        whole(&heard, "until the other is announced");
+        assert_eq!(runner.still_heard(net::local_now_ns()).len(), 1);
+        // It is announced, and the first one's device stops: nothing comes.
+        sends.store(NOBODY, Ordering::Relaxed);
+        let _ = sending.join();
+        runner.apply(&action(&b, 2), map.clone()).unwrap();
+        run(&mut runner, 20);
+        let (heard, report) = run(&mut runner, 250);
+        assert_eq!(peak(&heard), 0.0);
+        let (id, report) = report.unwrap();
+        assert!(id == 2 && report.joined && !report.playing, "{report:?}");
+        assert_eq!(report.packet_age_ms, None);
+        assert!(runner.still_heard(net::local_now_ns()).is_empty());
+        // The first one is chosen again, and sends.
+        let sends = Arc::new(AtomicUsize::new(0));
+        let sending = unicast_senders(5203, sends.clone());
+        runner.set_wanted(vec![Some(1), None], BTreeSet::from([2]));
+        runner.apply(&Action::Leave { id: 2 }, None).unwrap();
+        runner.apply(&action(&a, 1), map).unwrap();
+        let (heard, _) = run(&mut runner, 100);
+        let silent = heard.iter().take_while(|s| s.abs() < 0.01).count() / 48;
+        println!("measured, chosen again: {silent} ms silent");
+        assert!(silent < 400, "{silent} ms silent");
+        assert!((heard[heard.len() - 1] - 0.125).abs() < 0.01);
+        runner.stop_all();
+        sends.store(NOBODY, Ordering::Relaxed);
+        let _ = sending.join();
+    }
+
+    /// A pair of unicast paths, whose second could not be joined at first: the session on both finds the old
+    /// one's socket on the first path. The old one plays on until the new one is there, but for 2 s at most.
+    #[test]
+    fn a_session_on_both_unicast_paths_gets_the_first_ones_port_after_a_while() {
+        let of = |port| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            ..unsent(Ipv4Addr::LOCALHOST, "anyway-route port of a pair", 90, port)
+        };
+        let (first, second) = (of(5197), of(5199));
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::LOCALHOST, opener(&sink));
+        runner.second_retry_ns = (100_000_000, 400_000_000);
+        let mut card = Card::new(&sink, 2);
+        let mut action = join_both(&first, &second);
+        if let Action::Join { from, .. } = &mut action {
+            *from = [None; 2];
+        }
+        runner.set_wanted(vec![Some(1), None], BTreeSet::new());
+        runner.apply(&action, Some(vec![Some(0), None])).unwrap();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let sending = unicast_senders(5197, sends.clone());
+        until_playing(&mut runner, &mut card);
+        card.run_blocks(40);
+        report(&mut runner);
+        // It falls silent, as for a session whose packets another socket gets.
+        sends.store(NOBODY, Ordering::Relaxed);
+        let _ = sending.join();
+        std::thread::sleep(Duration::from_millis(50));
+        // As if the second had been refused until now.
+        let held = runner.held.get_mut(&1).unwrap();
+        let one = open_one(
+            Ipv4Addr::LOCALHOST,
+            &first,
+            None,
+            None,
+            ReceiveOptions::default(),
+        )
+        .unwrap();
+        held.replaced
+            .push((held.session_number, held.session.replace(one).unwrap()));
+        held.old_ports = vec![(first.destination, first.port)];
+        held.session_number = next_number();
+        held.started_ns = net::local_now_ns();
+        let began = Instant::now();
+        let mut lasted = Duration::ZERO;
+        while began.elapsed() < Duration::from_millis(3_000) {
+            card.run_blocks(1);
+            report(&mut runner);
+            if !runner.held[&1].replaced.is_empty() {
+                lasted = began.elapsed();
+            }
+        }
+        let right = Duration::from_millis(1_500)..Duration::from_millis(2_500);
+        assert!(right.contains(&lasted), "{lasted:?}");
+        runner.stop_all();
+    }
+
+    /// The resolver's rule 28 on real sockets: a sender on the two unicast paths of a stream falls silent,
+    /// and another, from its own address and with a stream of its own, sends there: not played, neither
+    /// by a session made anew, and it is told who that is. The first plays at once when it is back; once a
+    /// person has said yes (the subscription is left, and joined), the other does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_sender_on_two_unicast_paths_is_told_and_not_played() {
+        let Some(interface) = interface() else { return };
+        let of = |port| StreamInfo {
+            destination: Ipv4Addr::LOCALHOST,
+            ..unsent(interface, "anyway-route pair stranger", 90, port)
+        };
+        let (first, second) = (of(5191), of(5193));
+        // Per path: 0 nobody, else the last number of the address that sends.
+        let sends = Arc::new([AtomicUsize::new(1), AtomicUsize::new(1)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let sending = {
+            let (sends, stop) = (sends.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let from =
+                    [1, 2].map(|n| UdpSocket::bind((Ipv4Addr::new(127, 0, 0, n), 0)).unwrap());
+                let (began, mut n) = (Instant::now(), 0u32);
+                while !stop.load(Ordering::Relaxed) {
+                    while u128::from(n) <= began.elapsed().as_millis() {
+                        for (who, port) in sends.iter().zip([5191, 5193]) {
+                            let who = who.load(Ordering::Relaxed);
+                            if who == 0 {
+                                continue;
+                            }
+                            let mut out = vec![0u8; 12 + 48 * 6];
+                            anyway_stream::proto::rtp::RtpHeader {
+                                marker: false,
+                                payload_type: 97,
+                                sequence: (n as u16).wrapping_add(1_000 * who as u16),
+                                timestamp: n.wrapping_mul(48),
+                                ssrc: 70 + who as u32,
+                            }
+                            .write(&mut out);
+                            // The first is at an eighth of full scale, the second at a quarter.
+                            for sample in out[12..].as_chunks_mut::<3>().0 {
+                                *sample = [0x10 * who as u8, 0, 0];
+                            }
+                            let _ = from[who - 1].send_to(&out, (Ipv4Addr::LOCALHOST, port));
+                        }
+                        n += 1;
+                    }
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+            })
+        };
+        let set = |a: usize, b: usize| {
+            sends[0].store(a, Ordering::Relaxed);
+            sends[1].store(b, Ordering::Relaxed);
+        };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let mut card = Card::new(&sink, 2);
+        let map = Some(vec![Some(0), None]);
+        let mut any = join_both(&first, &second);
+        if let Action::Join { from, .. } = &mut any {
+            *from = [None; 2];
+        }
+        runner.apply(&any, map.clone()).unwrap();
+        until_playing(&mut runner, &mut card);
+        let run = |runner: &mut Runner, card: &mut Card, blocks: usize| {
+            let mut last = None;
+            for _ in 0..blocks {
+                card.run_blocks(1);
+                last = Some(report(runner));
+            }
+            last.unwrap()
+        };
+        let is = |card: &Card, level: f32| {
+            let last = Card::channel(&card.out[card.out.len() - 20 * BLOCK * 2..], 0, 2);
+            last.iter().all(|s| (s - level).abs() < 0.01)
+        };
+        let other = Ipv4Addr::new(127, 0, 0, 2);
+        run(&mut runner, &mut card, 60);
+        assert!(is(&card, 0.125));
+        // On one path: the stream plays on by the other, and it is told who is there.
+        set(1, 2);
+        let r = run(&mut runner, &mut card, 200);
+        let paths = [PathState::Active, PathState::Another(other)];
+        assert_eq!(r.second_path, SecondPath::Played { paths });
+        assert_eq!(r.not_its_sender, None);
+        assert!(is(&card, 0.125));
+        // On both: silence, also after the subscription was joined again, twice.
+        set(2, 2);
+        for _ in 0..3 {
+            let r = run(&mut runner, &mut card, 250);
+            assert_eq!(r.not_its_sender, Some(other), "{r:?}");
+            assert!(is(&card, 0.0));
+            runner.apply(&any, map.clone()).unwrap();
+        }
+        set(1, 1);
+        run(&mut runner, &mut card, 60);
+        assert_eq!(run(&mut runner, &mut card, 20).not_its_sender, None);
+        assert!(is(&card, 0.125));
+        // A person says that the other is the right one.
+        set(2, 2);
+        run(&mut runner, &mut card, 250);
+        runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+        runner.apply(&any, map).unwrap();
+        let r = run(&mut runner, &mut card, 80);
+        assert!(is(&card, 0.25), "{r:?}");
+        assert_eq!(r.not_its_sender, None);
+        stop.store(true, Ordering::Relaxed);
+        sending.join().unwrap();
+        runner.stop_all();
+    }
+
+    /// Two senders, a card with four outputs, and subscription 1 heard on the first three.
+    struct Given {
+        runner: Runner,
+        card: Card,
+        streams: [StreamInfo; 3],
+        _senders: [Sender; 2],
+    }
+
+    impl Given {
+        /// `at`: the last number of a group, and the two after it. The third is sent by nobody.
+        fn new(at: u8) -> Option<Given> {
+            let interface = interface()?;
+            let port = 5000 + u16::from(at);
+            let of = |n: u8| {
+                let group = Ipv4Addr::new(239, 69, 251, at + n);
+                Sender::start(interface, "anyway-route runner given", group, port)
+            };
+            let senders = [of(0), of(1)];
+            let nobody = unsent(interface, "anyway-route runner nobody", at + 2, port);
+            let streams = [senders[0].stream.clone(), senders[1].stream.clone(), nobody];
+            let sink = TestSink::new(4, RATE);
+            let mut given = Given {
+                runner: Runner::new(interface, opener(&sink)),
+                card: Card::new(&sink, 4),
+                streams,
+                _senders: senders,
+            };
+            given.wants([Some(1), Some(1), Some(1), None]);
+            given.join(1, 0, [Some(0), Some(0), Some(0), None]);
+            given.run(80);
+            given.silent([false, false, false, true]);
+            Some(given)
+        }
+
+        fn wants(&mut self, of: [Option<u32>; 4]) {
+            self.runner.set_wanted(of.to_vec(), BTreeSet::new());
+        }
+
+        fn told(&self) -> Vec<StillHeard> {
+            self.runner.still_heard(net::local_now_ns())
+        }
+
+        fn join(&mut self, id: u32, stream: usize, map: [Option<u16>; 4]) {
+            let mut action = join(&self.streams[stream]);
+            if let Action::Join { id: to, .. } = &mut action {
+                *to = id;
+            }
+            self.runner.apply(&action, Some(map.to_vec())).unwrap();
+        }
+
+        fn refeed(&mut self, id: u32, map: [Option<u16>; 4]) {
+            let action = Action::Refeed { id };
+            self.runner.apply(&action, Some(map.to_vec())).unwrap();
+        }
+
+        fn leave(&mut self, id: u32) {
+            self.runner.apply(&Action::Leave { id }, None).unwrap();
+        }
+
+        fn run(&mut self, blocks: usize) {
+            for _ in 0..blocks {
+                self.card.run_blocks(1);
+                self.runner.reports(net::local_now_ns());
+                self.runner.collect();
+            }
+        }
+
+        /// Which outputs are silent in the next 100 ms; the others are whole.
+        fn silent(&mut self, want: [bool; 4]) {
+            let from = self.card.out.len();
+            self.run(10);
+            for (n, silent) in want.into_iter().enumerate() {
+                let heard = Card::channel(&self.card.out[from..], n, 4);
+                match silent {
+                    true => assert_eq!(peak(&heard), 0.0, "output {}", n + 1),
+                    false => whole(&heard, &format!("output {}", n + 1)),
+                }
+            }
+        }
+
+        fn never_silent(&self, output: usize, from: usize) {
+            let heard = Card::channel(&self.card.out[from..], output, 4);
+            let low = heard
+                .as_chunks::<48>()
+                .0
+                .iter()
+                .filter(|ms| peak(*ms) < 0.05);
+            assert_eq!(low.count(), 0, "output {}", output + 1);
+        }
+    }
+
+    /// An output given to a stream that never comes: what was heard there goes on, however long, also
+    /// when its subscription plays nothing any more; switched off, it is silent at once.
+    #[test]
+    fn an_output_given_away_plays_on_until_its_successor_is_there() {
+        let Some(mut g) = Given::new(150) else { return };
+        let from = g.card.out.len();
+        // Outputs 2 and 3 to a subscription that nobody sends to: joined, and not even that.
+        g.wants([Some(1), Some(2), Some(2), None]);
+        g.refeed(1, [Some(0), None, None, None]);
+        g.run(100);
+        g.join(2, 2, [None, Some(0), Some(0), None]);
+        g.run(150);
+        let told = g.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].outputs, [1, 2]);
+        assert_eq!(told[0].name, g.streams[0].name);
+        // The first subscription goes as a whole, and its last output to the other.
+        g.wants([Some(2), Some(2), Some(2), None]);
+        g.leave(1);
+        g.refeed(2, [Some(0), Some(0), Some(0), None]);
+        g.run(150);
+        (0..3).for_each(|n| g.never_silent(n, from));
+        assert_eq!(g.runner.reports(net::local_now_ns()).len(), 1);
+        // One switched off: silent at once, and the others go on.
+        g.wants([Some(2), None, Some(2), None]);
+        g.refeed(2, [Some(0), None, Some(0), None]);
+        g.run(4);
+        g.silent([false, true, false, true]);
+        g.run(100);
+        // The successor comes for one of them, in another subscription.
+        g.wants([Some(2), None, Some(3), None]);
+        g.refeed(2, [Some(0), None, None, None]);
+        g.join(3, 1, [None, None, Some(1), None]);
+        g.run(60);
+        g.silent([false, true, false, true]);
+        let told = g.told();
+        assert_eq!(
+            told.iter().map(|t| t.outputs.clone()).collect::<Vec<_>>(),
+            [vec![0]]
+        );
+        // Nobody is to play the last.
+        g.wants([None, None, Some(3), None]);
+        g.leave(2);
+        g.run(4);
+        g.silent([true, true, false, true]);
+        assert!(g.runner.leaving.is_empty() && g.told().is_empty());
+        (0..1).for_each(|_| assert_eq!(g.card.sink.feeds(), 1));
+        g.never_silent(2, from);
+        g.runner.stop_all();
+    }
+
+    /// Given away and back, at any moment, whether the successor was there or not: never silent, and what
+    /// was chosen last plays.
+    #[test]
+    fn an_output_given_away_and_back_is_never_silent() {
+        let Some(mut g) = Given::new(153) else { return };
+        let from = g.card.out.len();
+        for (n, stream) in [(0, 2), (1, 1), (2, 1), (5, 1), (20, 1), (40, 1), (40, 2)] {
+            g.wants([Some(1), Some(1), Some(2), None]);
+            g.refeed(1, [Some(0), Some(0), None, None]);
+            g.join(2, stream, [None, None, Some(0), None]);
+            g.run(n);
+            g.wants([Some(1), Some(1), Some(1), None]);
+            g.leave(2);
+            g.refeed(1, [Some(0), Some(0), Some(0), None]);
+            g.run(40);
+            assert_eq!(g.card.sink.feeds(), 1, "{n} {stream}");
+            assert!(g.runner.leaving.is_empty() && g.told().is_empty());
+        }
+        (0..3).for_each(|n| g.never_silent(n, from));
+        g.runner.stop_all();
+    }
+
+    /// Left while its outputs are still its own (another device has its address, say): silent at once,
+    /// also where it was still heard on an output given away.
+    #[test]
+    fn a_stream_left_for_who_sends_it_is_silent_at_once() {
+        let Some(mut g) = Given::new(156) else { return };
+        g.wants([Some(1), Some(2), Some(1), None]);
+        g.refeed(1, [Some(0), None, Some(0), None]);
+        g.run(30);
+        g.silent([false, false, false, true]);
+        g.leave(1);
+        g.run(4);
+        g.silent([true; 4]);
+        assert!(g.runner.leaving.is_empty());
+        // Given another stream by a person, it goes on until that is there.
+        g.wants([Some(1), None, None, None]);
+        g.join(1, 0, [Some(0), None, None, None]);
+        g.run(60);
+        let from = g.card.out.len();
+        let wanted = vec![Some(1), None, None, None];
+        g.runner.set_wanted(wanted, BTreeSet::from([1]));
+        g.leave(1);
+        g.run(30);
+        g.join(1, 1, [Some(1), None, None, None]);
+        g.run(60);
+        g.never_silent(0, from);
+        assert_eq!(g.card.sink.feeds(), 1);
+        g.runner.stop_all();
     }
 
     #[test]
@@ -6463,6 +7439,114 @@ pub(crate) mod tests {
     // F61: the trusted-leader list reaches every clock started, and every clock running.
     #[test]
     #[cfg(feature = "ptp")]
+    fn ptp_by_address_is_for_the_engines_domain_alone_and_a_follower_by_address_never_serves() {
+        use anyway_stream::ptp_unicast::UnicastTable;
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        for follows in [false, true] {
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut runner = Runner::new(interface, opener(&sink));
+            runner.set_ptp_start(keeping_ptp(asked.clone()));
+            runner.set_domain(7);
+            let mut by_address = UnicastConfig::default();
+            if follows {
+                let at = [Ipv4Addr::new(192, 0, 2, 7).into()];
+                by_address.masters = UnicastTable::new(&at).unwrap();
+            } else {
+                by_address.serve = true;
+            }
+            runner.set_ptp_unicast(by_address);
+            runner.set_clock_pin(ClockPin::Primary);
+            runner.keep_serving(Some(7));
+            let (_, other) = (runner.ptp_service(7), runner.ptp_service(8));
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked[0].unicast, by_address);
+            assert_eq!(asked[0].serve == Serve::Never, follows);
+            if follows {
+                // The other domain's clock could not have the ports beside it.
+                assert_eq!(asked.len(), 1);
+                let why = other.err().unwrap();
+                assert!(why.contains("the clock of domain 7 alone"), "{why}");
+            } else {
+                assert_eq!(asked.len(), 2);
+                assert_eq!(asked[1].unicast, UnicastConfig::default());
+            }
+        }
+    }
+
+    /// With the real clocks, on UDP 319 and 320 of loopback, so only where the process may bind those
+    /// (as root in a network namespace). Serving by address starts whatever else runs: a clock that only
+    /// follows, one that leads, that one told to follow only and back, and beside another domain's.
+    #[test]
+    #[cfg(all(feature = "ptp", target_os = "linux"))]
+    fn a_clock_that_serves_by_address_starts_in_every_role_and_beside_another_domain() {
+        let Some(interface) = interface() else { return };
+        let _alone = REAL_CLOCKS.write().unwrap_or_else(|e| e.into_inner());
+        let mut by_address = UnicastConfig::default();
+        by_address.serve = true;
+        let asked = Arc::new(AtomicBool::new(false));
+        let new = || {
+            let began = Instant::now();
+            while !ptp_ports_held().is_empty() {
+                assert!(began.elapsed() < DEADLINE, "another test's clock is open");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let sink = TestSink::new(2, RATE);
+            let mut runner = Runner::new(interface, opener(&sink));
+            runner.set_domain(7);
+            runner.set_ptp_unicast(by_address);
+            let asked = asked.clone();
+            runner.set_ptp_start(Box::new(move |interface, config| {
+                asked.store(config.unicast.serve, Ordering::Relaxed);
+                PtpService::start_with(interface, config)
+            }));
+            runner
+        };
+        if UdpSocket::bind((Ipv4Addr::LOCALHOST, 319)).is_err() {
+            eprintln!("no right to UDP 319: skipped");
+            return;
+        }
+        // Whether the clock of domain 7 starts, and to serve by address. The sockets of one that was just
+        // let go of close a moment later.
+        let serves = |r: &mut Runner| {
+            let began = Instant::now();
+            loop {
+                match r.ptp_service(7) {
+                    Ok(_) => return asked.load(Ordering::Relaxed),
+                    Err(why) => assert!(began.elapsed() < DEADLINE, "{why}"),
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let mut runner = new();
+        runner.keep_serving(None);
+        assert!(!serves(&mut runner), "it only follows");
+        runner.keep_serving(Some(7));
+        assert!(serves(&mut runner));
+        runner.keep_serving(None);
+        runner.restart_clock(7, "it is not to lead");
+        assert!(!serves(&mut runner));
+        assert_eq!(runner.take_ptp_note(), None);
+        drop(runner);
+        // Another domain's first: by multicast alone, and that is said.
+        let mut runner = new();
+        runner.keep_serving(Some(7));
+        runner.ptp_service(8).unwrap();
+        assert!(!serves(&mut runner));
+        let said = runner.take_ptp_note().unwrap();
+        assert!(said.contains("does not serve by address"), "{said}");
+        drop(runner);
+        // The other's second, and this one started again beside it.
+        let mut runner = new();
+        runner.keep_serving(Some(7));
+        assert!(serves(&mut runner));
+        runner.ptp_service(8).unwrap();
+        runner.restart_clock(7, "a role change");
+        assert!(!serves(&mut runner));
+    }
+
+    #[test]
+    #[cfg(feature = "ptp")]
     fn the_trusted_leaders_are_off_by_default_and_given_to_every_clock_started() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -6630,7 +7714,13 @@ pub(crate) mod tests {
         assert_eq!(report(&mut runner).ptp, Some(true), "timed by PTP");
         let offset = {
             let held = runner.held.get(&1).unwrap();
-            held.plays[&0].feed.as_ref().unwrap().1.offset().unwrap()
+            held.plays[&0]
+                .feed
+                .as_ref()
+                .unwrap()
+                .stats
+                .offset()
+                .unwrap()
         };
         let level = 20.0 * f64::from(peak(&last)).log10();
         stop.store(true, Ordering::Relaxed);
@@ -7018,15 +8108,18 @@ pub(crate) mod tests {
                 .to_string();
             let turn = std::env::temp_dir().join(format!("anyway-alone-{}", std::process::id()));
             std::fs::create_dir_all(&turn).unwrap();
-            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut program = std::process::Command::new(std::env::current_exe().unwrap());
+            program
                 .args(["--exact", &name, "--nocapture", "--test-threads=1"])
                 .env(ALONE, "1")
                 // This process holds the turn on this machine's loopback for its tests, this one
                 // among them: the other asks for one of its own.
                 .env("TMPDIR", &turn)
                 .env("TMP", &turn)
-                .output()
-                .unwrap();
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let ran = crate::log::tests::started(&mut program);
+            let ran = ran.wait_with_output().unwrap();
             let _ = std::fs::remove_dir_all(&turn);
             let said = String::from_utf8_lossy(&ran.stdout);
             assert!(

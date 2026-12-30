@@ -150,6 +150,56 @@ function alerts(a) {
   if (had && document.activeElement?.closest("#alerts[hidden], #alerts [hidden]")) (a?.press ? by("alerts-press") : by("address")).focus();
 }
 
+// --- the clocks: the core's page as it is, every word of it
+
+by("tab-engines").addEventListener("click", () => ask("clocks", "no"));
+by("tab-clocks").addEventListener("click", () => ask("clocks", "yes"));
+
+const made = (tag, className, t) => Object.assign(document.createElement(tag), { className, textContent: t });
+/** A heading over rows, each a name with its state under it, and how far off it is at the end. */
+function part(heading, rows, off = "") {
+  const section = document.createElement("section");
+  const top = made("h3", "over", "");
+  top.append(made("span", "", heading), made("span", "", off));
+  const ul = document.createElement("ul");
+  for (const r of rows) {
+    const li = made("li", r.problem ? "clock bad" : "clock", "");
+    const who = document.createElement("div");
+    who.append(made("strong", "", r.name));
+    if (r.state) who.append(made("p", "state", r.state));
+    li.append(who, made("span", "off", r.off));
+    ul.append(li);
+  }
+  section.append(top, ul);
+  return section;
+}
+let clocksDrawn = "";
+function clocks(c) {
+  // The first of it is a moment away: what was drawn before is of then, and goes.
+  if (!c) {
+    clocksDrawn = "";
+    text(by("clock-title"), "");
+    for (const id of ["clock-lines", "clock-rows"]) by(id).replaceChildren();
+    return;
+  }
+  const is = JSON.stringify(c);
+  if (is === clocksDrawn) return;
+  clocksDrawn = is;
+  // Said by a screen reader when it changes, not at each new distance.
+  text(by("clock-title"), c.title);
+  by("clock-title").className = c.ok || !c.clocks.length && !c.alone.length ? "" : "bad";
+  if ([...by("clock-lines").children].map((p) => p.textContent).join("\n") !== c.lines.join("\n")) by("clock-lines").replaceChildren(...c.lines.map((l) => made("p", "", l)));
+  const h = c.headings;
+  const parts = [];
+  for (const l of c.clocks) {
+    parts.push(part(h.leads, [{ name: l.name, state: l.said.join(" "), off: l.domain }]));
+    if (l.follow.length) parts.push(part(h.follow, l.follow, h.off));
+  }
+  for (const [heading, rows] of [[h.alone, c.alone], [h.idle, c.idle], [h.silent, c.silent]]) if (rows.length) parts.push(part(heading, rows));
+  if (c.note) parts.push(made("p", "note", c.note));
+  by("clock-rows").replaceChildren(...parts);
+}
+
 let offer = null;
 let error = "";
 by("offer-button").addEventListener("click", () => offer && ask("choose", offer));
@@ -162,6 +212,15 @@ by("by-address").addEventListener("submit", (e) => {
 
 window.__show = (s) => {
   settle = s.settle;
+  const on = s.on_clocks;
+  for (const [id, words, here] of [["tab-engines", s.tabs[0], !on], ["tab-clocks", s.tabs[1], on]]) {
+    text(by(id), words);
+    if (here) by(id).setAttribute("aria-current", "page");
+    else by(id).removeAttribute("aria-current");
+  }
+  by("clocks").hidden = !on;
+  by("own").hidden = on;
+  if (on) clocks(s.clocks);
   text(by("heading"), s.heading);
   text(by("address-of"), s.address);
   text(by("engines-of"), s.list);

@@ -20,8 +20,10 @@ import {
   Network,
   PAGE_MAX,
   Peer,
+  ROUTES_ROLE,
   ROUTE_MODEL,
   STREAMS_ROLE,
+  joinedOps,
   peerSnapshot,
 } from "../page.mjs";
 
@@ -577,6 +579,139 @@ test("a change that comes before its own answer ends the wait at once", async ()
     ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
   );
   assert.equal(endpoints.filter((e) => e.Direction === 1).length, 1);
+});
+
+/** The engine's AnywayRoutes at 4100, on `endpoints`; `first`: what somebody else does just before each change. */
+function serveRoutes(peer, fake, endpoints, first = () => {}) {
+  peer.routes = 4100;
+  const calls = [];
+  const raw = fake.callRaw.bind(fake);
+  fake.callRaw = (ono, level, index, count, bytes) => {
+    const id = raw(ono, level, index, count, bytes);
+    if (ono !== 4100) return id;
+    assert.deepEqual([level, index, count], [3, 1, 3]);
+    const v = new DataView(Uint8Array.from(bytes).buffer);
+    let at = 4;
+    const entries = () => {
+      const n = v.getUint16(at);
+      at += 2;
+      return Array.from({ length: n }, () => [v.getUint16((at += 5) - 5), { Direction: v.getUint8(at - 3), Index: v.getUint16(at - 2) }]);
+    };
+    const [sub, set, clear] = [v.getUint32(0), entries(), entries()];
+    assert.equal(at, bytes.length);
+    calls.push([sub, set.map(([ch, p]) => [ch, p.Index]), clear.map(([ch, p]) => [ch, p.Index])]);
+    first(calls.length);
+    const i = endpoints.findIndex((e) => e.IDInternal === sub);
+    const e = endpoints[i];
+    const ok = Boolean(e) || !set.length;
+    if (e) {
+      const key = ([ch, p]) => `${ch}/${p.Index}`;
+      e.ChannelMap = e.ChannelMap.filter((x) => !clear.some((y) => key(x) === key(y)) && !set.some(([, p]) => p.Index === x[1].Index)).concat(set);
+      if (!e.ChannelMap.length) endpoints.splice(i, 1);
+    }
+    fake.push({ type: "answer", request: id, ok, error: ok ? undefined : "the device answered ParameterOutOfRange" });
+    const now = structuredClone(endpoints);
+    setTimeout(() => (fake.push(prop("3.10", now)), peer.drive()), 5);
+    return id;
+  };
+  return calls;
+}
+const mapped = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map.map(([ch, o]) => [ch, { Direction: 2, Index: o }]), AdaptationData: adaptation(name), RedundantSetID: 0 });
+const outs = (e) => e.ChannelMap.map(([ch, p]) => [ch, p.Index]);
+
+test("an engine with AnywayRoutes is told what differs, and what somebody else put there meanwhile stays", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const endpoints = [mapped(2, "Studio desk", [[2, 2]])];
+  servePatch(peer, fake, endpoints);
+  // In the same instant another person puts channel 5 on output 9.
+  const calls = serveRoutes(peer, fake, endpoints, (n) => n === 1 && endpoints[0].ChannelMap.push([5, { Direction: 2, Index: 9 }]));
+  await net.route(peer.key, studio, true);
+  assert.deepEqual(calls, [[2, [[1, 1]], []]]);
+  assert.deepEqual(outs(endpoints[0]), [[2, 2], [5, 9], [1, 1]]);
+  await net.route(peer.key, studio, false);
+  assert.deepEqual(calls[1], [2, [], [[1, 1]]]);
+  assert.deepEqual(planCalls(fake), []);
+  assert.equal(peer.error, "");
+});
+
+test("the last route off removes the subscription, but not with what somebody just put there", async () => {
+  for (const other of [false, true]) {
+    const { net, peer, fake } = liveNetwork();
+    const endpoints = [mapped(2, "Studio desk", [[1, 1]])];
+    servePatch(peer, fake, endpoints);
+    const calls = serveRoutes(peer, fake, endpoints, () => other && endpoints[0].ChannelMap.push([2, { Direction: 2, Index: 2 }]));
+    await net.route(peer.key, studio, false);
+    assert.deepEqual(calls, [[2, [], [[1, 1]]]]);
+    assert.deepEqual(endpoints.map(outs), other ? [[[2, 2]]] : []);
+  }
+});
+
+test("a route onto a subscription that somebody removed in the same instant is planned again", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const endpoints = [mapped(2, "Studio desk", [[2, 2]])];
+  servePatch(peer, fake, endpoints);
+  const calls = serveRoutes(peer, fake, endpoints, () => endpoints.splice(0));
+  await net.route(peer.key, studio, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(planCalls(fake).map((c) => c.method), ["AddEndpoint"]);
+  assert.deepEqual(endpoints.map(outs), [[[1, 1]]]);
+  assert.equal(peer.error, "");
+});
+
+test("a change refused for another reason is said, and not made again", async () => {
+  const { net, peer, fake } = liveNetwork({ settleMs: 30 });
+  const endpoints = [mapped(2, "Studio desk", [[2, 2]])];
+  servePatch(peer, fake, endpoints);
+  peer.routes = 4100;
+  let asked = 0;
+  const raw = fake.callRaw.bind(fake);
+  fake.callRaw = (ono, ...rest) => {
+    const id = raw(ono, ...rest);
+    if (ono === 4100) (asked += 1), fake.push({ type: "answer", request: id, ok: false, error: "the device answered Locked" });
+    return id;
+  };
+  await assert.rejects(net.route(peer.key, studio, true), /Locked/);
+  assert.equal(asked, 1);
+});
+
+test("a route that somebody took back at once is no change still waited for", async () => {
+  const { net, peer, fake } = liveNetwork({ settleMs: 60 });
+  const endpoints = [mapped(2, "Studio desk", [[2, 2]])];
+  servePatch(peer, fake, endpoints);
+  serveRoutes(peer, fake, endpoints);
+  const raw = fake.callRaw;
+  // Made, and undone before the engine raises its endpoints: one list, without it.
+  fake.callRaw = (...a) => {
+    const id = raw(...a);
+    if (a[0] === 4100) setTimeout(() => (fake.queue.length = 0, fake.push(prop("3.10", [mapped(2, "Studio desk", [[2, 2]])])), peer.drive()), 2);
+    return id;
+  };
+  await net.route(peer.key, studio, true);
+  assert.equal(peer.error, "");
+});
+
+test("a plan joined: what differs of each map, sends and second paths as they were, a set drawn", () => {
+  const at = (l) => l.map(([ch, o]) => [ch, { Direction: 2, Index: o }]);
+  const one = { ...mapped(2, "A", [[1, 1], [2, 2], [3, 99]]), RedundantSetID: 1 };
+  const path = { ...mapped(3, "A", []), RedundantSetID: 1 };
+  const send = { IDInternal: 4, Direction: 2, ChannelMap: [], RedundantSetID: 0 };
+  const lone = mapped(5, "B", []);
+  const all = [one, path, send, lone];
+  const set = (map, kept) => ({ method: "SetEndpointChannelMap", args: [2, at(map)], ...(kept ? { kept: at(kept) } : {}) });
+  const del = (id) => ({ method: "DeleteEndpoint", args: [id] });
+  const said = (op) => joinedOps([op], all)[0];
+  const change = (id, on, off) => ({ method: "ChangeEndpointChannelMap", args: [id, at(on), at(off)] });
+  // What the engine keeps of outputs the card no longer has is no difference.
+  assert.deepEqual(said(set([[1, 1], [4, 2]], [[3, 99]])), change(2, [[4, 2]], [[2, 2]]));
+  assert.deepEqual(said(del(2)), change(2, [], [[1, 1], [2, 2], [3, 99]]));
+  assert.deepEqual(said(del(3)), del(3));
+  assert.deepEqual(said(del(4)), del(4));
+  assert.deepEqual(said(del(5)), change(5, [], []));
+  // A set that is free is drawn, the same for the two paths of one; one that is there is kept.
+  const add = (id) => ({ method: "AddEndpoint", args: [{ RedundantSetID: id }, "Running"] });
+  const draws = [0, 0.5];
+  const sets = joinedOps([add(2), add(2), add(1), add(0)], all, () => draws.shift()).map((op) => op.args[0].RedundantSetID);
+  assert.deepEqual(sets, [32768, 32768, 1, 0]);
 });
 
 test("when the engine does not say what it did in time, the next click is not planned, and a later one is", async () => {

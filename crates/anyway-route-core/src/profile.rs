@@ -28,8 +28,11 @@ pub enum Profile {
     Small,
 }
 
+/// The most RAVENNA sessions discovery holds (Anyway Stream's `ravenna::MAX_ENTRIES`).
+pub const RAVENNA_SESSIONS: usize = 1024;
+
 impl Profile {
-    fn of<T>(self, ordinary: T, small: T) -> T {
+    const fn of<T: Copy>(self, ordinary: T, small: T) -> T {
         match self {
             Profile::Ordinary => ordinary,
             Profile::Small => small,
@@ -69,8 +72,15 @@ impl Profile {
     }
 
     /// Announced streams held, to follow a name by and to draw.
-    pub fn announced(self) -> usize {
+    pub const fn announced(self) -> usize {
         self.of(MAX_ANNOUNCED, 256)
+    }
+
+    /// The most announcements discovery holds: over SAP a quarter more than [`Profile::announced`]
+    /// (Anyway Stream's `DirectoryLimits::most_sessions`), and the RAVENNA sessions beside them.
+    pub const fn heard(self) -> usize {
+        let sap = self.announced();
+        sap + sap / 4 + RAVENNA_SESSIONS
     }
 
     /// Other devices listed.

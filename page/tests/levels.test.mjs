@@ -242,7 +242,7 @@ test("a page follows the levels of sixteen engines at most, its own first, and k
 
 test("a meter has one size in every state, and is no control", async () => {
   const css = await readFile(new URL("../page.css", import.meta.url), "utf8");
-  const states = [...css.matchAll(/(?<!levels-key )\.lv\[data-l="\w+"\][^{,]*\{([^}]*)\}/g)];
+  const states = [...css.matchAll(/\.lv\[data-l="\w+"\][^{,]*\{([^}]*)\}/g)];
   assert.ok(states.length >= 3);
   for (const [rule, body] of states) {
     if (rule.includes("::after")) continue;

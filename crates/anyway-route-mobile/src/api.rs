@@ -22,6 +22,31 @@ pub use anyway_route_app::{
     ListenTiming,
 };
 
+pub use anyway_route_app::levels::{LevelMark, LevelState};
+
+/// What the mark of a row or column looks like: the states differ in shape, not only in colour.
+#[uniffi::remote(Enum)]
+pub enum LevelState {
+    /// Nothing is known of it: a dotted line. Never drawn as silence.
+    NotMeasured,
+    /// An empty frame.
+    Silent,
+    /// A bar in the frame, `bar` twelfths of it long.
+    Signal,
+    /// The bar full, with a mark at its end.
+    Clip,
+}
+
+/// One row's or column's mark.
+#[uniffi::remote(Record)]
+pub struct LevelMark {
+    /// The matrix's key of the row or column, as `show_levels` was given it.
+    pub key: String,
+    pub state: LevelState,
+    /// The bar's length in twelfths: 0 with no signal, 12 with a clip.
+    pub bar: u8,
+}
+
 /// What a device is.
 #[uniffi::remote(Enum)]
 pub enum DeviceKind {
@@ -276,7 +301,7 @@ pub fn short_name(name: String) -> String {
 /// fields) or 0 (the counts).
 #[uniffi::remote(Record)]
 pub struct ListenStats {
-    /// The subscription's state in the routing page's words ("playing", "the stream is not seen
+    /// The subscription's state in the routing page's words ("playing", "the stream is not found
     /// on the network" and the rest); "starting" before the engine has said.
     pub state: String,
     /// Nothing has arrived since the listening began, [`crate::listen::NOT_HEARD_AFTER`] or

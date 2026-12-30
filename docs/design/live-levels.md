@@ -100,3 +100,28 @@ A page follows the levels of at most 16 engines (`MAX_LEVEL_ENGINES`), the one t
 first, then in list order, and says so under the matrix ("Levels of 16 of 40 devices"). One engine
 of 64 channels costs it about 10 ms a second (measured in Node); later it is to follow only what is
 open and in view.
+
+## In the apps
+
+`anyway_route_app::levels`, for every app that draws a matrix of its own (the iPhone; the desktop
+app shows the engine's page). Unlike the page it marks the columns too, by the **receive** lists: a
+phone shows few rows at once, and the sender of what an output plays is often not among them.
+
+- The shell says which rows and columns are on the screen (`show_levels`). Only the engines of
+  those are subscribed to, and only to the list needed: rows need the sends' list, columns the
+  receives'. With none on the screen, or the app in the background, no subscription is left.
+- It is told at most ten times a second, and only of marks that look different; no screen is read
+  anew for it. Stale after 1 s, a clip held for 2 s, as on the page.
+- A list is by position, and the app reads a changed list of endpoints a moment after it is told of
+  the change. So each reading is kept with the number of endpoint changes that came before it on the
+  connection, and is used only when the endpoints the app has are of that very number. Without that a
+  send was shown with the level of the one before it (`no_send_is_shown_with_the_level_of_another`).
+- Levels do not count as a sign that an engine is answering.
+- This phone's ears are read from the received streams' buffers beside the sound, only while an ear
+  is on the screen: not measured while nothing plays.
+
+**The cost** (`levels_cost`, an engine of 64 send channels and 64 outputs, 2026-12-28): each list is
+one message of about 1,050 bytes ten times a second, one packet each. Both lists: 20 packets and 21 kB a
+second. Ten such engines with all rows and columns on the screen: 200 packets and about 220 kB
+(1.8 Mbit) a second to the phone, and at most as many acknowledgements back; half of it with rows
+or columns alone; nothing when no matrix is shown.

@@ -89,8 +89,11 @@ wasm_gzip_max=346000
 # Lowered from 400,000 with the first load's (341,428 then, and 12,000); 359,000 since 2026-12-25,
 # as above (344,536 before, 357,147 with them). 368,000 since 2026-12-25, as above (358,830 before,
 # 360,908 with it). 376,000 since 2026-12-26, as above (367,605 before, 371,770 with them). 388,000
-# since 2026-12-26: the Dante lines (372,215 before, 381,388 with them).
-wasm_total_gzip_max=388000
+# since 2026-12-26: the Dante lines (372,215 before, 381,388 with them). 391,000 since 2026-12-27: a
+# Dante device's row that says who does what (387,417 before, 389,523 with it, after 223 saved).
+# 392,000 since 2026-12-28, by the project manager's word: 390,860 before, 391,406 with AnywayRoutes,
+# whose code is in page.mjs (the module's size unpacked is the same: only its order differs).
+wasm_total_gzip_max=392000
 # The most page.mjs may weigh, gzipped (page.mjs.gz as built into the program): it is in the
 # first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
 # so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when

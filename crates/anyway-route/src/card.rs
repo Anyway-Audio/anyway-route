@@ -149,6 +149,9 @@ impl Sink for NullSink {
     fn remove(&mut self, id: FeedId) {
         self.front.remove(id)
     }
+    fn remove_unheard(&mut self, id: FeedId) -> bool {
+        self.front.remove_unheard(id)
+    }
     fn collect(&mut self) {
         self.front.collect()
     }

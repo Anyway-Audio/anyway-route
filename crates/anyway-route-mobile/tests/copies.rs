@@ -7,6 +7,7 @@
 
 const APP: &[&str] = &[
     include_str!("../../anyway-route-app/src/api.rs"),
+    include_str!("../../anyway-route-app/src/levels.rs"),
     include_str!("../../anyway-route-app/src/phone.rs"),
     include_str!("../../anyway-route-app/src/pairing.rs"),
     include_str!("../../anyway-route-app/src/listen_life.rs"),
@@ -60,5 +61,5 @@ fn what_a_record_says_of_itself_is_the_same_in_both_crates() {
             }
         }
     }
-    assert_eq!(compared.len(), 19, "{compared:#?}");
+    assert_eq!(compared.len(), 20, "{compared:#?}");
 }

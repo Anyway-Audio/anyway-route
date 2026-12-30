@@ -294,7 +294,7 @@ fn what_somebody_else_changed_leaves_the_count_and_says_so() {
     assert_eq!(t.state(&m, 9100, true).bad, "1 of 2 taken 14:32");
     let l = t.list();
     assert_eq!(l.steps[0].red, "Console In 1 changed since");
-    assert_eq!(l.steps[0].after, ". Plays Laptop play · 1 Play L");
+    assert_eq!(l.steps[0].after, ". Now on Laptop play · 1 Play L");
     assert_eq!(
         now(&ds, "c", 1),
         [("Laptop play".to_string(), 1)],
@@ -526,7 +526,11 @@ fn without_an_id_a_device_is_its_address_and_name() {
     at(&mut ds, "c").name = "Monitor desk".into();
     let m = redraw(&ds);
     t.check(&m, &ds, 1000, true);
-    assert_eq!(t.state(&m, 1000, true).bad, "Console is another device now");
+    // No ID on either side: it is not for certain another device.
+    assert_eq!(
+        t.state(&m, 1000, true).bad,
+        "It is not certain that this is still Console. Press again to change it"
+    );
 }
 
 #[test]
@@ -988,7 +992,7 @@ fn a_part_that_fails_is_named_with_what_plays_now() {
     assert_eq!((not.heading.as_str(), not.mark), ("Not taken", "refused"));
     assert_eq!(not.what, "Laptop ← Stage 1-8 · 2 Snare");
     assert_eq!(not.red, "the device did not answer");
-    assert_eq!(not.after, ". Plays Console mix · 1 Main L as before");
+    assert_eq!(not.after, ". Stays on Console mix · 1 Main L");
     assert_eq!(l.steps[1].heading, "Taken 2");
     assert_eq!(
         (l.steps[1].what.as_str(), l.steps[1].mark),

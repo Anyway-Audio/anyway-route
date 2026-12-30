@@ -86,6 +86,84 @@ fn a_block_measured_allocates_nothing_watched_or_not() {
     assert!(got.iter().all(|l| l.is_some_and(|l| l.peak_db < -12.0)));
 }
 
+/// The card's thread through every sort of change: a feed that waits, one taken back unheard, one that
+/// begins in the place of another, and streams that break off, whose outputs the guard fades.
+#[test]
+fn a_change_of_feeds_allocates_nothing_on_the_cards_thread() {
+    use std::sync::Arc;
+
+    use anyway_route::mixer_front::MixerFront;
+    use anyway_stream::clock::{ClockModel, ClockSource, MediaClock};
+    use anyway_stream::playout::LinkOffset;
+    use anyway_stream::ring::ring;
+    use anyway_stream_audio::{FeedConfig, FeedStart};
+
+    struct Fixed(ClockModel);
+    impl ClockSource for Fixed {
+        fn clock(&self) -> Option<ClockModel> {
+            Some(self.0)
+        }
+        fn try_clock(&self) -> Option<Option<ClockModel>> {
+            Some(Some(self.0))
+        }
+    }
+
+    const BLOCK: usize = 480;
+    let (mut front, mut mixer, mut guard) = MixerFront::new(2, 48_000, BLOCK);
+    let began = 1_000_000_000_000;
+    let ptp = 1_797_000_000_000_000_000;
+    let clock = Arc::new(Fixed(ClockModel::fixed(began, ptp)));
+    let media = MediaClock {
+        sample_rate: 48_000,
+        offset: 0,
+    };
+    let (mut writers, mut readers) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let (writer, reader) = ring(1, 96_000);
+        writers.push(writer);
+        readers.push(reader);
+    }
+    let first = media.frame(ptp);
+    let mut data = vec![0.0f32; 2 * BLOCK];
+    let mut all = Vec::new();
+    let mut allocated = 0;
+    for block in 0..400i64 {
+        // The third stream never comes, the first stops at 3 s, and the second twice for a while.
+        for (n, writer) in writers.iter_mut().enumerate() {
+            let sends = match n {
+                0 => block < 300,
+                1 => block % 100 < 80,
+                _ => false,
+            };
+            if sends {
+                let at = media.timestamp(first + block * BLOCK as i64);
+                writer.put(at, &[0.5; BLOCK]);
+            }
+        }
+        let mut add = |front: &mut MixerFront, n: usize| {
+            let offset = LinkOffset::automatic(48_000, 480);
+            let map = vec![Some(0), (n != 1).then_some(0)];
+            let reader = readers[n].clone();
+            let config = FeedConfig::new(reader, clock.clone(), media, offset, 1, map);
+            all.push(front.add(config).unwrap());
+        };
+        match block {
+            30 => add(&mut front, 0),
+            100 => add(&mut front, 2),
+            150 => assert!(front.remove_unheard(all[1].0)),
+            160 => add(&mut front, 1),
+            250 => front.remove(all[2].0),
+            _ => front.collect(),
+        }
+        let now = began + block * 10_000_000;
+        allocated += counted(|| guard.render(&mut mixer, &mut data, now + 5_000_000, 5_000_000));
+    }
+    assert_eq!(allocated, 0);
+    let starts: Vec<FeedStart> = all.iter().map(|(_, stats)| stats.start()).collect();
+    use FeedStart::{Began, Never};
+    assert_eq!(starts, [Began, Never, Began]);
+}
+
 /// A thread that measures makes no system call, so it can take no lock that another holds, nor
 /// wait for anything else: from a point on the kernel ends the program at the first one it makes.
 ///

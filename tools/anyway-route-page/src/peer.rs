@@ -668,6 +668,7 @@ members!(lenient DanteLineEntry {
     "receiverState" => receiver_state: num,
     "heard" => heard: aid,
     "state" => state: num,
+    "flags" => flags: num,
     "text" => text: text,
 });
 members!(lenient DanteCarrierEntry {
@@ -732,8 +733,6 @@ members!(lenient Snapshot {
 });
 
 impl Snapshot {
-    // Built with the apps in one workspace, a device has a field more, which the page never sets.
-    #[allow(clippy::needless_update)]
     fn model(self) -> Device {
         Device {
             id: self.id,
@@ -764,6 +763,7 @@ impl Snapshot {
             send_states: self.send_states,
             streams_seen: self.streams_seen,
             devices_found: self.devices_found,
+            carries_lines: None,
             dante: self.dante,
             alerts: self.alerts,
             health: self.health,
@@ -812,7 +812,6 @@ impl Snapshot {
             history: self.history,
             clock_history: self.clock_history,
             unsupported: self.unsupported,
-            ..Device::default()
         }
     }
 }

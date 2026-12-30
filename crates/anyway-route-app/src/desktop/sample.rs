@@ -111,6 +111,7 @@ impl Fake {
             answered: None,
             trouble: None,
             brief: None,
+            clocks: None,
         }
     }
 }

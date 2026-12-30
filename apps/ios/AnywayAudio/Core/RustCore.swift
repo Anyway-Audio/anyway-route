@@ -86,7 +86,7 @@ final class RustCore: RouteCore, @unchecked Sendable {
     /// `decode`) and reads as done with nothing to say or open: the act ran, so it is no
     /// refusal, and a retry would undo it.
     static func acted(_ json: String) -> Acted {
-        RustScreenData.decode(json) ?? Acted(said: "", open: nil, ask: nil)
+        RustScreenData.decode(json) ?? Acted(said: "", open: nil)
     }
 
     func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {
@@ -127,16 +127,6 @@ final class RustCore: RouteCore, @unchecked Sendable {
     func shownDevice(device: String) -> Shown? { core.shownDevice(device: device).map(Shown.init) }
 
     func savedDevice(device: String) -> Shown? { core.savedDevice(device: device).map(Shown.init) }
-
-    func question(device: String) -> DeviceQuestion? {
-        core.question(device: device).map {
-            DeviceQuestion(shown: Shown($0.shown), ask: $0.ask, yes: $0.yes, no: $0.no, asked: $0.asked, said: $0.said)
-        }
-    }
-
-    func notNow(shown: Shown) { core.notNow(shown: shown.rust) }
-
-    func useThisOne(shown: Shown) throws(CoreError) { try mapped { try core.useThisOne(shown: shown.rust) } }
 
     func forget(shown: Shown) throws(CoreError) { try mapped { try core.forget(shown: shown.rust) } }
 
@@ -195,6 +185,18 @@ final class RustCore: RouteCore, @unchecked Sendable {
         core.setObserver(observer: relay)
     }
 
+    func setLevelObserver(_ observer: LevelObserver?) {
+        core.setLevelObserver(observer: observer.map(LevelRelay.init))
+    }
+
+    func showLevels(_ keys: [String]) { core.showLevels(keys: keys) }
+
+    func levelMarks() -> [LevelMark] { core.levelMarks().map(LevelMark.init) }
+
+    func levelWords(_ key: String) -> String { core.levelWords(key: key) }
+
+    func showClocks(_ show: Bool) { core.showClocks(show: show) }
+
     private func mapped(_ call: () throws -> Void) throws(CoreError) {
         do {
             try call()
@@ -243,6 +245,8 @@ struct RustScreenData: ScreenData {
         view.crossing(mode: mode.rawValue, row: row, col: col).flatMap { Self.decode($0) }
     }
 
+    func clocks() -> ClockPage? { Self.decode(view.clocks()) }
+
     func alerts() -> [AlertItem] { Self.decode(view.alerts()) ?? [] }
 
     func devicePage(_ id: String) -> DevicePage? { view.devicePage(id: id).flatMap { Self.decode($0) } }
@@ -286,6 +290,25 @@ private final class Relay: AnywayRouteMobile.CoreObserver, @unchecked Sendable {
     private let target: CoreObserver
     init(_ target: CoreObserver) { self.target = target }
     func coreChanged() { target.coreChanged() }
+}
+
+private final class LevelRelay: AnywayRouteMobile.LevelObserver, @unchecked Sendable {
+    /// Weak: the core keeps the relay for as long as it runs.
+    private weak var target: LevelObserver?
+    init(_ target: LevelObserver) { self.target = target }
+    func levelsChanged(marks: [AnywayRouteMobile.LevelMark]) { target?.levelsChanged(marks.map(LevelMark.init)) }
+}
+
+private extension LevelMark {
+    init(_ m: AnywayRouteMobile.LevelMark) {
+        let state: LevelState = switch m.state {
+        case .notMeasured: .notMeasured
+        case .silent: .silent
+        case .signal: .signal
+        case .clip: .clip
+        }
+        self.init(key: m.key, state: state, bar: m.bar)
+    }
 }
 
 private extension DeviceKind {

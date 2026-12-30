@@ -175,18 +175,19 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | (empty) | OcaBlock | The five objects below |
+| 100 | (empty) | OcaBlock | The objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports; a counter set per endpoint |
 | 4097 | Anyway Device | AnywayDevice (class index 2, below) | The device's identity and limits, fine states of subscriptions and sends, device states, the re-pick of a send's address, the PTP clock, the history, the session's access |
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
 | 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
+| 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | One method: a channel map changed by what is to differ |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
 `numbers.json` generated from them. [aes70-numbers.md](aes70-numbers.md) says where the members
 of Anyway Route's own class, AnywayRouteSubscriptions (role `Anyway Route`, object 4097), went:
-that class is withdrawn. The object numbers of the last four are those a new engine gives
+that class is withdrawn. The object numbers of the last five are those a new engine gives
 them; a controller should find them by role in the root block (object 100).
 
 **The control network (object 4099, role `Control Network`) says how the engine is controlled.**
@@ -277,7 +278,7 @@ had it.
 | DeleteEndpoint | Removes the subscription or the send, or, given a second path's ID, only that path. |
 | ApplyEndpointCommand | ConnectAndStart, Connect, Start, SetReady: enable. StopAndDisconnect, Disconnect, Stop: disable (the subscription or send is kept). None: nothing. |
 | SetEndpointUserLabel | Changes the label; a send's label is its name, so this renames it. |
-| SetEndpointChannelMap | Replaces the map (a send's pick of inputs), with the same checks as AddEndpoint. |
+| SetEndpointChannelMap | Replaces the map (a send's pick of inputs), with the same checks as AddEndpoint. A change that another controller made since the map was read is undone by it: [AnywayRoutes](#anywayroutes-role-anyway-routes) changes entries alone. |
 | SetEndpointAdaptationData | Points the subscription at another stream (first path's ID only), with the same 64-channel check on a description as AddEndpoint. An `identity:` line in it is ignored: the identity stored is the one the engine learns from the stream. The same name with no description keeps the description stored, and accepts the unit it plays now: flag 1 (unit replaced) and alert 24 go. On a send: ParameterError. |
 | GetEndpointStatuses, GetEndpointStatus | The state (below). |
 | GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". They are the current session's and feed's, and count from zero again when the engine joins the stream again. These counter sets are the only counts a controller reads over AES70: the engine's own counts across sessions (received, reordered, dropouts) go to the history and the metrics (below). A send's: 1 "Sent packets", 2 "Failed packets", 3 "Resyncs", 4 "Source gaps". |
@@ -966,7 +967,7 @@ A stream seen (one entry of GetStreamsSeen):
   version of the announcement replaces its streams.
 - Every stream of the announcements held is listed: at most 1024 announcements are held (the
   send machine's bound). Discovery tells the engine of an announcement once, not at each
-  repeat, so one heard past the bound is kept waiting (up to 1024 of them) and is listed when
+  repeat, so one heard past the bound is kept waiting (up to 1280 of them) and is listed when
   a held one goes, without being heard again; one waiting that is withdrawn or times out
   stops waiting. Past that, more refused are not kept and stay unlisted until they change or
   go. Alert 12 (streams seen full) stands while any waits, for the rest of the run once more
@@ -1048,6 +1049,29 @@ A server that stopped (its listener failed) is started again by the engine, and 
 bound to another port (with `--web 0`); every session ended with the server that stopped, so
 the WebURL is never raised: a controller reads it again when it connects again.
 
+### AnywayRoutes (role `Anyway Routes`)
+
+Anyway Route's own class (class index 7, class ID `1.2.65535.0.0.7`, class version 1, under
+OcaAgent): a channel map changed by what is to be different. SetEndpointChannelMap gives a map
+whole, so of two controllers that change one stream's outputs at the same instant, the later takes
+the earlier one's change back, and both are told OK. That method stays as the standard has it. An
+engine without this object has only that one.
+
+| ID | Member | Carries |
+|---|---|---|
+| Method 3.1 | ChangeEndpointChannelMap(Endpoint: u32, Set, Clear) | Operate. Set and Clear are channel maps (OcaMultiMap of a stream channel, u16, and an OcaPortID), as SetEndpointChannelMap's |
+
+- **The engine joins them to the map as it stands,** in one step that no other change comes
+  between, and saves it before it answers. What the call does not name stays, whoever put it there.
+- **Set:** each entry's output plays that channel from then on, whatever played there; of two
+  calls for one output the later holds. On a send, each entry's channel takes that input.
+- **Clear:** an entry goes only if it is there as given, channel and port; one that is not is no
+  error. A subscription left with no entry is removed.
+- **No such endpoint:** ParameterOutOfRange, but for a call with nothing in Set, which is OK: what
+  it was to take away is gone. A controller that is refused so reads the endpoints and plans again.
+- The other refusals are SetEndpointChannelMap's. The endpoints are raised as after any change.
+- Nothing is numbered or compared, so a call holds after a restart of the engine too.
+
 ### Health and alerts
 
 The engine keeps a short history, a point a second for the last 5 minutes (300 points), of its
@@ -1109,6 +1133,8 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 46 lines taken away | fail | Not in this version, which takes no document: a document given by another computer removed Dante lines. The text names them and who gave it, for each such document since a person last changed the lines here, and says how to have them back: stop the engine and copy `dante.toml.before`, the lines as they were before the first of them, over `dante.toml`. It stands after a restart too | a person changes the lines on this engine, or the lines are back |
 | 47 line versions | warn | Not in this version either: a Dante line, or who carries the lines, was changed on two computers that were apart. The text gives the version that holds and the one that waits. Not where both chose the same. Also where a change made on this computer is lost, as the document that came is more than 256 changes ahead and no longer says whether it knew of it: the text gives both | a person routes the line, or chooses the computer, again |
 | 48 line loses | fail | a channel of a Dante line loses audio though it is sent: more than one frame in a hundred too late or lost in each of two spans of 10 s; or its source's packets are longer than the delay leaves time for, which is said before any has come ("its packets are 4 ms long: choose 10 ms"); or more than one packet in a hundred leaves this computer more than 0.8 ms after it was due, in each of two such spans, which a Dante receiver with 2 ms does not play. (Not in this version:) Of two computers with one line, the one that stands by says so of the other: it sends a channel silent that this one has audio for, its packets do not all arrive (under 90 in 100), or come more than 2 ms late, or it was taken over from three times in ten minutes | three spans with nothing lost, or the other computer's packets are right again |
+| 49 still heard | warn | a stream chosen for an output has not come for 2 s, and what the output played before is still heard there: it is not silenced for a stream that brings nothing. It is about the subscription chosen; the text names it, the outputs, and what is heard (with its address where both have one name). What is heard is let go of, and the output silent, once it has brought nothing for 2 s or another name is announced at its address, as nobody could tell then who is heard; and the output is silent where the stream chosen is there without the channel chosen (alert 34) | the stream has come, what was heard has stopped, or the output is to play nothing any more (which silences it at once), or something else is chosen, for which the 2 s begin anew |
+| 50 another PTP program | warn | another PTP program (ptp4l, say) runs on this computer beside the engine's clock. They may not hear each other, so only one of them is to serve (`--no-serve`). Linux only | it has ended |
 
 **Who announces it.** A SAP packet that comes from another address than the origin it names never
 moves, silences or renames a stream that its own host announces, and a deletion sent by another host
@@ -1191,7 +1217,7 @@ A second path is taken only from a sender whose RTP packets are the first's. A s
 as an address alone, or by an SDP that nothing has announced yet (`follow` in the
 [patch file](patch-file.md)), plays whoever sends there. While it is silent and its name is
 announced at another address, alert 23 says where; pointing it at its stream again takes it there.
-A unicast stream takes any sender.
+A unicast stream on one path takes any sender; on two, only the one that brought it first (alert 23).
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a
@@ -1233,6 +1259,19 @@ engine's own clock lead.
 - While a clock hears a grandmaster the list refuses, alert 22 stands and names it.
 - Changing the list can move the time every stream of this engine is timed by, as choosing
   another grandmaster does. Until secure control (F4) every session may administer.
+
+**PTP by address** (off by default), for a network that passes no multicast, as behind a router.
+`anyway-route run --ptp-unicast-leader <address>` (up to 8 times, for a choice of clocks) has the clock
+of the engine's domain (`--domain`) ask the clocks at these addresses for their time (IEEE 1588-2019
+16.1, 17.4), and follow the best. They must serve by address, and UDP 319 and 320 must be open both
+ways. The engine then neither hears nor sends PTP multicast in that domain and serves nobody, whatever
+its clock role. It needs the PTP ports to itself, so no other domain has a clock: a stream that names one is timed by its own packets. `--ptp-unicast-serve` is the other end: while
+the engine's clock leads, machines on its own subnet that ask by address get its time (up to 64), and
+those named with `--ptp-unicast-client <address>` (up to 32), beside its multicast; but by multicast alone where a clock of another domain runs already when it
+starts, which the history says. IPv4 only. There is
+no page for either: they are options of the program, for `ANYWAY_ROUTE_ARGS` where it runs as a service
+([service.md](service.md)). Tried by Anyway Stream between two subnets against linuxptp on one computer,
+not against a grandmaster of another make.
 
 **The step guard** (`anyway-route run --ptp-max-step <ms>`; GetHeldStep, AcceptHeldStep;
 property 3.10). On, a step of the followed grandmaster's time beyond the limit, while the
@@ -1711,7 +1750,7 @@ built on, nor the device core's face settles them. They may change:
 - times are the system clock's (UTC, source 2), not TAI
 - the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's
 - a Dante device found by `_netaudio-arc._udp` or `_netaudio-cmc._udp` is a DevicesFound entry with capability bit 16 alone, no WebSocket URL, its bare address, and its cmc `id=` then 8 zero bytes as its Device ID
-- the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
+- the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1280 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - the engine's MetricsURL is said only when `--metrics` listens on one address (its own interface's, or a given one), not on every address; acknowledged alerts and the events' cutoff are kept in memory, per run, as the alerts and the log are
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - a send asked for over AES70 with a unicast address in its adaptation data is that session's: only the session's own peer address, whatever its role (else PermissionDenied, also from a session with no peer address), only from a session with a keep-alive of at most 10 s (else ParameterError); sent to that address and port (5004 when none is given), packet-timed on the engine's own clock, on Wi-Fi without --send-on-wifi and with no PTP lock; kept in memory only (never written to the patch file, nothing saved when it is added or ended, one found in the file dropped as the engine opens, said), not announced over SAP, listed the RAVENNA way or over NMOS (an IS-05 PATCH naming it is answered as for an unknown Sender), and ended, said in the history, within 1 s of no open session having its peer's address and port, or of that session's keep-alive being off or past 10 s; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange); Locked on a pinned engine; other adaptation data is not read, as before (the engine picks a multicast send's address)

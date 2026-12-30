@@ -69,6 +69,12 @@ impl RouteView {
         self.0.alerts()
     }
 
+    /// The clock page, as JSON (`ClockPage`): whether everyone keeps one time, who leads, who
+    /// follows and how far off, and who does not say. Every word of it is in it, headings too.
+    pub fn clocks(&self) -> String {
+        self.0.clocks()
+    }
+
     /// Engine `id` opened; None for a device that is no engine.
     pub fn device_page(&self, id: String) -> Option<String> {
         self.0.device_page(id)

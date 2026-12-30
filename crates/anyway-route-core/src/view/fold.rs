@@ -177,6 +177,7 @@ pub fn more_key(device: &str) -> String {
 }
 
 /// Whether anything is routed to `b`.
+#[cfg(feature = "phone")]
 fn in_use(m: &Matrix, b: &ColBlock) -> bool {
     let on = |key: &String| m.routes.values().any(|to| to.contains_key(key));
     b.channels.iter().any(|c| on(&c.key))
@@ -227,16 +228,24 @@ pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
             } else {
                 let key = more_key(&d.key);
                 let open = folds.contains(&key);
+                #[cfg(not(feature = "phone"))]
+                let (blocks, folds) = (&d.blocks, |b: &ColBlock| b.more);
                 // On the phone one that something is routed to is a column of its own, before the
                 // fold: what a computer plays is never hidden behind a sign.
-                let folds = |b: &&ColBlock| b.more && !(cfg!(feature = "phone") && in_use(m, b));
-                let shown = d.blocks.iter().filter(|b| !folds(b));
-                let hidden = || d.blocks.iter().filter(folds);
-                let count = hidden().count();
-                let first = d.blocks.iter().position(|b| folds(&b));
-                for (i, b) in shown.chain(hidden()).enumerate() {
-                    if first.is_some() && i == d.blocks.len() - count {
-                        let all = hidden().filter(|_| !open).flat_map(|b| &b.channels);
+                #[cfg(feature = "phone")]
+                let folds = |b: &ColBlock| b.more && !in_use(m, b);
+                #[cfg(feature = "phone")]
+                let blocks = {
+                    let mut blocks: Vec<&ColBlock> = d.blocks.iter().collect();
+                    blocks.sort_by_key(|b| folds(b));
+                    blocks
+                };
+                let more = || d.blocks.iter().filter(|b| folds(b));
+                for (i, b) in blocks.iter().enumerate() {
+                    #[allow(clippy::needless_borrow)] // the page's are not references
+                    if folds(b) && (i == 0 || !folds(&blocks[i - 1])) {
+                        let count = more().count();
+                        let all = more().filter(|_| !open).flat_map(|b| &b.channels);
                         out.push(DrawnColumn::More {
                             key: key.clone(),
                             device: d.key.clone(),
@@ -247,7 +256,7 @@ pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
                             name: more_name(count, open),
                         });
                     }
-                    if folds(&b) && !open {
+                    if folds(b) && !open {
                         continue;
                     }
                     for c in &b.channels {
@@ -343,7 +352,10 @@ pub fn devices(m: &Matrix) -> Vec<Listed> {
         .flat_map(|l| &l.devices)
         .map(|d| (&d.key, &d.name));
     for (key, name) in sends.chain(receives) {
-        if key != NOT_SEEN_DEVICE && key != LISTEN_DEVICE && seen.insert(key.clone()) {
+        if key != NOT_SEEN_DEVICE
+            && !(cfg!(feature = "phone") && key == LISTEN_DEVICE)
+            && seen.insert(key.clone())
+        {
             out.push(Listed {
                 key: key.clone(),
                 name: name.clone(),

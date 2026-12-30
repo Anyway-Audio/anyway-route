@@ -16,10 +16,25 @@ use super::*;
 /// Rack B), Laptop (`l`, a virtual card, at FOH Booth), Amp rack (`amp`) and Lobby speaker
 /// (`lobby`), both at House. Console mix to Amp rack has no sound arriving, and Amp rack
 /// holds a warn alert about it; every other receive plays. And the phone's ears: Listen Left
-/// plays Stage 1-8 channel 8, Listen Right Console mix channel 2, both playing.
+/// plays Stage 1-8 channel 8, Listen Right Console mix channel 2, both playing. All follow one
+/// clock that is no device here.
 #[cfg(feature = "phone")]
 pub fn mockup_devices() -> (Vec<Device>, ListenOptions) {
-    (mockup_engines(), mockup_listen())
+    use anyway_control_face::numbers::clock_known as known;
+    let mut devices = mockup_engines();
+    for (d, off) in devices
+        .iter_mut()
+        .zip([8_100, -12_300, 41_200, 9_800, -640])
+    {
+        let Some(c) = &mut d.clock else { continue };
+        let c = &mut c.clock;
+        c.known = known::LEADER_IDENTITY | known::LEADER_QUALITY | known::OFFSET;
+        c.leader_identity = "00-00-5E-FF-FE-00-53-01".into();
+        (c.leader_priority1, c.leader_class) = (128, 6);
+        (c.leader_accuracy, c.leader_variance) = (0x21, 0x4e5d);
+        c.offset_ns = off;
+    }
+    (devices, mockup_listen())
 }
 
 /// The mockups' sample system's devices (see [`mockup_devices`]), without the phone's ears.

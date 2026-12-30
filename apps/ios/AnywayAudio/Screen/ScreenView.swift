@@ -97,17 +97,6 @@ struct ScreenView: View {
         } message: { o in
             Text(verbatim: devices.connectLines(o).joined(separator: "\n"))
         }
-        // Another device answers in the place of one that was used: asked at the press, before
-        // anything is planned on it. The button holds the question it was made for (the alert's
-        // closing may clear it first).
-        .alert(
-            Text(verbatim: model.deviceAsk?.question.ask ?? ""),
-            isPresented: Binding(get: { model.deviceAsk != nil }, set: { if !$0 { model.dropAsk() } }),
-            presenting: model.deviceAsk
-        ) { ask in
-            Button(ask.question.yes) { model.use(ask) }
-            Button(ask.question.no, role: .cancel) { model.notNow(ask) }
-        }
         // "Remove", from a device's page or the link's panel: asked before it is done, naming the
         // device as the core showed it; the button holds the question it was made for (the alert's
         // closing may clear it first).
@@ -133,7 +122,7 @@ struct ScreenView: View {
 
     /// A sheet or another question is on screen.
     private var covered: Bool {
-        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.deviceAsk != nil
+        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil
     }
 
     private var traced: Binding<TraceShown?> {
@@ -259,8 +248,6 @@ struct ScreenView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(([said] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
                 .accessibilityHidden(said.isEmpty && problems.isEmpty)
-            // The next step of what is said, right here.
-            if let offer = model.deviceOffer { statusButton(offer.question.yes) { model.use(offer) } }
             // Beside the lines, whose height is kept: they come and go and move nothing.
             if lock.planned { statusButton("Cancel") { model.cancelEdits() } }
             if lock.planned || lock.failed { statusButton("List") { model.lockListShown = true } }

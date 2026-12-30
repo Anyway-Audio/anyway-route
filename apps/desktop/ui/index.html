@@ -14,7 +14,12 @@
 </head>
 <body>
 <header><h1><svg viewBox="0 0 16 16" width="32" height="32" aria-hidden="true"><path d="M0 0h16v2H0zM0 2h2v14H0zM8 8h6v6H8z"/></svg> Anyway</h1></header>
-<main>
+<nav id="tabs"><button type="button" id="tab-engines"></button><button type="button" id="tab-clocks"></button></nav>
+<main id="clocks" hidden>
+  <div role="status"><h2 id="clock-title"></h2><div id="clock-lines"></div></div>
+  <div id="clock-rows"></div>
+</main>
+<main id="own">
   <div id="say" role="status" aria-live="polite">
     <h2 id="heading"></h2>
     <div id="lines"></div>

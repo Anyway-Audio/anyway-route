@@ -75,9 +75,12 @@ export function pageOf(browser, t, url) {
   return p;
 }
 
+/** What the line says while the page is Locked and has nothing else to say. */
+export const BEGIN = "Press LOCKED to edit";
+
 /** The scene. `t`: e2e.mjs's own tools. */
 export async function takes(browser, t) {
-  const { ok, until, startEngine, checker, freePort, PAGE, screenshot, SHOTS, touch } = t;
+  const { ok, until, startEngine, checker, freePort, PAGE, screenshot, SHOTS } = t;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const [aWeb, bWeb] = [await freePort(), await freePort()];
   const allow = [aWeb, bWeb].flatMap((w) => ["--allow-page", `http://127.0.0.1:${w}`]);
@@ -124,7 +127,7 @@ export async function takes(browser, t) {
   await other(ca, "Stage", 1, 1);
   await page.open(3);
   let l = await page.lock();
-  ok(l.word === "Locked" && !l.cancel && l.more === "" && l.line === "", `take: the page opens Locked (${JSON.stringify(l)})`);
+  ok(l.word === "Locked" && !l.cancel && l.more === "" && l.line === BEGIN && !l.bad, `take: the page opens Locked (${JSON.stringify(l)})`);
   await page.cell("Vox 1", col(A, 2));
   await sleep(400);
   ok(same(every(), ["Stage 1", ...NOTHING.slice(1)]) && (await page.list())?.text.startsWith("Trace"), "take: Locked, a press looks and changes nothing");
@@ -199,7 +202,7 @@ export async function takes(browser, t) {
   await said(cb, ["Mix 2", "off", "Stage 2", "Mix 2", "Vox 2", "off"], "their change stands, the rest is taken");
   l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()));
   const not = await page.list();
-  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed since\. Plays Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 was off PLAN 1 AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
+  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed since\. Now on Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 was off PLAN 1 AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
   await t.pressOn(browser, "#trace p.tools button");
   await page.says("Take 1");
   await sleep(900);
@@ -255,19 +258,19 @@ export async function takes(browser, t) {
   ok((await page.word()) === "Locked", "take: locked while an engine has not answered");
   l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()), 60000);
   const gone = await page.list();
-  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Front fill amp ← Stage · 2 In 2/.test(gone?.text) && !/Plays|Off/.test(gone.text), `take: one engine did not answer: it is named, and nothing is said of what it plays (${JSON.stringify([l.line, gone])})`);
+  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Front fill amp ← Stage · 2 In 2/.test(gone?.text) && !/Stays|Now/.test(gone.text), `take: one engine did not answer: it is named, and nothing is said of what it plays (${JSON.stringify([l.line, gone])})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, "take-part-failed.png"));
   C.child.kill("SIGCONT");
   await page.read(3);
   // What it does with the calls it finds on waking is its own: the page says what is so, once it
   // has read the device again.
   const woke = Date.now();
-  const saysNow = async () => ((x) => (set(cc, 1) === "Stage 2" ? !x : /Off as before/.test(x?.text ?? "")))(await page.list());
+  const saysNow = async () => ((x) => (set(cc, 1) === "Stage 2" ? !x : /Stays off/.test(x?.text ?? "")))(await page.list());
   await until("the page says it", saysNow, 20000).catch(() => {});
   console.log(`     said ${Date.now() - woke} ms after it was read`);
   await sleep(300);
   const then = await page.list();
-  ok(set(cc, 1) === "Stage 2" ? !then : /Off as before/.test(then?.text ?? ""), `take: when it answers again the page says what it plays (${JSON.stringify([set(cc, 1), then])})`);
+  ok(set(cc, 1) === "Stage 2" ? !then : /Stays off/.test(then?.text ?? ""), `take: when it answers again the page says what it plays (${JSON.stringify([set(cc, 1), then])})`);
   await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
   await t.lockTo(browser, "locked");
   await clear();
@@ -667,8 +670,10 @@ export async function takes(browser, t) {
   const holding = await browser.evaluate(`({ fill: document.querySelector('#lock .fill')?.textContent, line: document.getElementById('status').textContent })`);
   await browser.move({ x: b0.x - 200, y: b0.y + 200 });
   await browser.mouseUp({ x: b0.x - 200, y: b0.y + 200 });
+  // (After the stops above the links are looked at anew for a while, and how to begin is not said until then.)
+  await until("how to begin", async () => (await page.lock()).line !== "", 20000).catch(() => {});
   l = await page.lock();
-  ok(holding.fill === "Direct" && holding.line === "Keep holding: each press switches at once" && l.word === "Locked" && l.line === "", `take: slid off the button, nothing happens (${JSON.stringify([holding, l])})`);
+  ok(holding.fill === "Direct" && holding.line === "Keep holding: each press switches at once" && l.word === "Locked" && l.line === BEGIN, `take: slid off the button, nothing happens (${JSON.stringify([holding, l])})`);
   await page.press(800);
   l = await page.lock();
   const blink = await browser.evaluate(`getComputedStyle(document.getElementById('lock')).animationName`);
@@ -751,8 +756,8 @@ export async function takes(browser, t) {
   await said(cc, ["Stage 1", "off", "off", "off", "Stage 1", "Mix 2"], "planned anew, it is taken");
 
   // --- another's change in the instant of the take: the page's call is held on its way, made of
-  // what the engine said before. The engine refuses it, or it overwrites theirs (a map is set
-  // whole): either way what is shown must be what is set.
+  // what the engine said before. On the same output the later holds; on another both do (only what
+  // differs of a map is sent). What is shown must be what is set.
   const names = ["Console", "Stagebox A", "Front fill amp"];
   const shown = async (p, called = names) => {
     const on = await p.on();
@@ -787,7 +792,7 @@ export async function takes(browser, t) {
     await until("the take over", async () => /taken \d\d:\d\d$/.test((await page.lock()).line), 30000);
     await sleep(1500);
     const [is, seen, res, list] = [every(), await shown(page), await page.lock(), await page.list()];
-    ok(held > 0 && same(is, seen) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
+    ok(held > 0 && same(is, seen) && same(is.slice(4), alone ? ["Mix 1", "off"] : ["Mix 2", "Mix 2"]) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
     await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
   }
 
@@ -914,7 +919,7 @@ export async function takes(browser, t) {
   await t.lockTo(browser, "locked");
 
   // --- the phone
-  if (touch) await phone(browser, t, { page, clear, col, all, every, set, peers, said, other });
+  await phone(browser, t, { page, clear, col, all, every, set, peers, said, other });
   ok(browser.errors.length === 0, `take: no script errors${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   for (const p of peers) p.close();
   // Their streams go with them: what runs next has the same names.
@@ -996,7 +1001,7 @@ async function phone(browser, t, { page, clear, col, all, every, said }) {
   const before = every();
   await browser.evaluate(`[...document.querySelectorAll('.strip [data-col]')].find((x) => x.dataset.col === ${JSON.stringify(col(B, 2))}).click()`);
   const touched = await browser.evaluate(`({ line: document.getElementById('status').textContent, at: [...document.querySelectorAll('.strip span.at')].map((x) => x.dataset.col) })`);
-  ok(touched.line.startsWith("Stagebox A · Out 2 · Jack") && JSON.stringify(touched.at) === JSON.stringify([col(B, 2)]) && JSON.stringify(before) === JSON.stringify(every()), `take: phone: a column touched there is said whole, and nothing changes (${JSON.stringify(touched)})`);
+  ok(touched.line.startsWith("Stagebox A · Out 2") && JSON.stringify(touched.at) === JSON.stringify([col(B, 2)]) && JSON.stringify(before) === JSON.stringify(every()), `take: phone: a column touched there is said whole, and nothing changes (${JSON.stringify(touched)})`);
 }
 
 /** Pictures of the lock's words, desktop and phone, light and dark (SCREENSHOTS): scene "takepictures". */
@@ -1041,8 +1046,13 @@ export async function takePictures(browser, t) {
   const base = async () => {
     for (const p of peers) for (const s of subscriptionsOf(p.snapshot())) await p.call("DeleteEndpoint", [s.id]);
     for (const [name, channel, d, output] of routes) {
-      const snap = async () => (await until("read", () => !peers[d].endpointsStale && peers[d].snapshot()));
-      for (const op of routePlan(await snap(), { name, channel, output }, true).ops) await peers[d].call(op.method, op.args);
+      // An engine that was stopped a moment ago is read again piece by piece: until all of it is, no change is planned.
+      const plan = await until(`a plan for ${name} ${channel}`, () => {
+        const made = routePlan(peers[d].snapshot(), { name, channel, output }, true);
+        if (made.error) throw new Error(made.error);
+        return made;
+      });
+      for (const op of plan.ops) await peers[d].call(op.method, op.args);
       await until("the route", () => subscriptionsOf(peers[d].snapshot()).some((s) => s.name === name && s.map.some(([c, p]) => c === channel && p.Index === output)));
     }
   };

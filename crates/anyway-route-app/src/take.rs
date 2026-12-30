@@ -60,6 +60,13 @@ pub struct Lock {
     fields: Mutex<Option<Fields>>,
     /// Locked after `take`, never before it.
     ears: Mutex<Ears>,
+    /// Likewise.
+    moves: Mutex<Moves>,
+    /// Somebody else was at what the last take changed, in the very instant that it did: too late
+    /// to leave it out, so it is said, though all was taken.
+    somebody: AtomicBool,
+    /// And nobody has opened the list since.
+    unseen: AtomicBool,
     kept: Option<Edits>,
     first: Option<First>,
 }
@@ -69,6 +76,40 @@ struct First {
     /// Nobody has yet.
     untouched: AtomicBool,
     file: Arc<Kept>,
+}
+
+/// The devices for which another may answer by now, one with the same ID at another address
+/// ([`crate::control::Control::moves`]): what was planned on one before is not carried out until it
+/// is planned again.
+#[derive(Default)]
+struct Moves {
+    /// By device: the last such connection the edits were judged by.
+    judged: BTreeMap<String, u64>,
+    /// The same as TAKE was pressed: a later one is of a device that nobody planned on.
+    taken: BTreeMap<String, u64>,
+}
+
+/// `devices`, where those with a move in `moves` that is not in `judged` are strangers: each says
+/// another ID than it does. None where there is no such one.
+fn strangers(
+    devices: &[Device],
+    moves: &BTreeMap<String, u64>,
+    judged: &BTreeMap<String, u64>,
+) -> Option<Vec<Device>> {
+    let news = |d: &Device| {
+        moves
+            .get(&d.id)
+            .is_some_and(|n| judged.get(&d.id) != Some(n))
+    };
+    devices.iter().any(news).then(|| {
+        let mut devices = devices.to_vec();
+        for d in devices.iter_mut().filter(|d| news(d)) {
+            if let Some(info) = &mut d.info {
+                info.aid = info.aid.map(|b| !b);
+            }
+        }
+        devices
+    })
 }
 
 /// What is planned for the phone's own ears. The rules know how many wait
@@ -262,6 +303,27 @@ impl Lock {
         Value::Array(each.collect()).to_string()
     }
 
+    fn moves(&self) -> MutexGuard<'_, Moves> {
+        self.moves.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Judges the edits by the devices of `view` that another may answer for since the last time:
+    /// those on them leave the count, and say so, until they are planned again.
+    fn meet(&self, take: &mut Take, view: &RouteView) {
+        let mut moves = self.moves();
+        // Once it is read who answers there now: until then the edits wait for it.
+        let read = |id: &str| {
+            let mut all = view.asked.iter();
+            all.any(|d| d.id == id && d.reachable && d.info.is_some())
+        };
+        let news = view.moves.iter().filter(|(id, _)| read(id));
+        let news: BTreeMap<String, u64> = news.map(|(id, n)| (id.clone(), *n)).collect();
+        if let Some(devices) = strangers(&view.asked, &news, &moves.judged) {
+            take.check(&view.matrix, &devices, awake::steady_ms(), true);
+        }
+        moves.judged.extend(news);
+    }
+
     fn silent(&self) -> MutexGuard<'_, Silent> {
         self.silent.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -357,6 +419,7 @@ impl Lock {
             }
             take.check(&view.matrix, &away, now, false);
         }
+        self.meet(&mut take, view);
         take.check(&view.matrix, &view.asked, now, live);
         let s = take.state(&view.matrix, now, live);
         let marks = s.marks.iter().map(
@@ -392,10 +455,16 @@ impl Lock {
             all.collect::<Vec<Value>>()
         });
         let marks = marks.chain(of_ears);
+        let bad = unread.clone().unwrap_or_else(|| shown(&s.bad));
+        let somebody = self.unseen.load(Ordering::SeqCst) && s.mode == Mode::Locked;
+        let bad = match bad.is_empty() && somebody {
+            true => words::SOMEBODY.to_string(),
+            false => bad,
+        };
         json!({
             "mode": mode_word(s.mode),
             "word": s.word,
-            "bad": unread.clone().unwrap_or_else(|| shown(&s.bad)),
+            "bad": bad,
             "quiet": shown(&s.quiet),
             "hint": s.hint,
             "done": shown(&s.done),
@@ -418,6 +487,11 @@ impl Lock {
         }
         let is = take.press(word, at(down_ago_ms), awake::steady_ms(), live);
         if is {
+            let mut moves = self.moves();
+            moves.taken = moves.judged.clone();
+            drop(moves);
+            self.somebody.store(false, Ordering::SeqCst);
+            self.unseen.store(false, Ordering::SeqCst);
             let mut ears = self.ears();
             ears.taken = std::mem::take(&mut ears.planned).into_values().collect();
         }
@@ -465,6 +539,7 @@ impl Lock {
         let device = col.split('\u{1}').nth(1).unwrap_or_default();
         let devices = asked_for(&view.asked, device);
         let mut take = self.take();
+        self.meet(&mut take, view);
         take.pressed(awake::steady_ms());
         let mut then = take.clone();
         let said = then.edit(&view.matrix, &devices, row, col);
@@ -482,7 +557,9 @@ impl Lock {
 
     /// What was not taken, planned again: TAKE n. What to know of it, in words, or "".
     pub fn again(&self, view: &RouteView) -> String {
-        let said = self.take().again(&view.matrix, &view.asked);
+        let mut take = self.take();
+        self.meet(&mut take, view);
+        let said = take.again(&view.matrix, &view.asked);
         shown(&said)
     }
 
@@ -515,6 +592,7 @@ impl Lock {
 
     /// The list is open: what was wrong is seen.
     pub fn opened(&self) {
+        self.unseen.store(false, Ordering::SeqCst);
         self.take().opened();
     }
 
@@ -576,7 +654,10 @@ impl Lock {
         steps.splice(edits..edits, of_ears);
         json!({
             "title": l.title,
-            "sub": l.sub,
+            "sub": match l.sub.is_empty() && self.somebody.load(Ordering::SeqCst) {
+                true => words::SOMEBODY,
+                false => &l.sub,
+            },
             "again": l.again,
             "steps": steps,
         })
@@ -588,9 +669,14 @@ impl Lock {
         self.take().devices("")
     }
 
-    /// The calls of the take under way on engine `id`, as `devices` are at this moment.
-    pub fn plan(&self, devices: &[Device], id: &str) -> Plan {
-        self.take().plan(&asked_for(devices, id), id)
+    /// The calls of the take under way on engine `id`, as `devices` are at this moment, and
+    /// `moves` ([`crate::control::Control::moves`]): none for a device that another may answer for
+    /// since TAKE was pressed.
+    pub fn plan(&self, devices: &[Device], moves: &BTreeMap<String, u64>, id: &str) -> Plan {
+        let mut take = self.take();
+        let strange = strangers(devices, moves, &self.moves().taken);
+        let devices = strange.as_deref().unwrap_or(devices);
+        take.plan(&asked_for(devices, id), id)
     }
 
     /// What became of the take's part on engine `id`.
@@ -602,6 +688,10 @@ impl Lock {
             Err(CoreError::Unreachable) => "no answer: nothing was sent".to_string(),
             Err(CoreError::NotFound) => "not reachable".to_string(),
         };
+        if why == words::SOMEBODY {
+            self.somebody.store(true, Ordering::SeqCst);
+            self.unseen.store(true, Ordering::SeqCst);
+        }
         self.take().answered(id, &why, &clock_now());
         if matches!(made, Err(CoreError::Unreachable)) {
             // After the rules know of it: heard of before, it would count as silent for good.

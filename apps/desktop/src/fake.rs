@@ -30,6 +30,7 @@ struct Script {
     answered: Option<String>,
     trouble: Option<String>,
     brief: Option<String>,
+    clocks: Option<crate::core::ClockPage>,
     /// Title and body, sent once each time the file is read.
     notices: Vec<(String, String)>,
 }
@@ -84,6 +85,7 @@ impl Script {
             answered: self.answered,
             trouble: self.trouble,
             brief: self.brief.map(|b| &*b.leak()),
+            clocks: self.clocks,
         }
     }
 }
@@ -181,6 +183,10 @@ impl Core for Fake {
 
     fn forget_lost(&self, ids: &[String]) {
         println!("fake core: forget {}", ids.join(" "));
+    }
+
+    fn show_clocks(&self, show: bool) {
+        println!("fake core: clocks {show}");
     }
 
     fn notices(&self) -> Vec<Notice> {

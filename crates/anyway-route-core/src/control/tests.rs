@@ -42,6 +42,7 @@ use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
 use crate::store::{Loaded, Store};
 
 mod dante;
+mod routes;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -941,6 +942,7 @@ fn report(counters: [u64; 4]) -> Report {
         second_path: SecondPath::None,
         look: Default::default(),
         beside: None,
+        not_its_sender: None,
     }
 }
 

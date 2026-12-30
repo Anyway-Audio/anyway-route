@@ -24,7 +24,7 @@ use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
     sends_of, subscriptions_of, Device, Port,
 };
-use crate::health::SPARE_NAME;
+use crate::health::{AlertKind, SPARE_NAME};
 // The phone's own (feature `phone`): its Listen columns and the streams it hears.
 #[cfg(feature = "phone")]
 use super::{
@@ -81,7 +81,7 @@ pub(super) fn first_of(g: &OutputGroupEntry) -> u16 {
 pub fn output_fault(g: &OutputGroupEntry) -> String {
     let name = match g.now.as_str() {
         "" => g.name.clone(),
-        now => format!("{}: {now}", g.name),
+        now => [&g.name, ": ", now].concat(),
     };
     let has = g.first - first_of(g).min(g.first);
     match g.state {
@@ -89,9 +89,9 @@ pub fn output_fault(g: &OutputGroupEntry) -> String {
             let s = if has == 1 { "" } else { "s" };
             format!("{name} has only {has} output{s} now")
         }
-        2 if g.kind == 1 && g.now.is_empty() => format!("{name}: no output chosen"),
-        2 => format!("{name} is not here"),
-        3 => format!("{name} could not be opened"),
+        2 if g.kind == 1 && g.now.is_empty() => [&name, ": no output chosen"].concat(),
+        2 => [&name, " is not here"].concat(),
+        3 => [&name, " could not be opened"].concat(),
         _ => String::new(),
     }
 }
@@ -175,7 +175,7 @@ pub const LISTEN_DEVICE: &str = "\u{2}listen";
 
 /// A stream's key: its name and destination (the page's `sourceKey`).
 pub fn group_key(name: &str, destination: &str) -> String {
-    format!("{name}\u{0}{destination}")
+    [name, "\u{0}", destination].concat()
 }
 
 /// A row's key: a stream's channel (the page's `streamRowKey`).
@@ -193,7 +193,7 @@ pub const NOT_SEEN_DEVICE: &str = "\u{2}missing";
 
 /// The key of the Send rows' device at `host` that is no engine.
 pub fn host_key(host: &str) -> String {
-    format!("\u{2}host\u{1}{host}")
+    ["\u{2}host\u{1}", host].concat()
 }
 
 /// What a Send device is.
@@ -385,8 +385,12 @@ impl Matrix {
 }
 
 /// What a Dante device with no stream says (the page's `DANTE_ONLY_SHORT`), and its title.
-const DANTE_ONLY_SHORT: &str = "Dante only";
-const DANTE_ONLY: &str = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+const DANTE_ONLY_SHORT: &str = "no AES67 flow";
+const DANTE_ONLY: &str =
+    "To hear it here, turn on AES67 and create a multicast flow in Dante Controller";
+/// The section of the devices found that send nothing, and its key.
+const NOT_SENDING: &str = "Not sending";
+const NOT_SENDING_KEY: &str = "silent";
 /// A value not known yet.
 const NONE: &str = "—";
 
@@ -434,11 +438,11 @@ pub fn normal_url(url: &str) -> String {
         authority.truncate(authority.len() - default.len());
     }
     let path = if path.is_empty() || path.starts_with(['?', '#']) {
-        format!("/{path}")
+        ["/", path].concat()
     } else {
         path.to_string()
     };
-    format!("{scheme}://{authority}{path}")
+    [scheme.as_str(), "://", &authority, &path].concat()
 }
 
 /// The devices found that are no engine the controller has: each engine's DevicesFound entry
@@ -544,7 +548,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     #[cfg(feature = "phone")]
     let (r, heard_keys) = listen_rows(r, &list, o);
     #[cfg(not(feature = "phone"))]
-    let heard_keys: SortedSet<&str> = SortedSet::new();
+    let is_heard = |_: &str| false;
+    #[cfg(feature = "phone")]
+    let is_heard = |key: &str| heard_keys.contains(key);
 
     // The Send side, by device.
     let mut built: Vec<Building> = Vec::new();
@@ -651,11 +657,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         device_at(&mut built, &mut at_key, || host_device(host));
     }
     let mut named: SortedMap<&str, usize> = SortedMap::new();
-    for s in r
-        .streams
-        .iter()
-        .filter(|s| !s.missing || heard_keys.contains(s.key.as_str()))
-    {
+    for s in r.streams.iter().filter(|s| !s.missing || is_heard(&s.key)) {
         *named.or_default(s.name.as_str()) += 1;
     }
     for s in &r.streams {
@@ -697,7 +699,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             .map(send_text)
             .unwrap_or_default();
         // On no network at all: no engine sees it and the phone does not hear it.
-        let missing = s.missing && !heard_keys.contains(s.key.as_str());
+        let missing = s.missing && !is_heard(&s.key);
         let shared = !missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
         // The detail is the channel count; the format is in the title.
         let mut facts = Vec::new();
@@ -719,7 +721,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             title.push(s.destination.clone());
         }
         if !s.hosts.is_empty() {
-            title.push(format!("from {}", s.hosts.join(", ")));
+            title.push(["from ", &s.hosts.join(", ")].concat());
         }
         if !send_words.is_empty() {
             title.push(send_words.clone());
@@ -807,7 +809,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let first = group.map_or(1, first_of);
             let key = match group {
                 Some(g) if g.kind != 0 => format!("{}\u{1}outputs {first}", p.id),
-                _ => format!("{}\u{1}outputs", p.id),
+                _ => [&p.id, "\u{1}outputs"].concat(),
             };
             if blocks.last().is_none_or(|b| b.key != key) {
                 let fault = group.map(output_fault).unwrap_or_default();
@@ -827,7 +829,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     gone: !fault.is_empty(),
                     words: match group {
                         Some(g) if fault.is_empty() && !g.now.is_empty() => {
-                            format!("now {}", g.now)
+                            ["now ", &g.now].concat()
                         }
                         _ => fault,
                     },
@@ -889,6 +891,14 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             {
                 st.reason += "; another stream carries its name";
             }
+            let waits = |a: &&super::AlertEntry| {
+                a.endpoint == sub.id && a.kind == AlertKind::StillHeard.number()
+            };
+            if let Some(a) = p.alerts.iter().find(waits) {
+                // Not silent: what these outputs played before is heard.
+                st.reason += "; ";
+                st.reason += &a.text;
+            }
             for (ch, port) in &sub.map {
                 if !super::is_output(port) {
                     continue;
@@ -912,6 +922,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let Some((s, (line, channel))) = stream_of.get(key.as_str()).zip(line) else {
                 continue;
             };
+            if super::lines::is_elsewhere(&list, p, line) {
+                continue;
+            }
             routes
                 .entry(row_key(&s.name, &s.destination, *ch))
                 .or_default()
@@ -950,7 +963,11 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         ));
     }
 
-    let sends = by_location(
+    let lines: Vec<ReceiveDevice> = list
+        .iter()
+        .flat_map(|p| super::lines::devices(&list, p, o.by_location))
+        .collect();
+    let mut sends: Vec<SendLocation> = by_location(
         built.into_iter().map(|b| (b.location, b.device)).collect(),
         o,
         |d| &d.key,
@@ -963,6 +980,30 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         devices,
     })
     .collect();
+    // A device found that sends nothing, and says no place, is no sender without a location: they are
+    // listed last, by what they have in common.
+    let last = sends.last_mut();
+    if let Some(l) =
+        last.filter(|l| o.by_location && l.key != THIS_DEVICE_KEY && l.location.is_none())
+    {
+        let nothing = |d: &mut SendDevice| d.kind == RowKind::Host && d.groups.is_empty();
+        let mut devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
+        // The Dante devices are listed under Dante, whichever engine finds them (lines::panel).
+        devices.retain(|d| !d.dante || list.iter().all(|x| x.dante.is_none()));
+        let silent = SendLocation {
+            key: NOT_SENDING_KEY.to_string(),
+            location: Location::default(),
+            name: NOT_SENDING.to_string(),
+            devices,
+        };
+        let (none_left, any) = (l.devices.is_empty(), !silent.devices.is_empty());
+        if none_left {
+            sends.pop();
+        }
+        if any {
+            sends.push(silent);
+        }
+    }
     let mut receives: Vec<ReceiveLocation> = by_location(receives, o, |d| &d.key)
         .into_iter()
         .map(|(key, location, name, devices)| ReceiveLocation {
@@ -988,7 +1029,6 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         receives.insert(0, listen_location());
     }
     // The Dante lines come after every device, in a section of their own.
-    let lines: Vec<ReceiveDevice> = list.iter().flat_map(|p| super::lines::devices(p)).collect();
     if !lines.is_empty() {
         match receives.last_mut().filter(|_| !o.by_location) {
             Some(all) => all.devices.extend(lines),

@@ -45,10 +45,6 @@ struct AnywayAudioApp: App {
         // UI tests: saved devices that do not answer, for the link panel's Remove.
         let gone = UserDefaults.standard.integer(forKey: "fake-gone")
         if gone > 0 { (core as? FakeCore)?.addGone(gone) }
-        // UI tests: another device answers where the used `id` did.
-        if let id = UserDefaults.standard.string(forKey: "fake-other") {
-            (core as? FakeCore)?.otherAnswers(id, name: "Monitors")
-        }
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))

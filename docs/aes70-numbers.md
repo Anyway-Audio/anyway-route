@@ -10,6 +10,16 @@ of the face the engine is built with.
 The rule is unchanged there: a number is taken by adding its row in the same pull request that
 first uses it; a released number is never reused; a withdrawn row stays.
 
+## AnywayRoutes (class index 7)
+
+Anyway Route's own class, object role `Anyway Routes`, class version 1
+([aes70.md](aes70.md#anywayroutes-role-anyway-routes)). Its row in the device core's register
+follows; index 7 is taken by it.
+
+| ID | Member | Class version |
+|---|---|---|
+| m 3.1 | ChangeEndpointChannelMap(Endpoint, Set, Clear) | 1 |
+
 ## Withdrawn: AnywayRouteSubscriptions (class index 1)
 
 Anyway Route's own class, released under the old placeholder organisation ID FF FF FF (the

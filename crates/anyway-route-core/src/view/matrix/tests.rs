@@ -232,6 +232,19 @@ fn of_two_streams_of_one_name_the_route_goes_to_the_one_described() {
         route.reason
     );
     assert!(route.reason.contains("the page cannot tell which"));
+    // While another is still heard on its outputs, the route says so, as the engine's alert does.
+    let mut w = b.clone();
+    let text = "Out 1 still on Desk: fedora has not come";
+    w.alerts = vec![super::super::AlertEntry {
+        kind: 49,
+        endpoint: 2,
+        text: text.into(),
+        ..Default::default()
+    }];
+    let mw = flat(&[w]);
+    let route = mw.routes.values().next().unwrap().values().next().unwrap();
+    let why = route.reason.strip_suffix(text).expect(&route.reason);
+    assert!(why.contains("the page cannot tell which; "), "{why}");
     let mut c = a.clone();
     c.states[0].flags = 64;
     let mc = flat(&[c]);
@@ -1203,6 +1216,60 @@ fn an_output_its_device_lacks_is_silent() {
     assert_eq!((blocks.len(), usb.gone), (4, false));
     let short: Vec<&str> = usb.channels.iter().map(|c| c.short.as_str()).collect();
     assert_eq!(short, ["1", "2"]);
+}
+
+/// A device found that sends nothing stands last, under what is so of it, not among the senders that
+/// have no location; one that says where it is stays there.
+#[test]
+fn devices_that_send_nothing_are_in_a_section_of_their_own() {
+    let dante = |name: &str, address: &str| anyway_control_face::wire::FoundDeviceEntry {
+        name: name.into(),
+        address: address.into(),
+        caps: 1 << anyway_control_face::numbers::caps::DANTE_FOUND,
+        ..Default::default()
+    };
+    let mut e = seeing(
+        card(engine("c", "Console"), false),
+        "Stage box : 1",
+        "192.0.2.21",
+    );
+    e.devices_found = vec![
+        dante("Stage right amp", "192.0.2.32"),
+        dante("Stage box", "192.0.2.21"),
+        dante("Stage left amp", "192.0.2.31"),
+    ];
+    let mut o = MatrixOptions {
+        by_location: true,
+        split_kind: true,
+        home: Some("c".into()),
+        ..Default::default()
+    };
+    let m = matrix(std::slice::from_ref(&e), &o);
+    let of = |l: &SendLocation| {
+        let names = l.devices.iter().map(|d| d.name.clone());
+        (l.name.clone(), names.collect::<Vec<_>>())
+    };
+    let rows: Vec<_> = m.sends.iter().map(of).collect();
+    assert_eq!(
+        rows,
+        [
+            ("This device".to_string(), vec!["Console".to_string()]),
+            ("No location".into(), vec!["Stage box".into()]),
+            (
+                "Not sending".into(),
+                vec!["Stage left amp".into(), "Stage right amp".into()]
+            ),
+        ]
+    );
+    assert_eq!(m.sends[2].devices[0].note, "no AES67 flow");
+    // An ordinary output needs no tag, wherever it stands.
+    assert_eq!(m.receives[0].devices[0].blocks[0].name, "");
+    assert_eq!(m.receives[0].devices[0].blocks[0].kind, BlockKind::Jack);
+    // In one list each says it by itself.
+    o.by_location = false;
+    let m = matrix(&[e], &o);
+    assert_eq!(m.sends.len(), 1);
+    assert_eq!(m.receives[0].devices[0].blocks[0].name, "");
 }
 
 /// "Out 1" is "1" over its column, under its device's name; a name that a person gave stays. Two

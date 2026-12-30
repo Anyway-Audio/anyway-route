@@ -6,7 +6,7 @@
 //! subscriptions and sends as endpoints), AnywayDevice (role `Anyway Device`: fine states,
 //! device states, the clock, the history, the session's access) and AnywayEngine (role
 //! `Anyway Engine`: streams seen, devices found, the page's URL, alerts, health, the clock's
-//! history, events). Their numbers are the device core's register (anyway-control-face's
+//! history, events); and AnywayRoutes ([`routes`]) is the engine's own. The others' numbers are the device core's register (anyway-control-face's
 //! NUMBERS.md and numbers.json). The engine is the face's host ([`host`]): every edit is one
 //! change the face checks and the core applies and saves before it is answered. See
 //! docs/aes70.md.
@@ -14,6 +14,7 @@
 mod dante;
 pub mod host;
 mod levels;
+pub mod routes;
 
 use std::io;
 use std::net::SocketAddr;
@@ -54,7 +55,7 @@ pub const PROVISIONAL: &[&str] = &[
     "GetClock's settings are the clock's domain, the priority1 of the role kept (1 pinned primary, 2 pinned backup, else 250; on an engine that serves no clock, 250), priority2 128 and never-lead false; the priorities the clock announces now are in its own dataset",
     "times are the system clock's (UTC, source 2), not TAI",
     "the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's",
-    "the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s",
+    "the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1280 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s",
     "an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked",
     "a send asked for over AES70 with a unicast address in its adaptation data is that session's: only the session's own peer address, whatever its role (else PermissionDenied, also from a session with no peer address), only from a session with a keep-alive of at most 10 s (else ParameterError); sent to that address and port (5004 when none is given), packet-timed on the engine's own clock, on Wi-Fi without --send-on-wifi and with no PTP lock; kept in memory only (never written to the patch file, nothing saved when it is added or ended, one found in the file dropped as the engine opens, said), not announced over SAP, listed the RAVENNA way or over NMOS (an IS-05 PATCH naming it is answered as for an unknown Sender), and ended, said in the history, within 1 s of no open session having its peer's address and port, or of that session's keep-alive being off or past 10 s; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange); Locked on a pinned engine; other adaptation data is not read, as before (the engine picks a multicast send's address)",
     "an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start",
@@ -159,6 +160,15 @@ pub fn build(core: Shared, clock: Clock) -> Face {
     device.set_authorizer(NoQuiet);
     let cell = cell(core, clock);
     let objects = anyway_control_face::build(&mut device, cell.clone(), FaceOptions::default())
+        .expect("a new device has free object numbers");
+    let root = device.root();
+    device
+        .add_at(
+            root,
+            routes::OBJECT,
+            routes::ROLE,
+            routes::AnywayRoutes::new(cell.clone()),
+        )
         .expect("a new device has free object numbers");
     Face {
         device,

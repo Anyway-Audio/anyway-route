@@ -165,13 +165,6 @@ final class FakeCore: RouteCore, @unchecked Sendable {
             said = "\(c.short) · done"
         }
         let tap = data.tap(mode, target)
-        // As the core: what is at either end is asked about before anything is planned on it.
-        if case .cell(let row, let col) = target, mode != .locked {
-            let (owners, there) = (data.owners(), lock.withLock { others })
-            if let id = [owners.cols[col], owners.rows[row]].compactMap({ $0 }).first(where: { there[$0] != nil }) {
-                return Acted(said: "", open: nil, ask: id)
-            }
-        }
         switch tap {
         case .plan:
             return Acted(said: said, open: nil)
@@ -294,11 +287,6 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     /// Which device answers at each row now (its device ID), as the core reads it; a test or
     /// `swapDevice` puts another there.
     private var answering: [String: String] = [:]
-    /// Another device answering where one that was used did (`question`): its name and that one's,
-    /// and whether the person has said no; and each row's lines.
-    private var others: [String: (name: String, was: String, refused: Bool)] = [:]
-    private var notes: [String: String] = [:]
-
     /// Another device answers at `id` now (a new device ID), as after the address was given to
     /// another machine: an act on what was read about before is refused.
     func swapDevice(_ id: String) {
@@ -306,97 +294,36 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
-    /// As the core says it.
-    private static func said(_ name: String, _ was: String) -> String {
-        "\(CoreRules.shortName(name)) answers where \(CoreRules.shortName(was)) was."
-    }
-
-    func question(device: String) -> DeviceQuestion? {
-        guard let other = lock.withLock({ others[device] }) else { return nil }
-        let shown = answers(device, as: other.name)
-        let said = Self.said(other.name, other.was)
-        return DeviceQuestion(shown: shown, ask: said + " Use it?", yes: "Use it", no: "Not now",
-                              asked: other.refused, said: said)
-    }
-
-    /// What answers at `device`: one of the sample's matrix is in no row of the fake's.
-    private func answers(_ device: String, as name: String) -> Shown {
-        shownDevice(device: device)
-            ?? Shown(id: device, address: device, deviceId: "00000000000000000000000000000001", name: name)
-    }
-
-    func notNow(shown: Shown) {
-        lock.withLock {
-            calls.append("notNow \(shown.id)")
-            others[shown.id]?.refused = true
-        }
-        notify()
-    }
-
-    /// `other` answers where the person's `id` did (`-fake-other <id>`, tests).
-    func otherAnswers(_ id: String, name: String) {
-        lock.withLock {
-            let was = rows.first { $0.id == id }?.name ?? id
-            others[id] = (name, was, false)
-            notes[id] = Self.said(name, was)
-        }
-        notify()
-    }
-
     func shownDevice(device: String) -> Shown? {
         lock.withLock {
             guard let row = rows.first(where: { $0.id == device }) else { return nil }
-            let name = others[device]?.name ?? row.name
             return Shown(id: device, address: judgedRows[device]?.address ?? device,
                          deviceId: answering[device] ?? "00000000000000000000000000000001",
-                         name: name)
+                         name: row.name)
         }
     }
 
-    func savedDevice(device: String) -> Shown? {
-        guard let now = shownDevice(device: device) else { return nil }
-        let was = lock.withLock { others[device]?.was }
-        return Shown(id: now.id, address: now.address, deviceId: now.deviceId, name: was ?? now.name)
-    }
+    func savedDevice(device: String) -> Shown? { shownDevice(device: device) }
 
     /// The core's refusal of an act on `shown` when another is there by now.
     static func changed(_ shown: Shown, now: String) -> CoreError {
         .refused("Not done: \(CoreRules.shortName(now)) answers there now, not \(CoreRules.shortName(shown.name)). Look again.")
     }
 
-    func useThisOne(shown: Shown) throws(CoreError) {
-        lock.withLock { calls.append("useThisOne \(shown.id)") }
-        guard let other = lock.withLock({ others[shown.id] }) else { throw .notFound }
-        let now = answers(shown.id, as: other.name)
-        guard now.deviceId == shown.deviceId else { throw Self.changed(shown, now: now.name) }
-        lock.withLock {
-            if let i = rows.firstIndex(where: { $0.id == shown.id }) {
-                let r = rows[i]
-                rows[i] = DeviceRow(id: r.id, name: now.name, kind: r.kind, health: r.health,
-                                    clockRole: r.clockRole, clockState: r.clockState, reachable: true)
-            }
-            others[shown.id] = nil
-            notes[shown.id] = nil
-        }
-        notify()
-    }
-
     func forget(shown: Shown) throws(CoreError) {
         lock.withLock { calls.append("forget \(shown.id)") }
         guard let saved = savedDevice(device: shown.id) else { throw .notFound }
-        guard saved.deviceId == shown.deviceId || lock.withLock({ others[shown.id] }) != nil else {
+        guard saved.deviceId == shown.deviceId else {
             throw Self.changed(shown, now: saved.name)
         }
         lock.withLock {
             rows.removeAll { $0.id == shown.id }
-            others[shown.id] = nil
-            notes[shown.id] = nil
             judgedRows[shown.id] = nil
         }
         notify()
     }
 
-    func deviceNote(device: String) -> String? { lock.withLock { notes[device] } }
+    func deviceNote(device: String) -> String? { nil }
 
     func trust() -> [DeviceTrust] {
         lock.withLock { rows.map { judgedRows[$0.id] ?? DeviceTrust(id: $0.id, own: true, reason: nil) } }
@@ -565,6 +492,90 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     func exportFiles() throws(CoreError) -> [URL] { [] }
 
     func setObserver(_ observer: CoreObserver?) { lock.withLock { self.observer = observer } }
+
+    // The levels: as the core tells them, each key by its place in what is shown. The states come
+    // by turns, so that a picture has them all; `moveLevels` changes them.
+
+    private weak var levelObserver: LevelObserver?
+    private var levelKeys: [String] = []
+    private var levelStep = 0
+    /// Whether the clock page is shown, as the core was told last: for tests.
+    private(set) var clocksShown = false
+    /// The rows and columns the core was asked to follow last: for tests.
+    var levelsShown: [String] { lock.withLock { levelKeys } }
+
+    func setLevelObserver(_ observer: LevelObserver?) { lock.withLock { levelObserver = observer } }
+
+    func showLevels(_ keys: [String]) {
+        let (observer, marks) = lock.withLock { () -> (LevelObserver?, [LevelMark]) in
+            let new = keys.filter { !levelKeys.contains($0) }
+            levelKeys = keys
+            return (levelObserver, new.map(levelMark).filter { $0.state != .notMeasured })
+        }
+        if !marks.isEmpty { observer?.levelsChanged(marks) }
+    }
+
+    func levelMarks() -> [LevelMark] { lock.withLock { levelKeys.map(levelMark) } }
+
+    func levelWords(_ key: String) -> String {
+        switch lock.withLock({ levelMark(key) }).state {
+        case .notMeasured: "not measured"
+        case .silent: "silent"
+        case .signal: "-18 dBFS peak, -24 RMS"
+        case .clip: "clip, 0 dBFS peak, -3 RMS"
+        }
+    }
+
+    /// The next levels, as a tenth of a second later.
+    func moveLevels() {
+        let (observer, marks) = lock.withLock { () -> (LevelObserver?, [LevelMark]) in
+            let was = levelKeys.map(levelMark)
+            levelStep += 1
+            return (levelObserver, zip(was, levelKeys.map(levelMark)).filter { $0 != $1 }.map(\.1))
+        }
+        if !marks.isEmpty { observer?.levelsChanged(marks) }
+    }
+
+    /// The same for a key in every run: from its letters, not its hash.
+    private func levelMark(_ key: String) -> LevelMark {
+        let n = key.unicodeScalars.reduce(0) { ($0 * 31 + Int($1.value)) % 9973 }
+        return switch n % 8 {
+        case 0: LevelMark(key: key)
+        case 1: LevelMark(key: key, state: .silent)
+        case 2: LevelMark(key: key, state: .clip, bar: 12)
+        default: LevelMark(key: key, state: .signal, bar: UInt8(1 + (n + levelStep) % 12))
+        }
+    }
+
+    func showClocks(_ show: Bool) { lock.withLock { clocksShown = show } }
+
+    /// The clock page with everything on it that can be there, for pictures and tests: the sample's
+    /// own (`screen().clocks()`) is the one where all is well.
+    static let troubledClocks = ClockPage(
+        headings: .init(page: "Clock", leads: "Leads", follow: "Follow it", off: "Off by", alone: "On their own", idle: "Run no clock now", silent: "Do not say"),
+        title: "2 clocks lead at once",
+        lines: [
+            "There must be only one. Most often two devices do not hear each other: look at the network and at firewalls.",
+            "Van and 1 more are not in step",
+            "1 device does not answer. Its clock is not known.",
+        ],
+        ok: false,
+        clocks: [
+            .init(id: nil, name: "Clock 00-00-5E-FF-FE-00-53-01",
+                  said: ["Locked to a time reference.", "Says it is right to within 100 ns.", "Best clock here."], domain: "Domain 0",
+                  follow: [
+                      .init(id: "c", name: "Console", state: "Hears the clock, but is not locked", off: "1840 µs", problem: true),
+                      .init(id: "s", name: "Stagebox A", state: "Locked", off: "8 µs", problem: false),
+                  ]),
+            .init(id: "l", name: "Laptop", said: ["Names no time reference."], domain: "Domain 0", follow: []),
+        ],
+        alone: [.init(id: "van", name: "Van", state: "Hears no clock, runs on its own time", off: "", problem: true)],
+        idle: [.init(id: "lobby", name: "Lobby speaker", state: "", off: "", problem: false)],
+        silent: [
+            .init(id: "amp", name: "Amp rack", state: "Does not answer", off: "", problem: false),
+            .init(id: "dante:192.0.2.7", name: "AVIO", state: "Dante device: does not report its clock", off: "", problem: false),
+        ],
+        note: "This phone needs no clock. It plays what arrives.")
 
     // Test hooks.
 

@@ -135,14 +135,13 @@ final class ScreenModel {
             then()
         }
     }
-    /// The question just raised (`deviceAsk` or `trustAsk`) is taken back, with a line, when it is
+    /// The question just raised (`trustAsk`) is taken back, with a line, when it is
     /// not on screen `DevicesModel.shownWithin` later (iOS may not show an alert): else its
     /// buttons would stay dead.
     private func takeBackUnlessShown() {
-        let (ask, trust) = (deviceAsk, trustAsk)
+        let trust = trustAsk
         later(DevicesModel.shownWithin) { [weak self] in
-            guard let self, deviceAsk == ask, trustAsk == trust, ask != nil || trust != nil, !alertOnScreen() else { return }
-            deviceAsk = nil
+            guard let self, trustAsk == trust, trust != nil, !alertOnScreen() else { return }
             trustAsk = nil
             lastSaid = ""
             lastProblem = CoreRules.notAsked
@@ -150,63 +149,7 @@ final class ScreenModel {
     }
 
     /// A question about a device is up (or being raised): another tap asks nothing more.
-    private var asking: Bool { deviceAsk != nil || trustAsk != nil }
-
-    /// Another device answers in the place of one that was used, and the crossing pressed waits for
-    /// the person's word about it (`target`, wanted `on`): asked where they are, before anything is
-    /// planned on it.
-    struct DeviceAsk: Equatable {
-        let question: DeviceQuestion
-        let target: Target
-        let on: Bool?
-    }
-    private(set) var deviceAsk: DeviceAsk?
-    /// The same where the person has said "Not now" before: not asked again. The status line says
-    /// what is there, with the button beside it.
-    private(set) var deviceOffer: DeviceAsk?
-
-    /// Asks about device `id`, or offers it where that was answered already.
-    private func ask(_ id: String, target: Target, on: Bool?) {
-        guard !asking, let question = core.question(device: id) else { return }
-        let ask = DeviceAsk(question: question, target: target, on: on)
-        lastSaid = ""
-        if question.asked {
-            lastProblem = question.said
-            deviceOffer = ask
-        } else {
-            deviceAsk = ask
-            takeBackUnlessShown()
-        }
-    }
-
-    /// "Use it": the device asked about is used from now on, and the press goes on.
-    func use(_ ask: DeviceAsk) {
-        (deviceAsk, deviceOffer) = (nil, nil)
-        guard trusted({ (core: RouteCore) throws(CoreError) in try core.useThisOne(shown: ask.question.shown) }) else { return }
-        if case .cell(let row, let col) = ask.target {
-            tap(row: row, col: col, on: ask.on ?? (matrix?.route(row: row, col: col) == nil))
-        }
-    }
-
-    /// "Not now": nothing changes, and it is not asked again.
-    func notNow(_ ask: DeviceAsk) {
-        deviceAsk = nil
-        core.notNow(shown: ask.question.shown)
-        refresh()
-    }
-
-    /// The question went from the screen with neither.
-    func dropAsk() { deviceAsk = nil }
-
-    /// What is asked about device `id`, on its own page.
-    func question(_ id: String) -> DeviceQuestion? { core.question(device: id) }
-
-    /// "Use it" on the device's own page, which says beside it what is there.
-    func use(_ question: DeviceQuestion) {
-        if trusted({ (core: RouteCore) throws(CoreError) in try core.useThisOne(shown: question.shown) }) {
-            lastProblem = nil
-        }
-    }
+    private var asking: Bool { trustAsk != nil }
 
     /// An act on the person's trust (add, use, forget): done now (the core only holds its
     /// lock), its refusal on the status line.
@@ -834,13 +777,7 @@ final class ScreenModel {
         // in one patch, so that nothing stops between them and an ear not planned plays on.
         var ears: [(ear: Ear, source: ListenSource, on: Bool)] = []
         for e in lock.earsTaken() {
-            // Another device may have come in the sender's place since it was planned.
-            if e.on, let from = owners.rows[e.row], let question = core.question(device: from) {
-                lastProblem = question.said
-                feel(.refused)
-            } else {
-                ears.append((e.ear, e.source, e.on))
-            }
+            ears.append((e.ear, e.source, e.on))
         }
         listen.want(ears)
         let core = self.core
@@ -922,13 +859,7 @@ final class ScreenModel {
         case .listen(let ear, let source):
             lastSaid = ""
             lastProblem = nil
-            deviceOffer = nil
-            // Its sender may be another than the one that was used.
-            if on, let from = owners.rows[row], core.question(device: from) != nil {
-                ask(from, target: target, on: on)
-            } else {
-                listen.want(ear, source, on: on)
-            }
+            listen.want(ear, source, on: on)
         case .plan:
             act(target, on: on)
         default:
@@ -1059,7 +990,6 @@ final class ScreenModel {
         let (core, mode) = (self.core, self.mode)
         // The status line is about what was asked last.
         listen.lastProblem = nil
-        deviceOffer = nil
         acting += 1
         // The switch this act asked for, if it is the last asked (`tap` has just noted it).
         let switchNumber = ownSwitchNumber
@@ -1083,7 +1013,6 @@ final class ScreenModel {
             case .success(let acted):
                 lastSaid = acted.said
                 lastProblem = nil
-                if let id = acted.ask { ask(id, target: target, on: on) }
                 if let open = acted.open { show(open, from: target) }
             case .failure(let error):
                 lastSaid = ""

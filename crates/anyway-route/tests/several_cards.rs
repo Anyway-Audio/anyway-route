@@ -551,6 +551,9 @@ impl Sink for Refuses {
         Err(anyway_stream_audio::AddError::Map("no".into()))
     }
     fn remove(&mut self, _: anyway_stream_audio::FeedId) {}
+    fn remove_unheard(&mut self, _: anyway_stream_audio::FeedId) -> bool {
+        false
+    }
     fn collect(&mut self) {}
     fn failed(&self) -> Option<String> {
         None

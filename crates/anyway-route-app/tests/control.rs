@@ -78,6 +78,38 @@ impl Drop for Folder {
     }
 }
 
+/// Measures what it is told to: by send ID and channel (from 0), and by output (from 0). Not
+/// said: not measured.
+#[derive(Clone, Default)]
+struct Loud {
+    on: Arc<AtomicBool>,
+    sends: Arc<Mutex<std::collections::BTreeMap<(u32, usize), f32>>>,
+    receives: Arc<Mutex<std::collections::BTreeMap<usize, f32>>>,
+}
+
+impl anyway_route_core::levels::LevelSource for Loud {
+    fn watch(&mut self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+    }
+    fn read(
+        &mut self,
+        plan: &anyway_route_core::levels::LevelPlan,
+    ) -> anyway_route_core::levels::MeterFrame {
+        use anyway_route_core::levels::Level;
+        let mut frame = plan.unmeasured();
+        let (sends, receives) = (self.sends.lock().unwrap(), self.receives.lock().unwrap());
+        for ((id, _), channels) in plan.sends.iter().zip(&mut frame.sends) {
+            for (ch, l) in channels.iter_mut().enumerate() {
+                *l = sends.get(&(*id, ch)).map(|db| Level::new(*db, db - 3.0));
+            }
+        }
+        for (output, l) in frame.receives.iter_mut().enumerate() {
+            *l = receives.get(&output).map(|db| Level::new(*db, db - 3.0));
+        }
+        frame
+    }
+}
+
 /// An engine's face served on loopback, on a runtime of its own; dropped, it is gone.
 struct Face {
     core: Shared,
@@ -104,6 +136,22 @@ impl Face {
 
     /// [`Face::serve_at`], saying a device ID (`id`) or none.
     fn serve_with(dir: &Folder, file: &str, name: &str, mode: Mode, port: u16, id: bool) -> Face {
+        Face::serve_loud(dir, file, name, mode, port, id, 2, None)
+    }
+
+    /// [`Face::serve_with`] with `outputs` outputs, and levels measured by `loud`: without, as
+    /// an engine from before them.
+    #[allow(clippy::too_many_arguments)]
+    fn serve_loud(
+        dir: &Folder,
+        file: &str,
+        name: &str,
+        mode: Mode,
+        port: u16,
+        id: bool,
+        outputs: u16,
+        loud: Option<Loud>,
+    ) -> Face {
         let core = Arc::new(Mutex::new(Core::open_with(
             Store::at(dir.0.join(file)).with_mode(mode),
             None,
@@ -112,7 +160,10 @@ impl Face {
                 card: Some(anyway_route_core::patch::CardKind::Virtual),
                 name: name.into(),
                 device: None,
-                outputs: vec!["Speakers L".into(), "Speakers R".into()],
+                outputs: match outputs {
+                    2 => vec!["Speakers L".into(), "Speakers R".into()],
+                    n => (1..=n).map(|n| format!("Out {n}")).collect(),
+                },
                 input_device: None,
                 inputs: vec!["Mic".into(), "Line".into()],
                 send_name: name.into(),
@@ -132,7 +183,10 @@ impl Face {
             .enable_all()
             .build()
             .unwrap();
-        let face = control::build(core.clone(), clock);
+        let mut face = control::build(core.clone(), clock);
+        if let Some(loud) = loud {
+            face = face.with_levels(Box::new(loud));
+        }
         let served = runtime
             .block_on(control::serve_on(
                 face,
@@ -831,6 +885,13 @@ struct Way {
     narrow: Arc<std::sync::atomic::AtomicUsize>,
     /// How long everything takes, in ms, each way.
     takes: Arc<std::sync::atomic::AtomicU64>,
+    /// How many bytes and messages the engine has said.
+    said: Arc<(
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    )>,
+    /// The engine is one from before `Anyway Routes`: a question for that object reaches none.
+    older: Arc<AtomicBool>,
     /// How the phone's connections ended, in turn.
     ended: Arc<Mutex<Vec<Ended>>>,
 }
@@ -851,12 +912,15 @@ impl Way {
             more: Arc::default(),
             narrow: Arc::default(),
             takes: Arc::default(),
+            older: Arc::default(),
+            said: Arc::default(),
             ended: Arc::default(),
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
         let (narrow, hangs, came) = (way.narrow.clone(), way.hangs.clone(), way.came.clone());
         let (disk, changed) = (way.disk.clone(), way.changed.clone());
+        let (older, said_all) = (way.older.clone(), way.said.clone());
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -893,12 +957,15 @@ impl Way {
                 // The questions for the engine's endpoints not yet answered.
                 let lists = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
                 let (asked_for, more, narrow) = (lists.clone(), more.clone(), narrow.clone());
+                let said_all = said_all.clone();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     'way: for (due, said) in answered {
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
+                            said_all.0.fetch_add(pdu.len(), Ordering::Relaxed);
+                            said_all.1.fetch_add(1, Ordering::Relaxed);
                             let pdu = swollen(&pdu, &asked_for, more.load(Ordering::Relaxed));
                             let most = match narrow.load(Ordering::Relaxed) {
                                 0 => pdu.len(),
@@ -918,7 +985,7 @@ impl Way {
                 });
                 let (of, at_change) = (passes.clone(), at_change.clone());
                 let (hangs, came, disk) = (hangs.clone(), came.clone(), disk.clone());
-                let changed = changed.clone();
+                let (changed, older) = (changed.clone(), older.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut waiting: Vec<Vec<u8>> = Vec::new();
@@ -937,7 +1004,14 @@ impl Way {
                         };
                         std::thread::sleep(due.saturating_duration_since(Instant::now()));
                         framer.push(&said);
-                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                        while let Ok(Some(mut pdu)) = framer.next_pdu() {
+                            if older.load(Ordering::Relaxed) {
+                                let there =
+                                    pdu.windows(4).position(|w| w == 64001u32.to_be_bytes());
+                                if let Some(at) = there {
+                                    pdu[at + 3] += 1;
+                                }
+                            }
                             // The type of a message is its 8th byte: 4, a keep-alive.
                             let alive = pdu.get(7) == Some(&4);
                             {
@@ -1020,7 +1094,15 @@ impl Way {
     /// An engine of its own and a phone that has read it over this way.
     fn mirrored(dir: &Folder) -> (Face, Way, Arc<MobileCore>, String) {
         let face = Face::serve(dir, "l.toml", "Slow", Mode::Normal);
+        let (way, core, id) = Way::another(dir, &face, false);
+        (face, way, core, id)
+    }
+
+    /// A phone with its files in `dir` that has read `face` over a way of its own, which says it
+    /// is an engine without `Anyway Routes` when `older`.
+    fn another(dir: &Folder, face: &Face, older: bool) -> (Way, Arc<MobileCore>, String) {
         let way = Way::to(face.port);
+        way.older.store(older, Ordering::Relaxed);
         let core = phone(dir);
         add_live(&core, "127.0.0.1", way.port);
         let id = format!("127.0.0.1:{}", way.port);
@@ -1028,7 +1110,7 @@ impl Way {
             core.device(id.clone())
                 .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
         });
-        (face, way, core, id)
+        (way, core, id)
     }
 }
 
@@ -1046,7 +1128,8 @@ fn changes(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>) -> bool {
             lists.lock().unwrap().insert(m.handle);
         }
     }
-    let here = |target| target == 1 || target == objects::STREAMS;
+    // The last: single entries of a map (`Anyway Routes`).
+    let here = |target| target == 1 || target == objects::STREAMS || target == 64001;
     messages.iter().any(|m| here(m.target) && m.param_count > 0)
 }
 
@@ -1434,39 +1517,97 @@ fn an_engine_is_asked_now_and_then_whether_it_answers() {
 }
 
 /// The phone presses in the moment in which somebody else changes the engine: what the engine
-/// says of that comes between its answer to the phone's read and that to its change.
+/// says of that comes between its answer to the phone's read and that to its change. An engine
+/// that takes whole maps only: the other's change to the same stream may be undone, so it is
+/// said. One that takes single entries: both are made, and nobody is told to look, unless it is
+/// the very output that was pressed.
 #[test]
 fn a_change_of_somebody_else_at_the_same_moment_is_said() {
-    let dir = Folder::new("somebody");
-    let (face, way, core, id) = Way::mirrored(&dir);
-    want(&core, &id, 1, true).unwrap();
-    want(&core, &id, 2, true).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    way.there_and_back(2_000);
-    let press = {
-        let (core, id) = (core.clone(), id.clone());
-        std::thread::spawn(move || want(&core, &id, 2, false))
-    };
-    // Read at 1 s, changed at 3 s.
-    std::thread::sleep(Duration::from_secs(2));
-    {
-        let mut c = lock(&face.core);
-        let id = c.patch().subscriptions[0].id;
-        let left = vec![MapEntry {
-            output: 2,
-            channel: 1,
-        }];
-        c.set_map(5_000, 6_000, id, left).unwrap();
+    for (older, same) in [(true, false), (false, false), (false, true)] {
+        let dir = Folder::new(&format!("somebody-{older}-{same}"));
+        let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+        let (way, core, id) = Way::another(&dir, &face, older);
+        want(&core, &id, 1, true).unwrap();
+        want(&core, &id, 2, true).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        way.there_and_back(2_000);
+        let press = {
+            let (core, id) = (core.clone(), id.clone());
+            std::thread::spawn(move || want(&core, &id, 2, false))
+        };
+        // Read at 1 s, changed at 3 s.
+        std::thread::sleep(Duration::from_secs(2));
+        {
+            let mut c = lock(&face.core);
+            let id = c.patch().subscriptions[0].id;
+            let left = match same {
+                true => [(1, 1), (2, 2)].to_vec(),
+                false => vec![(2, 1)],
+            };
+            let left = left.into_iter();
+            let left = left.map(|(output, channel)| MapEntry { output, channel });
+            c.set_map(5_000, 6_000, id, left.collect()).unwrap();
+        }
+        let said = press.join().unwrap();
+        if older || same {
+            let reason = "Somebody changed this at the same moment. Look.".into();
+            assert_eq!(said, Err(CoreError::Refused { reason }), "{older} {same}");
+        } else {
+            assert_eq!(said, Ok(()));
+            assert!(played_on(&face, 1).is_empty() && played_on(&face, 2).is_empty());
+        }
+        // The next one, with nobody else there, is as any.
+        assert_eq!(want(&core, &id, 1, false), Ok(()));
+        assert!(played_on(&face, 1).is_empty());
     }
-    assert_eq!(
-        press.join().unwrap(),
-        Err(CoreError::Refused {
-            reason: "Somebody changed this at the same moment. Look.".into()
-        })
-    );
-    // The next one, with nobody else there, is as any.
-    assert_eq!(want(&core, &id, 1, false), Ok(()));
-    assert!(played_on(&face, 1).is_empty());
+}
+
+/// Two phones press in one instant, each on another output of one stream, ten times each way:
+/// both on, both off, and one on as the other takes the subscription's last route away. Each gets
+/// what it pressed, and both are told so.
+#[test]
+fn two_phones_that_press_at_once_both_get_what_they_pressed() {
+    let (dir, other) = (Folder::new("two-a"), Folder::new("two-b"));
+    let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+    let phones = [&dir, &other].map(|d| Way::another(d, &face, false));
+    let far = |ms| phones.iter().for_each(|p| p.0.there_and_back(ms));
+    // What each wants of its output, given what is there before.
+    let kinds = [
+        ([false, false], [true, true]),
+        ([true, true], [false, false]),
+        ([true, false], [false, true]),
+    ];
+    let mut kept = [0; 3];
+    for _ in 0..10 {
+        for (kind, (before, after)) in kinds.iter().enumerate() {
+            far(0);
+            for output in [1u16, 2] {
+                let on = before[usize::from(output) - 1];
+                want(&phones[0].1, &phones[0].2, output, on).unwrap();
+            }
+            // Both have seen it, so that both begin at the same.
+            until("both show it", || {
+                phones.iter().all(|(_, core, id)| {
+                    (0..2).all(|i| shown_on(core, id, i + 1).is_some() == before[i])
+                })
+            });
+            far(200);
+            let at_once = std::sync::Barrier::new(2);
+            let said = std::thread::scope(|s| {
+                let press = |i: usize| {
+                    let ((_, core, id), at_once) = (&phones[i], &at_once);
+                    s.spawn(move || {
+                        at_once.wait();
+                        want(core, id, i as u16 + 1, after[i])
+                    })
+                };
+                [press(0), press(1)].map(|p| p.join().unwrap())
+            });
+            let holds = [1, 2].map(|output| !played_on(&face, output).is_empty());
+            kept[kind] += usize::from(said == [Ok(()), Ok(())] && holds == *after);
+        }
+    }
+    assert_eq!(kept, [10; 3], "both on, both off, one on as the last goes");
 }
 
 /// Somebody else changes something the pick has nothing to do with at that moment: another send,
@@ -2803,33 +2944,31 @@ fn an_engine_added_while_connected_is_known_again() {
     until("Alpha is gone", || !core.devices()[0].reachable);
     let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
     named(&b, 2);
-    until("Bravo is asked about", || {
-        core.question(id.clone()).is_some()
-    });
+    let there = |name: &str| {
+        let mut rows = core.devices().into_iter();
+        rows.find(|d| d.reachable && d.name == name).map(|d| d.id)
+    };
+    until("Bravo has a row of its own", || there("Bravo").is_some());
     // What was read about Alpha does nothing to Bravo.
-    assert!(matches!(
-        core.use_this_one(alpha.clone()),
-        Err(CoreError::Refused { .. })
-    ));
     assert!(matches!(
         core.pair(alpha.clone(), None),
         Err(CoreError::Refused { .. })
     ));
-    let bravo = core.shown_device(id.clone()).unwrap();
+    let bravo = core.shown_device(there("Bravo").unwrap()).unwrap();
+    let bravo = anyway_route_app::ShownDevice {
+        id: id.clone(),
+        ..bravo
+    };
     assert!(
         matches!(core.forget(bravo), Err(CoreError::Refused { .. })),
         "it is Alpha that is saved"
     );
     // Bravo goes: nobody else answers there any more.
     b.gone();
-    until("no other device answers", || {
-        core.question(id.clone()).is_none()
-    });
+    until("nobody answers", || there("Bravo").is_none());
     let c = Face::serve_at(&dir, "c.toml", "Charlie", Mode::Normal, port);
     named(&c, 3);
-    until("Charlie is asked about", || {
-        core.question(id.clone()).is_some()
-    });
+    until("Charlie is there", || there("Charlie").is_some());
     // Forget is about the saved one.
     assert_eq!(core.saved_device(id.clone()).unwrap().name, "Alpha");
     let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{port}");
@@ -2841,23 +2980,18 @@ fn an_engine_added_while_connected_is_known_again() {
     let charlie = core
         .ask_engine(format!("anyway://engine?v=1&a=127.0.0.1:{port}"))
         .unwrap();
-    // Alpha is saved there: not in its place without the person's word, both names shown.
-    assert!(matches!(
-        core.pair(charlie.clone(), None),
-        Err(CoreError::Refused { .. })
-    ));
-    let saved = core.pair_replaces(charlie.clone()).unwrap();
-    assert_eq!(saved.name, "Alpha");
-    core.pair(charlie, Some(saved)).unwrap();
+    // Alpha is saved there, and stays: Charlie is saved beside it.
+    assert_eq!(core.pair_replaces(charlie.clone()), None);
+    let new = core.pair(charlie, None).unwrap();
     let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
-    assert!(kept.contains(&"03".repeat(16)), "saved at once: {kept}");
-    assert!(!kept.contains(&"01".repeat(16)), "in Alpha's place: {kept}");
-    until("the row is Charlie's", || {
-        let row = &core.devices()[0];
-        row.reachable && row.name == "Charlie"
-    });
-    assert_eq!(core.question(id.clone()), None);
+    for n in ["01", "03"] {
+        assert!(kept.contains(&n.repeat(16)), "saved at once: {kept}");
+    }
+    assert_eq!(there("Charlie"), Some(new));
     core.forget(core.saved_device(id).unwrap()).unwrap();
+    let left: Vec<String> = core.devices().into_iter().map(|d| d.name).collect();
+    // Bravo was only found: it leaves by itself.
+    assert_eq!(left, ["Bravo", "Charlie"]);
 }
 
 /// Listening goes on when the person adds, by its name, the very engine it plays from by the
@@ -3566,6 +3700,9 @@ impl anyway_route::sink::Sink for Watched {
     fn remove(&mut self, id: anyway_stream_audio::FeedId) {
         self.inner.remove(id)
     }
+    fn remove_unheard(&mut self, id: anyway_stream_audio::FeedId) -> bool {
+        self.inner.remove_unheard(id)
+    }
     fn collect(&mut self) {
         self.inner.collect()
     }
@@ -4090,7 +4227,7 @@ fn a_plan_and_what_became_of_a_take_are_kept_when_the_app_is_closed() {
         "{s}"
     );
     let l = lock_list(&core);
-    assert_eq!(l["steps"][0]["after"], ". Off as before", "{l}");
+    assert_eq!(l["steps"][0]["after"], ". Stays off", "{l}");
     assert!(played_on(&face, 1).is_empty());
     core.lock().again(&core.route_view());
     press_take(&core, "Take 1");
@@ -4127,7 +4264,7 @@ fn what_an_engine_silent_at_the_take_plays_is_said_once_it_answers_again() {
     assert_eq!(step()["after"], "", "nothing is known of it");
     way.hangs(false);
     until("it is said what it plays", || {
-        step()["after"] == ". Off as before"
+        step()["after"] == ". Stays off"
     });
     assert_eq!(step()["red"], "the device did not answer");
     assert!(way.none_ended());
@@ -4506,15 +4643,15 @@ fn the_owners_way_from_a_first_start_to_a_restart() {
     let ear = |ear: Ear, channel: u16| cell(col_key(LISTEN_DEVICE, ear.output()), channel);
 
     // One press, and it is heard.
-    assert_eq!(pressed(&core, "direct", &ear(Ear::Left, 1)).1, None);
+    pressed(&core, "direct", &ear(Ear::Left, 1));
     assert_eq!(core.listen_patch().left.map(|s| s.channel), Some(1));
 
     assert!(!press_lock(&core));
     assert_eq!(lock_state(&core)["mode"], "locked");
     assert!(!press_lock(&core));
     assert_eq!(lock_state(&core)["mode"], "edit");
-    assert_eq!(pressed(&core, "edit", &cell(col_key(&id, 1), 1)).1, None);
-    assert_eq!(pressed(&core, "edit", &ear(Ear::Right, 2)).1, None);
+    pressed(&core, "edit", &cell(col_key(&id, 1), 1));
+    pressed(&core, "edit", &ear(Ear::Right, 2));
     assert!(played_on(&face, 1).is_empty() && core.listen_patch().right.is_none());
     press_take(&core, "Take 2");
     core.take();
@@ -4542,7 +4679,6 @@ fn the_owners_way_from_a_first_start_to_a_restart() {
     drop(core);
     let core = phone(&dir);
     found(&core, "Booth");
-    assert!(core.question(id.clone()).is_none());
     assert_eq!(played_on(&face, 1), ["Stage"]);
     stop.store(true, Ordering::Relaxed);
 }
@@ -4812,17 +4948,29 @@ fn read_whole(core: &MobileCore, face: &Face, name: &str) -> bool {
     })
 }
 
-/// What a press answers: what was done in words, and the device to be asked about first.
-fn pressed(core: &MobileCore, mode: &str, cell: &str) -> (String, Option<String>) {
+/// What a press answers: what was done, in words.
+fn pressed(core: &MobileCore, mode: &str, cell: &str) -> String {
     let said = core.act(mode.into(), cell.into()).unwrap();
     let said: serde_json::Value = serde_json::from_str(&said).unwrap();
-    let text = |k: &str| said[k].as_str().map(String::from);
-    (text("said").unwrap_or_default(), text("ask"))
+    said["said"].as_str().unwrap_or_default().to_string()
 }
 
-/// A press soon after another device came in the place of one is held back: a second later it is not.
-fn settled() {
-    std::thread::sleep(Duration::from_millis(1_100));
+/// The row of the device called `name` that is there now, once it is read.
+fn there(core: &MobileCore, name: &str) -> String {
+    let find = || {
+        let mut rows = core.devices().into_iter();
+        let id = rows.find(|d| d.reachable && d.name == name)?.id;
+        let read = !core.device(id.clone())?.outputs.is_empty();
+        read.then_some(id)
+    };
+    until(name, || find().is_some());
+    find().unwrap()
+}
+
+/// Whether the device of row `id` is listed and not found.
+fn not_found(core: &MobileCore, id: &str) -> bool {
+    let rows = core.devices();
+    rows.iter().any(|d| d.id == id && !d.reachable)
 }
 
 /// The owner's first evening with the phone, 2026-12-28: a first start, two engines only found (the
@@ -4855,7 +5003,6 @@ fn from_a_first_start_what_is_only_found_is_planned_taken_and_plays() {
         let made = core.set_port_name(id.clone(), output, 1, name.into());
         assert_eq!(made, Ok(()));
     }
-    assert!(core.question(id.clone()).is_none());
     assert!(
         !core.can_forget(id.clone()),
         "used, and not saved as theirs"
@@ -4864,13 +5011,9 @@ fn from_a_first_start_what_is_only_found_is_planned_taken_and_plays() {
 
     let core = phone(&dir);
     found_whole(&core, &mac, "Mac mini");
-    assert!(
-        core.question(id.clone()).is_none(),
-        "renamed by the app itself"
-    );
     // In Direct at once: off again.
     let cell = crossing_from(&core, &pi_found(&core, &pi), &id, 1);
-    assert_eq!(pressed(&core, "direct", &cell).1, None);
+    pressed(&core, "direct", &cell);
     assert!(played_on(&mac, 1).is_empty());
 }
 
@@ -4879,122 +5022,7 @@ fn pi_found(core: &MobileCore, pi: &Face) -> String {
     pi.id()
 }
 
-/// Another device answers at the address of one that was used. It is shown as what it is, and a press
-/// on it is asked about before anything is planned or switched, in Edit and in Direct, as the one that
-/// receives and as the one that sends. "Not now" is not asked again, nor is "Use it", also after a
-/// restart; a third device is.
-#[test]
-fn another_device_in_the_place_of_a_used_one_is_asked_about_once_before_it_is_planned_on() {
-    let dir = Folder::new("open-other");
-    let desk = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
-    let stage = Face::serve(&dir, "b.toml", "Stage left", Mode::Normal);
-    let (id, port) = (stage.id(), stage.port);
-    let core = phone(&dir);
-    found_whole(&core, &desk, "Desk");
-    found_whole(&core, &stage, "Stage left");
-    let onto = |core: &MobileCore| crossing_from(core, &desk.id(), &id, 1);
-    pressed(&core, "direct", &onto(&core));
-    assert_eq!(played_on(&stage, 1), ["Desk"]);
-    stage.gone();
-    let foh = Face::serve_at(&dir, "c.toml", "FOH", Mode::Normal, port);
-    until("FOH is read there", || read_whole(&core, &foh, "FOH"));
-    settled();
-    let iso = anyway_route_core::view::isolated;
-    let q = core.question(id.clone()).unwrap();
-    let ask = format!(
-        "{} answers where {} was. Use it?",
-        iso("FOH"),
-        iso("Stage left")
-    );
-    assert_eq!((q.ask.as_str(), q.asked), (ask.as_str(), false));
-    assert_eq!((q.yes.as_str(), q.no.as_str()), ("Use it", "Not now"));
-    assert_eq!(
-        pressed(&core, "direct", &onto(&core)),
-        (String::new(), Some(id.clone()))
-    );
-    let from = crossing_from(&core, &id, &desk.id(), 1);
-    assert_eq!(pressed(&core, "direct", &from).1, Some(id.clone()));
-    // Its fields, by whatever way: refused, in the same words.
-    assert_eq!(
-        core.set_location(id.clone(), "Here".into()),
-        Err(CoreError::Refused {
-            reason: q.said.clone()
-        })
-    );
-    core.not_now(q.shown);
-    into_edit(&core);
-    assert_eq!(pressed(&core, "edit", &onto(&core)).1, Some(id.clone()));
-    // And an ear that would play what it sends.
-    let from: serde_json::Value = serde_json::from_str(&from).unwrap();
-    let heard = serde_json::json!({
-        "type": "cell", "row": from["row"], "col": col_key(LISTEN_DEVICE, 1),
-    });
-    let ear = pressed(&core, "edit", &heard.to_string());
-    assert_eq!(ear.1, Some(id.clone()));
-    assert_eq!(lock_state(&core)["word"], "Edit", "nothing is planned");
-    assert!(core.question(id.clone()).unwrap().asked);
-    assert!(played_on(&foh, 1).is_empty() && played_on(&desk, 1).is_empty());
-    drop(core);
-
-    let core = phone(&dir);
-    found_whole(&core, &desk, "Desk");
-    found_whole(&core, &foh, "FOH");
-    let q = core.question(id.clone()).unwrap();
-    assert!(q.asked, "the answer stays");
-    core.use_this_one(q.shown.clone()).unwrap();
-    assert!(core.question(id.clone()).is_none());
-    assert_eq!(core.use_this_one(q.shown.clone()), Err(CoreError::NotFound));
-    pressed(&core, "direct", &onto(&core));
-    assert_eq!(played_on(&foh, 1), ["Desk"]);
-    foh.gone();
-    let third = Face::serve_at(&dir, "d.toml", "Stage left", Mode::Normal, port);
-    until("a third is read there", || {
-        read_whole(&core, &third, "Stage left")
-    });
-    settled();
-    // What was read of FOH does nothing to it.
-    assert!(core.question(id.clone()).is_some_and(|q| !q.asked));
-    assert!(matches!(
-        core.use_this_one(q.shown),
-        Err(CoreError::Refused { .. })
-    ));
-    assert_eq!(pressed(&core, "direct", &onto(&core)).1, Some(id.clone()));
-    assert!(played_on(&third, 1).is_empty());
-}
-
-/// A replacement of the same name at another address is asked about as well; a second device of that
-/// name beside the first is not.
-#[test]
-fn another_device_of_a_used_ones_name_is_asked_about_while_that_one_is_gone() {
-    let dir = Folder::new("open-name");
-    let desk = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
-    let pi = Face::serve(&dir, "b.toml", "Pi", Mode::Normal);
-    let core = phone(&dir);
-    found_whole(&core, &desk, "Desk");
-    found_whole(&core, &pi, "Pi");
-    pressed(
-        &core,
-        "direct",
-        &crossing_from(&core, &desk.id(), &pi.id(), 1),
-    );
-    let other = Face::serve(&dir, "c.toml", "Pi", Mode::Normal);
-    found_whole(&core, &other, "Pi");
-    assert!(core.question(other.id()).is_none(), "both are there");
-    pi.gone();
-    until("the used one is gone, and it is asked", || {
-        core.question(other.id()).is_some()
-    });
-    let q = core.question(other.id()).unwrap();
-    let iso = anyway_route_core::view::isolated;
-    let ask = format!("Another device answers as {}. Use it?", iso("Pi"));
-    assert_eq!(q.ask, ask);
-    let cell = crossing_from(&core, &desk.id(), &other.id(), 1);
-    assert_eq!(pressed(&core, "direct", &cell).1, Some(other.id()));
-    assert!(played_on(&other, 1).is_empty());
-}
-
 /// Planned on one device, and another is there by the TAKE: nothing reaches it, and the list says so.
-/// Only then is it asked about, at the next press.
 #[test]
 fn a_take_never_reaches_another_device_than_the_one_it_was_planned_on() {
     let dir = Folder::new("open-take");
@@ -5011,9 +5039,7 @@ fn a_take_never_reaches_another_device_than_the_one_it_was_planned_on() {
     press_edit(&core, crossing_from(&core, &desk.id(), &desk.id(), 2));
     stage.gone();
     let other = Face::serve_at(&dir, "c.toml", "Stage left", Mode::Normal, port);
-    until("the other is read there", || {
-        read_whole(&core, &other, "Stage left")
-    });
+    assert_ne!(there(&core, "Stage left"), format!("127.0.0.1:{port}"));
     until("both are out of the take", || {
         lock_state(&core)["word"] == "Take 1"
     });
@@ -5023,39 +5049,57 @@ fn a_take_never_reaches_another_device_than_the_one_it_was_planned_on() {
     assert!(played_on(&desk, 1).is_empty());
     assert_eq!(played_on(&desk, 2), ["Desk"]);
     let l = lock_list(&core).to_string();
-    assert!(l.contains("Stage left is another device now"), "{l}");
+    assert!(l.contains("Stage left"), "{l}");
 }
 
-/// A press within a second of another device coming in a place is not taken for it, though neither
-/// was ever used.
+/// Another device answers at the address of one that was used: a row of its own, under its own
+/// name, and it is planned on and switched at once. The used one stays, not found, with its route;
+/// no act on it reaches the other, and when it is back, at any address, its row lives again.
 #[test]
-fn a_press_as_another_device_comes_is_held_back() {
-    let dir = Folder::new("open-came");
-    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
-    let port = a.port;
+fn another_device_at_a_used_ones_address_works_at_once_and_takes_nothing_of_it() {
+    let dir = Folder::new("open-other");
+    let desk = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let stage = Face::serve(&dir, "b.toml", "Stage left", Mode::Normal);
+    let (old, port) = (stage.id(), stage.port);
+    let identity = lock(&stage.core).identity();
     let core = phone(&dir);
-    found_whole(&core, &a, "Alpha");
-    a.gone();
-    let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
-    until("Bravo is read there", || read_whole(&core, &b, "Bravo"));
-    let cell = crossing_of(&core, &b.id(), 1);
-    assert_eq!(
-        core.act("direct".into(), cell.clone()),
-        Err(CoreError::Refused {
-            reason: anyway_route_core::view::PRESS_MOVED.into()
-        })
-    );
-    settled();
-    assert_eq!(
-        pressed(&core, "direct", &cell).1,
-        None,
-        "never used: not asked"
-    );
-    assert_eq!(played_on(&b, 1), ["Bravo"]);
+    found_whole(&core, &desk, "Desk");
+    found_whole(&core, &stage, "Stage left");
+    let onto = |id: &str| crossing_from(&core, &desk.id(), id, 1);
+    let on_old = onto(&old);
+    pressed(&core, "direct", &on_old);
+    assert_eq!(played_on(&stage, 1), ["Desk"]);
+    stage.gone();
+    let foh = Face::serve_at(&dir, "c.toml", "FOH", Mode::Normal, port);
+    let new = there(&core, "FOH");
+    assert_ne!(new, old);
+    assert!(not_found(&core, &old));
+    assert_eq!(core.device_note(new.clone()), None);
+    // What is on the screen since before, whatever is done with it.
+    assert!(core.act_to("direct".into(), on_old, false).is_err());
+    assert!(core.set_name(old.clone(), "X".into()).is_err());
+    assert!(core.set_location(old.clone(), "X".into()).is_err());
+    assert!(played_on(&foh, 1).is_empty());
+    pressed(&core, "direct", &onto(&new));
+    assert_eq!(played_on(&foh, 1), ["Desk"]);
+    assert_eq!(core.set_location(new.clone(), "Here".into()), Ok(()));
+    let page = core.route_view().device_page(new.clone()).unwrap();
+    assert!(page.contains(&format!("127.0.0.1:{port}\"")), "{page}");
+    // It is back, elsewhere.
+    let back = Face::serve(&dir, "b2.toml", "Stage left", Mode::Normal);
+    lock(&back.core).set_identity(identity);
+    core.found_nearby("127.0.0.1".into(), back.port, "Stage left".into());
+    until("its row lives again", || {
+        core.devices().iter().any(|d| d.id == old && d.reachable)
+    });
+    assert_eq!(there(&core, "Stage left"), old);
+    assert_eq!(core.set_location(old.clone(), "There".into()), Ok(()));
+    assert_eq!(core.devices().len(), 3);
+    assert_eq!(core.shown_device(old).unwrap().address, back.id());
 }
 
-/// A device without an ID is told by its name: the same name again is not asked about, another is, and
-/// a rename from the app or on its own connection is none.
+/// A device without an ID is told by its name at its address: the same name again is the same one,
+/// another is another; a rename on its own connection is none.
 #[test]
 fn a_device_without_an_id_is_told_by_its_name() {
     let dir = Folder::new("open-bare");
@@ -5063,23 +5107,21 @@ fn a_device_without_an_id_is_told_by_its_name() {
     let (id, port) = (a.id(), a.port);
     let core = phone(&dir);
     found_whole(&core, &a, "Amp");
-    assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
     assert_eq!(core.set_name(id.clone(), "Amp 2".into()), Ok(()));
     assert_eq!(core.set_location(id.clone(), "There".into()), Ok(()));
     a.gone();
     let b = Face::serve_with(&dir, "b.toml", "Amp 2", Mode::Normal, port, false);
     until("the same name", || read_whole(&core, &b, "Amp 2"));
-    assert!(core.question(id.clone()).is_none());
     b.gone();
-    let c = Face::serve_with(&dir, "c.toml", "Booth", Mode::Normal, port, false);
-    until("another name", || read_whole(&core, &c, "Booth"));
-    let q = core.question(id.clone()).unwrap();
-    assert!(core.set_location(id.clone(), "Here".into()).is_err());
-    core.use_this_one(q.shown).unwrap();
-    assert_eq!(core.set_location(id, "Here".into()), Ok(()));
+    let _c = Face::serve_with(&dir, "c.toml", "Booth", Mode::Normal, port, false);
+    let booth = there(&core, "Booth");
+    assert_ne!(booth, id);
+    assert!(not_found(&core, &id));
+    assert!(core.set_location(id, "Here".into()).is_err());
+    assert_eq!(core.set_location(booth, "Here".into()), Ok(()));
 }
 
-/// A used engine whose device ID was not read at first is taken for another only until it says it.
+/// An engine whose device ID could not be read at first is another by its name, until it says it.
 #[test]
 fn a_device_that_says_its_id_late_is_itself_again() {
     let dir = Folder::new("open-late");
@@ -5091,53 +5133,13 @@ fn a_device_that_says_its_id_late_is_itself_again() {
     assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
     a.gone();
     let b = Face::serve_with(&dir, "a2.toml", "Alpha", Mode::Normal, port, false);
-    until("taken for another", || core.question(id.clone()).is_some());
+    until("Alpha is gone", || not_found(&core, &id));
+    assert_ne!(there(&core, "Alpha"), id);
     lock(&b.core).set_identity(identity);
     until("Alpha is itself again", || {
-        core.question(id.clone()).is_none()
+        core.devices().iter().any(|d| d.id == id && d.reachable)
     });
     assert_eq!(core.set_location(id, "There".into()), Ok(()));
-}
-
-/// One the person added is saved, and asked about in the same way: the row says what is there, and its
-/// own name is what Forget names.
-#[test]
-fn another_engine_at_a_saved_address_is_asked_about() {
-    let dir = Folder::new("open-saved");
-    let row = |core: &MobileCore| core.devices().into_iter().next().unwrap();
-    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
-    let (id, port) = (a.id(), a.port);
-    let core = phone(&dir);
-    add_live(&core, "127.0.0.1", port);
-    assert!(core.question(id.clone()).is_none(), "whoever answers first");
-    a.gone();
-    until("Alpha is gone", || !row(&core).reachable);
-    let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
-    until("Bravo is read there", || read_whole(&core, &b, "Bravo"));
-    let q = core.question(id.clone()).unwrap();
-    assert_eq!(core.device_note(id.clone()), Some(q.said));
-    assert_eq!(core.saved_device(id.clone()).unwrap().name, "Alpha");
-    drop(core);
-
-    let core = phone_elsewhere(&dir);
-    until("asked after a restart", || {
-        core.question(id.clone()).is_some()
-    });
-    core.use_this_one(core.shown_device(id.clone()).unwrap())
-        .unwrap();
-    assert_eq!(
-        (core.question(id.clone()), core.device_note(id.clone())),
-        (None, None)
-    );
-    assert_eq!(core.saved_device(id.clone()).unwrap().name, "Bravo");
-    let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
-    assert!(
-        kept.contains(" Bravo") && !kept.contains(" Alpha"),
-        "{kept}"
-    );
-    // Forgotten, it is as one never seen.
-    core.forget(core.saved_device(id.clone()).unwrap()).unwrap();
-    assert!(core.devices().is_empty());
 }
 
 /// The device's page has what the engine says of itself: the phone asks for it.
@@ -5163,4 +5165,685 @@ fn a_devices_page_has_its_model_and_version() {
         "as the engine says it"
     );
     assert!(facts.values().all(|v| *v != "—"), "{facts:?}");
+}
+
+/// The marks the phone's shell has, as it is told them.
+#[derive(Clone, Default)]
+struct Marks {
+    are: Arc<Mutex<std::collections::BTreeMap<String, anyway_route_app::levels::LevelMark>>>,
+    told: Arc<Mutex<Vec<(Instant, usize)>>>,
+}
+
+impl Marks {
+    fn of(core: &MobileCore) -> Marks {
+        let marks = Marks::default();
+        let its = marks.clone();
+        core.levels().tell(Some(Arc::new(move |changed| {
+            its.told
+                .lock()
+                .unwrap()
+                .push((Instant::now(), changed.len()));
+            let mut are = its.are.lock().unwrap();
+            are.extend(changed.into_iter().map(|m| (m.key.clone(), m)));
+        })));
+        marks
+    }
+
+    /// "·" not measured, "[]" silent, "[7]" signal and how long, "[!]" clip.
+    fn is(&self, key: &str) -> String {
+        use anyway_route_app::levels::LevelState::*;
+        let are = self.are.lock().unwrap();
+        match are.get(key).map(|m| (m.state, m.bar)) {
+            None | Some((NotMeasured, _)) => "·".into(),
+            Some((Silent, _)) => "[]".into(),
+            Some((Signal, n)) => format!("[{n}]"),
+            Some((Clip, _)) => "[!]".into(),
+        }
+    }
+}
+
+/// The key of the matrix's row of channel `ch` of the send `name`, once it is drawn.
+fn row_of(core: &MobileCore, name: &str, ch: u16) -> String {
+    let (from, to) = (format!("s\u{1}{name}\0"), format!("\u{1}{ch}"));
+    let row = || {
+        drawn_rows(core)
+            .into_iter()
+            .find(|r| r.starts_with(&from) && r.ends_with(&to))
+    };
+    until("the row is drawn", || row().is_some());
+    row().unwrap()
+}
+
+fn column_of(id: &str, output: u16) -> String {
+    anyway_route_core::view::matrix::col_key(id, output)
+}
+
+/// The keys of the matrix the phone draws.
+fn drawn_rows(core: &MobileCore) -> Vec<String> {
+    let rows: serde_json::Value = serde_json::from_str(&core.route_view().rows(vec![])).unwrap();
+    let rows = rows.as_array().unwrap().iter();
+    rows.filter_map(|r| r["key"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The levels of what is on the screen, and nothing asked of an engine for the rest: with no
+/// matrix on the screen, or the app not in front, no subscription is left and no engine measures.
+#[test]
+fn the_levels_of_what_is_on_the_screen_are_followed_and_no_others() {
+    let dir = Folder::new("levels");
+    let (desk, stage) = (Loud::default(), Loud::default());
+    let serve = |file: &str, name: &str, loud: &Loud| {
+        Face::serve_loud(
+            &dir,
+            file,
+            name,
+            Mode::Normal,
+            0,
+            true,
+            2,
+            Some(loud.clone()),
+        )
+    };
+    let (a, b) = (
+        serve("a.toml", "Desk", &desk),
+        serve("b.toml", "Stage", &stage),
+    );
+    let old = Face::serve(&dir, "c.toml", "Older", Mode::Normal);
+    let core = phone(&dir);
+    for face in [&a, &b, &old] {
+        add_live(&core, "127.0.0.1", face.port);
+    }
+    let marks = Marks::of(&core);
+    let send = lock(&a.core).patch().sends[0].id;
+    desk.sends
+        .lock()
+        .unwrap()
+        .extend([((send, 0), -30.0), ((send, 1), -90.0)]);
+    let rows = [row_of(&core, "Desk", 1), row_of(&core, "Desk", 2)];
+    // Nobody looks: nobody measures.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(core.levels().followed(), 0);
+    assert!(!desk.on.load(Ordering::Relaxed));
+
+    // Two rows of one engine, and the row of one that has no levels.
+    let quiet = row_of(&core, "Older", 1);
+    core.levels()
+        .show([rows[0].clone(), rows[1].clone(), quiet.clone()]);
+    until("told", || {
+        marks.is(&rows[0]) == "[7]" && marks.is(&rows[1]) == "[]"
+    });
+    assert_eq!(marks.is(&quiet), "·");
+    assert_eq!(core.levels().words(&rows[0]), "-30 dBFS peak, -33 RMS");
+    assert_eq!(core.levels().words(&quiet), "not measured");
+    // What it sends, and not what it receives; the other engine nothing.
+    assert_eq!(core.levels().followed(), 1);
+    assert!(!stage.on.load(Ordering::Relaxed));
+
+    // The other engine's column comes on, and the rows go: a scroll.
+    stage.receives.lock().unwrap().insert(1, 0.0);
+    let column = column_of(&b.id(), 2);
+    core.levels().show([column.clone(), column_of(&b.id(), 1)]);
+    until("a clip", || marks.is(&column) == "[!]");
+    assert_eq!(marks.is(&column_of(&b.id(), 1)), "·");
+    until("the first is let go of", || {
+        !desk.on.load(Ordering::Relaxed)
+    });
+    assert_eq!(core.levels().followed(), 1);
+
+    // The app goes behind, and is back: the same are followed again.
+    core.set_background(true);
+    until("none is followed", || !stage.on.load(Ordering::Relaxed));
+    assert_eq!(core.levels().followed(), 0);
+    until("and no old level stands", || marks.is(&column) == "·");
+    core.set_background(false);
+    until("followed again", || marks.is(&column) == "[!]");
+
+    // A sheet over the matrix.
+    core.levels().show([]);
+    until("none is followed", || !stage.on.load(Ordering::Relaxed));
+    assert_eq!((core.levels().followed(), core.levels().now()), (0, vec![]));
+
+    // On and off as quickly as a finger can: nothing is left behind.
+    for n in 0..40 {
+        core.levels().show([column.clone(), rows[0].clone()]);
+        std::thread::sleep(Duration::from_millis(n));
+        core.levels().show([]);
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(core.levels().followed(), 0);
+    assert!(!stage.on.load(Ordering::Relaxed) && !desk.on.load(Ordering::Relaxed));
+}
+
+/// The shell is told ten times a second at most, only of what looks different, and the screens
+/// are not read anew for it. An engine that goes is not measured, a second later at most.
+#[test]
+fn a_level_is_told_ten_times_a_second_at_most_and_draws_no_screen_anew() {
+    struct Draws(Arc<std::sync::atomic::AtomicUsize>);
+    impl anyway_route_app::CoreObserver for Draws {
+        fn core_changed(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let dir = Folder::new("levels-told");
+    let loud = Loud::default();
+    let face = Face::serve_loud(
+        &dir,
+        "a.toml",
+        "Desk",
+        Mode::Normal,
+        0,
+        true,
+        2,
+        Some(loud.clone()),
+    );
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let marks = Marks::of(&core);
+    let send = lock(&face.core).patch().sends[0].id;
+    let set = |db| {
+        loud.sends
+            .lock()
+            .unwrap()
+            .extend([((send, 0), db), ((send, 1), -20.0)])
+    };
+    set(-30.0);
+    let rows = [row_of(&core, "Desk", 1), row_of(&core, "Desk", 2)];
+    core.levels().show(rows.clone());
+    until("told", || {
+        marks.is(&rows[1]) == "[9]" && marks.is(&rows[0]) == "[7]"
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let draws = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    core.set_observer(Some(Box::new(Draws(draws.clone()))));
+    // Told once of what there was before.
+    std::thread::sleep(Duration::from_millis(500));
+    draws.store(0, Ordering::Relaxed);
+    marks.told.lock().unwrap().clear();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(marks.told.lock().unwrap().len(), 0, "nothing changed");
+    // One channel changes at each of the engine's periods; the other never.
+    let until_then = Instant::now() + Duration::from_secs(3);
+    let mut n = 0;
+    while Instant::now() < until_then {
+        n += 1;
+        set(if n % 2 == 0 { -30.0 } else { -50.0 });
+        std::thread::sleep(Duration::from_millis(37));
+    }
+    let told = std::mem::take(&mut *marks.told.lock().unwrap());
+    assert!((5..=31).contains(&told.len()), "{} in 3 s", told.len());
+    assert!(told.iter().all(|(_, changed)| *changed == 1), "{told:?}");
+    assert_eq!(
+        draws.load(Ordering::Relaxed),
+        0,
+        "the screen was drawn anew"
+    );
+    core.set_observer(None);
+    let went = Instant::now();
+    face.gone();
+    until("not measured", || marks.is(&rows[1]) == "·");
+    assert!(
+        went.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        went.elapsed()
+    );
+}
+
+/// A list of levels is by position. While sends come and go, so that the same place is another
+/// send's a moment later, no send is ever shown with another's level.
+#[test]
+fn no_send_is_shown_with_the_level_of_another() {
+    let dir = Folder::new("levels-order");
+    let loud = Loud::default();
+    let face = Face::serve_loud(
+        &dir,
+        "a.toml",
+        "Desk",
+        Mode::Normal,
+        0,
+        true,
+        2,
+        Some(loud.clone()),
+    );
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let marks = Marks::of(&core);
+    let wrong = Arc::new(Mutex::new(Vec::new()));
+    let add = |name: &str, db: f32| -> u32 {
+        let mut c = lock(&face.core);
+        let new = NewSend {
+            name: name.into(),
+            sources: vec![1, 2],
+            enabled: true,
+        };
+        let id = c.add_send(5_000, 6_000, new).unwrap();
+        loud.sends
+            .lock()
+            .unwrap()
+            .extend([((id, 0), db), ((id, 1), db)]);
+        id
+    };
+    // "Loud" and "Soft" by turns at the same place in the list.
+    let name = |loud: bool| if loud { "Loud" } else { "Soft" };
+    let seen = {
+        let wrong = wrong.clone();
+        move |marks: &Marks| {
+            for (key, m) in marks.are.lock().unwrap().iter() {
+                let right = match (key.contains("Loud"), key.contains("Soft"), m.bar) {
+                    (true, _, bar) => bar == 0 || bar == 11,
+                    (_, true, bar) => bar == 0 || bar == 3,
+                    _ => true,
+                };
+                if !right {
+                    wrong.lock().unwrap().push((key.clone(), m.bar));
+                }
+            }
+        }
+    };
+    let (mut last, mut shown) = (None, 0);
+    for n in 0..30 {
+        let is_loud = n % 2 == 0;
+        if let Some(id) = last {
+            lock(&face.core).remove_send(5_000, 6_000, id).unwrap();
+        }
+        last = Some(add(name(is_loud), if is_loud { -8.0 } else { -48.0 }));
+        for _ in 0..12 {
+            // All rows there are, as they are drawn at each moment.
+            core.levels().show(drawn_rows(&core));
+            std::thread::sleep(Duration::from_millis(25));
+            seen(&marks);
+        }
+        let are = marks.are.lock().unwrap();
+        shown += usize::from(
+            are.iter()
+                .any(|(k, m)| k.contains(name(is_loud)) && m.bar > 0),
+        );
+    }
+    assert_eq!(*wrong.lock().unwrap(), []);
+    assert!(shown > 20, "levels were seen in {shown} of 30 turns");
+}
+
+/// What the levels of an engine of 64 channels cost on the way: said in docs/design/live-levels.md.
+#[test]
+fn levels_cost() {
+    let dir = Folder::new("levels-cost");
+    let loud = Loud::default();
+    let face = Face::serve_loud(
+        &dir,
+        "a.toml",
+        "Desk",
+        Mode::Normal,
+        0,
+        true,
+        64,
+        Some(loud.clone()),
+    );
+    {
+        let mut c = lock(&face.core);
+        let first = c.patch().sends[0].id;
+        c.remove_send(5_000, 6_000, first).unwrap();
+        for n in 1..=8 {
+            let (name, sources) = (format!("Eight {n}"), vec![1, 2, 1, 2, 1, 2, 1, 2]);
+            let new = NewSend {
+                name,
+                sources,
+                enabled: true,
+            };
+            c.add_send(5_000, 6_000, new).unwrap();
+        }
+    }
+    let (way, core, id) = Way::another(&dir, &face, false);
+    until("all rows are drawn", || {
+        drawn_rows(&core)
+            .iter()
+            .filter(|r| r.contains("Eight"))
+            .count()
+            >= 64
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let count = || {
+        let said = &way.said;
+        (
+            said.0.load(Ordering::Relaxed),
+            said.1.load(Ordering::Relaxed),
+        )
+    };
+    let over = |seconds: u64| {
+        let before = count();
+        std::thread::sleep(Duration::from_secs(seconds));
+        let after = count();
+        (after.0 - before.0, after.1 - before.1)
+    };
+    let none = over(3);
+    let rows = drawn_rows(&core);
+    core.levels().show(rows.clone());
+    until("followed", || core.levels().followed() == 1);
+    let one = over(3);
+    core.levels()
+        .show(rows.into_iter().chain((1..=64).map(|n| column_of(&id, n))));
+    until("followed", || core.levels().followed() == 2);
+    let both = over(3);
+    println!("in 3 s, bytes and messages: none {none:?}, sends {one:?}, both {both:?}");
+    assert!((27..=34).contains(&(one.1 - none.1)), "{one:?}");
+    assert!((54..=68).contains(&(both.1 - none.1)), "{both:?}");
+    // Each fits in one packet of a Wi-Fi.
+    assert!((both.0 - none.0) / (both.1 - none.1) < 1_400, "{both:?}");
+}
+
+/// The clock page over a real connection: a clock that was locked and is not sure any more is said not
+/// to be, at once and by itself; how far off it is, is asked for only while the page is shown;
+/// and an engine that stops answering says nothing of its clock.
+#[test]
+fn a_clock_that_was_locked_and_is_unsure_is_never_said_to_be_locked() {
+    use anyway_route_core::network::{ClockQuality, ClockRole, ClockState};
+    let dir = Folder::new("clocks");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let set = |locked: bool, off: i64| {
+        lock(&face.core).set_clock(ClockState {
+            domain: 4,
+            role: ClockRole::Following,
+            locked,
+            leader: Some("00-00-5E-FF-FE-00-53-01".into()),
+            leader_quality: Some(ClockQuality {
+                priority1: 128,
+                class: 6,
+                accuracy: 0x21,
+                variance: 0x4e5d,
+            }),
+            offset_ns: Some(off),
+            ..ClockState::default()
+        });
+    };
+    set(true, 41_000);
+    let (way, core, _) = Way::another(&dir, &face, false);
+    let page =
+        || -> serde_json::Value { serde_json::from_str(&core.route_view().clocks()).unwrap() };
+    let row = |p: &serde_json::Value| {
+        let row = &p["clocks"][0]["follow"][0];
+        [&row["state"], &row["off"]].map(|v| v.as_str().unwrap_or_default().to_string())
+    };
+    until("locked", || row(&page()) == ["Locked", "41 µs"]);
+    let p = page();
+    assert_eq!(
+        (p["title"].as_str(), p["ok"].as_bool()),
+        (Some("Everyone is in step"), Some(true))
+    );
+
+    // Nobody looks: how far off it is, is asked by nobody.
+    set(true, 12_000);
+    let asked = way.commands();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((way.commands(), row(&page())[1].as_str()), (asked, "41 µs"));
+    core.show_clocks(true);
+    until("asked", || row(&page()) == ["Locked", "12 µs"]);
+    set(true, 9_000);
+    until("asked again", || row(&page()) == ["Locked", "9 µs"]);
+    core.set_background(true);
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = way.commands();
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(way.commands(), asked, "asked in the background");
+    core.set_background(false);
+    core.show_clocks(false);
+
+    // It is not sure any more. Said by the engine itself, whether or not the page is shown.
+    let at = Instant::now();
+    set(false, 900_000);
+    until("unsure", || row(&page())[0] != "Locked");
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+    let p = page();
+    assert_eq!(p["title"], "Desk is not in step");
+    assert_eq!(row(&p), ["Hears the clock, but is not locked", "900 µs"]);
+    set(true, 5_000);
+    until("locked again", || page()["ok"] == true);
+
+    // The engine stands still: what it said last is not said to be so now.
+    core.show_clocks(true);
+    way.hangs(true);
+    until("it says nothing", || {
+        page()["silent"][0]["state"] == "Does not answer"
+    });
+    assert_eq!(page()["clocks"], serde_json::json!([]));
+}
+
+fn cell(core: &MobileCore, id: &str, name: &str, output: u16) -> String {
+    let (row, col) = (row_of(core, name, 1), column_of(id, output));
+    serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string()
+}
+
+fn playing(id: u32, name: &str, output: u16) -> Subscription {
+    let mut s = other_stream(id, output);
+    (s.label, s.name) = (name.into(), name.into());
+    s
+}
+
+/// "Slow", which sends Aa, Bb and Cc, and plays Aa on output 1, Bb on 3 and Cc on 4; and the phone
+/// with Bb planned on 1 and Cc on 2, its TAKE pressed: the changes have a second to go, each way.
+fn a_slow_take(dir: &Folder) -> (Face, Way, Arc<MobileCore>, std::thread::JoinHandle<()>) {
+    let face = Face::serve_loud(dir, "l.toml", "Slow", Mode::Normal, 0, true, 4, None);
+    {
+        let mut c = lock(&face.core);
+        for name in ["Aa", "Bb", "Cc"] {
+            let send = NewSend {
+                name: name.into(),
+                sources: vec![1],
+                enabled: true,
+            };
+            c.add_send(5_000, 6_000, send).unwrap();
+        }
+        for (id, name, out) in [(41, "Aa", 1), (42, "Bb", 3), (43, "Cc", 4)] {
+            c.add(5_000, 6_000, playing(id, name, out)).unwrap();
+        }
+    }
+    let (way, core, id) = Way::another(dir, &face, false);
+    into_edit(&core);
+    for (name, out) in [("Bb", 1), ("Cc", 2)] {
+        let cell = cell(&core, &id, name, out);
+        press_edit(&core, cell);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    way.there_and_back(1_000);
+    until("TAKE", || {
+        let s = lock_state(&core);
+        s["word"] == "Take 2" && s["off"] == false
+    });
+    assert!(press_lock(&core));
+    let took = {
+        let core = core.clone();
+        std::thread::spawn(move || core.take())
+    };
+    std::thread::sleep(Duration::from_millis(1_000));
+    (face, way, core, took)
+}
+
+fn remove(core: &mut Core, name: &str) {
+    let mut all = core.patch().subscriptions.iter();
+    let id = all.find(|s| s.name == name).unwrap().id;
+    core.set_map(5_000, 6_000, id, vec![]).ok();
+    core.remove(5_000, 6_000, id).ok();
+    assert!(!core.patch().subscriptions.iter().any(|s| s.name == name));
+}
+
+/// A TAKE planned again after half of it was made.
+#[test]
+fn a_take_planned_again_ends_what_it_began() {
+    let dir = Folder::new("again-take");
+    let (face, way, core, took) = a_slow_take(&dir);
+    remove(&mut lock(&face.core), "Cc");
+    took.join().unwrap();
+    way.there_and_back(0);
+    until("both are made", || lock_list(&core)["title"] == "2 taken");
+    assert_eq!(played_on(&face, 2), ["Cc"]);
+    assert_eq!(played_on(&face, 1), ["Bb"], "one stream on output 1");
+}
+
+/// The same, and somebody puts another on an output of the take meanwhile: theirs stays, the list
+/// says what is there, and it is taken off only once that is planned again.
+#[test]
+fn a_take_never_takes_off_what_somebody_put_there_since() {
+    let dir = Folder::new("since-take");
+    let (face, way, core, took) = a_slow_take(&dir);
+    {
+        let mut c = lock(&face.core);
+        remove(&mut c, "Cc");
+        c.add(5_000, 6_000, playing(50, "Other", 2)).unwrap();
+    }
+    took.join().unwrap();
+    way.there_and_back(0);
+    until("one is made", || {
+        lock_list(&core)["title"] == "1 of 2 taken"
+    });
+    assert_eq!(played_on(&face, 1), ["Bb"]);
+    assert_eq!(played_on(&face, 2), ["Other"], "theirs stays");
+    let step = lock_list(&core)["steps"][0].clone();
+    let is = |key: &str| step[key].as_str().unwrap().to_string();
+    assert!(is("red").contains("changed since"), "{step}");
+    assert!(is("after").contains("Now on Other"), "{step}");
+    // The second press.
+    core.lock().again(&core.route_view());
+    until("TAKE", || {
+        let s = lock_state(&core);
+        s["word"] == "Take 1" && s["off"] == false
+    });
+    assert!(press_lock(&core));
+    core.take();
+    assert_eq!(played_on(&face, 2), ["Cc"]);
+}
+
+/// What somebody else put on the very output is said, also when a pick is planned again, and is
+/// not taken off.
+#[test]
+fn somebody_on_the_output_is_said_after_planning_again() {
+    let dir = Folder::new("some-again");
+    let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+    let (way, core, id) = Way::another(&dir, &face, false);
+    want(&core, &id, 1, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    way.there_and_back(2_000);
+    let press = {
+        let (core, id) = (core.clone(), id.clone());
+        std::thread::spawn(move || want(&core, &id, 2, true))
+    };
+    std::thread::sleep(Duration::from_secs(2));
+    {
+        let mut c = lock(&face.core);
+        let sub = c.patch().subscriptions[0].id;
+        c.remove(5_000, 6_000, sub).unwrap();
+        c.add(5_000, 6_000, other_stream(40, 2)).unwrap();
+    }
+    let said = press.join().unwrap().unwrap_err();
+    assert!(said.to_string().contains("Somebody changed this"), "{said}");
+    assert_eq!(played_on(&face, 2), ["Other"], "theirs stays");
+}
+
+/// "Finder" lists the engines `all`.
+fn finds(finder: &Face, all: &[&Face]) {
+    let one = |f: &&Face| FoundEngine {
+        addresses: Vec::new(),
+        name: "Desk".into(),
+        ws_url: String::new(),
+        address: f.id(),
+        aid: [0; 16],
+        caps: 0,
+    };
+    let all = all.iter().map(one).collect();
+    lock(&finder.core).set_engines(1_000, all);
+}
+
+fn a_desk(dir: &Folder, file: &str) -> Face {
+    let face = Face::serve(dir, file, "Desk", Mode::Normal);
+    let identity = anyway_route_core::core::Identity {
+        aid: [7; 16],
+        caps: 0,
+    };
+    lock(&face.core).set_identity(identity);
+    face
+}
+
+/// Two boxes of one image (one device ID, one name), both listed; the one planned on goes.
+#[test]
+fn a_take_never_goes_to_a_clone() {
+    let dir = Folder::new("clone");
+    let (a, b) = (a_desk(&dir, "a.toml"), a_desk(&dir, "b.toml"));
+    let c = Face::serve(&dir, "c.toml", "Finder", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &a);
+    finds(&c, &[&b]);
+    mirror_whole(&core, &c);
+    let up = |n: usize| core.devices().iter().filter(|d| d.reachable).count() == n;
+    until("both are listed", || up(3));
+    let id = a.id();
+    into_edit(&core);
+    let cell = crossing_from(&core, &c.id(), &id, 1);
+    press_edit(&core, cell);
+    a.gone();
+    let grey = || {
+        let all = core.devices();
+        all.iter().any(|d| d.id == id && !d.reachable)
+    };
+    until("it is away", grey);
+    // As long as the clone would take to connect again as that one.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        assert!(grey() && up(2), "{:?}", core.devices());
+        lock_state(&core);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if press_lock(&core) {
+        core.take();
+    }
+    assert!(played_on(&b, 1).is_empty(), "made on the other");
+}
+
+/// A box with the ID and the name of the one planned on is found once that one is gone: nothing
+/// tells which it is. The row says so, and nothing is made until it is planned again.
+#[test]
+fn a_take_waits_for_another_press_where_the_device_may_be_another() {
+    let dir = Folder::new("maybe");
+    let a = a_desk(&dir, "a.toml");
+    let c = Face::serve(&dir, "c.toml", "Finder", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &a);
+    mirror_whole(&core, &c);
+    let id = a.id();
+    into_edit(&core);
+    let cell = crossing_from(&core, &c.id(), &id, 1);
+    press_edit(&core, cell.clone());
+    until("it is planned", || lock_state(&core)["word"] == "Take 1");
+    a.gone();
+    until("it is away", || {
+        let all = core.devices();
+        all.iter().any(|d| d.id == id && !d.reachable)
+    });
+    let b = a_desk(&dir, "b.toml");
+    finds(&c, &[&b]);
+    until("its row answers again", || {
+        let all = core.devices();
+        all.iter().any(|d| d.id == id && d.reachable)
+    });
+    let note = core.device_note(id.clone()).unwrap();
+    assert!(note.contains("now at another address"), "{note}");
+    // Pressed before the lock was drawn anew, or after: nothing is made.
+    if press_lock(&core) {
+        core.take();
+    }
+    assert!(played_on(&b, 1).is_empty(), "made unasked");
+    lock_state(&core);
+    if press_lock(&core) {
+        core.take();
+    }
+    assert!(played_on(&b, 1).is_empty(), "made unasked");
+    let list = lock_list(&core).to_string();
+    assert!(list.contains("is another device now"), "{list}");
+    if lock_state(&core)["mode"] == "locked" {
+        into_edit(&core);
+    }
+    press_edit(&core, cell);
+    until("it is planned again", || {
+        let s = lock_state(&core);
+        s["word"] == "Take 1" && s["off"] == false
+    });
+    assert_eq!(core.device_note(id), None, "looked at");
+    assert!(press_lock(&core));
+    core.take();
+    assert!(!played_on(&b, 1).is_empty());
 }

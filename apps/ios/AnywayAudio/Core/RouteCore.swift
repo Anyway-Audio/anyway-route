@@ -141,6 +141,12 @@ protocol CoreObserver: AnyObject, Sendable {
     func coreChanged()
 }
 
+/// Told of the levels' marks that look different now, and of no other: from the core's thread, at
+/// most ten times a second. Set the marks named; draw nothing else for it.
+protocol LevelObserver: AnyObject, Sendable {
+    func levelsChanged(_ marks: [LevelMark])
+}
+
 /// The routing view of the devices as they stood when it was made: what the screens draw, as
 /// the core decides it.
 protocol ScreenData: Sendable {
@@ -159,6 +165,8 @@ protocol ScreenData: Sendable {
     /// The crossing in words; nil when its row or column is no longer there.
     func crossing(_ mode: Mode, row: String, col: String) -> Crossing?
     func alerts() -> [AlertItem]
+    /// The clock page; nil: not the core's.
+    func clocks() -> ClockPage?
     func devicePage(_ id: String) -> DevicePage?
     /// What to offer while a location is typed for device `except`.
     func suggest(except: String, typed: String) -> [Suggestion]
@@ -176,6 +184,7 @@ protocol ScreenData: Sendable {
 
 extension ScreenData {
     var routeView: RouteView? { nil }
+    func clocks() -> ClockPage? { nil }
 }
 
 protocol RouteCore: AnyObject, Sendable {
@@ -205,14 +214,6 @@ protocol RouteCore: AnyObject, Sendable {
     /// Device `device` as it is saved, for the question before "Forget" (while another answers
     /// there, the saved one's name). nil: no such row.
     func savedDevice(device: String) -> Shown?
-    /// What is to be asked before anything is planned on device `device`: another one answers under
-    /// the name or at the address of one this phone has used. nil: nothing, as for every device that
-    /// is only found. Asked once (`DeviceQuestion.asked`).
-    func question(device: String) -> DeviceQuestion?
-    /// "Use it": the device asked about is used from now on. Refused when it is a third by now.
-    func useThisOne(shown: Shown) throws(CoreError)
-    /// "Not now": nothing changes on it, and it is not asked about again.
-    func notNow(shown: Shown)
     /// "Forget": the device the person read about (`savedDevice`) is theirs no more; its pairing
     /// keys go too. Refused for one only found, or when another is saved there.
     func forget(shown: Shown) throws(CoreError)
@@ -279,9 +280,28 @@ protocol RouteCore: AnyObject, Sendable {
     /// phone's interface now. Waits for the browse before to end: not on the main thread.
     func networkChanged()
     func setObserver(_ observer: CoreObserver?)
+    func setLevelObserver(_ observer: LevelObserver?)
+    /// The rows and columns whose level marks are drawn now, by the matrix's keys: what is on the
+    /// screen, not all there is, for the engines measure only while asked. Empty when the matrix
+    /// is not shown or a sheet covers it. (In the background the core stops by itself.)
+    func showLevels(_ keys: [String])
+    /// The marks of those, as the observer was told them last.
+    func levelMarks() -> [LevelMark]
+    /// A mark in words, for VoiceOver.
+    func levelWords(_ key: String) -> String
+    /// The clock page is on the screen, or not any more: how far off each clock is, is asked for
+    /// only while it is.
+    func showClocks(_ show: Bool)
 }
 
 extension RouteCore {
+    /// A core with no levels (the tests' stand-ins).
+    func setLevelObserver(_ observer: LevelObserver?) {}
+    func showLevels(_ keys: [String]) {}
+    func levelMarks() -> [LevelMark] { [] }
+    func levelWords(_ key: String) -> String { "" }
+    func showClocks(_ show: Bool) {}
+
     /// Until the core gives its own (one function shared with the page): the stand-in rule, from
     /// the devices and the search.
     func linkSummary() -> LinkSummary {
@@ -301,9 +321,6 @@ extension RouteCore {
         devices().first { $0.id == device }.map { Shown(id: $0.id, address: $0.id, deviceId: "", name: $0.name) }
     }
     func savedDevice(device: String) -> Shown? { shownDevice(device: device) }
-    func question(device: String) -> DeviceQuestion? { nil }
-    func notNow(shown: Shown) {}
-    func useThisOne(shown: Shown) throws(CoreError) { throw .notFound }
     func forget(shown: Shown) throws(CoreError) { throw .notFound }
     func deviceNote(device: String) -> String? { nil }
     func pairReplaces(shown: Shown) -> Shown? { nil }
@@ -362,22 +379,6 @@ struct Shown: Sendable, Equatable, Hashable {
     /// The connection it was read on (0: none): an answer about one that says no device ID is of
     /// what is on that connection.
     var connection: UInt64 = 0
-}
-
-/// Another device answers in the place of one this phone has used: what is asked, in the core's
-/// words, before anything is planned on it.
-struct DeviceQuestion: Sendable, Equatable {
-    /// What answers now, given back with the answer.
-    let shown: Shown
-    /// "Another device answers as Stage left. Use it?"
-    let ask: String
-    /// The answers' buttons.
-    let yes: String
-    let no: String
-    /// The person has said no already: not asked again, `said` stands there with `yes` beside it.
-    let asked: Bool
-    /// "Another device answers as Stage left."
-    let said: String
 }
 
 /// One device of the link's panel.

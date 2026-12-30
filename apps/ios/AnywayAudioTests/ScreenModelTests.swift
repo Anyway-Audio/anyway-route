@@ -1336,62 +1336,6 @@ struct ScreenModelTests {
         #expect(f.model.problem?.hasPrefix("Not done:") == true)
     }
 
-    /// Another device answers in the place of one that was used: a press on its crossing asks first,
-    /// in the core's words, and plans nothing. "Use it" goes on with the press.
-    @Test func aPressOnAnotherDeviceAsksFirstAndUseItGoesOn() async {
-        let f = Fixture()
-        let (row, id) = (f.row(8), "lobby")
-        f.model.holdLock()
-        f.core.otherAnswers(id, name: "Monitors")
-        let acts = f.acts.count
-        f.model.tap(row: row, col: f.lobby)
-        await f.idle()
-        let ask = f.model.deviceAsk!
-        #expect(ask.question.ask.hasSuffix("Use it?"))
-        #expect(f.acts.count == acts + 1 && f.model.problem == nil)
-        // The alert's closing may clear the question first: the button holds it.
-        f.model.dropAsk()
-        f.model.use(ask)
-        await f.idle()
-        #expect(f.core.calls.contains("useThisOne \(id)"))
-        #expect(f.acts.count == acts + 2 && f.model.deviceAsk == nil)
-        #expect(f.model.question(id) == nil)
-    }
-
-    /// "Not now" is not asked again: the next press says what is there, whole, with the button that
-    /// takes it beside it; any other press takes the button away.
-    @Test func notNowIsNotAskedAgainAndOffersItBesideTheLine() async {
-        let f = Fixture()
-        let row = f.row(8)
-        f.model.holdLock()
-        f.core.otherAnswers("lobby", name: "Monitors")
-        f.model.tap(row: row, col: f.lobby)
-        await f.idle()
-        f.model.notNow(f.model.deviceAsk!)
-        #expect(f.core.calls.contains("notNow lobby") && f.model.deviceAsk == nil)
-        f.model.tap(row: row, col: f.lobby)
-        await f.idle()
-        #expect(f.model.deviceAsk == nil, "asked twice")
-        #expect(f.model.problem == f.model.question("lobby")?.said)
-        let offer = f.model.deviceOffer!
-        #expect(offer.question.yes == "Use it")
-        f.model.use(offer)
-        await f.idle()
-        #expect(f.model.deviceOffer == nil && f.model.question("lobby") == nil && f.model.problem == nil)
-    }
-
-    /// Listening to a sender that is another by now is asked about too, and stopping never is.
-    @Test func listeningToAnotherDeviceAsksFirst() async {
-        let f = Fixture()
-        f.model.holdLock()
-        let sender = f.model.owners.rows[f.row(1)]!
-        f.core.otherAnswers(sender, name: "Monitors")
-        f.model.tap(row: f.row(1), col: f.left)
-        await f.idle()
-        #expect(f.model.deviceAsk != nil)
-        #expect(!f.core.calls.contains { $0.hasPrefix("setListen") })
-    }
-
     // MARK: The lock of a device's page
 
     /// Come with Direct on, a device's page says Edit and can be written in; back in the matrix it is
@@ -1541,16 +1485,6 @@ struct ScreenModelTests {
         #expect(rows.first { $0.id == "d-amp" }?.reason == away)
         #expect(rows.first { $0.id == "d-booth" }?.reason == nil)
         #expect(rows.filter(\.reachable).allSatisfy { $0.reason == nil })
-    }
-
-    /// A name with a line end, a right-to-left override and a fake address cannot break the question
-    /// it stands in: it is shown short, isolated and with no override.
-    @Test func aHostileNameCannotBreakTheQuestion() {
-        let f = Fixture()
-        f.core.otherAnswers("d-amp", name: "Amp\n\u{202E}x at 192.0.2.1")
-        let ask = f.model.question("d-amp")!.ask
-        #expect(!ask.contains("\n") && !ask.contains("\u{202E}"))
-        #expect(ask.hasPrefix("\u{2068}") && ask.contains("\u{2069} answers"))
     }
 
     /// While the panel is out its rows keep their places: a device going missing does not move

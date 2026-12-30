@@ -402,9 +402,17 @@
     ]
   },
   "dante_remove_spare_ask": {
-    "note": "A question; this computer only stands by.",
+    "note": "A question; {computer} only stands by, or has a copy of what was removed on the one that sends.",
     "places": [
-      { "name": "device", "kind": "name", "example": "Stage left amp" }
+      { "name": "device", "kind": "name", "example": "Stage left amp" },
+      { "name": "computer", "kind": "name", "example": "Booth" }
+    ]
+  },
+  "dante_removed_on": {
+    "note": "In place of what is sent, on a computer that stands by; {other} is the one that sends to the others.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Rack" },
+      { "name": "computer", "kind": "name", "example": "Booth" }
     ]
   },
   "dante_carry_here": {
@@ -492,52 +500,6 @@
     "note": "Why nothing plays. It may stand in brackets after another sentence, so it begins with a small letter.",
     "places": []
   },
-  "app_same_name_ask": {
-    "note": "A question on the phone, before anything is planned: a device with another ID goes by the name of one that was used. The buttons are app_use_it and app_not_now.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_same_name": {
-    "note": "The same said, on the device’s page and where a press was refused; the button beside it is app_use_it.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_in_place_ask": {
-    "note": "As app_same_name_ask, when the other device has another name: it has the network address of the one that was used.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" },
-      { "name": "was", "kind": "name", "example": "Stage left" }
-    ]
-  },
-  "app_in_place": {
-    "note": "The same said.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" },
-      { "name": "was", "kind": "name", "example": "Stage left" }
-    ]
-  },
-  "app_unnamed_ask": {
-    "note": "As app_in_place_ask, when the one that was used gave no name.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_unnamed": {
-    "note": "The same said.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
-  "app_use_it": {
-    "note": "The button that says yes to app_same_name_ask and its like.",
-    "places": []
-  },
-  "app_not_now": {
-    "note": "The button that says no to them. Nothing changes, and it is not asked again.",
-    "places": []
-  },
   "app_other_now": {
     "note": "The device a person was asked about has been replaced by another meanwhile.",
     "places": [
@@ -545,17 +507,23 @@
       { "name": "was", "kind": "name", "example": "Stage left" }
     ]
   },
-  "app_saved_there": {
-    "note": "Pairing by a code: another device is saved at that address, and the question did not name it.",
-    "places": [
-      { "name": "was", "kind": "name", "example": "Stage left" },
-      { "name": "device", "kind": "name", "example": "FOH" }
-    ]
-  },
   "app_connected_anew": {
     "note": "The device a person was asked about states no ID, and its connection is another by now.",
     "places": [
       { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_elsewhere_now": {
+    "note": "On a device’s row: nothing tells whether it is the same device or a copy of it. What was planned for TAKE there waits until it is planned again.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.10:65000" }
+    ]
+  },
+  "app_renamed_now": {
+    "note": "On a device’s row: another name and the same ID at the same address; nothing tells whether it is the same device. What was planned for TAKE there waits until it is planned again.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Lobby" },
+      { "name": "was", "kind": "name", "example": "Desk" }
     ]
   },
   "app_only_found": {
@@ -646,6 +614,281 @@
   },
   "app_fewer": {
     "note": "The same column while they are open: a tap folds them away.",
+    "places": []
+  },
+  "app_clock": {
+    "note": "The name of the apps' page about the clocks, in the row of pages: Matrix, Tree, Clock. One word.",
+    "places": []
+  },
+  "app_clock_leads": {
+    "note": "Heading on the clock page over the one clock that all others follow. Never the word master.",
+    "places": []
+  },
+  "app_clock_follow": {
+    "note": "Heading over the devices that take their time from the clock above.",
+    "places": []
+  },
+  "app_clock_off": {
+    "note": "Heading over a column of times such as 41 µs: how far each device is from the clock it follows.",
+    "places": []
+  },
+  "app_clock_on_their_own": {
+    "note": "Heading over devices that follow no clock and run on their own time.",
+    "places": []
+  },
+  "app_clock_idle": {
+    "note": "Heading over devices whose clock does not run at the moment. That is no fault.",
+    "places": []
+  },
+  "app_clock_silent": {
+    "note": "Heading over devices that do not report their clock. That is no fault.",
+    "places": []
+  },
+  "app_clock_in_step": {
+    "note": "The one sentence on top of the clock page: all is well. In step: they keep the same time.",
+    "places": []
+  },
+  "app_clock_report_in_step": {
+    "note": "The title of the clock page where all devices that report their clock are in step and the rest only do not report one. Under it a line names those that do not.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 4 }
+    ]
+  },
+  "app_clock_report_one_in_step": {
+    "note": "The same title where only one device reports its clock.",
+    "places": []
+  },
+  "app_clock_some_in_step": {
+    "note": "The title of the clock page where nothing is wrong and somebody does not say how their clock is.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 4 },
+      { "name": "all", "kind": "literal", "example": "5" }
+    ]
+  },
+  "app_clock_all_follow": {
+    "note": "Under it: the clock that leads.",
+    "places": [
+      { "name": "leader", "kind": "name", "example": "Stage left" }
+    ]
+  },
+  "app_clock_only": {
+    "note": "On top of the clock page: one device leads and nobody follows it. No fault.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_clock_leader": {
+    "note": "The title where one clock leads, no other says that it follows it, and somebody does not say.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Console" }
+    ]
+  },
+  "app_clock_nobody_named": {
+    "note": "The title where all that are locked do not say to which clock.",
+    "places": []
+  },
+  "app_clock_nothing": {
+    "note": "On top of the clock page: nothing is known.",
+    "places": []
+  },
+  "app_clock_none_runs": {
+    "note": "On top of the clock page: every device says that its clock does not run. No fault.",
+    "places": []
+  },
+  "app_clock_none_known": {
+    "note": "The title where those that answer run no clock and somebody does not say.",
+    "places": []
+  },
+  "app_clock_rivals": {
+    "note": "On top of the clock page, a fault: only one clock may lead. The count is 2 or more.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_rivals_line": {
+    "note": "Under it: what to do.",
+    "places": []
+  },
+  "app_clock_several": {
+    "note": "On top of the clock page: groups of devices follow different clocks. The count is 2 or more.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_several_line": {
+    "note": "Under it: what it means.",
+    "places": []
+  },
+  "app_clock_out_one": {
+    "note": "On top of the clock page, a fault: one device does not keep the others' time.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" }
+    ]
+  },
+  "app_clock_out_more": {
+    "note": "The same for several: the worst one is named.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "FOH" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_nobody": {
+    "note": "On top of the clock page, a fault: no clock leads.",
+    "places": []
+  },
+  "app_clock_nobody_line": {
+    "note": "Under it: what it means.",
+    "places": []
+  },
+  "app_clock_hears_one": {
+    "note": "The title where nobody is known to lead, and somebody does not say.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Van" }
+    ]
+  },
+  "app_clock_hears": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Van" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_away_one": {
+    "note": "A line on the clock page, below what those that answer say.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" }
+    ]
+  },
+  "app_clock_away": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_mute_one": {
+    "note": "A line on the clock page: the device answers, but says nothing of its clock.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" }
+    ]
+  },
+  "app_clock_mute": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_whose_one": {
+    "note": "A line on the clock page.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" }
+    ]
+  },
+  "app_clock_whose": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_which_one": {
+    "note": "A line on the clock page: others follow a clock that may be this device, or another.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Desk" }
+    ]
+  },
+  "app_clock_which": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Desk" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_locked": {
+    "note": "Under a device's name: it keeps the time of the clock it follows. The word on the display of sound devices.",
+    "places": []
+  },
+  "app_clock_locked_unnamed": {
+    "note": "The same for a device that does not say which clock it follows.",
+    "places": []
+  },
+  "app_clock_unlocked": {
+    "note": "Under a device's name, a fault: it hears the leading clock and does not keep its time, or is not sure that it does.",
+    "places": []
+  },
+  "app_clock_alone": {
+    "note": "Under a device's name: it follows nobody.",
+    "places": []
+  },
+  "app_clock_off_unknown": {
+    "note": "In the column of times: the device does not say how far off it is.",
+    "places": []
+  },
+  "app_clock_not_said": {
+    "note": "Under a device's name. No fault.",
+    "places": []
+  },
+  "app_clock_dante": {
+    "note": "The same for a Dante device.",
+    "places": []
+  },
+  "app_clock_no_answer": {
+    "note": "Under a device's name: nothing is known of its clock now.",
+    "places": []
+  },
+  "app_clock_unnamed": {
+    "note": "In place of a clock's name: the devices that follow it do not say which it is.",
+    "places": []
+  },
+  "app_clock_numbered": {
+    "note": "In place of the name of a clock that is no device in the list: its number on the network.",
+    "places": [
+      { "name": "identity", "kind": "literal", "example": "00-00-5E-FF-FE-00-53-01" }
+    ]
+  },
+  "app_clock_domain": {
+    "note": "Beside a clock's name, only where several lead: the number of its PTP domain, or several numbers.",
+    "places": [
+      { "name": "domain", "kind": "literal", "example": "0" }
+    ]
+  },
+  "app_clock_reference": {
+    "note": "What a leading clock says of itself: it is set by an outside reference, such as satellites. We do not know which.",
+    "places": []
+  },
+  "app_clock_reference_lost": {
+    "note": "What a leading clock says of itself: it had an outside reference, and has none now.",
+    "places": []
+  },
+  "app_clock_source_unsaid": {
+    "note": "What a leading clock says of itself, where it names no time reference.",
+    "places": []
+  },
+  "app_clock_accuracy": {
+    "note": "What a leading clock says of itself. It is its word, not ours.",
+    "places": [
+      { "name": "within", "kind": "literal", "example": "100 ns" }
+    ]
+  },
+  "app_clock_best": {
+    "note": "After it: of the clocks that say how good they are, this one says the best.",
+    "places": []
+  },
+  "app_clock_best_said": {
+    "note": "The same where somebody does not say how good their clock is.",
+    "places": []
+  },
+  "app_clock_set": {
+    "note": "After it: a person has set this device to lead, so it does whether or not it is the best.",
+    "places": []
+  },
+  "app_clock_not_told": {
+    "note": "Of a leading clock of which nothing else is known.",
+    "places": []
+  },
+  "app_clock_phone": {
+    "note": "At the foot of the clock page, about the phone the app runs on.",
     "places": []
   }
 }

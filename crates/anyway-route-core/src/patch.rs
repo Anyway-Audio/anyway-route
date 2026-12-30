@@ -1667,6 +1667,19 @@ impl Patch {
         self.subscriptions.iter_mut().find(|s| s.id == id)
     }
 
+    /// By the outputs as [`Patch::feed_map`] has them: the subscription that is on and is to play each.
+    pub fn wanted(&self) -> Vec<Option<u32>> {
+        let mut out = Vec::new();
+        for s in self.subscriptions.iter().filter(|s| s.enabled) {
+            let map = self.feed_map(s.id).unwrap_or_default();
+            out.resize(out.len().max(map.len()), None);
+            for (to, _) in out.iter_mut().zip(map).filter(|(_, c)| c.is_some()) {
+                *to = Some(s.id);
+            }
+        }
+        out
+    }
+
     /// map[output index] = Some(stream channel index), both 0-based. Its length is outputs.len(),
     /// the card's, or with other sound outputs known up to the last of theirs; the runner takes
     /// it apart by [`BLOCK_OUTPUTS`].

@@ -22,7 +22,7 @@ use crate::deaf::{Guard, Reading, TimedBy};
 use crate::input_gaps::OutputErrors;
 use crate::line_relays::Relays;
 use crate::outputs::Outputs;
-use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::core::{lock, Core, HeardOn, Shared};
 use anyway_route_core::dropouts::Sample;
 use anyway_route_core::entry;
 use anyway_route_core::line::{self, Area, Level, Line};
@@ -1260,6 +1260,9 @@ impl Pass {
         if let Some(line) = self.runner.take_roles() {
             self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
         }
+        if let Some(line) = self.runner.take_ptp_note() {
+            self.say(Line::from(line).of(Area::Clock).at(Level::Warn));
+        }
         if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
                 Ok(service) => {
@@ -1436,10 +1439,17 @@ impl Pass {
     }
 
     /// A Join, Leave or Watch for a source of the Dante lines, which carry `used` of it.
-    fn apply_line_source(&mut self, action: &Action, used: &[u16]) {
+    /// `chosen`: a line still carries it.
+    fn apply_line_source(&mut self, action: &Action, used: &[u16], chosen: bool) {
         let (id, used) = (action_id(action), channel_set(used));
         let runner = &mut self.runner;
-        let applied = catch_unwind(AssertUnwindSafe(|| runner.apply_line(action, used)));
+        let applied = catch_unwind(AssertUnwindSafe(|| match action {
+            Action::Leave { id } if !chosen => {
+                runner.end_line_source(*id);
+                Ok(())
+            }
+            _ => runner.apply_line(action, used),
+        }));
         let applied = applied.unwrap_or_else(|panic| {
             let fault = panic_text(panic.as_ref());
             let why = format!("the engine recovered from a fault: {fault}");
@@ -1516,6 +1526,7 @@ impl Pass {
         self.at(Part::Decide);
         let (now, unix) = (self.now_ms(), unix_ms());
         let mut for_lines = Vec::new();
+        let (wanted, chosen);
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
             self.timed_by
@@ -1527,8 +1538,9 @@ impl Pass {
                 .into_iter()
                 .filter_map(|action| {
                     let id = action_id(&action);
-                    if core.is_line_source(id) || self.runner.has_line_source(id) {
-                        for_lines.push((core.line_source_channels(id), action));
+                    let chosen = core.is_line_source(id);
+                    if chosen || self.runner.has_line_source(id) {
+                        for_lines.push((core.line_source_channels(id), action, chosen));
                         return None;
                     }
                     Some(action)
@@ -1543,14 +1555,17 @@ impl Pass {
                     (action, map)
                 })
                 .collect();
+            (wanted, chosen) = (core.wanted(), core.take_chosen());
             (actions, core.take_send_actions())
         };
 
         self.at(Part::Receives);
         // The lines' first, at a start too: the memory they have is their own.
-        for (used, action) in for_lines {
-            self.apply_line_source(&action, &used);
+        for (used, action, chosen) in for_lines {
+            self.apply_line_source(&action, &used, chosen);
         }
+        // Before any of them is applied: it says what goes on until its successor is there.
+        self.runner.set_wanted(wanted, chosen);
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;
@@ -1597,6 +1612,9 @@ impl Pass {
         let running = self.runner.running_ptp(domain);
         let clock = clock_state(domain, running.as_deref());
         let counts = running.as_deref().map(ptp_counts);
+        let beside = running
+            .as_deref()
+            .is_some_and(|p| p.status().another_program);
         let told = match running {
             Some(s) => self.ptp_watch.read(&s),
             None => {
@@ -1609,6 +1627,7 @@ impl Pass {
             let mut core = lock(&self.core);
             core.set_clock(clock);
             let unix = unix_ms();
+            core.another_ptp(unix, beside);
             core.set_ptp_counts(now, unix, counts);
             core.set_audio_held(anyway_stream::ring::buffer_bytes() as u64);
             // Every running clock's held step, not only the engine's domain's.
@@ -1642,9 +1661,39 @@ impl Pass {
     /// Tells the core what the runner sees: each subscription's counts first, so that a gap
     /// still open when its report makes it missing ends with this pass's silence in it.
     fn report(&mut self) {
+        self.end_replaced();
         let reports = self.runner.reports(local_now_ns());
         let samples = self.runner.take_samples();
         self.tell_reports(samples, reports);
+        let one = |o: usize| u16::try_from(o + 1).ok();
+        let still = self.runner.still_heard(local_now_ns()).into_iter();
+        // Where it is the stream that was chosen, its state says what is amiss.
+        let still = still.filter(|s| !s.own).map(|s| HeardOn {
+            stream: s.name,
+            from: s.from,
+            outputs: s.outputs.into_iter().filter_map(one).collect(),
+        });
+        let still: Vec<HeardOn> = still.collect();
+        lock(&self.core).still_heard(self.now_ms(), unix_ms(), &still);
+    }
+
+    /// What was left and is still heard is silent once another name is announced at its address: nobody else
+    /// looks at who sends there.
+    fn end_replaced(&mut self) {
+        let now = self.now_ms();
+        let left = self.runner.left_heard(local_now_ns());
+        if left.is_empty() {
+            return;
+        }
+        let core = lock(&self.core);
+        let ends = |(s, second, ms): &(StreamInfo, Option<StreamInfo>, u64)| {
+            core.is_another_there(s, second.as_ref(), now.saturating_sub(*ms))
+        };
+        let ended: Vec<StreamInfo> = left.into_iter().filter(ends).map(|(s, ..)| s).collect();
+        drop(core);
+        if !ended.is_empty() {
+            self.runner.end_left(|s| ended.contains(s));
+        }
     }
 
     fn tell_reports(&mut self, samples: Vec<(u32, Sample)>, reports: Vec<(u32, Report)>) {
@@ -2174,6 +2223,7 @@ mod tests {
             second_path: anyway_route_core::resolve::SecondPath::None,
             look: Default::default(),
             beside: None,
+            not_its_sender: None,
         }
     }
 

@@ -34,7 +34,7 @@ use anyway_route_core::view::matrix::ListenOptions;
 use serde_json::json;
 
 /// A device as the person reads about it before they act on it: what they say yes to. Each act
-/// (`use_this_one`, `not_now`, `forget`, `pair`) takes the one it was asked with, and is
+/// (`forget`, `pair`) takes the one it was asked with, and is
 /// refused with a line, nothing done, when another device or another address is there by then.
 /// From `shown_device` (or `ask_engine`), and given back as it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,24 +106,6 @@ impl From<ShownDevice> for control::Shown {
             conn: s.connection,
         }
     }
-}
-
-/// Another device answers under the name or at the address of one this phone has used
-/// ([`MobileCore::question`]): what is asked, before anything is planned on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceQuestion {
-    /// What answers now: given back to `use_this_one` or `not_now`.
-    pub shown: ShownDevice,
-    /// "Another device answers as Stage left. Use it?"
-    pub ask: String,
-    /// The two answers' buttons.
-    pub yes: String,
-    pub no: String,
-    /// The person has said no already: they are not asked again, `said` stands there with the
-    /// button `yes` beside it.
-    pub asked: bool,
-    /// "Another device answers as Stage left."
-    pub said: String,
 }
 
 /// What an app says of itself where the core gives no sentence with it.
@@ -413,6 +395,8 @@ pub fn shown_lines(shown: ShownDevice) -> Vec<String> {
 
 /// The core.
 pub struct MobileCore {
+    /// The marks at the matrix's rows and columns.
+    levels: crate::levels::Levels,
     // Dropped in this order: the listen engine, the SAP browse, the mirrors, the runtime, the
     // observer.
     listener: Arc<listen::Listener>,
@@ -516,7 +500,12 @@ impl MobileCore {
         ));
         listener.set_can_multicast(config.multicast);
         let phone_send = phone_send::Keeper::new(control.clone(), listener.clone(), here.clone());
+        let ears = Arc::downgrade(&listener);
+        let own: crate::levels::OwnLevels =
+            Arc::new(move |on| ears.upgrade().map_or([None; 2], |l| l.levels(on)));
+        let levels = crate::levels::Levels::start(control.clone(), Some(own));
         Arc::new(MobileCore {
+            levels,
             listener,
             phone_send,
             listen_patch: Mutex::new(ListenPatch::default()),
@@ -770,7 +759,7 @@ impl MobileCore {
             id: id.clone(),
             own,
             reason: kept.then(|| words::OTHER_NETWORK.to_string()),
-            address: id,
+            address: self.control.place_of(&id),
         })
         .collect()
     }
@@ -816,17 +805,16 @@ impl MobileCore {
         None
     }
 
-    /// Whether the app offers Forget for device `device` (its id): any mirrored but one only
-    /// found, which leaves the list by itself; one kept from an earlier version's list too.
+    /// Whether the app offers Forget for device `device` (its id): any that stays listed though
+    /// it is silent. One only found leaves the list by itself.
     pub fn can_forget(&self, device: String) -> bool {
         self.control.can_forget(&device)
     }
 
-    /// The device saved where pairing with `shown` (`ask_engine`) would put it: another, whose
-    /// name the question must show beside the new one's, and which is given back to `pair`
-    /// once the person said yes. None when none is saved there, or the same.
-    pub fn pair_replaces(&self, shown: ShownDevice) -> Option<ShownDevice> {
-        self.control.replaces(&shown.into()).map(ShownDevice::from)
+    /// Always None: pairing takes no other device's place. One saved at the same address stays
+    /// listed beside the new one. (Kept for the app's Connect question.)
+    pub fn pair_replaces(&self, _shown: ShownDevice) -> Option<ShownDevice> {
+        None
     }
 
     /// What is to be said on a device's own row (`device`: its id), one a line: that it is not
@@ -840,47 +828,16 @@ impl MobileCore {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// What is to be asked before anything is planned on device `device`: another one answers there
-    /// by the name, or at the address, of one this phone has used, and states another device ID
-    /// (one with no ID is told by its name). None: nothing, as for every device that is only found.
-    /// Until it is answered with `use_this_one` nothing is changed there and nothing of it plays.
-    /// Asked once: after `not_now` it is `asked`, until the ID there is another again.
-    pub fn question(&self, device: String) -> Option<DeviceQuestion> {
-        let q = self.control.question(&device)?;
-        Some(DeviceQuestion {
-            shown: q.shown.into(),
-            ask: q.ask,
-            yes: words::USE_IT.to_string(),
-            no: words::NOT_NOW.to_string(),
-            asked: q.asked,
-            said: q.said,
-        })
-    }
-
     /// Device `device` (its row's id) as it is now, to ask the person about before an act: its
     /// name and address are what the question shows. None when there is no such row.
     pub fn shown_device(&self, device: String) -> Option<ShownDevice> {
         self.control.shown_now(&device).map(ShownDevice::from)
     }
 
-    /// Device `device` as it is saved, to ask the person about before `forget`: while another
-    /// device answers there (`question`), it is the saved one's name that the question must
-    /// show. None when there is no such row.
+    /// Device `device` as it is saved, to ask the person about before `forget`. None when there
+    /// is no such row.
     pub fn saved_device(&self, device: String) -> Option<ShownDevice> {
         self.control.saved_as(&device).map(ShownDevice::from)
-    }
-
-    /// "Use it": the device the person was asked about (`question`) is used from now on, in the
-    /// other's place where that had been added. NotFound when nothing is asked there any more;
-    /// refused when it is a third by now.
-    pub fn use_this_one(&self, shown: ShownDevice) -> Result<(), CoreError> {
-        self.control.use_this(&shown.into())
-    }
-
-    /// "Not now": nothing is changed on the device the person was asked about, and they are not
-    /// asked about it again.
-    pub fn not_now(&self, shown: ShownDevice) {
-        self.control.not_now(&shown.into());
     }
 
     /// Lets go of a device the person added or paired with, or of one kept from an earlier
@@ -1140,23 +1097,20 @@ impl MobileCore {
     }
 
     /// Pairs with the engine the person read about (`ask_engine`): it is asked once more who it
-    /// is, and is theirs from then on, saved with which device it is before this returns, in the place of
-    /// another that was saved at that address. Its
+    /// is, and is theirs from then on, saved with which device it is before this returns. Its
     /// id; Unreachable when it does not answer any more, refused when another does. Blocks while
     /// it asks: call it off the main thread.
     ///
-    /// Where another device is saved at that address (`pair_replaces`), it is refused unless
-    /// `replaces` is that one as the person read it, beside the new one's name.
+    /// `_replaces` says nothing any more: see `pair_replaces`.
     pub fn pair(
         &self,
         shown: ShownDevice,
-        replaces: Option<ShownDevice>,
+        _replaces: Option<ShownDevice>,
     ) -> Result<String, CoreError> {
         if self.loopback_only {
             return Err(CoreError::refused(HELD_REFUSED));
         }
         let shown = control::Shown::from(shown);
-        let replaces = replaces.map(control::Shown::from);
         let at = shown.at.parse::<std::net::SocketAddr>().ok();
         let may = at.is_some_and(|at| reach_now(self.pair_loopback).takes(at.ip()));
         if !may || shown.id != shown.at {
@@ -1164,7 +1118,7 @@ impl MobileCore {
         }
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
         let now = rt.block_on(control::who_is_at(&shown.at, PAIR_WAIT));
-        self.control.pair_shown(&shown, now, replaces.as_ref())
+        self.control.pair_shown(&shown, now)
     }
 
     /// A search is under way.
@@ -1180,7 +1134,19 @@ impl MobileCore {
         if background {
             self.lock.away();
         }
+        self.levels.front(!background);
         self.control.set_background(background);
+    }
+
+    /// The clock page is on the screen, or not any more ([`control::Control::show_clocks`]).
+    pub fn show_clocks(&self, show: bool) {
+        self.control.show_clocks(show);
+    }
+
+    /// The levels at the matrix's rows and columns ([`crate::levels`]): which are on the
+    /// screen, and who is told of their marks.
+    pub fn levels(&self) -> &crate::levels::Levels {
+        &self.levels
     }
 
     /// Of the devices that are connected and do not answer, by id: the line that says so, and
@@ -1237,8 +1203,12 @@ impl MobileCore {
         let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
         self.lock.stands(mode)?;
         let listen = self.listen_options();
-        let (devices, twins) = self.control.snapshot_and_twins();
-        let v = RouteView::of_old(devices, twins, listen.clone(), Default::default());
+        let v = RouteView::of_old(
+            self.control.snapshot_and_twins(),
+            listen.clone(),
+            Default::default(),
+            Default::default(),
+        );
         let done = || match &target {
             lock::Target::Cell { row, col } => {
                 lock::crossing(&v.matrix, &v.devices, mode, row, col)
@@ -1254,12 +1224,6 @@ impl MobileCore {
             }
             _ => Vec::new(),
         };
-        // Another device has just come in the place the finger was on.
-        if ends.iter().any(|id| self.control.just_came(id)) {
-            return Err(CoreError::refused(view::PRESS_MOVED));
-        }
-        let asks = ends.iter().find(|id| self.control.question(id).is_some());
-        let ask = |id: &String| Ok(json!({ "said": "", "open": null, "ask": id }).to_string());
         let tap = lock::tap(&v.matrix, &v.devices, mode, &target);
         // It takes no route from here, whoever presses: said now, not after TAKE.
         // Not of one that an ear listens to: that changes nothing there.
@@ -1270,13 +1234,6 @@ impl MobileCore {
         let held = to.and_then(view::device_page::held_back);
         if let (Some(why), lock::Tap::Plan { .. }) = (&held, &tap) {
             return Err(CoreError::refused(why));
-        }
-        if let (Some(id), lock::Tap::Plan { .. } | lock::Tap::Listen { .. }) = (asks, &tap) {
-            // To stop listening nothing is asked.
-            let stops = matches!(tap, lock::Tap::Listen { .. }) && on == Some(false);
-            if !stops {
-                return ask(id);
-            }
         }
         let (said, open) = match tap {
             lock::Tap::Plan { device, .. } => {
@@ -1309,14 +1266,12 @@ impl MobileCore {
             }
             lock::Tap::Edit => match &target {
                 lock::Target::Cell { row, col } => {
-                    let stop = asks.is_some() || held.is_some();
-                    match (self.lock.edit_unless(&v, row, col, stop), asks) {
-                        (Ok(said), _) => (said, None),
-                        (Err(None), _) if held.is_some() => {
-                            return Err(CoreError::refused(held.unwrap_or_default()));
+                    match self.lock.edit_unless(&v, row, col, held.is_some()) {
+                        Ok(said) => (said, None),
+                        Err(why) => {
+                            let why = why.or(held).unwrap_or_default();
+                            return Err(CoreError::refused(why));
                         }
-                        (Err(None), Some(id)) => return ask(id),
-                        (Err(why), _) => return Err(CoreError::refused(why.unwrap_or_default())),
                     }
                 }
                 _ => (String::new(), None),
@@ -1337,10 +1292,8 @@ impl MobileCore {
             lock::Tap::Nothing { .. } => return Err(CoreError::refused(words::NO_SQUARE)),
         };
         // What was planned, changed or listened to is used from now on.
-        if asks.is_none() {
-            self.control.use_all(ends.iter().map(String::as_str));
-        }
-        Ok(json!({ "said": said, "open": open, "ask": null }).to_string())
+        self.control.use_all(ends.iter().map(String::as_str));
+        Ok(json!({ "said": said, "open": open }).to_string())
     }
 }
 
@@ -1352,15 +1305,17 @@ impl MobileCore {
         let old = old.map(|(id, (_, line))| (id, line)).collect();
         // Before the devices are read: what the lock learns of is in them.
         self.lock.heard(|id| self.control.good(id));
-        let (devices, twins) = self.control.snapshot_and_twins();
-        RouteView::of_old(devices, twins, self.listen_options(), old)
+        let snapshot = self.control.snapshot_and_twins();
+        let at = snapshot.0.iter().map(|d| d.id.clone());
+        let at = at.map(|id| (id.clone(), self.control.place_of(&id)));
+        let at = at.collect();
+        RouteView::of_old(snapshot, self.listen_options(), old, at)
     }
 
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
     /// patches an engine (Direct), plans for TAKE (Edit), toggles an ear, or hands back the view to
     /// open. Refused where the lock is not in `mode` any more, unless it is a look.
-    /// `{"said": "… · done" | "", "open": Open | null, "ask": id | null}`: with `ask` nothing was
-    /// done, and what is to be asked first is that device's `question`. Waits for an engine: call it off the
+    /// `{"said": "… · done" | "", "open": Open | null}`. Waits for an engine: call it off the
     /// main thread.
     pub fn act(&self, mode: String, target_json: String) -> Result<String, CoreError> {
         self.act_with(mode, target_json, None)
@@ -1388,8 +1343,10 @@ impl MobileCore {
         std::thread::scope(|s| {
             for id in self.lock.devices() {
                 s.spawn(move || {
-                    let plan =
-                        |_: &[view::Device], now: &[view::Device]| Ok(self.lock.plan(now, &id));
+                    // (The moves after the devices: none of these is missed.)
+                    let plan = |_: &[view::Device], now: &[view::Device]| {
+                        Ok(self.lock.plan(now, &self.control.moves(), &id))
+                    };
                     let made = self.control.write(&id, plan);
                     self.lock.answered(&id, &made);
                     (self.changed)();
