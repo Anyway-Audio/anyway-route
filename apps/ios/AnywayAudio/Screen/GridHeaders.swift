@@ -37,6 +37,7 @@ struct GridHeaders: View {
     /// The part of the grid on screen.
     let port: CGRect
     let lit: Set<Int>
+    let levels: Levels
     let toggle: (String) -> Void
     let open: (String) -> Void
 
@@ -172,12 +173,22 @@ struct GridHeaders: View {
             .accessibilityHidden(true)
         } else {
             let name = content.columnLabel(col)
-            OnEnd(length: head.channel - Style.unit) {
-                Text(name).font(.system(size: 11, weight: lit.contains(col) ? .bold : .regular).monospacedDigit())
+            // The level over the name; turned, there is less room for both.
+            let mark: CGFloat = head == .low ? 14 : 22
+            let key: String? = if case .channel(let key, _, _) = content.columns[col] { key } else { nil }
+            VStack(spacing: 2) {
+                if let key {
+                    LevelMarkView(cell: levels.board.cell(key), length: mark, upright: true, words: levels.words)
+                }
+                OnEnd(length: head.channel - Style.unit - (key == nil ? 0 : mark + 2)) {
+                    Text(name).font(.system(size: 11, weight: lit.contains(col) ? .bold : .regular).monospacedDigit())
+                }
             }
+            .frame(width: GridGeometry.cell, height: head.channel - Style.unit, alignment: .bottom)
             .padding(.vertical, Style.unit / 2)
             .background(lit.contains(col) ? Style.highlight : .clear)
             .offset(x: geometry.x(col), y: head.height - head.channel)
+            .accessibilityElement(children: .combine)
             .accessibilityHidden(name.isEmpty)
         }
     }
@@ -206,6 +217,8 @@ struct GridRowLabel: View {
     let lit: Bool
     /// The first row's rule is the headers'.
     let first: Bool
+    /// A channel row's level, at its right end.
+    var level: LevelMarkView?
     let toggle: (String) -> Void
     let open: (String) -> Void
 
@@ -266,10 +279,11 @@ struct GridRowLabel: View {
         .minimumScaleFactor(0.8)
         .truncationMode(.middle)
         .padding(.leading, indent)
-        .padding(.trailing, Style.unit)
+        .padding(.trailing, level == nil ? Style.unit : LevelMarkView.row + 1.5 * Style.unit)
         // A location's name and a device's sit low, under their rules.
         .padding(.top, label.kind == .location || label.kind == .device ? Style.unit : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .overlay(alignment: .trailing) { level.padding(.trailing, Style.unit / 2) }
         .contentShape(Rectangle())
     }
 

@@ -216,6 +216,7 @@ private struct GridScroller: View {
 
     var body: some View {
         let geometry = content.geometry
+        let drawn = drawnKeys
         ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topLeading) {
                 cells
@@ -229,6 +230,8 @@ private struct GridScroller: View {
                    height: max(geometry.size.height, port.size.height), alignment: .topLeading)
         }
         .scrollPosition($position)
+        // What the engines are to measure: told when it changes, not at each point of a scroll.
+        .onChange(of: drawn, initial: true) { _, keys in model.showDrawn(keys) }
         .scrollTargetBehavior(WholeCells(geometry: geometry))
         .onChange(of: model.shift.count) {
             // Rows or columns came or went above or left of what is in view: it stays put. The
@@ -257,6 +260,16 @@ private struct GridScroller: View {
             if !scrolling { rested = port }
         }
     }
+
+    /// The keys of the channel rows and columns on screen.
+    private var drawnKeys: [String] {
+        guard !port.size.equalTo(.zero) else { return [] }
+        let visible = content.geometry.visible(port.rect)
+        return visible.rows.compactMap { if case .channel(let key, _, _) = content.rows[$0] { key } else { nil } }
+            + visible.cols.compactMap { if case .channel(let key, _, _) = content.columns[$0] { key } else { nil } }
+    }
+
+    private var levels: Levels { Levels(board: model.levels, words: model.levelWords) }
 
     // MARK: Cells and fingers
 
@@ -375,10 +388,16 @@ private struct GridScroller: View {
     private var labels: some View {
         ForEach(content.geometry.visible(port.rect).rows, id: \.self) { row in
             GridRowLabel(label: content.rowLabel(row), lit: litRow(row), first: row == 0,
+                         level: level(row: row),
                          toggle: { model.toggleFold($0) }, open: { model.openDevice($0) })
                 .frame(width: GridGeometry.labelWidth, height: content.geometry.height(row: row))
                 .offset(x: port.offset.x, y: content.geometry.y(row))
         }
+    }
+
+    private func level(row: Int) -> LevelMarkView? {
+        guard case .channel(let key, _, _) = content.rows[row] else { return nil }
+        return LevelMarkView(cell: model.levels.cell(key), length: LevelMarkView.row, words: model.levelWords)
     }
 
     private func litRow(_ row: Int) -> Bool {
@@ -387,7 +406,7 @@ private struct GridScroller: View {
 
     private var headers: some View {
         GridHeaders(content: content, cols: content.geometry.visible(port.rect).cols, port: port.rect,
-                    lit: Set(lit.cols.compactMap { content.colIndex[$0] }),
+                    lit: Set(lit.cols.compactMap { content.colIndex[$0] }), levels: levels,
                     toggle: { model.toggleFold($0) }, open: { model.openDevice($0) })
             .offset(y: port.offset.y)
     }

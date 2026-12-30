@@ -7,7 +7,7 @@ import SwiftUI
 import UIKit
 
 /// Which of the screen's two drawings shows.
-enum Pane: Sendable { case matrix, tree }
+enum Pane: Sendable { case matrix, tree, clock }
 
 /// The one screen's state: the lock, what is folded and focused, what is traced, the callout
 /// under a finger. What is drawn and what a tap means are the core's.
@@ -39,7 +39,26 @@ final class ScreenModel {
     }
     /// How many times fields went from held to editable or back: what was typed before is dropped.
     private(set) var lockTurns = 0
-    var pane = Pane.matrix
+    var pane = Pane.matrix {
+        didSet { sendShown() }
+    }
+    /// The clock page as the core has it, read at each refresh.
+    private(set) var clockPage: ClockPage?
+    /// A sheet or a question lies over the screen (the view's).
+    var covered = false {
+        didSet { sendShown() }
+    }
+    /// The matrix's level marks.
+    @ObservationIgnored let levels = LevelBoard()
+    /// The core holds its observer weakly.
+    @ObservationIgnored private var levelInbox: LevelInbox?
+    /// Not in the background.
+    @ObservationIgnored private var front = true
+    /// The keys of the channel rows and columns drawn now.
+    @ObservationIgnored private var drawnKeys: [String] = []
+    /// What the core was told last.
+    @ObservationIgnored private var levelsAsked: [String] = []
+    @ObservationIgnored private var clocksAsked = false
     private(set) var folds: Set<String>
     /// The one device the matrix is narrowed to; nil: all devices.
     private(set) var focus: String?
@@ -54,7 +73,9 @@ final class ScreenModel {
     private(set) var callout: (row: String, col: String, crossing: Crossing)?
     var alertsShown = false
     /// The device pages on the navigation stack.
-    var devicePath: [String] = []
+    var devicePath: [String] = [] {
+        didSet { sendShown() }
+    }
     /// The device whose page was opened at its clock (a clock link); its page scrolls there.
     var clockShown: String?
     /// What was typed in a device's Location and not saved because the near-duplicate question
@@ -248,18 +269,23 @@ final class ScreenModel {
         if let asked = openLock { Self.reach(asked, lock) }
         lockState = LockState(mode: .locked)
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
+        if fake, defaults.string(forKey: "open-view") == "clock" { pane = .clock }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
         whole = screen
         data = screen
         listen.failed = { [weak self] in self?.feel(.refused) }
         changes?.add { [weak self] in self?.refresh() }
+        let inbox = LevelInbox(levels)
+        levelInbox = inbox
+        core.setLevelObserver(inbox)
         refresh()
     }
 
     /// Reads the core again.
     private func refresh() {
         whole = core.screen()
+        clockPage = whole.clocks()
         wholeMatrix = whole.matrix()
         generation += 1
         narrow()
@@ -728,6 +754,8 @@ final class ScreenModel {
     /// the one the core has (the first start after an installation can be in Direct already, and
     /// a hold there locks again).
     func cameToFront() {
+        front = true
+        sendShown()
         lockBeat()
         if let asked = openLock {
             openLock = nil
@@ -735,6 +763,33 @@ final class ScreenModel {
                 Self.reach(asked, lock)
                 readLock()
             }
+        }
+    }
+
+    /// A level mark in words, for VoiceOver.
+    func levelWords(_ key: String) -> String { core.levelWords(key) }
+
+    /// The matrix draws these rows and columns now (told when the set changes, not at each
+    /// point of a scroll).
+    func showDrawn(_ keys: [String]) {
+        drawnKeys = keys
+        sendShown()
+    }
+
+    /// Tells the core what of the levels and the clocks is looked at: an engine measures only
+    /// while somebody does.
+    private func sendShown() {
+        let seen = front && !covered && devicePath.isEmpty
+        let clock = seen && pane == .clock
+        if clock != clocksAsked {
+            clocksAsked = clock
+            core.showClocks(clock)
+        }
+        let keys = seen && pane == .matrix ? drawnKeys : []
+        if keys != levelsAsked {
+            levelsAsked = keys
+            core.showLevels(keys)
+            levels.set(core.levelMarks())
         }
     }
 
@@ -754,6 +809,8 @@ final class ScreenModel {
     /// centre, a call's banner, the app switcher): a Direct that was held ends. The core keeps
     /// one of the first start after an installation that was never touched.
     func wentToBackground() {
+        front = false
+        sendShown()
         lock.away()
         readLock()
     }

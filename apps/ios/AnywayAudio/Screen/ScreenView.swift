@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-/// The app's one screen: the header, Matrix or Tree, the Alerts sheet and the Devices menu; the
+/// The app's one screen: the header, Matrix, Tree or Clock, the Alerts sheet and the Devices menu; the
 /// device pages are pushed over it.
 struct ScreenView: View {
     @Bindable var model: ScreenModel
@@ -111,7 +111,10 @@ struct ScreenView: View {
             Text(verbatim: ask.message)
         }
         // No question is raised over a sheet or another question: it waits until they have gone.
-        .onChange(of: covered, initial: true) { _, c in devices.covered = c }
+        .onChange(of: covered, initial: true) { _, c in
+            devices.covered = c
+            model.covered = c
+        }
         .task {
             // Bonjour first; with nothing reachable after a few seconds (a network that
             // does not carry it to the phone), the phone looks itself.
@@ -155,6 +158,7 @@ struct ScreenView: View {
     private var paneButtons: some View {
         paneButton("Matrix", .matrix)
         paneButton("Tree", .tree)
+        if let page = model.clockPage { paneButton(page.headings.page, .clock) }
     }
 
     /// Alerts and Devices.
@@ -281,6 +285,8 @@ struct ScreenView: View {
             MatrixGrid(model: model).padding(.trailing, -Style.margin)
         case .tree:
             TreeView(model: model).padding(.top, Style.unit)
+        case .clock:
+            ClockView(model: model).padding(.top, Style.unit)
         }
     }
 }
