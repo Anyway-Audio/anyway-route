@@ -56,7 +56,7 @@ impl System {
 pub const STARTING: &str = "Starting";
 pub const STARTING_WAITS: &str = "Reading what the app keeps on this computer.";
 /// Under why it did not start.
-pub const STARTING_AGAIN: &str = "No engine is watched. It is tried again by itself.";
+pub const STARTING_AGAIN: &str = "No engine is watched. Anyway keeps trying.";
 
 /// While an engine's page is on its way.
 pub fn opening(who: &str) -> String {
@@ -74,7 +74,7 @@ pub const UNRULED_WHY: &str = "The web engine could not store its rules on this 
 /// In the window's title, while a page just loaded does not answer yet.
 pub const BUSY: &str = "the page is still busy loading";
 /// The same of the app's own page, which can no longer say it itself.
-pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minute";
+pub const WINDOW_ENDED: &str = "the window stopped. Anyway will try again in a minute";
 
 /// Notifications do not reach the person.
 pub const fn notices_fail(on: System) -> &'static str {
@@ -239,7 +239,7 @@ pub const LOOKING_LINES: [&str; 2] = [
 /// Engines are there and none is chosen.
 pub const CHOOSE: &str = "Choose an engine";
 /// Under what does not answer.
-pub const TRIED_AGAIN: &str = "It is tried again by itself.";
+pub const TRIED_AGAIN: &str = "Anyway keeps trying.";
 /// Likewise.
 pub const SOUND_UNKNOWN: &str = "Whether its sound goes on is not known from here.";
 /// An engine with nothing to see to.
@@ -297,7 +297,7 @@ pub const NO_NETWORK: &str = "This computer is off the network.";
 /// Under an engine whose page has not answered.
 pub const PAGE_LINES: [&str; 2] = [
     "The engine itself answers, and it is watched.",
-    "Its page is tried again by itself.",
+    "Anyway keeps trying to load its page.",
 ];
 /// Under an engine that serves no page.
 pub const NO_PAGE_LINES: [&str; 2] = [

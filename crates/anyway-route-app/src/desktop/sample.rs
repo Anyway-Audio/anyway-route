@@ -87,7 +87,7 @@ impl Fake {
             },
             Some(e) => View::Say {
                 heading: format!("{} does not answer", e.name),
-                lines: vec!["It is tried again by itself.".into()],
+                lines: vec!["Anyway keeps trying.".into()],
                 offer: None,
             },
             None => View::Say {

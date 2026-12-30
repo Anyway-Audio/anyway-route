@@ -1063,7 +1063,7 @@ impl Inner {
         }
         lines.extend(unsaved_line(view.unsaved));
         lines.extend(known.and_then(crate::known::Known::trouble).map(|why| {
-            format!("The list of your devices could not be saved ({why}): it is tried again at the next change")
+            format!("The list of your devices could not be saved ({why}). Anyway will try again at the next change")
         }));
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
