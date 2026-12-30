@@ -91,6 +91,34 @@ fn peer_steps_pull_when_digests_differ_and_push_only_after_joining() {
     assert!(steps(&p).is_empty(), "the same");
 }
 
+#[test]
+fn a_held_document_is_tried_again_after_a_wait_that_doubles_or_at_once_when_ours_changes() {
+    let d = chain_of_three();
+    let ours = d.digest();
+    let mut p = Peer::new(computer(2), at(2));
+    (p.tried_ms, p.seen, p.fresh) = (Some(0), Some(seen(77)), true);
+    let steps = |p: &Peer, t| peer_steps(&d, own(), std::slice::from_ref(p), t);
+    let pull = [PeerStep::Pull(computer(2), at(2))];
+    p.tried_ms = Some(u64::MAX / 2);
+    p.hold(77, ours, 0, HeldBy::NotSaved);
+    assert_eq!(p.held.unwrap().wait_ms, PEER_GONE_MS);
+    assert!(steps(&p, PEER_GONE_MS - 1).is_empty(), "held");
+    assert_eq!(steps(&p, PEER_GONE_MS), pull, "the wait is over");
+    // Refused again: twice as long, and never past the most.
+    p.hold(77, ours, PEER_GONE_MS, HeldBy::NotSaved);
+    assert_eq!(p.held.unwrap().wait_ms, 2 * PEER_GONE_MS);
+    assert!(steps(&p, 3 * PEER_GONE_MS - 1).is_empty());
+    for _ in 0..8 {
+        p.hold(77, ours, 0, HeldBy::NotSaved);
+    }
+    assert_eq!(p.held.unwrap().wait_ms, PEER_WAIT_MAX_MS);
+    // Our own document or theirs changed: at once.
+    p.held = p.held.map(|h| Held { ours: 1, ..h });
+    assert_eq!(steps(&p, 0), pull);
+    p.hold(78, ours, 0, HeldBy::Other);
+    assert_eq!(steps(&p, 0), pull);
+}
+
 /// An engine of the simulation: its document and its peers.
 struct E {
     d: Document,

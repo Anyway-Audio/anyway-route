@@ -8,7 +8,9 @@
 use std::net::SocketAddr;
 
 use super::*;
-use crate::dante::peers::{PeerEvent, PeerStep, PEER_READ_MS, PEER_SETTLE_MS};
+use crate::dante::peers::{
+    PeerEvent, PeerStep, PEER_GONE_MS, PEER_READ_MS, PEER_SETTLE_MS, PEER_WAIT_MAX_MS,
+};
 
 /// A peer's device ID, its name and its control address.
 fn engine(n: u8) -> (Id, String, SocketAddr) {
@@ -286,12 +288,10 @@ fn two_engines_changed_apart_end_with_one_document_and_one_report() {
     for i in 0..2 {
         let alerts = n.alerts_of(i, AlertKind::LineVersions, "Stage amps");
         assert_eq!(alerts.len(), 1, "{i}: {alerts:?}");
+        // The order was changed on one side alone (both orders: two_engines_both_ordering_...).
+        assert!(a.kept_orders.is_empty());
         let order = n.alerts_of(i, AlertKind::LineVersions, "the order of blocks");
-        assert_eq!(
-            order.len(),
-            usize::from(!a.kept_orders.is_empty()),
-            "{i}: {order:?}"
-        );
+        assert!(order.is_empty(), "{i}: {order:?}");
     }
     // Nothing more is passed once they agree.
     let steps = n.run(2 * PEER_READ_MS);
@@ -313,7 +313,8 @@ fn a_document_of_another_system_is_refused_once_and_not_pulled_again() {
     let store = crate::dante::store::DanteStore::beside(&n.dirs[1].file(), Mode::Normal);
     store.save(&other).unwrap();
     n.back(1);
-    let steps = n.run(5 * PEER_READ_MS);
+    // Never again, however long: not held to be tried again as a passing refusal is.
+    let steps = n.run(PEER_WAIT_MAX_MS + 5 * PEER_READ_MS);
     let pulls = |by: usize| {
         let s = steps.iter().filter(|(i, _)| *i == by);
         s.filter(|(_, s)| !matches!(s, PeerStep::Read(..))).count()
@@ -353,4 +354,155 @@ fn a_returning_engine_is_not_settled_until_it_has_joined_one_peer_or_waited_2500
     n.run(PEER_SETTLE_MS - 100);
     assert!(!n.cores[1].settled_with_peers(back + PEER_SETTLE_MS - 1));
     assert!(n.cores[1].settled_with_peers(back + PEER_SETTLE_MS));
+}
+
+/// The steps of `by` other than reads.
+fn passes(steps: &[(usize, PeerStep)], by: usize) -> usize {
+    let s = steps.iter().filter(|(i, _)| *i == by);
+    s.filter(|(_, s)| !matches!(s, PeerStep::Read(..))).count()
+}
+
+fn history_with(c: &Core, what: &str) -> Vec<String> {
+    let said = c.history().since(0).into_iter().map(|e| e.line);
+    said.filter(|l| l.contains(what)).collect()
+}
+
+/// Found by the Task 7 review: a refusal for a reason that passes stopped passing for good.
+#[test]
+fn a_document_not_saved_once_is_tried_again_and_joined() {
+    let mut n = Net::new("peers-not-saved", 2);
+    let blocks = n.chain();
+    n.run(3 * PEER_READ_MS);
+    assert!(n.all_alike());
+    let good = n.cores[1].break_dante_file(None).unwrap();
+    let now = n.now;
+    n.cores[0]
+        .rename_block(now, now, blocks[0], "Main")
+        .unwrap();
+    // Refused, and tried again after a wait that doubles: 3.5 s, then 7 s.
+    let steps = n.run(2 * PEER_GONE_MS + PEER_READ_MS);
+    assert!(!n.all_alike());
+    assert!(passes(&steps, 1) >= 2, "{steps:?}");
+    assert!(passes(&steps, 1) <= 3, "{steps:?}");
+    // Pulled again without a word; the pushes say theirs as any document given does.
+    let said = history_with(&n.cores[1], "from Pi 1 was not taken");
+    assert_eq!(said.len(), 1, "said once: {said:?}");
+    n.cores[1].break_dante_file(Some(good));
+    n.run(PEER_WAIT_MAX_MS + 2 * PEER_READ_MS);
+    assert!(n.all_alike(), "{} {}", n.digest(0), n.digest(1));
+    let doc = n.cores[1].lines().unwrap().document.unwrap();
+    assert_eq!(doc.line(blocks[0]).unwrap().name, "Main");
+}
+
+#[test]
+fn a_pinned_engine_joins_at_once_when_it_is_no_longer_pinned() {
+    let mut n = Net::new("peers-pinned", 2);
+    let blocks = n.chain();
+    n.run(3 * PEER_READ_MS);
+    n.cores[1].set_pinned_by_hand(true);
+    let now = n.now;
+    n.cores[0]
+        .rename_block(now, now, blocks[0], "Main")
+        .unwrap();
+    n.run(2 * PEER_GONE_MS);
+    assert!(!n.all_alike());
+    n.cores[1].set_pinned_by_hand(false);
+    // Within two reads: sooner than the wait.
+    n.run(2 * PEER_READ_MS);
+    assert!(n.all_alike(), "{} {}", n.digest(0), n.digest(1));
+}
+
+/// Alert 47 of the order: kept beside the one that holds where both sides changed it apart.
+#[test]
+fn two_engines_both_ordering_blocks_apart_keep_one_order_and_name_the_other() {
+    let mut n = Net::new("peers-orders", 2);
+    let mut blocks = n.chain();
+    let (now, a) = (n.now, n.id(0));
+    blocks.push(n.cores[0].add_block(now, now, "Lobby", 2, a).unwrap());
+    n.run(3 * PEER_READ_MS);
+    assert!(n.all_alike());
+    n.half[1] = 1;
+    n.found();
+    let now = n.now;
+    let (first, second) = (
+        [blocks[2], blocks[0], blocks[1]],
+        [blocks[1], blocks[2], blocks[0]],
+    );
+    n.cores[0].set_order_by_hand(now, &first).unwrap();
+    n.cores[1].set_order_by_hand(now, &second).unwrap();
+    n.run(PEER_READ_MS);
+    n.half[1] = 0;
+    n.found();
+    n.run(2 * PEER_READ_MS + 100);
+    assert!(n.all_alike(), "{} {}", n.digest(0), n.digest(1));
+    for i in 0..2 {
+        let doc = n.cores[i].lines().unwrap().document.unwrap();
+        assert_eq!(
+            doc.block_order(),
+            first,
+            "{i}: the engine first in the chain"
+        );
+        assert_eq!(doc.kept_orders.len(), 1, "{i}");
+        let order = n.alerts_of(i, AlertKind::LineVersions, "the order of blocks");
+        assert_eq!(order.len(), 1, "{i}: {order:?}");
+        assert!(
+            order[0].contains("It is Lobby, Stage amps, Foyer;"),
+            "{order:?}"
+        );
+        assert!(
+            order[0].contains("Pi 2 chose Foyer, Lobby, Stage amps."),
+            "{i}: {order:?}"
+        );
+    }
+}
+
+/// Alert 47 of the order: one made here on an old copy, past what the document that came names.
+#[test]
+fn an_order_made_on_an_old_copy_and_lost_is_told() {
+    use crate::dante::document::MAX_BEFORE;
+    let mut n = Net::new("peers-order-lost", 2);
+    let blocks = n.chain();
+    n.run(3 * PEER_READ_MS);
+    let file = crate::dante::store::DanteStore::beside(&n.dirs[1].file(), Mode::Normal);
+    let old = n.cores[1].lines().unwrap().document.unwrap().clone();
+    // Far ahead, from the second engine itself, and passed on.
+    for k in 0..=MAX_BEFORE + 4 {
+        let order = match k % 2 {
+            0 => [blocks[1], blocks[0]],
+            _ => [blocks[0], blocks[1]],
+        };
+        n.cores[1].set_order_by_hand(n.now, &order).unwrap();
+        n.step();
+    }
+    n.run(2 * PEER_READ_MS);
+    assert!(n.all_alike());
+    let far = n.cores[0].lines().unwrap().document.unwrap().block_order();
+    // Its old copy back, apart, and ordered there once more.
+    n.down(1);
+    file.save(&old).unwrap();
+    n.half[1] = 1;
+    n.back(1);
+    let lost = [blocks[1], blocks[0]];
+    let lost = if far == lost {
+        [blocks[0], blocks[1]]
+    } else {
+        lost
+    };
+    n.cores[1].set_order_by_hand(n.now, &lost).unwrap();
+    n.run(PEER_READ_MS);
+    n.half[1] = 0;
+    n.found();
+    n.run(2 * PEER_READ_MS + 100);
+    assert!(n.all_alike(), "{} {}", n.digest(0), n.digest(1));
+    let doc = n.cores[1].lines().unwrap().document.unwrap();
+    assert_eq!(doc.block_order(), far);
+    assert!(doc.kept_orders.is_empty(), "too far behind to be kept");
+    let told = n.alerts_of(1, AlertKind::LineVersions, "the order of blocks was");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains(&format!("more than {MAX_BEFORE} changes ahead")),
+        "{told:?}"
+    );
+    let here = n.alerts_of(0, AlertKind::LineVersions, "the order of blocks");
+    assert!(here.is_empty(), "nothing was lost there: {here:?}");
 }

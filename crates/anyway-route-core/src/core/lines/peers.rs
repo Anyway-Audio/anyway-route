@@ -7,7 +7,8 @@
 
 use super::*;
 use crate::dante::peers::{
-    self as rule, Fit, Peer, PeerEvent, PeerStep, Presence, FITS_MAX, PEER_SETTLE_MS, SENDING_MAX,
+    self as rule, Fit, HeldBy, Peer, PeerEvent, PeerStep, Presence, FITS_MAX, PEER_SETTLE_MS,
+    SENDING_MAX,
 };
 
 impl Core {
@@ -46,6 +47,7 @@ impl Core {
             .iter()
             .filter_map(|e| Some((Id(e.aid), e.address.parse().ok()?)))
             .collect();
+        let pinned = self.store.store_mode() == Mode::Pinned;
         let Some(l) = self.lines.as_mut() else {
             return Vec::new();
         };
@@ -53,6 +55,19 @@ impl Core {
             l.peers.clear();
             return Vec::new();
         };
+        // A document held for a reason of this engine's is tried again at once when that ends.
+        let (not_read, saved_ms) = (l.not_read.is_some(), l.saved_ms);
+        for p in l.peers.values_mut() {
+            let over = p.held.is_some_and(|h| match h.by {
+                HeldBy::Pinned => !pinned,
+                HeldBy::NotSaved => saved_ms.is_some_and(|t| t > h.since_ms),
+                HeldBy::Newer => !not_read,
+                HeldBy::Other => false,
+            });
+            if over {
+                p.held = None;
+            }
+        }
         let own = l.own;
         let chain: BTreeSet<Id> = doc.chain.computers.iter().map(|c| c.id).collect();
         l.peers
@@ -93,51 +108,76 @@ impl Core {
                     return;
                 };
                 if ours != 0 && seen.digest == ours {
-                    p.joined = Some(ours);
+                    (p.joined, p.held) = (Some(ours), None);
                     l.peer_joined = true;
                 }
                 if p.refused.is_some_and(|r| r != seen.digest) {
                     p.refused = None;
                 }
+                if p.held.is_some_and(|h| h.theirs != seen.digest) {
+                    p.held = None;
+                }
                 (p.seen, p.read_ms, p.fresh) = (Some(seen), Some(now_ms), true);
             }
             PeerEvent::Document(id, text) => {
-                if !self
-                    .lines
-                    .as_ref()
-                    .is_some_and(|l| l.peers.contains_key(&id))
-                {
+                let Some(p) = self.lines.as_ref().and_then(|l| l.peers.get(&id)) else {
                     return;
-                }
+                };
+                let seen = p.seen.as_ref().map_or(0, |s| s.digest);
+                let theirs = Document::parse(&text).map_or(seen, |d| d.digest());
+                // Tried again after a refusal: said once, by the first.
+                let again = p.held.is_some_and(|h| h.theirs == theirs);
                 let from = entry!(Info, Control, "{}", line::name(self.peer_name(id)));
-                let taken = self.take_lines_from(now_ms, unix_ms, &text, from);
-                let theirs = Document::parse(&text).map(|d| d.digest()).ok();
+                let taken = match again {
+                    true => self.take_document(now_ms, unix_ms, &text, &from),
+                    false => self.take_lines_from(now_ms, unix_ms, &text, from),
+                };
                 let Some(l) = self.lines.as_mut() else {
                     return;
                 };
+                let ours = l.doc.as_ref().map_or(0, Document::digest);
                 let Some(p) = l.peers.get_mut(&id) else {
                     return;
                 };
-                match taken {
+                let by = match &taken {
                     Ok(_) => {
-                        p.joined = theirs;
+                        (p.joined, p.held) = (Some(theirs), None);
                         l.peer_joined = true;
+                        return;
                     }
-                    // Said once by the refusal itself; not pulled again while it holds that one.
-                    Err(_) => p.refused = theirs.or(p.seen.as_ref().map(|s| s.digest)),
+                    // Not this system's: not pulled again while it holds that one.
+                    Err(Refused::Line(LineError::OtherSystem(_))) => {
+                        (p.refused, p.held) = (Some(theirs), None);
+                        return;
+                    }
+                    Err(Refused::Pinned) => HeldBy::Pinned,
+                    Err(Refused::Line(LineError::NotSaved(_))) => HeldBy::NotSaved,
+                    Err(Refused::Line(LineError::Newer(_))) => HeldBy::Newer,
+                    Err(_) => HeldBy::Other,
+                };
+                p.hold(theirs, ours, now_ms, by);
+            }
+            PeerEvent::Pushed(id, Ok(())) => {
+                if let Some(p) = self.lines.as_mut().and_then(|l| l.peers.get_mut(&id)) {
+                    p.held = None;
                 }
             }
-            PeerEvent::Pushed(_, Ok(())) => {}
             PeerEvent::Pushed(id, Err(why)) => {
                 let name = self.peer_name(id);
-                let Some(p) = self.lines.as_mut().and_then(|l| l.peers.get_mut(&id)) else {
+                let Some(l) = self.lines.as_mut() else {
                     return;
                 };
-                let theirs = p.seen.as_ref().map(|s| s.digest);
-                if theirs.is_some() && p.refused == theirs {
+                let ours = l.doc.as_ref().map_or(0, Document::digest);
+                let Some(p) = l.peers.get_mut(&id) else {
+                    return;
+                };
+                // The peer's reason, which this engine cannot see end: tried again later.
+                let theirs = p.seen.as_ref().map_or(0, |s| s.digest);
+                let again = p.held.is_some_and(|h| h.theirs == theirs);
+                p.hold(theirs, ours, now_ms, HeldBy::Other);
+                if again {
                     return;
                 }
-                p.refused = theirs;
                 let text = entry!(
                     Warn,
                     Control,
@@ -198,6 +238,21 @@ impl Core {
 
 #[cfg(test)]
 impl Core {
+    /// Pinned from now on, or no longer.
+    pub(crate) fn set_pinned_by_hand(&mut self, pinned: bool) {
+        let mode = if pinned { Mode::Pinned } else { Mode::Normal };
+        let store = std::mem::replace(&mut self.store, Store::at(std::path::PathBuf::new()));
+        self.store = store.with_mode(mode);
+    }
+
+    /// The file of the Dante lines can no longer be saved, or (`mended`) can again.
+    pub(crate) fn break_dante_file(&mut self, mended: Option<DanteStore>) -> Option<DanteStore> {
+        let l = self.lines.as_mut()?;
+        let broken = DanteStore::beside(Path::new("/dev/null/patch.toml"), Mode::Normal);
+        let was = std::mem::replace(&mut l.store, mended.unwrap_or(broken));
+        Some(was)
+    }
+
     /// The order of the blocks, set as a person will (Task 8a builds the call).
     pub(crate) fn set_order_by_hand(&mut self, now_ms: u64, blocks: &[Id]) -> Result<(), Refused> {
         let done = self.edit_lines(now_ms, now_ms, |doc, own| doc.set_order(own, blocks));

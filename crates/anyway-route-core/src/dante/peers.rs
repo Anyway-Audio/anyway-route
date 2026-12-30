@@ -22,6 +22,9 @@ pub const PEER_GONE_MS: u64 = 3_500;
 /// A returning engine opens nothing before it has read one peer's presence and joined its
 /// document, or found no peer this long (CALL).
 pub const PEER_SETTLE_MS: u64 = 2_500;
+/// A document refused for a reason that passes is tried again [`PEER_GONE_MS`] later, then after
+/// twice as long each time, at most this long (CALL).
+pub const PEER_WAIT_MAX_MS: u64 = 30_000;
 /// The most blocks a presence names as sent, and the most streams it gives a fit of: what
 /// GetDantePresence carries.
 pub const SENDING_MAX: usize = 16;
@@ -87,9 +90,44 @@ pub struct Peer {
     pub tried_ms: Option<u64>,
     /// `seen` was read after the last pull from it or push to it: what it says still holds.
     pub fresh: bool,
-    /// The peer digest whose document this engine refused, or that refused this one's: neither is
-    /// pulled nor pushed again until it changes.
+    /// The peer digest of another system's document: it is not pulled again until it changes.
     pub refused: Option<u64>,
+    /// A document refused for a reason that passes, this engine's or the peer's: tried again
+    /// later ([`Held`]).
+    pub held: Option<Held>,
+}
+
+/// Why a document was not taken, where that passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldBy {
+    /// This engine is pinned: tried again at once when it no longer is.
+    Pinned,
+    /// It could not be saved here: tried again at once when a save works.
+    NotSaved,
+    /// The file here is newer than this program: tried again at once when it has been read.
+    Newer,
+    /// Any other reason here, or the peer's own when it refused this engine's.
+    Other,
+}
+
+/// A pull or push refused for a reason that passes: neither is tried again for `wait_ms` while
+/// both digests stay as they were, then it is; at once where this engine's document changes or
+/// the reason ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub theirs: u64,
+    pub ours: u64,
+    pub since_ms: u64,
+    pub wait_ms: u64,
+    pub by: HeldBy,
+}
+
+impl Held {
+    /// Whether nothing is to be tried now, of `theirs` with `ours`.
+    pub fn holds(&self, theirs: u64, ours: u64, now_ms: u64) -> bool {
+        let waiting = now_ms < self.since_ms.saturating_add(self.wait_ms);
+        self.theirs == theirs && self.ours == ours && waiting
+    }
 }
 
 impl Peer {
@@ -103,7 +141,24 @@ impl Peer {
             tried_ms: None,
             fresh: false,
             refused: None,
+            held: None,
         }
+    }
+
+    /// A document refused for a reason that passes: held [`PEER_GONE_MS`], or twice as long as
+    /// the last time where it was held already, at most [`PEER_WAIT_MAX_MS`].
+    pub fn hold(&mut self, theirs: u64, ours: u64, now_ms: u64, by: HeldBy) {
+        let wait_ms = self.held.map_or(PEER_GONE_MS, |h| {
+            h.wait_ms.saturating_mul(2).min(PEER_WAIT_MAX_MS)
+        });
+        let since_ms = now_ms;
+        self.held = Some(Held {
+            theirs,
+            ours,
+            since_ms,
+            wait_ms,
+            by,
+        });
     }
 
     /// Read within [`PEER_GONE_MS`].
@@ -138,7 +193,8 @@ pub enum PeerEvent {
 /// a read when it was not asked for one for [`PEER_READ_MS`]; a pull where its digest differs from
 /// ours and is not the one last joined; a push where it differs and is the one last joined, as
 /// this engine holds theirs and more, or where it holds none. Neither while what was read of it
-/// may be old (after a pull or a push, until it is read again), nor for a digest refused.
+/// may be old (after a pull or a push, until it is read again), nor for another system's digest,
+/// nor while one is held ([`Held`]).
 pub fn peer_steps(doc: &Document, own: Id, peers: &[Peer], now_ms: u64) -> Vec<PeerStep> {
     let ours = doc.digest();
     let in_chain = |id: Id| id != own && doc.chain.computers.iter().any(|c| c.id == id);
@@ -154,7 +210,8 @@ pub fn peer_steps(doc: &Document, own: Id, peers: &[Peer], now_ms: u64) -> Vec<P
             continue;
         };
         let theirs = seen.digest;
-        if theirs == ours || p.refused == Some(theirs) {
+        let held = p.held.is_some_and(|h| h.holds(theirs, ours, now_ms));
+        if theirs == ours || p.refused == Some(theirs) || held {
             continue;
         }
         if theirs == 0 || p.joined == Some(theirs) {

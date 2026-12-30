@@ -275,8 +275,11 @@ others' presence once a second, which carries a digest of the document each hold
 engine that holds the same, whatever each has learned of its sources for itself); pulls a document that
 differs and joins it as two copies that meet are joined (below); and gives its own to one that holds
 less. Each copy taken is said in the history ("a document from Pi 2: …"), what it takes away is alert 46
-and what was changed on two engines apart alert 47. An engine that comes back opens nothing before it
-has read one other engine's document, or found none for 2.5 s.
+and what was changed on two engines apart alert 47. Another system's document is refused once and not
+pulled again while that engine holds it. A document refused for a reason that passes (the engine is
+pinned, it could not be saved, the file there is newer) is tried again 3.5 s later, then after twice as
+long each time, at most 30 s; at once when the reason ends or the document here changes. An engine that
+comes back opens nothing before it has read one other engine's document, or found none for 2.5 s.
 
 A block that nobody changes, with a version kept beside it, is carried on by each change of the chain;
 versions of it that say the same become one there, so changes made apart again and again never fill the
