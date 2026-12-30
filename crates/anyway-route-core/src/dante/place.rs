@@ -15,7 +15,7 @@
 //!   no room for the block's sources, is taken only where no other has: some of its channels are silent
 //!   there, which is better than all of them.
 //!
-//! The runtime rule ([`crate::resolve::on_line`]) stays the safety net: of two that send one block,
+//! The runtime rule (`resolve::on_line`) stays the safety net: of two that send one block,
 //! the later in its fresh order stops at once.
 
 use std::collections::{BTreeMap, BTreeSet};

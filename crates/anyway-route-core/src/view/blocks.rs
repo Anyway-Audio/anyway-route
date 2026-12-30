@@ -4,7 +4,7 @@
 //! The Dante output blocks on the screens: each a group of columns of the matrix, under its own name, in
 //! a section after all devices; a block opened; and the list of them with the engines that send them.
 //!
-//! **A block's channels are outputs of the engine that shows it** ([`showing`]), by numbers no sound
+//! **A block's channels are outputs of the engine that shows it** (`is_shown`), by numbers no sound
 //! device's reach ([`output_of`]). So all that is made for outputs holds for them: folds, Focus, the lock,
 //! TAKE and the trace. What such an output is to play is one call ([`Call::DanteRoute`]).
 //!

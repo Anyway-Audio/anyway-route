@@ -241,8 +241,8 @@ It was 0.1.0-beta.15. Beside what stands above:
 - **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was the first.
 - **What you answered about another sender stands when you route again.** If that device was off, the answer was
   forgotten, and the same alert came once more when it was back.
-- **`--profile small` takes 30.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
-  `scripts/test-memory.sh`). The program's file is 11.4 MB, not 18.8.
+- **`--profile small` takes 31.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
+  `scripts/test-memory.sh`). The program's file is 13.5 MB, not 18.8 (Linux, x86-64).
 - **With more than 1,024 streams announced on the network** a new one could stay missing until it was announced anew.
   There is room for all that discovery holds.
 

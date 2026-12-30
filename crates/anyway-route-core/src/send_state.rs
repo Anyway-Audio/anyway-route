@@ -88,7 +88,7 @@
 //!   for [`RETRY_MS`], or, where it is this very line from another computer, for [`COPY_GONE_MS`] and
 //!   three windows;
 //!   another device that comes while the line is sent is said, and the line goes on. Of two computers
-//!   that send one line, the later in the block's order gives way ([`crate::resolve::on_line`]). One
+//!   that send one line, the later in the block's order gives way (`resolve::on_line`). One
 //!   that stands by and is seated by the placement takes over the same way, [`COPY_GONE_MS`] and three
 //!   windows after it last heard the other; it compares what the other sends with its own sources, and
 //!   where the other lacks some of the channels, or its packets come late or not at all, that is said
