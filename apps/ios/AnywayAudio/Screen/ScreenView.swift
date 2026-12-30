@@ -33,8 +33,11 @@ struct ScreenView: View {
                     .buttonStyle(.plain)
                 }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerHeight = $0 }
-                if heightClass != .compact { switches.padding(.top, Style.unit) }
-                status
+                // Over the matrix they lie on the grid and scroll away with its head.
+                if model.pane != .matrix {
+                    if heightClass != .compact { switches.padding(.top, Style.unit) }
+                    status
+                }
                 pane.accessibilityHidden(model.linkPanelOpen)
             }
             .padding(.horizontal, Style.margin)
@@ -226,6 +229,14 @@ struct ScreenView: View {
         }
     }
 
+    /// The status line says something that is never scrolled out of sight: what waits for TAKE, a
+    /// refusal, or that each press switches at once.
+    private var statusStays: Bool {
+        let lock = model.lockState
+        return lock.planned || lock.failed || lock.mode == .direct || !lock.bad.isEmpty
+            || model.problem != nil || devices.lastProblem != nil
+    }
+
     /// The page's status line: what the last act said, and why one failed (a Connect too). Its
     /// height never changes with what it says, so a line said never slides the grid under a finger
     /// aiming at it; what the core says fits in it whole. The whole of it is read by VoiceOver.
@@ -282,7 +293,15 @@ struct ScreenView: View {
         switch model.pane {
         case .matrix:
             // To the screen's right edge, as the mockup's.
-            MatrixGrid(model: model).padding(.trailing, -Style.margin)
+            MatrixGrid(model: model,
+                       switches: AnyView(Group {
+                           if heightClass != .compact {
+                               switches.padding(.top, Style.unit).padding(.trailing, Style.margin)
+                           }
+                       }),
+                       status: AnyView(status.padding(.trailing, Style.margin)),
+                       statusStays: statusStays)
+                .padding(.trailing, -Style.margin)
         case .tree:
             TreeView(model: model).padding(.top, Style.unit)
         case .clock:

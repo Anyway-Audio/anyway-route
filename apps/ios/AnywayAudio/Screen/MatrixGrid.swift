@@ -8,6 +8,13 @@ import UIKit.UIGestureRecognizerSubclass
 /// what is on screen; what a finger on one means is asked of the screen's model.
 struct MatrixGrid: View {
     let model: ScreenModel
+    /// The switches and the status line: they lie over the grid's top and scroll away with the
+    /// head. `statusStays`: the line says something that must stay in sight.
+    var switches = AnyView(EmptyView())
+    var status = AnyView(EmptyView())
+    var statusStays = false
+    @State private var switchesHeight: CGFloat = 0
+    @State private var statusHeight: CGFloat = 0
     /// A phone turned has little height: the headers take less of it. The view stays the same one, so
     /// that the place in the matrix does.
     @Environment(\.verticalSizeClass) private var height
@@ -19,7 +26,11 @@ struct MatrixGrid: View {
                                                         matrix: model.matrix, summary: model.data.summary,
                                                         owners: model.owners, pending: model.pending,
                                                         marks: model.lockState.marks,
-                                                        head: height == .compact ? .low : .upright))
+                                                        head: height == .compact ? .low : .upright,
+                                                        above: switchesHeight + statusHeight,
+                                                        pinned: statusStays ? statusHeight : 0),
+                     switches: switches.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { switchesHeight = $0 },
+                     status: status.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { statusHeight = $0 })
     }
 
     /// One channel crossing for the accessibility tree.
@@ -198,9 +209,11 @@ private struct Crosspoint: Equatable {
     let col: String
 }
 
-private struct GridScroller: View {
+private struct GridScroller<Switches: View, Status: View>: View {
     let model: ScreenModel
     let content: GridContent
+    let switches: Switches
+    let status: Status
     @State private var port = ScrollPort()
     /// Where the scroll last came to rest: what the accessibility tree lists.
     @State private var rested = ScrollPort()
@@ -214,8 +227,27 @@ private struct GridScroller: View {
     @State private var frame = CGRect.zero
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
+
+    /// The content's geometry, shrinking or not: an iPad's head stays unless it takes more than a
+    /// third of the height.
+    private var geometry: GridGeometry {
+        var g = content.geometry
+        let pad = width == .regular && height == .regular
+        g.shrinks = !pad || g.above + g.head.height > port.size.height / 3
+        return g
+    }
+
+    /// The offset what is over the rows is drawn for: with less motion, at once, not by degrees.
+    private var headOffset: CGFloat {
+        let at = port.offset.y
+        return reduceMotion ? (at >= geometry.range / 2 ? geometry.range : 0) : at
+    }
+
     var body: some View {
-        let geometry = content.geometry
+        let geometry = geometry
         let drawn = drawnKeys
         ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topLeading) {
@@ -223,6 +255,7 @@ private struct GridScroller: View {
                 labels
                 headers
                 corner
+                top
                 callout
             }
             // At least the screen's size, or a small grid would sit in its middle.
@@ -264,7 +297,7 @@ private struct GridScroller: View {
     /// The keys of the channel rows and columns on screen.
     private var drawnKeys: [String] {
         guard !port.size.equalTo(.zero) else { return [] }
-        let visible = content.geometry.visible(port.rect)
+        let visible = geometry.visible(port.rect)
         return visible.rows.compactMap { if case .channel(let key, _, _) = content.rows[$0] { key } else { nil } }
             + visible.cols.compactMap { if case .channel(let key, _, _) = content.columns[$0] { key } else { nil } }
     }
@@ -287,11 +320,13 @@ private struct GridScroller: View {
                 .accessibilityHidden(true)
             Canvas { context, _ in
                 context.translateBy(x: -port.offset.x, y: -port.offset.y)
-                MatrixGrid.draw(&context, content: content, visible: content.geometry.visible(port.rect),
+                MatrixGrid.draw(&context, content: content, visible: geometry.visible(port.rect),
                                 litRows: lit.rows, litCols: lit.cols, tapped: outlined)
             }
             .allowsHitTesting(false)
-            .accessibilityChildren { AccessibilityCells(model: model, content: content, port: rested, tap: activate) }
+            .accessibilityChildren {
+                AccessibilityCells(model: model, content: content, geometry: geometry, port: rested, tap: activate)
+            }
             .frame(width: port.size.width, height: port.size.height)
             .offset(x: port.offset.x, y: port.offset.y)
         }
@@ -316,7 +351,7 @@ private struct GridScroller: View {
 
     /// The channel crossing a finger at `p` means.
     private func crosspoint(at p: CGPoint) -> Crosspoint? {
-        guard let near = content.geometry.nearest(p),
+        guard let near = geometry.nearest(p, offset: port.offset.y),
               case .channel(let row, _, _) = content.rows[near.row],
               case .channel(let col, _, _) = content.columns[near.col] else { return nil }
         return Crosspoint(row: row, col: col)
@@ -386,7 +421,7 @@ private struct GridScroller: View {
     // MARK: Pinned labels and headers
 
     private var labels: some View {
-        ForEach(content.geometry.visible(port.rect).rows, id: \.self) { row in
+        ForEach(geometry.visible(port.rect).rows, id: \.self) { row in
             GridRowLabel(label: content.rowLabel(row), lit: litRow(row), first: row == 0,
                          level: level(row: row),
                          toggle: { model.toggleFold($0) }, open: { model.openDevice($0) })
@@ -405,15 +440,30 @@ private struct GridScroller: View {
     }
 
     private var headers: some View {
-        GridHeaders(content: content, cols: content.geometry.visible(port.rect).cols, port: port.rect,
+        GridHeaders(content: content, head: geometry.head(at: headOffset),
+                    cols: geometry.visible(port.rect).cols, port: port.rect,
                     lit: Set(lit.cols.compactMap { content.colIndex[$0] }), levels: levels,
                     toggle: { model.toggleFold($0) }, open: { model.openDevice($0) })
-            .offset(y: port.offset.y)
+            .offset(y: headY)
     }
 
+    /// Where the head stands in the content: under what is seen of the switches and the status.
+    private var headY: CGFloat { max(port.offset.y, 0) + geometry.aboveShown(headOffset) + min(port.offset.y, 0) }
+
     private var corner: some View {
-        GridCorner(head: content.geometry.head)
-            .offset(x: port.offset.x, y: port.offset.y)
+        GridCorner(head: geometry.head(at: headOffset))
+            .offset(x: port.offset.x, y: headY)
+    }
+
+    /// The switches and the status line, over the grid's top: they leave by its upper edge.
+    private var top: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switches
+            status
+        }
+        .frame(width: port.size.width, height: geometry.above, alignment: .topLeading)
+        .background(Style.background)
+        .offset(x: port.offset.x, y: port.offset.y + geometry.aboveShown(headOffset) - geometry.above)
     }
 }
 
@@ -423,6 +473,7 @@ private struct GridScroller: View {
 private struct AccessibilityCells: View {
     let model: ScreenModel
     let content: GridContent
+    let geometry: GridGeometry
     let port: ScrollPort
     let tap: (MatrixGrid.AccessibilityCell) -> Void
     /// The crossing VoiceOver's focus is on: its state is noted as it gets there (what is read out).
@@ -432,7 +483,7 @@ private struct AccessibilityCells: View {
         // One on another: in a stack that shares out the height, each would sit in its own share.
         ZStack(alignment: .topLeading) {
             ForEach(MatrixGrid.accessibilityCells(model, content: content,
-                                                      visible: content.geometry.visible(port.rect))) { cell in
+                                                      visible: geometry.visible(port.rect))) { cell in
                 Rectangle()
                     .frame(width: cell.rect.width, height: cell.rect.height)
                     .accessibilityElement()

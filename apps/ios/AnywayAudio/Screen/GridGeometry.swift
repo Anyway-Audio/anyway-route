@@ -20,8 +20,43 @@ struct GridGeometry: Sendable {
         /// mini with a change planned), and still room for a name such as "Lobby speaker" on end over
         /// one column, and "Wedge 1".
         static let low = Head(location: 22, device: 104, block: 32, channel: 48)
+        /// Scrolled down, upright or turned: each column's device and its channel, no more.
+        static let shrunk = Head(location: 0, device: 60, block: 0, channel: 48)
+
+        /// `part` of the way from this head to the shrunk one.
+        func shrunk(by part: CGFloat) -> Head {
+            func way(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * part }
+            return Head(location: way(location, Head.shrunk.location), device: way(device, Head.shrunk.device),
+                        block: way(block, Head.shrunk.block), channel: way(channel, Head.shrunk.channel))
+        }
     }
     let head: Head
+    /// What lies over the head at the top of the scroll (the switches and the status line), and how
+    /// much of it, from its foot, is never scrolled away.
+    let above: CGFloat
+    let pinned: CGFloat
+    /// Whether what is above and the head get out of the way of a scroll.
+    var shrinks = false
+
+    /// How far a scroll shrinks; past it the rows pass under what is left.
+    var range: CGFloat { shrinks ? above - pinned + head.height - Head.shrunk.height : 0 }
+
+    /// How much is gone at scroll offset `offset`: what the finger has scrolled, up to `range`.
+    func collapse(_ offset: CGFloat) -> CGFloat { min(max(offset, 0), range) }
+
+    /// What is seen of what is above the head.
+    func aboveShown(_ offset: CGFloat) -> CGFloat { above - min(collapse(offset), above - pinned) }
+
+    /// The head as it is drawn.
+    func head(at offset: CGFloat) -> Head {
+        let most = head.height - Head.shrunk.height
+        let gone = max(collapse(offset) - (above - pinned), 0)
+        return gone == 0 ? head : head.shrunk(by: gone / most)
+    }
+
+    /// How far down the screen what lies over the rows reaches.
+    func headBottom(_ offset: CGFloat) -> CGFloat { above + head.height - collapse(offset) }
+
     static let cell: CGFloat = 24
     /// A location's row and a device's (page.css's 4 units); the others are a cell high.
     static let headRow: CGFloat = 32
@@ -38,9 +73,12 @@ struct GridGeometry: Sendable {
     let columnCount: Int
     var rowCount: Int { tops.count - 1 }
 
-    init(rows: [DrawnRow], columns: [DrawnColumn], head: Head = .upright) {
+    init(rows: [DrawnRow], columns: [DrawnColumn], head: Head = .upright, above: CGFloat = 0,
+         pinned: CGFloat = 0) {
         self.head = head
-        var tops = [head.height]
+        self.above = above
+        self.pinned = pinned
+        var tops = [above + head.height]
         tops.reserveCapacity(rows.count + 1)
         var channelRows: [Int] = []
         for (i, row) in rows.enumerated() {
@@ -77,8 +115,9 @@ struct GridGeometry: Sendable {
 
     /// The channel cell whose centre is nearest `p`; nil outside the cells, or with none within
     /// reach each way.
-    func nearest(_ p: CGPoint) -> (row: Int, col: Int)? {
-        guard p.x >= Self.labelWidth, p.x < size.width, p.y >= head.height, p.y < size.height,
+    func nearest(_ p: CGPoint, offset: CGFloat = 0) -> (row: Int, col: Int)? {
+        guard p.x >= Self.labelWidth, p.x < size.width, p.y >= max(offset, 0) + headBottom(offset),
+              p.y < size.height,
               let col = Self.closest(channelCols, to: p.x, centre: { x($0) + Self.cell / 2 }),
               let row = Self.closest(channelRows, to: p.y, centre: { y($0) + height(row: $0) / 2 })
         else { return nil }
@@ -105,8 +144,11 @@ struct GridGeometry: Sendable {
             let there = [after - 1, after].filter { (0..<count).contains($0) }.map(edges) + [most]
             return min(there.min { abs($0 - at) < abs($1 - at) } ?? at, most)
         }
+        // While the head shrinks no row passes under it: the scroll rests where it was let go.
+        let under = above + head.height - range
         return CGPoint(x: near(offset.x, most.x, { CGFloat($0) * Self.cell }, columnCount),
-                       y: near(offset.y, most.y, { tops[$0] - head.height }, rowCount))
+                       y: offset.y <= range && range > 0 ? offset.y
+                           : near(offset.y, most.y, { tops[$0] - under }, rowCount))
     }
 
     /// The first of `0..<count` for which `before` is false.
@@ -123,7 +165,7 @@ struct GridGeometry: Sendable {
     /// past the pinned headers and labels, which cover its top and left.
     func visible(_ viewport: CGRect) -> (rows: Range<Int>, cols: Range<Int>) {
         let left = max(viewport.minX, 0) + Self.labelWidth
-        let top = max(viewport.minY, 0) + head.height
+        let top = max(viewport.minY, 0) + headBottom(viewport.minY)
         let firstRow = Self.partition(rowCount) { tops[$0 + 1] <= top }
         let endRow = Self.partition(rowCount) { tops[$0] < viewport.maxY }
         let firstCol = Self.index((left - Self.labelWidth) / Self.cell, .down, columnCount)
