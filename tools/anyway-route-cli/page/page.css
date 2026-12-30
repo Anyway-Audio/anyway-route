@@ -1812,7 +1812,25 @@ button.grip {
 
 .sizes {
   display: flex;
-  gap: calc(2 * var(--u));
+  gap: var(--u);
+}
+/* The size chosen is the one filled in: a bolder word alone was not seen. */
+.callout.form .sizes button {
+  border: 1px solid var(--line);
+  padding: 2px var(--u);
+}
+.callout.form .sizes button[aria-pressed="true"] {
+  border-color: var(--fg);
+  background: var(--fg);
+  color: var(--bg);
+}
+#dante-body button[data-focus="add"]:not(:disabled) {
+  color: var(--fg);
+}
+/* Under the list of blocks it stands in the page's flow. */
+.callout.form.here {
+  position: static;
+  margin: var(--u) 0 0;
 }
 
 @media (max-width: 700px) {

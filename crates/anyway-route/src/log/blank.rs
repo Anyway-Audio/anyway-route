@@ -393,7 +393,7 @@ mod tests {
             "Anyway Out",
             "Anyway Out 3 ",
             "Anyway Out three",
-            "Anyway Dante out",
+            "Anyway out",
         ] {
             assert!(!is_default(given), "{given}");
         }

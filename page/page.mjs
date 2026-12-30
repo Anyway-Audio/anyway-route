@@ -6208,7 +6208,8 @@ function start() {
       plus.disabled = mode === "locked";
       plus.title = plus.disabled ? LOCKED_WHY : "Add Dante output block";
     }
-    if (plus?.disabled !== false) closeAdd();
+    // Under the list it is open without the "+" of the matrix too.
+    if (mode === "locked" || !able || (!plus && adding && !ui.dante.contains(adding))) closeAdd();
     adding?.refresh();
     if (!able || !ui.dante.open || dragged) return;
     if (!needRest(queueDraw)) {
@@ -6230,6 +6231,7 @@ function start() {
       line(p.hint);
       parts.push(list);
     }
+    parts.push(danteButton("+ Add Dante output block", "add", mode !== "locked" && !p.add.whyNot, (ev) => addForm(ev.currentTarget)));
     line(p.limits);
     line(p.add.whyNot);
     if (p.rebalance.offered) parts.push(danteButton("Rebalance", "rebalance", free, () => ask(p.rebalance.question, () => changeBlocks("Rebalance", p.engine, "rebalanceDanteBlocks"), "Rebalance")));
@@ -6351,15 +6353,21 @@ function start() {
     return list;
   }
 
-  /** The form that adds a block, open at the "+". */
+  /** The form that adds a block: open at the matrix's "+", or under the list of blocks. */
   let adding = null;
   function closeAdd(back = false) {
+    const here = Boolean(adding && ui.dante.contains(adding));
     adding?.remove();
     adding = null;
-    if (back) ui.matrix.querySelector("button.add")?.focus({ preventScroll: true });
+    if (back) (here ? ui.danteBody.querySelector('[data-focus="add"]') : ui.matrix.querySelector("button.add"))?.focus({ preventScroll: true });
   }
   function addForm(at) {
-    if (adding) return closeAdd(true);
+    const here = ui.dante.contains(at);
+    if (adding) {
+      const same = ui.dante.contains(adding) === here;
+      closeAdd(same);
+      if (same) return;
+    }
     if (mode === "locked" || !needRest(() => at.isConnected && addForm(at))) return;
     const box = el("form", "callout form");
     box.setAttribute("aria-label", "Add Dante output block");
@@ -6421,8 +6429,11 @@ function start() {
       closeAdd(true);
     });
     adding = box;
-    placeOver(box, at);
-    name.focus({ preventScroll: true });
+    if (here) {
+      box.classList.add("here");
+      ui.danteBody.after(box);
+    } else placeOver(box, at);
+    name.focus({ preventScroll: here ? false : true });
   }
 
   /** A block opened (the core's BlockView): what it is, and what to do in Dante Controller, once. */

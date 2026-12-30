@@ -51,10 +51,12 @@ pub const BLOCK_SIZES: [u16; 4] = [1, 2, 4, 8];
 /// What a block read from a version 1 line is called (Task 0, MEASURED 12-29: Dante Controller kept
 /// a subscription when the session's name changed).
 pub const MIGRATED_NAME: MigratedName = MigratedName::Receiver;
-/// What a block's description says it is (`a=keywds`), in Anyway Stream's words too.
-pub const BLOCK_KEYWORDS: &str = "Anyway Dante out";
+/// What a block's description says it is (`a=keywds`), in Anyway Stream's words too. Never with the word
+/// "Dante": Dante Controller takes such a session for one of a Dante device's own and does not list it
+/// (measured 2026-12-30: "Anyway Dante out" is not listed, "Anyway out" is).
+pub const BLOCK_KEYWORDS: &str = "Anyway out";
 /// Whether a block's labels are written in its description (`i=`), as a Dante device writes its own
-/// (Task 0, T-B1: Dante Controller shows channel numbers, and the flows had no `i=`).
+/// (firmware 4.3.0). Dante Controller lists the session and shows the channels' numbers all the same.
 pub const LABELS_IN_SDP: bool = true;
 /// The bytes of a block's name at most.
 pub const MAX_NAME_BYTES: usize = 63;

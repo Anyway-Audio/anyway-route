@@ -2208,7 +2208,9 @@ mod tests {
             return;
         };
         assert!(text.contains("\r\ns=Stage amps\r\n"), "{text}");
-        assert!(text.contains("\r\na=keywds:Anyway Dante out\r\n"), "{text}");
+        assert!(text.contains("\r\na=keywds:Anyway out\r\n"), "{text}");
+        // Dante Controller does not list a session whose keywords have that word.
+        assert!(!BLOCK_KEYWORDS.to_lowercase().contains("dante"));
         let keywords = keywords_of(&text);
         assert_eq!(keywords.as_deref(), Some(BLOCK_KEYWORDS));
         assert!(is_block("Stage amps", keywords.as_deref()));

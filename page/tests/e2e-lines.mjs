@@ -250,6 +250,17 @@ export async function danteOut(browser, t) {
       await browser.evaluate(`document.querySelector('.callout.form button.small').click()`);
       return until(name, () => blocks(a).find((x) => x.name === name), 20000);
     };
+    // The same form from the section under the matrix; the size chosen is filled in.
+    const own = `document.querySelector('#dante-out [data-focus="add"]')`;
+    await until("the section's own add button", () => browser.evaluate(`Boolean(${own}) && !${own}.disabled`));
+    await browser.evaluate(`${own}.click()`);
+    await until("the form in the section", () => browser.evaluate(`Boolean(document.querySelector('#dante-out .callout.form.here'))`));
+    await press("4 ch", ".callout.form");
+    const seen = await browser.evaluate(`[...document.querySelectorAll('.callout.form .sizes button')].map((b) => [b.textContent, getComputedStyle(b).backgroundColor])`);
+    ok(new Set(seen.map((x) => x[1])).size === 2 && seen.filter((x) => x[1] === seen[2][1]).length === 1, `Dante out: the section adds a block too, and the size chosen stands out (${JSON.stringify(seen)})`);
+    await shot("add-here");
+    await browser.evaluate(`${own}.click()`);
+    await until("the form is closed", () => browser.evaluate(`!document.querySelector('.callout.form')`));
     const stage = await add("Stage amps", 8);
     ok(stage.channels.length === 8 && stage.home === a.deviceInfo.aid, `Dante out: the + adds Stage amps, 8 ch, on the engine of the page (${stage.group})`);
     await until("its columns", async () => (await heads()) === "Stage amps");

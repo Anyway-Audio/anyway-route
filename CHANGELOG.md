@@ -90,7 +90,7 @@ listed at its end.
 
 ### Changed: a Dante output block is told by its description, not by its name
 
-- **A block's description says what it is:** `a=keywds:Anyway Dante out`. Its session is announced
+- **A block's description says what it is:** `a=keywds:Anyway out`. Its session is announced
   under the block's own name (`s=Stage amps`), and its channels are named as a Dante device names its
   own (`i=8 channels: Amp L, 2, 3, …`; a channel with no label, or one the line cannot hold, by its
   number).
