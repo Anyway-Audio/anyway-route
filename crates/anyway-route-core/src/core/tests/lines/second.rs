@@ -411,7 +411,7 @@ fn a_carrier_that_has_died_is_said_within_seconds() {
         assert!((10_000..=15_100).contains(&ms), "{ms} ms");
         let said = r.alert(AlertKind::LineSilent).unwrap();
         assert!(
-            said.contains("Rack sends to the Dante devices, and it is not heard"),
+            said.contains("Amp 1 is silent: Rack is offline, no other engine can carry it"),
             "{said}"
         );
         r.others.push((9, line.group, line.ssrc()));

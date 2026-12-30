@@ -13,7 +13,7 @@
 //! - **Best effort:** the others go, in priority order, to the first engine of their fresh order
 //!   ([`fresh_order`]) that has room: [`Computer::limits`] blocks and channels.
 //!
-//! The runtime rule ([`crate::resolve::who::line`]) stays the safety net: of two that send one block,
+//! The runtime rule ([`crate::resolve::on_line`]) stays the safety net: of two that send one block,
 //! the later in its fresh order stops at once.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,10 +24,10 @@ use super::peers::{Fit, Presence};
 /// Why a block has nobody to send it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unseated {
-    /// No engine heard can carry it. `gone`: the name of the home if it is not heard, else of the
-    /// last sender.
+    /// No engine heard could carry it, even with nothing else to send. `gone`: the name of its
+    /// home.
     NoEngine { gone: String },
-    /// The engines heard have no room left for it.
+    /// One heard could, and those that could have no room left for it.
     NoRoom { gone: String },
 }
 
@@ -174,13 +174,14 @@ pub fn place(
         }
         let home = doc.chain.computers.iter().find(|c| c.id == b.home);
         let gone = home.map(|c| c.name.clone()).unwrap_or_default();
-        out.silent.push((
-            b.uid,
-            match order.is_empty() {
-                true => Unseated::NoEngine { gone },
-                false => Unseated::NoRoom { gone },
-            },
-        ));
+        // Not asked: whether it receives the block's sources. An engine subscribes to them once the
+        // block is placed there, so nobody new would ever be able.
+        let able = |e: &Id| has_room(&heard[e], Load::default(), b);
+        let why = match order.iter().any(able) {
+            true => Unseated::NoRoom { gone },
+            false => Unseated::NoEngine { gone },
+        };
+        out.silent.push((b.uid, why));
     }
     for (b, order) in blocks.iter().zip(orders) {
         let seated = out.seats.get(&b.uid);

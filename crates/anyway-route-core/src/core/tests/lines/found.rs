@@ -404,7 +404,7 @@ fn a_line_that_is_not_sent_says_why() {
         ("another carries them and is not there", |r| {
             let rack = Computer { id: computer(9), name: "Rack".into(), ..Computer::default() };
             r.c.set_line_carriers(r.now, r.now, vec![rack]).unwrap();
-        }, "Rack sends to the Dante devices, and it is not heard"),
+        }, "Amp 1 is silent: Rack is offline, no other engine can carry it"),
         ("this computer with a new device ID", |r| {
             r.c.stopping(r.now, r.now);
             r.sessions.clear();
@@ -431,7 +431,7 @@ fn a_line_that_is_not_sent_says_why() {
             d.lines.push(twin);
             put_file(r, &d);
         }, "another line has its address"),
-        ("more lines in the file than it sends", |r| put_file(r, &many(20)), "is silent: the engines heard have no room for it"),
+        ("more lines in the file than it sends", |r| put_file(r, &many(20)), "this computer sends 16 Dante lines, the most"),
     ];
     for (n, (what, does, want)) in cases.into_iter().enumerate() {
         let mut r = Rig::new(&format!("found-why-{n}"), &[]);

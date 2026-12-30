@@ -95,10 +95,6 @@ impl Machine {
     }
 }
 
-/// The longest a block is silent when the engine that sends it goes: the seated one waits one watch
-/// with nobody heard (design 7a), and a pass.
-const GAP_MS: u64 = crate::send_state::LINE_WATCH_MS + 1_000;
-
 impl Net {
     /// `n` computers of one chain, not started.
     fn new(tag: &str, n: u8, seed: u64, t: Timing) -> Net {
@@ -372,7 +368,7 @@ fn of_two_that_start_together_one_sends() {
                     net.run(15_000);
                     let what = format!("{t:?}, {apart} ms apart, seed {seed}");
                     assert_eq!(net.count(), 1, "{what}");
-                    assert!(net.none <= GAP_MS, "{what}: nobody for {} ms", net.none);
+                    assert!(net.none <= 4_000, "{what}: nobody for {} ms", net.none);
                     assert!(net.both <= 4_000, "{what}: both for {} ms", net.both);
                 }
             }
@@ -402,7 +398,7 @@ fn of_two_whose_clock_comes_back_one_sends() {
             net.zero();
             net.run(15_000);
             assert_eq!(net.count(), 1, "within {within} ms, seed {seed}");
-            assert!(net.none <= GAP_MS && net.both <= 4_000);
+            assert!(net.none <= 2_000 && net.both <= 4_000);
         }
     }
 }
@@ -429,7 +425,7 @@ fn of_two_spares_one_takes_over() {
         net.zero();
         net.run(20_000);
         assert_eq!(net.count(), 1, "seed {seed}");
-        assert!(net.none <= GAP_MS, "silent for {} ms", net.none);
+        assert!(net.none <= 600, "silent for {} ms", net.none);
         assert!(net.both <= 500, "both for {} ms", net.both);
     }
 }
@@ -549,7 +545,7 @@ fn one_that_restarts_again_and_again_loses_its_place() {
         }
         let all = net.now - from;
         assert!(
-            net.none <= 2 * GAP_MS && net.both * 100 <= all * 3,
+            net.none * 100 <= all * 3 && net.both * 100 <= all * 3,
             "up {up}, down {down}: nobody for {} ms, both for {} ms of {all}",
             net.none,
             net.both

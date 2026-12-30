@@ -87,11 +87,11 @@
 //!   for [`RETRY_MS`], or, where it is this very line from another computer, for [`COPY_GONE_MS`] and
 //!   three windows;
 //!   another device that comes while the line is sent is said, and the line goes on. Of two computers
-//!   that send one line, one gives way: the one whose packets are silent where the other's have audio,
-//!   else the one of the higher address. One that stands by compares what the other sends with its own
-//!   sources: where the other sends nothing but silence for 3 s and it has audio, it sends the line too,
-//!   and the other gives way; where the other lacks some of the channels, or its packets come late or not
-//!   at all, that is said (`Backs`). Its
+//!   that send one line, the later in the block's order gives way ([`crate::resolve::on_line`]). One
+//!   that stands by and is seated by the placement takes over the same way, [`COPY_GONE_MS`] and three
+//!   windows after it last heard the other; it compares what the other sends with its own sources, and
+//!   where the other lacks some of the channels, or its packets come late or not at all, that is said
+//!   (`Backs`), never a reason to send. Its
 //!   announcement is withdrawn only when the line is removed: whether a receiver keeps its
 //!   subscription to a stream withdrawn is not known.
 //! - **S9, saying.** Each call ends with one Changed and one Say for each send whose state shown
@@ -568,6 +568,8 @@ struct LineSend {
     how: Listening,
     /// When somebody else was last heard there, while it is not open.
     other_ms: Option<u64>,
+    /// That one sent this very line, from another computer.
+    other_copy: bool,
     /// A window of listening has told since it began; and when the last one did.
     looked: bool,
     window_ms: u64,
@@ -878,6 +880,7 @@ impl LineSend {
             listening_since: None,
             how: Listening::Closely,
             other_ms: None,
+            other_copy: false,
             looked: false,
             window_ms: 0,
             deaf: false,
@@ -999,6 +1002,7 @@ impl LineSend {
         match who {
             OnLine::Taken(_) | OnLine::Standby(_) => {
                 (self.stands, self.other_ms, self.empty) = (Standing::Waits, Some(now), 0);
+                self.other_copy = matches!(who, OnLine::Standby(_));
                 if let OnLine::Standby(a) = who {
                     if let Some(h) = all.iter().find(|h| h.heard.from == a) {
                         self.back(now, h);
@@ -1018,13 +1022,15 @@ impl LineSend {
                 }
             }
             OnLine::Ours => {
-                let copy = matches!(self.who, OnLine::Standby(_));
+                // It may have waited since for the placement to seat it here.
+                let copy = self.other_ms.is_some() && self.other_copy;
                 let gone_ms = if copy { COPY_GONE_MS } else { RETRY_MS };
                 self.empty = self.empty.saturating_add(1);
-                // Gone for a moment is not gone. (One that waits beside other engines of the
-                // block's order was told by the placement's own wait.)
+                // Gone for a moment is not gone. (One that is not seated has waited longer than
+                // this by its place in the block's order.)
                 let gone = |t: u64| since(t) >= gone_ms && self.empty >= COPY_GONE_WINDOWS;
-                let waited = self.stands == Standing::Waits && !self.placed.single;
+                let p = &self.placed;
+                let waited = self.stands == Standing::Waits && !p.single && !p.seated;
                 if !waited && self.other_ms.is_some_and(|t| !gone(t)) {
                     return;
                 }

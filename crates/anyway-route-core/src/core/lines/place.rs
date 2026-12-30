@@ -205,53 +205,33 @@ impl Core {
         }
     }
 
-    /// Why nobody sends block `line`, where the placement has nobody for it: alert 41's words.
+    /// Why nobody sends block `line`, where the placement has nobody for it: alert 41's words. None
+    /// where no engine of its is offline: then each that is full says so itself.
     pub(super) fn silent_words(&self, l: &Lines, line: &Line) -> Option<Words> {
         let (_, why) = l.placement.silent.iter().find(|(b, _)| *b == line.uid)?;
         let doc = l.doc.as_ref()?;
-        let name_of = |id: Id| {
-            doc.chain
-                .computers
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.name.clone())
-        };
-        // The home where it is not heard, else the last that sent it.
-        let gone = match l.heard.contains(&line.home) {
-            false => name_of(line.home),
-            true => l.last_seat.get(&line.uid).and_then(|e| name_of(*e)),
-        };
-        let gone = gone.filter(|g| !g.is_empty()).or_else(|| match why {
-            Unseated::NoEngine { gone } | Unseated::NoRoom { gone } => Some(gone.clone()),
-        });
+        // The home where it is not heard, else the last that was to send it.
+        let last = l.last_seat.get(&line.uid).copied();
+        let mut its = [Some(line.home), last].into_iter().flatten();
+        let gone = its.find(|e| !l.heard.contains(e))?;
+        let gone = doc.chain.computers.iter().find(|c| c.id == gone);
+        let gone = gone.map(|c| c.name.clone()).filter(|n| !n.is_empty());
+        let gone = line::name(gone.unwrap_or_else(|| "another engine".into()));
         let block = line::name(&line.name);
-        // Not offline: those heard are full.
-        let gone = gone.filter(|g| {
-            !doc.chain
-                .computers
-                .iter()
-                .any(|c| c.name == *g && l.heard.contains(&c.id))
-        });
-        Some(match (why, gone) {
-            (Unseated::NoEngine { .. }, Some(gone)) => entry!(
+        Some(match why {
+            Unseated::NoEngine { .. } => entry!(
                 Error,
                 Stream,
                 "{} is silent: {} is offline, no other engine can carry it",
                 block,
-                line::name(gone)
+                gone
             ),
-            (Unseated::NoRoom { .. }, Some(gone)) => entry!(
+            Unseated::NoRoom { .. } => entry!(
                 Error,
                 Stream,
                 "{} is silent: {} is offline, and the engines left have no room for it",
                 block,
-                line::name(gone)
-            ),
-            (_, None) => entry!(
-                Error,
-                Stream,
-                "{} is silent: the engines heard have no room for it",
-                block
+                gone
             ),
         })
     }

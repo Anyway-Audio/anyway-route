@@ -41,9 +41,13 @@ listed at its end.
   the bottom up, with alert 41: "Stage amps is silent: Pi 2 is offline, no other engine can carry
   it", or "... and the engines left have no room for it".
 - Of two engines that send one block, the later in its order stops at once. The audio no longer
-  decides who sends (the 0.3 s and 6 s rules are gone). A backup listens every 5 s; the engine seated
-  opens after 5 s with nobody heard, a backup at place k after (k + 2) x 5 s; an engine back from
-  down opens nothing until it has read another engine's document (or waited 2.5 s).
+  decides who sends (the 0.3 s and 6 s rules are gone). A backup listens every 5 s. When the engine
+  that sends is gone (its presence not read for 3.5 s) the next one is seated and opens at once: the
+  block is silent for about 5 s at most. A backup that is not seated opens after (k + 2) x 5 s with
+  nobody heard, k its place. An engine back from down opens nothing until it has read another
+  engine's document (or waited 2.5 s).
+- An engine with the small profile holds the whole document of its chain, also with more blocks or
+  sources than it can carry itself, and sends the blocks seated on it before it backs up others.
 - `--kind node|conductor` says what kind of engine this is (default: conductor on macOS, Windows
   and Linux on x86_64 with the ordinary profile; node otherwise).
 - SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves

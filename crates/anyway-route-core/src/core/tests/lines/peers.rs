@@ -18,17 +18,28 @@ fn engine(n: u8) -> (Id, String, SocketAddr) {
     (id, format!("Pi {n}"), SocketAddr::from((host(n), 65000)))
 }
 
-struct Net {
-    dirs: Vec<Dir>,
-    cores: Vec<Core>,
+pub(super) struct Net {
+    pub(super) dirs: Vec<Dir>,
+    pub(super) cores: Vec<Core>,
     /// Which are running, and which half of the network each is on.
-    up: Vec<bool>,
+    pub(super) up: Vec<bool>,
     half: Vec<u8>,
-    now: u64,
+    pub(super) now: u64,
+    /// The runners, where the test has them ([`Net::play`]): one per engine.
+    runners: Vec<Runner>,
+    /// Every open so far: when, the engine and the block's group.
+    pub(super) opened: Vec<(u64, usize, Ipv4Addr)>,
+}
+
+/// What an engine's runner has open and listens to, by send.
+#[derive(Default)]
+struct Runner {
+    open: BTreeMap<u32, (SendSpec, u64)>,
+    listens: BTreeMap<u32, (Ipv4Addr, Listening, u64)>,
 }
 
 impl Net {
-    fn new(tag: &str, n: u8) -> Net {
+    pub(super) fn new(tag: &str, n: u8) -> Net {
         let now = 0;
         let mut net = Net {
             dirs: Vec::new(),
@@ -36,11 +47,15 @@ impl Net {
             up: Vec::new(),
             half: Vec::new(),
             now,
+            runners: Vec::new(),
+            opened: Vec::new(),
         };
         for k in 1..=n {
             let d = Dir::new(&format!("{tag}-{k}"));
             let (id, name, _) = engine(k);
-            net.cores.push(start_named(&d, now, false, id, &name));
+            let mut c = start_named(&d, now, false, id, &name);
+            c.set_own_address(host(k));
+            net.cores.push(c);
             net.dirs.push(d);
             net.up.push(true);
             net.half.push(0);
@@ -51,7 +66,7 @@ impl Net {
         net
     }
 
-    fn id(&self, i: usize) -> Id {
+    pub(super) fn id(&self, i: usize) -> Id {
         engine(i as u8 + 1).0
     }
 
@@ -80,7 +95,7 @@ impl Net {
         }
     }
 
-    fn down(&mut self, i: usize) {
+    pub(super) fn down(&mut self, i: usize) {
         let now = self.now;
         self.cores[i].stopping(now, now);
         self.up[i] = false;
@@ -88,9 +103,12 @@ impl Net {
     }
 
     /// Started again on its own files.
-    fn back(&mut self, i: usize) {
+    pub(super) fn back(&mut self, i: usize) {
         let (id, name, _) = engine(i as u8 + 1);
+        let small = self.cores[i].patch.profile;
         self.cores[i] = start_named(&self.dirs[i], self.now, false, id, &name);
+        self.cores[i].patch.profile = small;
+        self.cores[i].set_own_address(host(i as u8 + 1));
         self.up[i] = true;
         self.found();
     }
@@ -100,7 +118,7 @@ impl Net {
         doc.to_shared_text().unwrap()
     }
 
-    fn digest(&self, i: usize) -> u64 {
+    pub(super) fn digest(&self, i: usize) -> u64 {
         self.cores[i]
             .lines()
             .unwrap()
@@ -109,7 +127,7 @@ impl Net {
     }
 
     /// Every step every running engine asks for now, carried out; then 100 ms on.
-    fn step(&mut self) -> Vec<(usize, PeerStep)> {
+    pub(super) fn step(&mut self) -> Vec<(usize, PeerStep)> {
         let mut done = Vec::new();
         let now = self.now;
         for i in 0..self.cores.len() {
@@ -141,11 +159,129 @@ impl Net {
                 self.cores[i].peer_event(now, now, e);
             }
         }
+        self.play_sends();
         self.now += 100;
         done
     }
 
-    fn run(&mut self, ms: u64) -> Vec<(usize, PeerStep)> {
+    /// From here on the blocks are sent: every engine has a runner, and hears the others' packets.
+    pub(super) fn play(&mut self) {
+        self.runners = self.cores.iter().map(|_| Runner::default()).collect();
+    }
+
+    /// The power of engine `i` is cut: nothing is said, and it is still found by DNS-SD.
+    pub(super) fn cut(&mut self, i: usize) {
+        self.up[i] = false;
+        self.runners[i] = Runner::default();
+    }
+
+    /// The engines whose packets are on `group` now.
+    pub(super) fn senders(&self, group: Ipv4Addr) -> Vec<usize> {
+        let on = |r: &Runner| r.open.values().any(|(s, _)| s.group == group);
+        let all = self.runners.iter().enumerate();
+        all.filter(|(_, r)| on(r)).map(|(i, _)| i).collect()
+    }
+
+    fn play_sends(&mut self) {
+        let now = self.now;
+        for i in 0..self.runners.len() {
+            if !self.up[i] {
+                self.runners[i] = Runner::default();
+                continue;
+            }
+            self.cores[i].tick(now, now);
+            self.carry_out(i);
+            let open: Vec<(SendSpec, u64)> = self.runners[i].open.values().cloned().collect();
+            for (spec, since) in open {
+                let report = SendReport {
+                    open: true,
+                    sent: now - since,
+                    failed: 0,
+                    resyncs: 0,
+                    source_gaps: 0,
+                    late: 0,
+                    sdp: None,
+                    died: None,
+                    generation: spec.generation,
+                };
+                self.cores[i].send_report(now, now, spec.id, report);
+            }
+            let due: Vec<(u32, Ipv4Addr)> = self.runners[i]
+                .listens
+                .iter()
+                .filter(|(_, l)| now >= l.2)
+                .map(|(id, l)| (*id, l.0))
+                .collect();
+            for (id, group) in due {
+                let heard = self.on_group(i, group);
+                if let Some(l) = self.runners[i].listens.get_mut(&id) {
+                    l.2 = now
+                        + match l.1 {
+                            Listening::Seldom => LINE_WATCH_MS,
+                            Listening::Steadily => 1_000,
+                            Listening::Closely => 100,
+                        };
+                }
+                self.cores[i].line_heard(now, now, id, &heard, 3);
+            }
+            self.carry_out(i);
+        }
+    }
+
+    /// The packets on `group` in the 100 ms just past, as engine `i` hears them.
+    fn on_group(&self, i: usize, group: Ipv4Addr) -> Vec<LineHeard> {
+        let mut out = Vec::new();
+        for (j, r) in self.runners.iter().enumerate() {
+            if !self.reaches(i, j) {
+                continue;
+            }
+            let its = r.open.values();
+            for (spec, _) in its.filter(|(s, since)| s.group == group && *since < self.now) {
+                let Feed::Line { ssrc, .. } = spec.feed else {
+                    continue;
+                };
+                out.push(LineHeard {
+                    heard: Heard {
+                        from: host(j as u8 + 1),
+                        packets: 100,
+                        ssrc,
+                        sequence: 1,
+                        timestamp: self.now as u32 * 48,
+                    },
+                    sounds: 3,
+                    age: Some(60),
+                });
+            }
+        }
+        out
+    }
+
+    fn carry_out(&mut self, i: usize) {
+        let now = self.now;
+        for a in self.cores[i].take_send_actions() {
+            let r = &mut self.runners[i];
+            match a {
+                SendAction::Open { spec } => {
+                    self.opened.push((now, i, spec.group));
+                    r.open.insert(spec.id, (spec, now));
+                }
+                SendAction::Close { id, .. } => {
+                    r.open.remove(&id);
+                }
+                SendAction::Listen { id, at, how } => match at {
+                    Some((group, _)) => {
+                        r.listens.insert(id, (group, how, now + 100));
+                    }
+                    None => {
+                        r.listens.remove(&id);
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn run(&mut self, ms: u64) -> Vec<(usize, PeerStep)> {
         let mut all = Vec::new();
         for _ in 0..ms / 100 {
             all.extend(self.step());
@@ -154,7 +290,7 @@ impl Net {
     }
 
     /// A chain of all of them, made on the first: a block for each, at home there.
-    fn chain(&mut self) -> Vec<Id> {
+    pub(super) fn chain(&mut self) -> Vec<Id> {
         let now = self.now;
         let mut blocks = Vec::new();
         for k in 0..self.cores.len() {
@@ -165,13 +301,13 @@ impl Net {
         blocks
     }
 
-    fn all_alike(&self) -> bool {
+    pub(super) fn all_alike(&self) -> bool {
         let up = (0..self.cores.len()).filter(|i| self.up[*i]);
         let digests: Vec<u64> = up.map(|i| self.digest(i)).collect();
         digests.iter().all(|d| *d == digests[0] && *d != 0)
     }
 
-    fn alerts_of(&self, i: usize, kind: AlertKind, what: &str) -> Vec<String> {
+    pub(super) fn alerts_of(&self, i: usize, kind: AlertKind, what: &str) -> Vec<String> {
         let all = self.cores[i].health().alerts().iter();
         let all = all.filter(|a| a.kind == kind && a.text.contains(what));
         all.map(|a| a.text.clone()).collect()

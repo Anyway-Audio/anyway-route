@@ -1775,6 +1775,8 @@ impl Core {
             } else if l.watched.values().any(heard) {
                 let who = line::name(carrier(doc));
                 entry!(Error, Stream, "{} sends other Dante lines and not this one, which its copy of them may not have: look there", who)
+            } else if let Some(why) = self.silent_words(l, line).filter(|_| !mine) {
+                why
             } else if found {
                 entry!(Error, Stream, "{}, and nothing is heard from it: switch it on, or look there. While it does not answer, the page offers to send from here", why)
             } else if mine {
@@ -1795,12 +1797,17 @@ impl Core {
         if let Some(why) = self.silent_words(l, line) {
             return vec![silent(why, false, LINE_SILENT_MS)];
         }
-        // Another engine's to send, and this one is no backup of it.
-        if !l.sent.contains(&line.uid) && !Self::is_placed_here(l, line.uid) {
+        // Another engine's to send, which this one does not back up, or has no room to.
+        let sent = l.sent.contains(&line.uid);
+        let seat = l.placement.seats.get(&line.uid);
+        if !sent && seat.is_some_and(|e| *e != l.own) {
             return Vec::new();
         }
         if let Some(why) = self.why_left_out(l, doc, line) {
             return vec![silent(why, true, LINE_SILENT_MS)];
+        }
+        if !sent {
+            return Vec::new();
         }
         let Some(id) = l.ids.get(&line.uid).copied() else {
             return Vec::new();
@@ -2278,8 +2285,9 @@ impl Core {
     }
 
     /// The blocks this engine sends or stands by for, as the placement has it: as many as it takes,
-    /// those it has already first, so that none that comes takes the place of one that is there;
-    /// else in priority order.
+    /// those seated here first, since nobody else sends them, and backups in what is left; of each,
+    /// those it has already, so that none that comes takes the place of one that is there; else in
+    /// priority order.
     fn lines_sent(&self, l: &mut Lines) -> Vec<Line> {
         let was = std::mem::take(&mut l.sent);
         let Some(doc) = l.doc.as_ref().filter(|_| l.why_not().is_none()) else {
@@ -2292,7 +2300,8 @@ impl Core {
         let order = doc.block_order();
         let by_order = |line: &Line| order.iter().position(|b| *b == line.uid);
         let mut sent: Vec<Line> = doc.lines.iter().filter(free).cloned().collect();
-        sent.sort_by_key(|line| (!was.contains(&line.uid), by_order(line)));
+        let backs_up = |line: &Line| l.placement.seats.get(&line.uid) != Some(&l.own);
+        sent.sort_by_key(|line| (backs_up(line), !was.contains(&line.uid), by_order(line)));
         sent.truncate(self.patch.profile.blocks());
         l.sent = sent.iter().map(|line| line.uid).collect();
         sent
@@ -2392,11 +2401,19 @@ impl Core {
     /// One subscription for each stream that a channel of a line sent carries.
     fn follow_sources(&mut self, l: &mut Lines, sent: &[Line], now_ms: u64, unix_ms: u64) {
         let most = self.patch.profile.line_sources();
-        // A file may ask for more than an edit could. Those received already first: none that comes
-        // takes the place of one on the air.
+        // The blocks may ask for more than it takes. Those of the blocks seated here first, before
+        // those it backs up; of each, those received already: none that comes takes the place of one
+        // on the air.
         let mut wanted: BTreeSet<&str> = BTreeSet::new();
-        for there in [true, false] {
-            for r in sent.iter().flat_map(|line| &line.routes) {
+        let seated = |line: &&Line| l.placement.seats.get(&line.uid) == Some(&l.own);
+        let (here, backed): (Vec<&Line>, Vec<&Line>) = sent.iter().partition(seated);
+        for (lines, there) in [
+            (&here, true),
+            (&here, false),
+            (&backed, true),
+            (&backed, false),
+        ] {
+            for r in lines.iter().flat_map(|line| &line.routes) {
                 let of_these = l.sources.contains_key(&r.stream) == there;
                 let block = || self.is_block_stream(&r.stream, r.sdp.as_deref(), r.unit.as_deref());
                 if of_these && wanted.len() < most && !block() {

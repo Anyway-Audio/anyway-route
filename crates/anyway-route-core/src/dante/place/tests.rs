@@ -232,6 +232,23 @@ fn with_nobody_heard_a_block_has_no_engine() {
     assert!(p.order[&stage].is_empty());
 }
 
+/// An engine that is heard and could not carry the block even with nothing else to send is no
+/// engine for it: that is not a want of room.
+#[test]
+fn an_engine_too_small_for_a_block_is_no_engine_for_it() {
+    let pi_1 = node(1, "Pi 1");
+    let small = Engine {
+        channels: 4,
+        ..node(2, "Pi 2")
+    };
+    let mut d = system(&[pi_1, small]);
+    let wide = block(&mut d, "Wide", 8, &pi_1);
+    let p = place(&d, &heard(&[&small]), &BTreeMap::new(), false);
+    let gone = "Pi 1".to_string();
+    assert_eq!(p.silent, [(wide, Unseated::NoEngine { gone })]);
+    assert_eq!(p.order[&wide], []);
+}
+
 /// Fits as a presence tells them.
 fn fits(e: &Engine, of: &[(&str, Fit)]) -> Presence {
     let fits = of.iter().map(|(s, f)| (s.to_string(), *f)).collect();

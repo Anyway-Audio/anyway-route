@@ -6,6 +6,7 @@
 use super::found::{dante, doc_of, with_device};
 use super::*;
 use crate::core::lines::CARRY_HERE;
+use crate::dante::peers::{PeerEvent, Presence};
 use crate::unit::Unit as Known;
 
 /// The source is picked as the page does it: by its name, origin and session.
@@ -269,9 +270,9 @@ fn a_renamed_source_is_said_with_what_the_panel_has() {
     );
 }
 
-/// Another computer carries the lines, by this one's copy. What the alert says to press is there
-/// (`view::lines::panel`) exactly when nobody is heard sending any of them, and that computer is not on
-/// the network either.
+/// Another computer carries the lines, by this one's copy. While it is not heard at all, that it is
+/// offline is said; heard and sending nothing, that it is to be looked at; and no button is named that
+/// is not there (`view::lines::panel`).
 #[test]
 fn an_alert_of_another_computers_line_names_a_button_only_where_it_is() {
     let rack = Computer {
@@ -279,7 +280,6 @@ fn an_alert_of_another_computers_line_names_a_button_only_where_it_is() {
         name: "Rack".into(),
         ..Computer::default()
     };
-    let button = format!("press {CARRY_HERE} under Dante on this computer's own page");
     let mut r = Rig::new("fourth-words", &[]);
     let one = r.add(1);
     r.add(2);
@@ -287,15 +287,30 @@ fn an_alert_of_another_computers_line_names_a_button_only_where_it_is() {
     r.take();
     r.run(60_000);
     let said = r.alert(AlertKind::LineSilent).unwrap();
-    assert!(said.contains(&button), "{said}");
-    // It is found, and sends nothing: look there.
+    let offline = "Amp 1 is silent: Rack is offline, no other engine can carry it";
+    assert!(said.contains(offline), "{said}");
+    // It is found, and does not answer yet.
     let found = FoundEngine {
         name: "Rack".into(),
+        address: format!("{}:65000", host(9)),
         aid: [9; 16],
+        addresses: vec![host(9)],
         ..FoundEngine::default()
     };
     r.c.set_engines(r.now, vec![found]);
     r.run(20_000);
+    let said = r.alert(AlertKind::LineSilent).unwrap();
+    assert!(said.contains(offline), "{said}");
+    // It answers, and sends nothing: look there.
+    for _ in 0..20 {
+        let there = Presence {
+            id: Id([9; 16]),
+            ..Presence::default()
+        };
+        r.c.peer_steps(r.now);
+        r.c.peer_event(r.now, r.now, PeerEvent::Presence(Id([9; 16]), there));
+        r.run(1_000);
+    }
     let said = r.alert(AlertKind::LineSilent).unwrap();
     assert!(
         !said.contains(CARRY_HERE) && said.contains("look there"),

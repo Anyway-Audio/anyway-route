@@ -351,7 +351,8 @@ A document given is refused as a whole, and nothing changes, when it would
 
 - change what never changes (above);
 - bring more lines, more different sources, or sources whose audio takes more memory, than this computer
-  has room for, where it carries the lines
+  has room for, where it carries the lines alone (in a chain of several each engine holds the whole
+  document, and sends what is placed on it within its own limits)
   before or after, or two lines at one address: nothing that is on the air is silenced by a document. So
   a computer may refuse the document that gives its lines to another; it then goes on sending, and the
   other stands by;
@@ -379,5 +380,5 @@ subscriptions: a line's sources are received for the lines alone, also where a s
 patch is to the same stream. Their received audio has a share of the memory of its own, 64 MB (8 MB),
 beside the patch's 128 MB (8 MB): 0.5 MB for a source and 0.25 MB for each channel of it that is used, at
 48 kHz. A route past it is refused. A document may hold up to 256 lines on a computer that does not carry
-them. Of a file that has more than are sent, the first are, and the others are said (alert 41).
+them, or not alone. Of a file that has more than are sent, the first are, and the others are said (alert 41).
 The last 1,024 lines removed are remembered; an old copy could bring back one removed before those.

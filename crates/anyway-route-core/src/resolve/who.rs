@@ -324,9 +324,9 @@ pub const LINE_ALONE_MS: u64 = 1_500;
 /// How long the one that sends has been silent on every channel while this computer, which stands
 /// by, has audio for one, before that is said.
 pub const LINE_COVERS_MS: u64 = 3_000;
-/// How often an engine that waits for a block listens whether it is sent; the seated one opens
-/// after one of these with nobody heard, the one at place k of the block's fresh order after
-/// k + 2 of them.
+/// How often an engine that waits for a block listens whether it is sent. The seated one opens as
+/// soon as nobody is heard; one that is not seated, at place k of the block's fresh order, after
+/// k + 2 of these.
 pub const LINE_WATCH_MS: u64 = 5_000;
 
 /// One sender heard in a window on a Dante line's group, with what its packets carry.
@@ -389,8 +389,7 @@ pub struct LineGroup<'a> {
     pub yield_until: Option<u64>,
     /// It opens after one window with nobody heard, wherever it is placed.
     pub forced: bool,
-    /// The chain has no other engine: seated, it opens as soon as nobody is heard, as a block
-    /// that one engine carries always did; and a copy is nobody's word (the SSRC is in every
+    /// The chain has no other engine: a copy is nobody's word (the SSRC is in every
     /// packet, for all to copy), so it goes on beside one.
     pub alone: bool,
     /// It has read another engine's document, or waited for that ([`crate::core::Core::settled_with_peers`]).
@@ -429,7 +428,8 @@ pub enum OnLine {
 /// | Sends | a stranger (another SSRC) | goes on, `Intruder`; just opened, it gives way: `Taken` |
 /// | Sends, `yield_until` not past | anybody or nobody | stops: `Standby` |
 /// | Waits, not `settled` | anybody or nobody | waits |
-/// | Waits, `seated` or `forced` | nobody for one [`LINE_WATCH_MS`] | opens |
+/// | Waits, `seated` | nobody | opens: the placement seats it once the sender's presence is gone |
+/// | Waits, `forced`, not seated | nobody for one [`LINE_WATCH_MS`] | opens |
 /// | Waits, not seated, `place` = k | nobody for (k + 2) x [`LINE_WATCH_MS`] | opens |
 /// | Waits | anybody | waits: `Standby` or `Taken` |
 ///
@@ -473,11 +473,11 @@ pub fn line(g: LineGroup<'_>, heard: &[Heard]) -> OnLine {
             if let Some(a) = copy {
                 return OnLine::Standby(a);
             }
-            let need = match (g.seated || g.forced, g.place) {
-                (true, _) if g.alone => Some(0),
-                (true, _) => Some(LINE_WATCH_MS),
-                (false, Some(k)) => Some((k as u64 + 2) * LINE_WATCH_MS),
-                (false, None) => None,
+            let need = match g.place {
+                _ if g.seated || (g.forced && g.alone) => Some(0),
+                _ if g.forced => Some(LINE_WATCH_MS),
+                Some(k) => Some((k as u64 + 2) * LINE_WATCH_MS),
+                None => None,
             };
             let quiet = g.quiet_ms.zip(need).is_some_and(|(q, n)| q >= n);
             match g.settled && !yields && quiet {
@@ -681,8 +681,8 @@ mod tests {
             ("sends, yields, a copy later", Settled(0), true, Some(2_000), false, true, Some(0), vec![c(22)], [Standby(at(22)), Standby(at(22)), Waits]),
             ("sends, yielded before", Settled(0), true, Some(1_000), false, true, Some(0), vec![], [Ours; 3]),
             ("waits, not settled", waits, true, None, true, false, Some(60_000), vec![], [Waits; 3]),
-            ("waits, seated, nobody for one window", waits, true, None, false, true, Some(w), vec![], [Ours; 3]),
-            ("waits, seated, not yet", waits, true, None, false, true, Some(w - 1), vec![], [Waits; 3]),
+            ("waits, seated, nobody", waits, true, None, false, true, Some(0), vec![], [Ours; 3]),
+            ("waits, forced, not yet", waits, false, None, true, true, Some(w - 1), vec![], [Waits; 3]),
             ("waits, forced", waits, false, None, true, true, Some(w), vec![], [Ours; 3]),
             ("waits, seated, before any window", waits, true, None, false, true, None, vec![], [Waits; 3]),
             ("waits, seated, yields", waits, true, Some(2_000), false, true, Some(w), vec![], [Waits; 3]),

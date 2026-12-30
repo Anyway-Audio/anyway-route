@@ -1874,8 +1874,8 @@ fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
     assert_eq!(sim.who(), OnLine::Standby(at(12)));
     let why = said(&acts, LINE).unwrap();
     assert_eq!(why, "192.0.2.12 sends Amp 1: this computer stands by");
-    // Seated, it waits one watch with nobody heard (a chain of one waits COPY_GONE_MS).
-    for _ in 0..LINE_WATCH_MS / 100 - 1 {
+    // Seated, it opens once that one is gone: COPY_GONE_MS, in a chain of several as in one of one.
+    for _ in 0..COPY_GONE_MS / 100 - 1 {
         sim.at(sim.now + 100);
         quiet(&sim.copies(&[]));
     }

@@ -69,7 +69,7 @@ pub const MAX_LINE_CHANNELS: u16 = 8;
 /// The computers in a chain at most.
 pub const MAX_CHAIN: usize = 16;
 /// The lines a document holds at most, run or not: two systems' halves may join to more than one
-/// computer carries ([`crate::profile::Profile::lines`]).
+/// computer carries ([`crate::profile::Profile::blocks`]).
 pub const MAX_LINES_HELD: usize = 256;
 /// The removed lines remembered at most; past it the smallest `uid` goes.
 pub const MAX_GONE: usize = 1024;
@@ -768,11 +768,11 @@ pub enum Holds {
 /// What this computer takes at most of a document it is given.
 #[derive(Clone, Copy, Debug)]
 pub struct Most {
-    /// Bytes that the received audio of its sources takes, where it carries the lines.
+    /// Bytes that the received audio of its sources takes, where it alone carries the lines.
     pub audio: u64,
-    /// Different sources, where it carries the lines.
+    /// Different sources, where it alone carries the lines.
     pub sources: usize,
-    /// Lines, where it carries them.
+    /// Lines, where it alone carries them.
     pub lines: usize,
     /// Bytes of the text it passes on.
     pub bytes: usize,
@@ -1461,7 +1461,10 @@ impl Document {
                 (given, Holds::Given)
             }
         };
-        if on_air.is_some() || doc.is_carried_by(own) {
+        // In a chain of several each sends what the placement gives it, within its own limits; and
+        // each holds the whole document, the smallest too, or it could back nobody up.
+        let alone = doc.chain.computers.len() <= 1;
+        if alone && (on_air.is_some() || doc.is_carried_by(own)) {
             let (lines, sources) = (doc.lines.len(), doc.streams().len());
             if lines > most.lines.max(had.0) {
                 let of = most.lines;
