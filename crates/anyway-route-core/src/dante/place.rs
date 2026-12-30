@@ -11,7 +11,9 @@
 //!   only off an engine that went away. A home that comes back takes nothing back, and a conductor
 //!   that joins takes nothing that plays.
 //! - **Best effort:** the others go, in priority order, to the first engine of their fresh order
-//!   ([`fresh_order`]) that has room: [`Computer::limits`] blocks and channels.
+//!   ([`fresh_order`]) that has room: [`Computer::limits`] blocks and channels. One that has them, and
+//!   no room for the block's sources, is taken only where no other has: some of its channels are silent
+//!   there, which is better than all of them.
 //!
 //! The runtime rule ([`crate::resolve::on_line`]) stays the safety net: of two that send one block,
 //! the later in its fresh order stops at once.
@@ -20,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::document::{Computer, Document, Id, Line, Rank};
 use super::peers::{Fit, Presence};
+use crate::profile::Profile;
 
 /// Why a block has nobody to send it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +68,18 @@ fn has_room(p: &Presence, load: Load, block: &Line) -> bool {
     load.blocks < blocks && load.channels + usize::from(block.channels) <= channels
 }
 
+/// The different sources an engine receives for its blocks. Its presence does not tell; one that sends
+/// fewer blocks than an ordinary engine has the small profile.
+fn most_sources(p: &Presence) -> usize {
+    let small = limits(p).0 < Profile::Ordinary.blocks();
+    let profile = if small {
+        Profile::Small
+    } else {
+        Profile::Ordinary
+    };
+    profile.line_sources()
+}
+
 /// How well a block's sources arrive at an engine: 0 every one within the block's delay, 1 one not
 /// measured, 2 one too late (or a stream it does not receive). A block with no source fits anywhere.
 fn fit(block: &Line, p: &Presence) -> u8 {
@@ -87,9 +102,13 @@ fn fit(block: &Line, p: &Presence) -> u8 {
         .unwrap_or(0)
 }
 
+fn streams(block: &Line) -> impl Iterator<Item = &str> {
+    block.routes.iter().map(|r| r.stream.as_str())
+}
+
 /// How many of a block's sources an engine receives now.
 fn received(block: &Line, p: &Presence) -> usize {
-    let streams: BTreeSet<&str> = block.routes.iter().map(|r| r.stream.as_str()).collect();
+    let streams: BTreeSet<&str> = streams(block).collect();
     streams
         .iter()
         .filter(|s| p.fits.iter().any(|(f, _)| f == *s))
@@ -139,6 +158,7 @@ pub fn place(
 ) -> Placement {
     let mut load: BTreeMap<Id, Load> = BTreeMap::new();
     let mut out = Placement::default();
+    let mut sources: BTreeMap<Id, BTreeSet<&str>> = BTreeMap::new();
     let blocks: Vec<&Line> = doc
         .block_order()
         .iter()
@@ -160,6 +180,7 @@ pub fn place(
             let room = |e: &&Id| has_room(&heard[*e], load.get(*e).copied().unwrap_or_default(), b);
             if let Some(e) = first.filter(room) {
                 seat(&mut out, &mut load, b, *e);
+                sources.entry(*e).or_default().extend(streams(b));
             }
         }
     }
@@ -168,8 +189,18 @@ pub fn place(
             continue;
         }
         let room = |e: &Id| has_room(&heard[e], load.get(e).copied().unwrap_or_default(), b);
-        if let Some(e) = order.iter().copied().find(room) {
+        let receives = |e: &Id| {
+            let has = sources.get(e);
+            let new: BTreeSet<&str> = streams(b)
+                .filter(|s| !has.is_some_and(|h| h.contains(s)))
+                .collect();
+            new.len() + has.map_or(0, BTreeSet::len) <= most_sources(&heard[e])
+        };
+        let mut able = order.iter().copied().filter(room);
+        let first = able.clone().next();
+        if let Some(e) = able.find(receives).or(first) {
             seat(&mut out, &mut load, b, e);
+            sources.entry(e).or_default().extend(streams(b));
             continue;
         }
         let home = doc.chain.computers.iter().find(|c| c.id == b.home);

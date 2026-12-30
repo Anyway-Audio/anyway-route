@@ -153,11 +153,14 @@ fn a_node_back_from_down_takes_the_new_order_before_it_opens_anything() {
     let already = n.opened.len();
     n.back(2);
     let (back, digest) = (n.now, n.digest(1));
+    // The others answer it only after it has listened long enough to open.
+    n.mute_ms = back + 900;
     let mut agreed = None;
     for _ in 0..200 {
         n.step();
         if n.digest(2) == digest {
-            agreed = agreed.or(Some(n.now));
+            // In the step just made.
+            agreed = agreed.or(Some(n.now - 100));
         }
         for z in &own {
             assert_eq!(senders(&n, 1, *z), [1], "one that plays does not move");

@@ -431,6 +431,11 @@ fn a_line_that_is_not_sent_says_why() {
             d.lines.push(twin);
             put_file(r, &d);
         }, "another line has its address"),
+        ("one more than it sends, and one of them without an address of its own", |r| {
+            let mut d = many(17);
+            d.lines[1].group = d.lines[0].group;
+            put_file(r, &d);
+        }, "this computer sends 16 Dante lines, the most"),
         ("more lines in the file than it sends", |r| put_file(r, &many(20)), "this computer sends 16 Dante lines, the most"),
     ];
     for (n, (what, does, want)) in cases.into_iter().enumerate() {

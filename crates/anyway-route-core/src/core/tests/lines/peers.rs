@@ -29,6 +29,8 @@ pub(super) struct Net {
     runners: Vec<Runner>,
     /// Every open so far: when, the engine and the block's group.
     pub(super) opened: Vec<(u64, usize, Ipv4Addr)>,
+    /// Until then nobody answers over AES70.
+    pub(super) mute_ms: u64,
 }
 
 /// What an engine's runner has open and listens to, by send.
@@ -49,6 +51,7 @@ impl Net {
             now,
             runners: Vec::new(),
             opened: Vec::new(),
+            mute_ms: 0,
         };
         for k in 1..=n {
             let d = Dir::new(&format!("{tag}-{k}"));
@@ -139,7 +142,7 @@ impl Net {
                 let (PeerStep::Read(id, _) | PeerStep::Pull(id, _) | PeerStep::Push(id, _)) = step;
                 let j = (0..self.cores.len()).find(|j| self.id(*j) == id);
                 // One found that is not of this network answers nothing either.
-                let Some(j) = j.filter(|j| self.reaches(i, *j)) else {
+                let Some(j) = j.filter(|j| self.reaches(i, *j) && now >= self.mute_ms) else {
                     self.cores[i].peer_event(now, now, PeerEvent::Unreachable(id));
                     continue;
                 };

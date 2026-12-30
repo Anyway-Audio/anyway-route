@@ -265,6 +265,30 @@ fn routed(d: &mut Document, b: Id, streams: &[&str]) {
     }
 }
 
+/// A small node receives four sources: the third block goes to the other one, though it is later in
+/// the order; and the fifth of the sources of one block alone does not leave the block silent.
+#[test]
+fn a_block_goes_where_there_is_room_for_its_sources() {
+    let (gone, a, b) = (node(1, "Pi 1"), node(2, "Pi 2"), node(3, "Pi 3"));
+    let mut d = system(&[gone, a, b]);
+    let mut zones = Vec::new();
+    for (n, two) in [["A", "B"], ["C", "D"], ["E", "F"], ["A", "D"]]
+        .iter()
+        .enumerate()
+    {
+        let z = block(&mut d, &format!("Zone {n}"), 2, &gone);
+        routed(&mut d, z, two);
+        zones.push(z);
+    }
+    let p = place(&d, &heard(&[&a, &b]), &BTreeMap::new(), false);
+    let by: Vec<_> = zones.iter().map(|z| seat(&p, *z).unwrap()).collect();
+    assert_eq!(by, [computer(2), computer(2), computer(3), computer(2)]);
+    let wide = block(&mut d, "Wide", 8, &gone);
+    routed(&mut d, wide, &["G", "H", "I", "J", "K"]);
+    let p = place(&d, &heard(&[&a, &b]), &BTreeMap::new(), false);
+    assert_eq!(seat(&p, wide), Some(computer(2)));
+}
+
 #[test]
 fn a_node_that_receives_the_sources_and_fits_the_delay_is_preferred() {
     let (gone, a, b, c) = (

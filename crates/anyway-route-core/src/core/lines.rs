@@ -1772,14 +1772,17 @@ impl Core {
             let its = doc.chain.computers.first().map(|c| c.id);
             let found = self.engines.iter().any(|e| Some(Id(e.aid)) == its);
             let heard = |w: &Watch| w.heard && w.empty < WATCHED_EMPTY;
+            // One alone in the chain that is heard sending is not offline, whatever its presence says.
+            let alone = doc.chain.computers.len() == 1 && l.watched.values().any(heard);
+            let offline = self.silent_words(l, line).filter(|_| !mine && !alone);
             // The button is there while nobody is heard sending any of them, and the page does not reach
             // the one that is to ([`crate::view::lines::panel`]).
             let why = if !others {
                 why
-            } else if l.watched.values().any(heard) {
+            } else if l.watched.values().any(heard) && offline.is_none() {
                 let who = line::name(carrier(doc));
                 entry!(Error, Stream, "{} sends other Dante lines and not this one, which its copy of them may not have: look there", who)
-            } else if let Some(why) = self.silent_words(l, line).filter(|_| !mine) {
+            } else if let Some(why) = offline {
                 why
             } else if found {
                 entry!(Error, Stream, "{}, and nothing is heard from it: switch it on, or look there. While it does not answer, the page offers to send from here", why)
@@ -1936,7 +1939,10 @@ impl Core {
             ));
         }
         let most = self.patch.profile.blocks();
-        (l.sent.len() >= most && !l.sent.contains(&line.uid)).then(|| {
+        // One that nobody is to send has no room here either, also where a block that is left out for
+        // its address has a place.
+        let full = l.sent.len() >= most || l.placement.silent.iter().any(|(b, _)| *b == line.uid);
+        (full && !l.sent.contains(&line.uid)).then(|| {
             entry!(
                 Error,
                 Stream,
