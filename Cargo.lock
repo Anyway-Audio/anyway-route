@@ -1344,8 +1344,13 @@ dependencies = [
 name = "lines-lab"
 version = "0.1.0-beta.9"
 dependencies = [
+ "anyway-control-client",
+ "anyway-control-device",
+ "anyway-control-face",
+ "anyway-control-net",
  "anyway-route-core",
  "anyway-stream",
+ "tokio",
 ]
 
 [[package]]

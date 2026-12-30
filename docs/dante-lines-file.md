@@ -233,40 +233,33 @@ when the engine stops; its announcement is withdrawn when the line is removed.
 `scripts/test-dante-lines.py` tries all this with real packets between network namespaces, and can run
 one engine on a real network (`pi`).
 
-**Two computers with one line** (in the lab alone, a build with the feature `two-computers`). One
-sends, the other listens to it all the time and receives the sources too. Both make the same packets,
-number for number, so a receiver that hears both plays the first of each number.
+**Several engines with one block.** One sends a block; those that could take it over listen to it, and
+receive its sources too. All make the same packets, number for number, so a receiver that hears two plays the
+first of each number. Which engine sends is the placement's word alone (the document, and which engines are
+heard); what the packets carry never decides it. The figures are the lab's, with real engines and packets, on
+one computer (12-30): 6 presses of Take over now, one Rebalance, 5 failures of one engine with one block, and
+the blocks of two bigger ones.
 
-| What happens | Then | For how long |
+| What happens | Then | For how long nobody sends |
 |---|---|---|
-| The one that sends falls silent | the other sends | 0.4 to 0.6 s of silence: 0.4 s and three windows of listening without it, and up to two passes of the engine |
-| The one that sends has only silence, and the other has audio | the other sends too, the first gives way | 3 s, and 0.7 s as below |
-| It lacks some channels only, or its packets come late or are lost | nothing changes; the other one raises alert 48 | |
-| Both send (a network that was cut has joined), one lacks a channel that the other has | the one that lacks it gives way | 0.7 s at most: 0.2 s until a window has heard the other, 0.3 to 0.4 s of comparing, 0.1 s to stop |
-| Both send and have the same audio | the one of the higher address gives way | 6 to 8 s |
+| The one that sends is killed, or loses its power or its link | the next engine with room sends | 3.7 to 4.2 s; at most about 5 s: 3.5 s without its presence, up to a second to the next read, and a moment of listening |
+| It comes back | nothing changes until Rebalance or Take over now | |
+| Take over now, or Rebalance | the one that sends stops, then the other starts: never two | 0.46 to 0.55 s |
+| The one that sends has only silence, lacks some channels, or its packets come late or are lost | nothing changes; the other one raises alert 48, and a person may press Take over now | |
+| Two send, as a network that was cut has joined | the later in the block's order stops | nobody is silent; both sent for 0.1 s |
+| An engine has no PTP clock or no wired network | Take over now is refused for it, and a Rebalance gives it nothing | |
 
-While both send, what a receiver hears depends on what they have. The same audio by one clock: two equal
+While two send, what a receiver hears depends on what they have. The same audio by one clock: two equal
 copies, and nothing is heard of it. One without the audio: **packets of silence and of sound by turns,
-which is broken sound,** until that one has given way. The two halves of a network that was cut had two
+which is broken sound,** until one has given way. The two halves of a network that was cut had two
 PTP leaders: until the clocks agree again the two are not at the same place in the audio either. What a
 Dante device makes of two packets of one number has not been tried.
 
-If the two carry different sources, by two versions of this file, both are heard cut together until one
-gives way, and by rule that may be the one with the newer version. So a second computer waits for a check
-that both have the same version.
-
-**With one computer,** as in every release, none of that holds: what another one sends is nobody's word, as
-the SSRC is in every packet. A line that is sent stays, whoever sends beside it (alert 39). One that is
+**With one engine** in the chain, none of that holds: what another one sends is nobody's word, as
+the SSRC is in every packet. A block that is sent stays, whoever sends beside it (alert 39). One that is
 found sent when the engine starts waits until that has stopped. So after a power cut an old computer that
-still has the lines, and is up first, sends them, with its old routes; so it does after a restart of the
-other one, or a loss of its clock: a known limit. Switch it off, and the other one starts by itself. If the
-two did not hear each other when they started, or the network was cut between them, both send until one is
-switched off, and both say so (alert 39). Of two with a copied disk that start within 3 s of each other the
-one of the lower address sends.
-
-Where the page reaches two computers that have the lines, it offers one button, for the one that sends them
-now: **Send from** it. The other is told to give them up, and the question names each line and route
-that it has otherwise. One that stands by is never offered, as its copy may be an old one.
+still has the blocks, and is up first, sends them, with its old routes: a known limit. Switch it off, and the
+other one starts by itself.
 
 ## Passed between engines
 

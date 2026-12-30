@@ -11,3 +11,9 @@ publish = false
 [dependencies]
 anyway-route-core = { path = "../../crates/anyway-route-core" }
 anyway-stream = "=0.1.0-beta.17"
+# `press`: a controller's calls, as the routing page makes them.
+anyway-control-client = "=0.1.0-beta.14"
+anyway-control-device = "=0.1.0-beta.14"
+anyway-control-face = { version = "=0.1.0-beta.14", features = ["std", "engine"] }
+anyway-control-net = { version = "=0.1.0-beta.14", features = ["controller"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }

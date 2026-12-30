@@ -196,9 +196,12 @@ pub fn place(
                 .collect();
             new.len() + has.map_or(0, BTreeSet::len) <= most_sources(&heard[e])
         };
+        let late = |e: &Id| arrives_too_late(b, &heard[e]);
         let mut able = order.iter().copied().filter(room);
         let first = able.clone().next();
-        if let Some(e) = able.find(receives).or(first) {
+        // Late is worse than without a source.
+        let in_time = |e: &Id| !late(e) || first.as_ref().is_some_and(late);
+        if let Some(e) = able.find(|e| receives(e) && in_time(e)).or(first) {
             seat(&mut out, &mut load, b, e);
             sources.entry(e).or_default().extend(streams(b));
             continue;
@@ -234,13 +237,20 @@ pub fn place(
 /// The blocks that move when a person has them rebalanced, each with the engine that is to send it
 /// (None: nobody any more), from who sends them `now`. All, as [`place`] puts them with nothing
 /// sticky; or, with `scope`, that one block, which nobody sends: onto the engine where it displaces
-/// what is lowest in the order, and of that no more than it needs the room of.
+/// what is lowest in the order, and of that no more than it needs the room of, for itself and for its
+/// sources. Nothing goes to an engine that could not send it.
 pub fn moves(
     doc: &Document,
     heard: &BTreeMap<Id, Presence>,
     now: &Placement,
     scope: Option<Id>,
 ) -> BTreeMap<Id, Option<Id>> {
+    let mut heard = heard.clone();
+    heard.retain(|_, p| !p.cannot_send);
+    let heard = &heard;
+    if heard.is_empty() {
+        return BTreeMap::new();
+    }
     let Some(uid) = scope else {
         let fresh = place(doc, heard, &BTreeMap::new(), true);
         let all = doc.lines.iter().map(|b| (b.uid, fresh.seats.get(&b.uid)));
@@ -266,7 +276,16 @@ pub fn moves(
             load.channels += usize::from(l.channels);
         }
         let mut out = Vec::new();
-        while !has_room(p, load, b) {
+        // One that carries more sources than an engine receives has its place all the same, alone.
+        let receives = |its: &[&Line]| {
+            let all: BTreeSet<&str> = its
+                .iter()
+                .flat_map(|l| streams(l))
+                .chain(streams(b))
+                .collect();
+            all.len() <= most_sources(p) || its.is_empty()
+        };
+        while !has_room(p, load, b) || !receives(&its) {
             let last = its.pop().filter(|l| at(l.uid) > at(uid))?;
             load.blocks -= 1;
             load.channels -= usize::from(last.channels);

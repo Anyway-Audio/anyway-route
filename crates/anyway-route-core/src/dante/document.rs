@@ -583,6 +583,13 @@ pub enum LineError {
     OnlyCarrier(Vec<String>),
     /// An order names a block twice, or one that is not there.
     BadOrder,
+    /// The engine of this name could send nothing now ([`Presence::cannot_send`]).
+    ///
+    /// [`Presence::cannot_send`]: super::peers::Presence::cannot_send
+    CannotSend(String),
+    /// This block was dragged over one that plays, and no engine could send it with its sources, though
+    /// every block below it went silent.
+    NoPlaceFor(String),
 }
 
 /// The words of a refusal.
@@ -730,6 +737,14 @@ impl LineError {
             LineError::BadOrder => {
                 refusal!("the order names a block twice, or one that is not there")
             }
+            LineError::CannotSend(name) => refusal!(
+                "{} cannot send now: it has no PTP clock, or no wired network",
+                line::name(name)
+            ),
+            LineError::NoPlaceFor(name) => refusal!(
+                "no engine has room for {} and its sources, though those below it went silent",
+                line::name(name)
+            ),
         }
     }
 }

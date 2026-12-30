@@ -54,6 +54,10 @@ pub fn fit_of(late_ms: u16) -> Fit {
     }
 }
 
+/// For how long nobody sends a block that a person has moved, as the page says before it is done: the
+/// median of 6 in the lab was 480 ms (scripts/test-dante-lines.py take_over_now, 2026-12-30).
+pub const TAKE_OVER_GAP_MS: u64 = 500;
+
 /// What an engine of the chain tells the others: what placing a block on it needs, and which
 /// document it holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,6 +76,9 @@ pub struct Presence {
     /// [`Document::change_total`] of it, and its count of Rebalance.
     pub changes: u64,
     pub rebalance: u64,
+    /// It could send no block now: no clock to send by, or no wired network. No person's press gives
+    /// it one.
+    pub cannot_send: bool,
 }
 
 /// Another engine of the chain, as this one knows it.

@@ -1877,6 +1877,13 @@ impl SendMachine {
         flow.some.clone().filter(|_| flow.loses >= LOSES_SPANS)
     }
 
+    /// S10: whether a line could be sent now, as far as the clock and the network go.
+    pub(crate) fn can_send_lines(&self) -> bool {
+        let w = &self.world;
+        let timed = matches!(w.rules.clock, SendClock::Ptp { .. });
+        w.wired() && timed && w.ptp != PtpState::Unlocked
+    }
+
     /// S10: who else sends to a line's address.
     pub(crate) fn line_who(&self, id: u32) -> OnLine {
         let line = self.sends.get(&id).and_then(|s| s.line.as_ref());

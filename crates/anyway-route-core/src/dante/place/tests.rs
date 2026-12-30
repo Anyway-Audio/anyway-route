@@ -665,3 +665,70 @@ fn the_only_engine_that_can_carry_a_block_cannot_leave() {
         "it is the only engine that can carry Stage amps: add another first"
     );
 }
+
+/// The review of Task 8a (A): the block that a person drags up gets room for its sources too, or
+/// nothing goes silent for it.
+#[test]
+fn a_block_dragged_over_another_gets_its_sources_too() {
+    let a = node(1, "Pi 1");
+    let mut d = system(&[a, node(2, "Pi 2")]);
+    let zones: Vec<Id> = (0..5)
+        .map(|n| block(&mut d, &format!("Zone {n}"), 2, &a))
+        .collect();
+    // The last two that play share their sources with the first two; the silent one has another.
+    for (z, two) in zones
+        .iter()
+        .zip([["A", "B"], ["C", "D"], ["A", "B"], ["C", "D"]])
+    {
+        routed(&mut d, *z, &two);
+    }
+    routed(&mut d, zones[4], &["E"]);
+    let all = heard(&[&a]);
+    let sending = sent(&zones[..4].iter().map(|z| (*z, &a)).collect::<Vec<_>>());
+    let now = place(&d, &all, &sending, false);
+    assert_eq!(seat(&now, zones[4]), None);
+    let drag = |d: &mut Document, to: usize| {
+        let mut order = zones.clone();
+        order.rotate_right(1);
+        order[..=to].rotate_left(1);
+        d.set_order(computer(1), &order).unwrap();
+        moves(d, &all, &now, Some(zones[4]))
+    };
+    // To the top: C and D are left out with both blocks that have them.
+    let gone = |b: usize| (zones[b], None);
+    let moved = drag(&mut d, 0);
+    let want = [gone(1), gone(2), gone(3), (zones[4], Some(computer(1)))];
+    assert_eq!(moved, want.into_iter().collect());
+    // Above the last alone, the sources of those that stay leave no room: nothing moves.
+    assert_eq!(drag(&mut d, 3), BTreeMap::new());
+}
+
+/// The review of Task 8a (B): a press gives no block to an engine that could not send it.
+#[test]
+fn no_block_is_moved_to_an_engine_that_cannot_send() {
+    let (a, b) = (node(1, "Pi 1"), node(2, "Pi 2"));
+    let mut d = system(&[a, b]);
+    let z = block(&mut d, "Stage amps", 2, &a);
+    let mut all = heard(&[&a, &b]);
+    let now = place(&d, &all, &sent(&[(z, &b)]), false);
+    assert_eq!(moves(&d, &all, &now, None)[&z], Some(computer(1)));
+    all.get_mut(&computer(1)).unwrap().cannot_send = true;
+    assert_eq!(moves(&d, &all, &now, None), BTreeMap::new());
+    all.get_mut(&computer(2)).unwrap().cannot_send = true;
+    assert_eq!(moves(&d, &all, &now, None), BTreeMap::new());
+}
+
+/// The review of Task 8a (D): with room for the sources, and too late, is no better.
+#[test]
+fn an_engine_in_time_without_room_for_the_sources_comes_before_a_late_one() {
+    let (gone, a, b) = (node(1, "Pi 1"), node(2, "Pi 2"), node(3, "Pi 3"));
+    let mut d = system(&[gone, a, b]);
+    let full = block(&mut d, "Full", 4, &a);
+    routed(&mut d, full, &["A", "B", "C", "D"]);
+    let z = block(&mut d, "Stage amps", 2, &gone);
+    routed(&mut d, z, &["E"]);
+    let mut all = heard(&[&a]);
+    all.insert(computer(3), fits(&b, &[("E", Fit::TooLate)]));
+    let p = place(&d, &all, &BTreeMap::new(), false);
+    assert_eq!(seat(&p, z), Some(computer(2)));
+}

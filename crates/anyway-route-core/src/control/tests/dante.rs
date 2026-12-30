@@ -656,6 +656,7 @@ fn a_presence() -> crate::dante::peers::Presence {
         digest: 0x1234_5678_9abc_def0,
         changes: 42,
         rebalance: 3,
+        cannot_send: true,
     }
 }
 

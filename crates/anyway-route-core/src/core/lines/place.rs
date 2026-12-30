@@ -57,6 +57,7 @@ impl Core {
             kind: self.engine_kind,
             max_blocks: most(profile.blocks()),
             max_channels: most(profile.block_channels()),
+            cannot_send: !self.sends.can_send_lines(),
             ..Presence::default()
         };
         p.sending = self.on_air(l).into_iter().take(SENDING_MAX).collect();
@@ -188,7 +189,12 @@ impl Core {
             let now = place(doc, &heard, &sending, false);
             let until_ms = now_ms + TAKE_OVER_MS;
             let all = moves(doc, &heard, &now, doc.order.scope).into_iter();
-            l.moving = all.map(|(b, to)| (b, Move { to, until_ms })).collect();
+            // A block still on its way to the engine that is to have it goes on: between its two
+            // engines it looks as if it were there.
+            l.moving
+                .retain(|b, m| m.to.is_some() && m.to.as_ref() == now.seats.get(b));
+            l.moving
+                .extend(all.map(|(b, to)| (b, Move { to, until_ms })));
         }
         l.rebalanced = if waits { was } else { was.map(|_| count) };
         let ahead = heard.values().any(|p| p.rebalance > count);
@@ -368,9 +374,14 @@ impl Core {
         if had.is_some() && seen.is_none() {
             return Err(LineError::NobodyHere);
         }
+        // Whoever sends them now would go silent for it.
+        let cannot = seen.as_ref().is_some_and(|p| p.cannot_send);
         let rank = had.map_or(Rank::None, |c| c.rank);
-        let mut its = self.chain_of(&[(to, rank)])?;
-        Ok((its.remove(0), seen))
+        let its = self.chain_of(&[(to, rank)])?.remove(0);
+        match cannot {
+            true => Err(LineError::CannotSend(its.name)),
+            false => Ok((its, seen)),
+        }
     }
 
     /// Rebalance: each block goes to its home where that is heard, the rest where the placement puts
@@ -397,9 +408,20 @@ impl Core {
     ) -> Result<(), Refused> {
         let over = self.dragged(order).filter(|_| take_over);
         self.follows_rebalance();
+        let l = self.lines.as_ref();
+        let (heard, now) = l.map_or_else(Default::default, |l| {
+            (self.heard_of(l, now_ms), l.placement.clone())
+        });
         let done = self.edit_lines(now_ms, unix_ms, |doc, own| {
             let changed = match over {
-                Some(b) => doc.set_order_over(own, order, b).map(|()| true),
+                Some(b) => {
+                    doc.set_order_over(own, order, b)?;
+                    if moves(doc, &heard, &now, over).is_empty() {
+                        let name = doc.line(b).map(|b| b.name.clone());
+                        return Err(LineError::NoPlaceFor(name.unwrap_or_default()));
+                    }
+                    Ok(true)
+                }
                 None => doc.set_order(own, order),
             }?;
             let all = doc.block_order().into_iter().filter_map(|b| doc.line(b));

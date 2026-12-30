@@ -359,3 +359,105 @@ fn a_reorder_that_silences_nothing_moves_nothing() {
     }
     assert_eq!(n.opened.len(), already);
 }
+
+/// The review of Task 8a (B): an engine with no clock takes nothing over, whoever is asked, and a
+/// Rebalance leaves its blocks where they play.
+#[test]
+fn an_engine_without_a_clock_is_given_nothing() {
+    let mut n = net("seats-no-clock", 2, &[]);
+    let b = blocks(&mut n, 0, 1)[0];
+    chain(&mut n, &[0, 1]);
+    n.run(20_000);
+    let now = n.now;
+    n.cores[1].send_clock(now, now, PtpState::Unlocked);
+    n.run(3_000);
+    let (now, to) = (n.now, n.id(1));
+    for by in [0, 1] {
+        let refused = n.cores[by].take_over(now, now, to).unwrap_err();
+        assert!(matches!(refused, Refused::Line(LineError::CannotSend(_))));
+    }
+    assert_eq!(never_two(&mut n, b, 10_000), 0);
+    // Locked again it takes over; then its home has no clock.
+    let now = n.now;
+    n.cores[1].send_clock(now, now, PtpState::Following);
+    n.run(3_000);
+    let now = n.now;
+    n.cores[0].take_over(now, now, to).unwrap();
+    n.run(10_000);
+    assert_eq!(senders(&n, 0, b), [1]);
+    let (now, home) = (n.now, n.id(0));
+    n.cores[0].set_block_home(now, now, b, home).unwrap();
+    n.cores[0].send_clock(now, now, PtpState::Unlocked);
+    n.run(3_000);
+    let now = n.now;
+    n.cores[1].rebalance(now, now).unwrap();
+    assert_eq!(never_two(&mut n, b, 10_000), 0);
+    assert_eq!(senders(&n, 0, b), [1]);
+}
+
+/// The review of Task 8a (C): a second press while a block is on its way does not leave it behind.
+#[test]
+fn a_second_rebalance_does_not_undo_the_first() {
+    for after in [100, 300, 500, 600, 700, 800, 900, 1_100, 1_500] {
+        for by in [1, 2] {
+            let mut n = net(&format!("seats-twice-{after}-{by}"), 3, &[]);
+            let b = blocks(&mut n, 0, 1)[0];
+            chain(&mut n, &[0, 1, 2]);
+            n.run(20_000);
+            n.cut(0);
+            n.run(10_000);
+            n.back(0);
+            n.run(20_000);
+            assert_eq!(senders(&n, 0, b), [1]);
+            let now = n.now;
+            n.cores[by].rebalance(now, now).unwrap();
+            let first = never_two(&mut n, b, after);
+            let now = n.now;
+            n.cores[by].rebalance(now, now).unwrap();
+            let none = first + never_two(&mut n, b, 20_000);
+            assert_eq!(senders(&n, 0, b), [0], "{after} ms, pressed on {by}");
+            assert!(none <= 2 * MOVE_MS, "silent for {none} ms");
+        }
+    }
+}
+
+/// The review of Task 8a (A): where the dragged block could only carry silence, nobody goes silent for
+/// it, and the person is told.
+#[test]
+fn a_drag_that_could_only_carry_silence_is_refused() {
+    let (mut n, zones) = full("seats-drag-sources");
+    // The large engine is back while the sources are chosen: a small one alone receives four.
+    n.back(2);
+    n.run(20_000);
+    let now = n.now;
+    for (k, z) in zones.iter().enumerate() {
+        let two = match k {
+            9 => ["E", "E"],
+            k if k % 2 == 0 => ["A", "B"],
+            _ => ["C", "D"],
+        };
+        for (c, name) in (1..).zip(two) {
+            let from = Some(source(name, 1));
+            n.cores[2].route_line(now, now, *z, c, from).unwrap();
+        }
+    }
+    n.run(20_000);
+    n.cut(2);
+    n.run(20_000);
+    let was: Vec<Vec<usize>> = zones.iter().map(|z| senders(&n, 0, *z)).collect();
+    let playing: Vec<usize> = was.iter().map(Vec::len).collect();
+    assert_eq!(playing, [1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    let mut order = zones.clone();
+    let last = order.pop().unwrap();
+    order.insert(7, last);
+    let now = n.now;
+    let refused = n.cores[0]
+        .set_block_order(now, now, &order, true)
+        .unwrap_err();
+    assert!(matches!(refused, Refused::Line(LineError::NoPlaceFor(name)) if name == "Zone 3-10"));
+    n.run(10_000);
+    let by: Vec<Vec<usize>> = zones.iter().map(|z| senders(&n, 0, *z)).collect();
+    assert_eq!(by, was);
+    let doc = n.cores[0].lines().unwrap().document.unwrap();
+    assert_eq!(doc.block_order(), zones, "the order stays as it was");
+}

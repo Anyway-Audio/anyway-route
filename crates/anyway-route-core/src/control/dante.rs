@@ -48,7 +48,7 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         | LineError::Ahead => FaceRefused::BadText,
         LineError::TooLong { .. } => FaceRefused::TooLong,
         LineError::NotHere => FaceRefused::NotImplemented,
-        LineError::Looking(_) => FaceRefused::NotYet,
+        LineError::Looking(_) | LineError::CannotSend(_) => FaceRefused::NotYet,
         LineError::Paired(_)
         | LineError::OtherSystem(_)
         | LineError::SameAddress(_)
@@ -58,7 +58,9 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         | LineError::NoDocument(_)
         | LineError::Namesake { .. } => FaceRefused::InTheWay,
         LineError::NoAddress | LineError::Newer(_) => FaceRefused::Failed,
-        LineError::TooManyBlocks { .. } | LineError::TooManyChannels { .. } => FaceRefused::TooMany,
+        LineError::TooManyBlocks { .. }
+        | LineError::TooManyChannels { .. }
+        | LineError::NoPlaceFor(_) => FaceRefused::TooMany,
         LineError::BadSize(_) | LineError::BadOrder => FaceRefused::OutOfRange,
         LineError::BadName | LineError::BadLabel => FaceRefused::BadText,
         LineError::NameTaken(_) | LineError::HomeOfBlocks(_) | LineError::OnlyCarrier(_) => {
@@ -353,6 +355,7 @@ pub fn presence_entry(p: &Presence) -> DantePresenceEntry {
         digest: p.digest,
         changes: p.changes,
         rebalance: p.rebalance,
+        cannot_send: p.cannot_send,
     }
 }
 
@@ -410,5 +413,6 @@ pub fn presence_of(e: &DantePresenceEntry) -> Result<Presence, LineError> {
         digest: e.digest,
         changes: e.changes,
         rebalance: e.rebalance,
+        cannot_send: e.cannot_send,
     })
 }

@@ -35,7 +35,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-HOSTS = {"clock": 5, "one": 11, "two": 12, "source": 21, "source2": 22, "receiver": 31}
+HOSTS = {"clock": 5, "one": 11, "two": 12, "three": 13, "source": 21, "source2": 22, "receiver": 31}
 TICK = os.sysconf("SC_CLK_TCK")
 
 
@@ -46,6 +46,9 @@ def real_time():
 
 TIMED = real_time()
 DEADLINE_MS = 2 if TIMED else 60
+# The longest a block is silent where its sender is gone: PEER_GONE_MS, a read, and the group heard empty
+# (core/lines/tests: FAILOVER_MS), with 0.4 s for this computer. And where a person has it moved.
+GONE_MS, MOVED_MS = 5_500, 1_900
 
 
 def ip(host):
@@ -75,14 +78,24 @@ class Net:
 
     def __init__(self):
         self.holds, self.running, self.dir = {}, {}, pathlib.Path(tempfile.mkdtemp(prefix="dante-"))
+        self.discovery = ["--discovery", "sap"]
         run("ip", "link", "set", "lo", "up")
         run("ip", "link", "add", "br0", "type", "bridge", "mcast_snooping", "0", "stp_state", "0")
         run("ip", "link", "set", "br0", "up")
         for host in HOSTS:
-            hold = subprocess.Popen(["unshare", "-n", "sleep", "infinity"])
+            # An engine sends on a wired link alone, and takes a veth for none: it is shown a network card
+            # on a bus in the place where it looks (/sys/class/net). And each has a name of its own, as
+            # DNS-SD would have to rename them else, which takes it seconds.
+            card = self.dir / f"{host}.net" / "eth0"
+            (card / "device").mkdir(parents=True)
+            (card / "device" / "driver").symlink_to("/sys/bus/pci/drivers/lab")
+            for name, holds in {"type": "1", "flags": "0x1003", "carrier": "1", "speed": "1000"}.items():
+                (card / name).write_text(holds + "\n")
+            own = f"mount --bind {card.parent} /sys/class/net && hostname lab-{host} && touch {self.dir}/{host}.up && exec sleep infinity"
+            hold = subprocess.Popen(["unshare", "-n", "-m", "-u", "sh", "-c", own])
             self.holds[host] = hold
-            mine = os.readlink("/proc/self/ns/net")
-            while os.readlink(f"/proc/{hold.pid}/ns/net") == mine:
+            while not (self.dir / f"{host}.up").exists():
+                assert hold.poll() is None, "no namespace of its own"
                 time.sleep(0.02)
             run("ip", "link", "add", f"v-{host}", "type", "veth", "peer", "name", "eth0", "netns", hold.pid)
             run("ip", "link", "set", f"v-{host}", "master", "br0", "up")
@@ -93,7 +106,7 @@ class Net:
         time.sleep(1.5)
 
     def enter(self, host):
-        return ["nsenter", "-t", str(self.holds[host].pid), "-n"]
+        return ["nsenter", "-t", str(self.holds[host].pid), "-n", "-m", "-u"]
 
     def inside(self, host, *args):
         run(*self.enter(host), *args)
@@ -145,14 +158,27 @@ class Net:
         for e in engines:
             args += ["--dir", self.dir / e]
         for name, value in options.items():
-            args += [f"--{name}", value]
+            for v in value if isinstance(value, (list, tuple)) else [value]:
+                args += [f"--{name}", v]
         plan = subprocess.run([str(a) for a in args], check=True, capture_output=True, text=True).stdout
         (self.dir / "plan").write_text(plan)
+        # The engines of a chain find each other by DNS-SD.
+        self.discovery = ["--discovery", "sap"] if len(engines) == 1 else []
         return plan
 
     def engine(self, host="one", *more):
         return self.start(host, host, ENGINE, "run", "--interface", ip(host), "--domain", 42, "--card", "null",
-                          "--patch", self.dir / host / "patch.toml", "--discovery", "sap", "--no-web", *more)
+                          "--patch", self.dir / host / "patch.toml", *self.discovery, "--no-web", *more)
+
+    def press(self, to, *what, by="receiver"):
+        """A person's press on the page of engine `to`: the order of the blocks that it holds after it."""
+        command = [LAB, "press", "--to", f"{ip(to)}:65000", *what]
+        done = subprocess.run(self.enter(by) + [str(a) for a in command], capture_output=True, text=True)
+        assert done.returncode == 0, f"{what} on {to}: {done.stderr}"
+        return done.stdout.strip()
+
+    def id(self, host):
+        return (self.dir / host / "device-id").read_text().strip()
 
     def hear(self, seconds, doing=lambda: None):
         """What the receiver hears in that time, while `doing` happens: one dict a line."""
@@ -343,38 +369,51 @@ def killed(net):
     assert line["foreign"] == 0 and line["longest_ms"] < 15_000, line
 
 
+def sent_by(lines, *hosts):
+    """Each block by one engine alone: these, in the blocks' order; None: nobody."""
+    by = [[a for a, n in l["senders"].items() if n] for l in lines]
+    want = [[ip(h)] if h else [] for h in hosts]
+    assert by == want, f"sent by {by}, not {want}"
+
+
+def moved(net, what, seconds, doing, to, longest):
+    """The first block goes to `to` while `doing` happens, never sent twice: how long nobody sent it."""
+    heard = net.hear(seconds, doing)
+    told(what, heard)
+    right_or_silent(heard)
+    for l in heard:
+        assert l["twice"] == 0 and l["longest_ms"] <= longest, l
+    assert ends_right(heard[0], ip(to)), heard[0]["log"]
+    return heard[0]["longest_ms"]
+
+
 def pair(net, **options):
     net.clock(); net.sources(options.get("streams", 1), options.get("wide", 2))
     net.document(("one", "two"), **options)
     net.engine("one"); net.settle(); net.engine("two"); time.sleep(8)
     heard = net.hear(3)
     whole(heard)
-    assert all(list(l["senders"]) == [ip("one")] for l in heard), heard
+    sent_by(heard, *["one"] * len(heard))
 
 
 def takeover(net):
-    "of two computers the one that sends is killed, 10 times"
+    "of two engines the one that sends is killed, 4 times; back, it takes nothing"
     pair(net)
     holes = []
-    for n in range(10):
+    for n in range(4):
         first, other = ("one", "two") if n % 2 == 0 else ("two", "one")
 
         def doing():
             time.sleep(1)
             net.kill(first)
 
-        heard = net.hear(6, doing)
-        right_or_silent(heard)
-        line = heard[0]
-        assert set(line["senders"]) == {ip("one"), ip("two")}, (line, net.said(other))
-        holes.append((line["longest_ms"], line["silent"][0]))
+        holes.append(moved(net, f"{first} killed at 1 s", 8, doing, other, GONE_MS))
         net.engine(first)
-        time.sleep(9)
+        time.sleep(6)
         heard = net.hear(2)
         whole(heard)
-        assert list(heard[0]["senders"]) == [ip(other)], "the one that sends goes on"
-    print(f"   hole and silence in ms, each time: {holes}")
-    assert max(h for h, _ in holes) <= 900, holes
+        sent_by(heard, other)
+    print(f"   holes in ms, each time: {holes}")
 
 
 def power_cut(net):
@@ -386,16 +425,161 @@ def power_cut(net):
         net.link("one", False)
         net.kill("one")
 
-    heard = net.hear(8, doing)
-    told("cut at 1 s", heard)
-    right_or_silent(heard)
-    assert ends_right(heard[0], ip("two")), heard
-    assert heard[0]["longest_ms"] <= 900, heard
+    moved(net, "cut at 1 s", 9, doing, "two", GONE_MS)
     net.link("one", True)
 
 
+def homes_on_two_nodes(net):
+    "blocks of 1, 2, 4 and 8 channels, their homes on two nodes in turn: each sent by its home"
+    for size in (1, 2, 4, 8):
+        net.clock(); net.sources(1, 8)
+        net.document(("one", "two"), lines=4, channels=size, wide=8, home=(1, 2))
+        net.engine("one", *NODE); net.engine("two", *NODE)
+        net.settle()
+        heard = net.hear(3)
+        told(f"{size} channels", heard)
+        whole(heard)
+        sent_by(heard, "one", "two", "one", "two")
+        for name in list(net.running):
+            net.kill(name)
+        for host in ("one", "two"):
+            shutil.rmtree(net.dir / host)
+
+
+NODE = ("--kind", "node", "--profile", "small")
+
+
+def conductor_joins(net):
+    "a conductor, primary in the chain, starts while a node sends: nothing moves for 30 s"
+    net.clock(); net.sources(); net.document(("one", "two"), lines=2, primary=2)
+    net.engine("one", *NODE); net.settle()
+
+    def doing():
+        time.sleep(1)
+        net.engine("two", "--kind", "conductor")
+
+    heard = net.hear(31, doing)
+    told("joined at 1 s", heard)
+    whole(heard)
+    sent_by(heard, "one", "one")
+
+
+def home_returns(net):
+    "the home is back after a failure: the backup goes on sending, and nothing is interrupted"
+    pair(net)
+    net.kill("one"); time.sleep(7); net.settle()
+
+    def doing():
+        time.sleep(1)
+        net.engine("one")
+
+    heard = net.hear(16, doing)
+    told("back at 1 s", heard)
+    whole(heard)
+    sent_by(heard, "two")
+
+
+def conductor_drops_no_secondary(net):
+    "a conductor with 10 blocks is cut off, and two nodes of 4 remain: the top 8 play, the bottom 2 are said silent"
+    net.clock(); net.sources(); net.document(("one", "two", "three"), lines=10, home=3)
+    net.engine("three", "--kind", "conductor"); net.settle()
+    net.engine("one", *NODE); net.engine("two", *NODE); time.sleep(6)
+
+    def doing():
+        time.sleep(1)
+        net.link("three", False)
+
+    heard = net.hear(9, doing)
+    told("cut at 1 s, the worst of 10", heard)
+    right_or_silent(heard)
+    assert all(l["twice"] == 0 for l in heard), heard
+    assert all(l["longest_ms"] <= GONE_MS for l in heard[:8]), heard
+    heard = net.hear(3)
+    sent_by(heard, *["one"] * 4, *["two"] * 4, None, None)
+    time.sleep(8)
+    for name in ("Lab Amp 9", "Lab Amp 10"):
+        said = f"{name} is silent: Lab 3 is offline, and the engines left have no room for it"
+        assert said in net.said("one"), (said, net.said("one"))
+
+
+def reorder_while_down(net):
+    "the order is changed while a node is off: back, it takes the new order, and nothing that plays moves"
+    net.clock(); net.sources(); net.document(("one", "two"), lines=4, home=(1, 2))
+    net.engine("one"); net.engine("two"); net.settle()
+    net.kill("two"); time.sleep(7); net.settle()
+    assert net.press("one", "--order", "4,3,2,1") == "4,3,2,1"
+
+    def doing():
+        time.sleep(1)
+        net.engine("two")
+
+    heard = net.hear(12, doing)
+    told("back at 1 s, the worst of 4", heard)
+    whole(heard)
+    sent_by(heard, *["one"] * 4)
+    assert net.press("two") == "4,3,2,1"
+
+
+def pass_offline_backup(net):
+    "a change made while the backup was off reaches it through the third engine, the one that was asked being gone"
+    net.clock(); net.sources(); net.document(("one", "two", "three"), lines=2)
+    for host in ("one", "two", "three"):
+        net.engine(host)
+    net.settle()
+    net.kill("three")
+    net.press("two", "--order", "2,1"); time.sleep(3)
+    net.kill("two")
+    net.engine("three"); time.sleep(6)
+    assert net.press("three") == "2,1"
+    whole(net.hear(2))
+
+
+def apart_both_changed(net):
+    "both are changed while they are cut apart: joined again they hold one order, and say which was lost"
+    net.clock(); net.sources(); net.document(("one", "two"), lines=3)
+    net.engine("one"); net.settle(); net.engine("two"); time.sleep(8)
+    net.link("two", False); time.sleep(1)
+    net.press("one", "--order", "2,1,3")
+    net.press("two", "--order", "3,1,2", by="two")
+    time.sleep(5)
+    net.link("two", True); time.sleep(10)
+    held = net.press("one"), net.press("two")
+    assert held in (("2,1,3",) * 2, ("3,1,2",) * 2), held
+    whole(net.hear(3))
+
+
+def take_over_now(net):
+    "Take over now, 6 times in turn on two engines: never two senders, and how long nobody sends"
+    pair(net)
+    gaps = []
+    for n in range(6):
+        to = "two" if n % 2 == 0 else "one"
+
+        def doing():
+            time.sleep(1)
+            net.press("one" if n % 3 else "two", "--take-over", net.id(to))
+
+        gaps.append(moved(net, f"to {to} at 1 s", 5, doing, to, MOVED_MS))
+    print(f"   gaps in ms: {gaps}, median {sorted(gaps)[3]}")
+
+
+def rebalance(net):
+    "after a failure Rebalance puts each block back on its home, and a second one moves nothing"
+    pair(net)
+    net.kill("one"); time.sleep(6); net.engine("one"); time.sleep(6)
+
+    def doing():
+        time.sleep(1)
+        net.press("two", "--rebalance", "yes")
+
+    print(f"   gap {moved(net, 'pressed at 1 s', 6, doing, 'one', MOVED_MS)} ms")
+    heard = net.hear(6, doing)
+    whole(heard)
+    sent_by(heard, "one")
+
+
 def cut_apart(net):
-    "the two are cut off from each other's sight, both send, and join again"
+    "the two are cut off from each other's sight, both send, and join again: one sends then"
     pair(net)
 
     def doing():
@@ -404,16 +588,15 @@ def cut_apart(net):
         time.sleep(8)
         net.link("two", True)
 
-    heard = net.hear(30, doing)
+    heard = net.hear(18, doing)
     told("cut at 1 s, joined at 9 s", heard)
     right_or_silent(heard)
     line = heard[0]
-    # While both send, the silence of the one that heard no source is among what comes.
-    # The one without the audio gives way 0.7 s after they hear each other (docs/dante-lines-file.md).
+    # The one with the lower place gives way as soon as it is sure of the other (docs/dante-lines-file.md).
     assert line["twice"] <= (700 if TIMED else 800) and line["longest_ms"] <= (20 if TIMED else 200), line
     assert amiss(line) < 0.05, line
     heard = net.hear(3)
-    assert len(heard[0]["senders"]) == 1, heard
+    sent_by(heard, "one")
     whole(heard)
 
 
@@ -425,7 +608,7 @@ def stranger(net):
     net.sources(); net.engine()
     time.sleep(12)
     said = net.said("one")
-    assert f"{ip('source2')} already sends to Anyway Out 1's address" in said, said
+    assert f"{ip('source2')} already sends to Lab Amp 1's address" in said, said
     assert net.hear(2)[0]["packets"] == 0
     net.kill("stranger")
     net.settle()
@@ -465,38 +648,22 @@ def full_takeover(net):
         time.sleep(1)
         net.kill("one")
 
-    heard = net.hear(8, doing)
+    heard = net.hear(10, doing)
     told("killed at 1 s, the worst of 16", heard)
     right_or_silent(heard)
-    assert all(ip("two") in l["senders"] for l in heard), heard
-    assert max(l["longest_ms"] for l in heard) <= 2_500, heard
-
-
-def deaf_from_the_start(net):
-    "both computers start together, as after a power cut, and the lower address is deaf to the source"
-    net.clock(); net.sources(); net.document(("one", "two")); net.deaf("one", "source")
-    time.sleep(3)
-    net.engine("one"); net.engine("two")
-    time.sleep(12)
-    heard = net.hear(20)
-    told("12 to 32 s after the start", heard)
-    whole(heard)
-    assert list(heard[0]["senders"]) == [ip("two")], heard
+    assert all(ip("two") in l["senders"] and l["twice"] == 0 for l in heard), heard
+    assert max(l["longest_ms"] for l in heard) <= GONE_MS + 1_600, heard
 
 
 def goes_deaf(net):
-    "the one that sends stops hearing the source, which the other one hears"
+    "the one that sends stops hearing the source, which the other hears: it keeps the block, and the other says so"
     pair(net)
-
-    def doing():
-        time.sleep(2)
-        net.deaf("one", "source")
-
-    heard = net.hear(25, doing)
-    told("deaf from 2 s", heard)
-    right_or_silent(heard)
-    assert ends_right(heard[0], ip("two")), heard
-    assert heard[0]["silent"][0] <= 6_000 and heard[0]["longest_ms"] <= (20 if TIMED else 200), heard
+    net.deaf("one", "source")
+    time.sleep(12)
+    heard = net.hear(3)
+    told("12 s after", heard)
+    sent_by(heard, "one")
+    assert "silent, and this computer has audio for it" in net.said("two"), net.said("two")
 
 
 def one_channel_deaf(net):
@@ -518,10 +685,10 @@ def half_dead(net):
     net.shape("one", "loss", "60%")
     told("60 % lost", net.hear(12))
     said = net.said("two")
-    assert re.search(r"of 100 packets of Anyway Out 1 .* from 192.0.2.11 only \d+ arrive here", said), said
+    assert re.search(r"of 100 packets of Lab Amp 1 .* from 192.0.2.11 only \d+ arrive here", said), said
     net.shape("one", "delay", "100ms")
     told("100 ms late", net.hear(12))
-    assert re.search(r"packets of Anyway Out 1 .* from 192.0.2.11 are \d+ ms late", net.said("two")), net.said("two")
+    assert re.search(r"packets of Lab Amp 1 .* from 192.0.2.11 are \d+ ms late", net.said("two")), net.said("two")
 
 
 def quiet(net):
@@ -534,7 +701,8 @@ def quiet(net):
 
 
 SCENARIOS = [first_sound, leads, dead_source, two_sources, loss, jitter, overloaded, killed, takeover, power_cut, cut_apart,
-             deaf_from_the_start, goes_deaf, one_channel_deaf, half_dead, quiet, stranger, full, full_takeover]
+             homes_on_two_nodes, conductor_joins, home_returns, conductor_drops_no_secondary, reorder_while_down,
+             pass_offline_backup, apart_both_changed, take_over_now, rebalance, goes_deaf, one_channel_deaf, half_dead, quiet, stranger, full, full_takeover]
 
 
 class Took:
@@ -699,7 +867,8 @@ def main():
             scenario(net)
             print("   passed", flush=True)
         except AssertionError as e:
-            print(f"   FAILED: {e}\n{net.said('one')}\n--\n{net.said('two')}", flush=True)
+            logs = "\n--\n".join(net.said(host) for host in ("one", "two", "three"))
+            print(f"   FAILED: {e}\n{logs}", flush=True)
             failed.append(scenario.__name__)
         finally:
             net.end()

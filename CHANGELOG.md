@@ -52,8 +52,9 @@ listed at its end.
   makes an engine the home of every block it can carry; Rebalance puts each block back on its home, the
   rest where they fit best. A new order moves nothing that plays, unless a silent block is dragged above
   one that plays and the person says yes: then that one takes over, the lowest goes silent, and no other
-  moves. The engine that sends a block stops before the other starts: about a second of silence, never
-  two senders.
+  moves. The engine that sends a block stops before the other starts: about half a second of silence
+  (median of 6 in the lab: 0.48 s), never two senders. No block is given to an engine that has no PTP
+  clock or no wired network, nor to one with no room for the block's sources: that is refused, with words.
 - `--kind node|conductor` says what kind of engine this is (default: conductor on macOS, Windows
   and Linux on x86_64 with the ordinary profile; node otherwise).
 - SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves
