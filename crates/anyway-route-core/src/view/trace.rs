@@ -311,9 +311,9 @@ pub(super) fn receive_step(
 ) -> Step {
     let d = device_of(devices, device);
     let status = m.route(&row.key, &col_key(device, output));
-    // A Dante line: received here, and sent on.
-    let on = d.and_then(|d| super::lines::line_at(d, output));
-    let on = on.map(|(l, _)| ["sent on ", &l.name].concat());
+    // A Dante output block: received here, and sent on.
+    let on = d.and_then(|d| super::blocks::block_at(d, output));
+    let on = on.map(|(l, _)| ["sent on ", &super::display_name(&l.name)].concat());
     let mut step = Step {
         kind: StepKind::Receive,
         device: device.to_string(),
@@ -363,14 +363,14 @@ pub(super) fn receive_step(
 /// The output step of engine `device`'s output `output`.
 pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step {
     let d = device_of(devices, device);
-    if let Some((line, channel)) = d.and_then(|d| super::lines::line_at(d, output)) {
+    if let Some((line, channel)) = d.and_then(|d| super::blocks::block_at(d, output)) {
         return Step {
             kind: StepKind::Output,
             device: device.to_string(),
-            device_name: super::display_name(&line.receiver.name),
-            label: channel.to_string(),
+            device_name: super::display_name(&line.name),
+            label: super::blocks::label(line, channel),
             index: output,
-            words: "what it plays is not reported".to_string(),
+            words: "not reported".to_string(),
             mark: Mark::Unknown,
             ..Step::default()
         };
@@ -378,9 +378,9 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
     let port = d.and_then(|d| ports_of(d).0.into_iter().find(|p| p.index == output));
     let (label, words, mark) = match port {
         Some(p) => (p.name, "—", Mark::NotMeasured),
-        None if super::lines::is_line(output) => (
-            "Dante line".to_string(),
-            "this Dante line was removed",
+        None if super::blocks::is_block(output) => (
+            "Dante output block".to_string(),
+            "this Dante output block was removed",
             Mark::Problem,
         ),
         None => (
