@@ -6,6 +6,7 @@
 
 use super::peers::Net;
 use super::*;
+use crate::core::lines::Carrier;
 use crate::dante::document::Rank;
 use crate::dante::peers::{PEER_GONE_MS, PEER_READ_MS, PEER_SETTLE_MS};
 use crate::profile::Profile;
@@ -114,6 +115,38 @@ fn with_nobody_able_the_block_is_silent_and_says_so() {
     let said = n.alerts_of(0, AlertKind::LineSilent, "");
     let words = "Stage amps is silent: Pi 2 is offline, no other engine can carry it";
     assert!(said.iter().any(|s| s.contains(words)), "{said:?}");
+}
+
+/// Whichever engine a page asks, it tells who sends each block, and what each engine of the chain does.
+#[test]
+fn every_engine_tells_who_sends_each_block() {
+    let mut n = net("seats-tells", 3, &[]);
+    let mut all = blocks(&mut n, 0, 2);
+    all.extend(blocks(&mut n, 1, 1));
+    chain(&mut n, &[0, 1, 2]);
+    n.run(20_000);
+    let told = |n: &Net, i: usize| -> (Vec<Vec<Id>>, Vec<Carrier>) {
+        let by = n.cores[i].block_senders(n.now);
+        let its = |b: &Id| by.get(b).map_or(vec![], |s| s.iter().copied().collect());
+        let states = n.cores[i].line_carriers(n.now);
+        (
+            all.iter().map(its).collect(),
+            states.into_iter().map(|c| c.1).collect(),
+        )
+    };
+    let (one, two) = (vec![n.id(0)], vec![n.id(1)]);
+    use Carrier::{NotHere, Ready, Sends, Unknown};
+    for i in 0..3 {
+        let want = vec![one.clone(), one.clone(), two.clone()];
+        assert_eq!(told(&n, i), (want, vec![Sends, Sends, Ready]), "{i}");
+    }
+    n.cut(0);
+    n.run(20_000);
+    for i in 1..3 {
+        let (by, states) = told(&n, i);
+        assert!(by.iter().all(|s| s.len() == 1 && *s != one), "{i}: {by:?}");
+        assert!([NotHere, Unknown].contains(&states[0]), "{i}: {states:?}");
+    }
 }
 
 /// Full, the engines left say that they have no room.

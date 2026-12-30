@@ -129,6 +129,15 @@ impl Core {
         out
     }
 
+    /// Which engines send each block now, as far as this one knows: more than one only for the moment
+    /// after a network that was cut is whole again.
+    pub fn block_senders(&self, now_ms: u64) -> BTreeMap<Id, BTreeSet<Id>> {
+        let Some(l) = self.lines.as_ref() else {
+            return BTreeMap::new();
+        };
+        self.sending(l, &self.heard_of(l, now_ms))
+    }
+
     /// An engine found here by one of its addresses.
     fn engine_at(&self, a: Ipv4Addr) -> Option<Id> {
         let e = self

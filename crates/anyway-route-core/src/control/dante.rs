@@ -166,8 +166,8 @@ pub(super) fn blocks(core: &Core, now_ms: u64) -> Option<DanteBlocksEntry> {
     let doc = now.document;
     let own = core.own_line_id();
     let profile = core.patch().profile;
-    let sent = now.lines.iter().filter(|l| l.send.is_some()).count();
-    let chain = core.line_carriers().into_iter().map(|(c, state)| {
+    let senders = core.block_senders(now_ms);
+    let chain = core.line_carriers(now_ms).into_iter().map(|(c, state)| {
         let (max_blocks, max_channels) = match Some(c.id) == own {
             true => (profile.blocks(), profile.block_channels()),
             false => c.limits(),
@@ -183,10 +183,9 @@ pub(super) fn blocks(core: &Core, now_ms: u64) -> Option<DanteBlocksEntry> {
                 Carrier::Ready => dante_carrier::READY,
                 Carrier::NotHere => dante_carrier::NOT_HERE,
             },
-            // What another sends, Task 7 asks it.
-            sends: match Some(c.id) == own {
-                true => u16::try_from(sent).unwrap_or(u16::MAX),
-                false => 0,
+            sends: {
+                let its = senders.values().filter(|s| s.contains(&c.id)).count();
+                u16::try_from(its).unwrap_or(u16::MAX)
             },
             max_blocks: u16::try_from(max_blocks).unwrap_or(u16::MAX),
             max_channels: u16::try_from(max_channels).unwrap_or(u16::MAX),
@@ -202,12 +201,21 @@ pub(super) fn blocks(core: &Core, now_ms: u64) -> Option<DanteBlocksEntry> {
         // The face counts and numbers them.
         total: 0,
         generation: 0,
-        blocks: all.into_iter().map(|l| block(l, own)).collect(),
+        blocks: all
+            .into_iter()
+            .map(|l| {
+                let its = senders.get(&l.line.uid);
+                // This engine, where it is one of them.
+                let sender = its.and_then(|s| own.filter(|o| s.contains(o)).or(s.first().copied()));
+                block(l, sender)
+            })
+            .collect(),
         text: now.why_not.map(String::from).unwrap_or_default(),
     })
 }
 
-fn block(l: LineNow<'_>, own: Option<Id>) -> DanteBlockEntry {
+/// `sender`: the engine heard sending it.
+fn block(l: LineNow<'_>, sender: Option<Id>) -> DanteBlockEntry {
     let of = l.line;
     let state = match (&l.standby, l.shared, l.send.map(|s| s.fine)) {
         (Some(_), ..) => dante_line::NOT_OUR_TURN,
@@ -217,11 +225,6 @@ fn block(l: LineNow<'_>, own: Option<Id>) -> DanteBlockEntry {
         (.., Some(SendFine::NoClock)) => dante_line::NO_CLOCK,
         (.., Some(SendFine::Failed)) => dante_line::FAILED,
         _ => dante_line::NOT_SENT,
-    };
-    // Who is heard sending it: this engine, where it does. (Another's ID comes with Task 7.)
-    let sender = match l.send.map(|s| s.fine) {
-        Some(SendFine::Sending) => own,
-        _ => None,
     };
     let mut flags = 0;
     for (on, bit) in [

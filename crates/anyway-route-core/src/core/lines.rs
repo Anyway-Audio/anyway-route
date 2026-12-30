@@ -1645,7 +1645,7 @@ impl Core {
     }
 
     /// The computers that carry the lines, and what is known of each.
-    pub fn line_carriers(&self) -> Vec<(Computer, Carrier)> {
+    pub fn line_carriers(&self, now_ms: u64) -> Vec<(Computer, Carrier)> {
         let Some((l, doc)) = self.lines.as_ref().and_then(|l| Some((l, l.doc.as_ref()?))) else {
             return Vec::new();
         };
@@ -1655,6 +1655,7 @@ impl Core {
             send.is_some_and(|s| s.fine == crate::send_state::SendFine::Sending)
         };
         let own = l.ids.values().any(sends_here);
+        let presences = self.heard_of(l, now_ms);
         // Whom this one stands by for, by address.
         let sender = l
             .ids
@@ -1670,6 +1671,14 @@ impl Core {
         let state = |c: &Computer| {
             if c.id == l.own {
                 return if own { Carrier::Sends } else { Carrier::Ready };
+            }
+            // By its own word, where it is read.
+            if let Some(p) = presences.get(&c.id) {
+                return match (p.sending.is_empty(), p.cannot_send) {
+                    (false, _) => Carrier::Sends,
+                    (true, false) => Carrier::Ready,
+                    (true, true) => Carrier::Unknown,
+                };
             }
             let alone = doc.chain.computers.len() == 1;
             match at(c.id) {
