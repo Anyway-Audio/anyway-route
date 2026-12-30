@@ -62,6 +62,19 @@ listed at its end.
 - An engine that stands by and begins to listen closely no longer says for a moment that a block it hears
   is silent ("nothing listens there").
 
+### Changed: Dante out on the page
+
+- **Blocks are columns of the matrix,** after all devices, one per channel, under the block's name;
+  the **+** after the last adds one. They are routed as any other column is.
+- **Dante out, under the matrix,** replaces the panel of Dante devices: the blocks in their order of
+  priority (drag, Alt with an arrow key, or ↑ ↓) and who sends each, the engines that send, **Take over
+  now** and **Rebalance**. A block's name opens its own view: name, home, delay, labels, Remove, and the
+  settings to make once in Dante Controller. Every change reaches the other engines without the page.
+- **An engine added from a page is what it says it is:** its kind and its room come from the engine
+  itself. It was taken for a node with room for 16 blocks.
+- **A page is told when another engine takes a block over** (GetDanteBlocks is raised): it went on
+  showing the engine that sent it before.
+
 ### Changed: a Dante output block is told by its description, not by its name
 
 - **A block's description says what it is:** `a=keywds:Anyway Dante out`. Its session is announced

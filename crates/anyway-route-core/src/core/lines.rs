@@ -149,6 +149,9 @@ pub(super) struct Lines {
     since_ms: u64,
     /// The ID of each line of the document: its send's, and its alerts'.
     ids: BTreeMap<Id, u32>,
+    /// Who sends what, as a page was last told, and when that was looked at ([`Core::tell_who_sends`]).
+    who: WhoSends,
+    who_ms: u64,
     /// The lines that are sent.
     sent: BTreeSet<Id>,
     /// By the stream's name.
@@ -240,6 +243,14 @@ pub struct LineNow<'a> {
     pub name_taken: bool,
     /// Another version of it waits, chosen on a computer that was apart.
     pub two_versions: bool,
+}
+
+/// The engines of the chain and what each does, who sends each block, and how each send here fares.
+#[derive(Default, PartialEq, Eq)]
+struct WhoSends {
+    chain: Vec<(Computer, Carrier)>,
+    senders: BTreeMap<Id, BTreeSet<Id>>,
+    sends: Vec<(Id, bool, Option<crate::send_state::SendFine>)>,
 }
 
 /// What is known of a computer that carries the lines.
@@ -618,6 +629,8 @@ impl Core {
             peer_joined: false,
             placement: Default::default(),
             heard: BTreeSet::new(),
+            who: WhoSends::default(),
+            who_ms: 0,
             last_seat: BTreeMap::new(),
             moving: BTreeMap::new(),
             rebalanced: None,
@@ -780,13 +793,13 @@ impl Core {
         Ok(uid)
     }
 
-    /// The engine that is to send a new block: this one; one of the chain, as it wrote itself in;
+    /// The engine that is to send a new block: this one; one of the chain, as it tells of itself;
     /// or, where several carry the blocks, one found here, which joins the chain's end.
     fn block_home(&self, home: Id) -> Result<Computer, LineError> {
         let l = self.lines.as_ref().ok_or(LineError::NotHere)?;
         let chain = l.doc.iter().flat_map(|d| &d.chain.computers);
         if let Some(c) = chain.clone().find(|c| c.id == home) {
-            return Ok(c.clone());
+            return Ok(self.as_told(l, c));
         }
         if home == l.own {
             return Ok(self.own_computer(home, crate::dante::document::Rank::None));
@@ -901,7 +914,13 @@ impl Core {
         home: Id,
     ) -> Result<(), Refused> {
         let was = self.block_name(uid);
-        let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.set_home(own, uid, home));
+        let told = self.lines.as_ref().and_then(|l| {
+            let mut chain = l.doc.iter().flat_map(|d| &d.chain.computers);
+            Some(self.as_told(l, chain.find(|c| c.id == home)?).limits())
+        });
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| {
+            doc.set_home(own, uid, home, told)
+        });
         let what = self.block_words(&was, "was not given another home".into());
         if self.said(unix_ms, what, done)? {
             let name = self.computer_name(home);
@@ -1689,7 +1708,7 @@ impl Core {
             }
         };
         let all = doc.chain.computers.iter();
-        all.map(|c| (c.clone(), state(c))).collect()
+        all.map(|c| (self.as_told(l, c), state(c))).collect()
     }
 
     /// This engine's device ID, as the blocks know it; None where it carries none.
@@ -2301,6 +2320,7 @@ impl Core {
         self.line_alerts(&mut l, unix_ms);
         self.save_learned(&mut l, now_ms);
         self.lines = Some(l);
+        self.tell_who_sends(now_ms);
     }
 
     /// The blocks this engine sends or stands by for, as the placement has it: as many as it takes,

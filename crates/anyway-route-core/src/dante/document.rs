@@ -1805,12 +1805,12 @@ impl Document {
         if known.is_none() && self.chain.computers.len() >= MAX_CHAIN {
             return Err(LineError::BadChain);
         }
-        let at = known.unwrap_or(home);
-        let limits = match at.id == own {
+        // (By its own word, where it was read: `home`, not what the chain has.)
+        let limits = match home.id == own {
             true => (most.blocks, most.channels),
-            false => at.limits(),
+            false => home.limits(),
         };
-        self.room_on(at, limits, channels)?;
+        self.room_on(home, limits, channels)?;
         if self.lines.len() >= MAX_LINES_HELD {
             return Err(LineError::TooManyLines { of: MAX_LINES_HELD });
         }
@@ -1961,13 +1961,20 @@ impl Document {
         })
     }
 
-    /// The engine of the chain that sends the block where it is heard, if it has room.
-    pub fn set_home(&mut self, own: Id, uid: Id, home: Id) -> Result<bool, LineError> {
+    /// The engine of the chain that sends the block where it is heard, if it has room: by `limits`,
+    /// its own word, else by what the chain has of it.
+    pub fn set_home(
+        &mut self,
+        own: Id,
+        uid: Id,
+        home: Id,
+        limits: Option<(usize, usize)>,
+    ) -> Result<bool, LineError> {
         let line = self.line(uid).ok_or(LineError::UnknownLine)?;
         let known = self.chain.computers.iter().find(|c| c.id == home);
         let at = known.ok_or(LineError::NobodyHere)?;
         if line.home != home {
-            self.room_on(at, at.limits(), line.channels)?;
+            self.room_on(at, limits.unwrap_or(at.limits()), line.channels)?;
         }
         self.change_block(own, uid, |l| {
             l.home != home && {

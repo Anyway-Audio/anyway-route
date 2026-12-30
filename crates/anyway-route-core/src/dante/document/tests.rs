@@ -1535,10 +1535,10 @@ fn a_rename_label_delay_home_or_order_counts_one_change_and_learning_none() {
         d.set_block_delay(own(), one, 7),
         Err(LineError::BadDelay(7))
     );
-    assert_eq!(d.set_home(own(), one, computer(2)), Ok(true));
-    assert_eq!(d.set_home(own(), one, computer(2)), Ok(false));
+    assert_eq!(d.set_home(own(), one, computer(2), None), Ok(true));
+    assert_eq!(d.set_home(own(), one, computer(2), None), Ok(false));
     assert_eq!(
-        d.set_home(own(), one, computer(9)),
+        d.set_home(own(), one, computer(9), None),
         Err(LineError::NobodyHere)
     );
     assert_eq!(count(&d), (start.0 + 4, start.1, start.2));

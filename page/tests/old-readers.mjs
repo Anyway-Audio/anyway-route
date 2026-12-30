@@ -320,34 +320,32 @@ export function readClockPoint(r) {
   };
 }
 
-/** The Dante lines (AnywayEngine GetDanteLines, class version 5), read by hand beside the module's layout. */
-export function readDanteLines(r) {
+/** The Dante output blocks (AnywayEngine GetDanteBlocks, class version 7), read by hand beside the module's layout. */
+export function readDanteBlocks(r) {
   const source = () => ({ stream: r.string(), origin: r.string(), session: r.u64Text(), channel: r.u16() });
-  const line = () => ({
+  const block = () => ({
     uid: readAid(r),
     number: r.u16(),
     name: r.string(),
     group: r.string(),
     port: r.u16(),
-    channels: r.list(() => ({ source: source(), state: r.u8(), text: r.string() })),
-    receiver: { deviceId: readAid(r), name: r.string(), model: r.string() },
-    paired: readTime(r),
-    receiverState: r.u8(),
-    heard: readAid(r),
+    channels: r.list(() => ({ label: r.string(), source: source(), state: r.u8(), text: r.string(), late: r.u16() })),
+    delay: r.u16(),
+    home: readAid(r),
+    sender: readAid(r),
     changes: r.u64(),
     state: r.u8(),
     flags: r.u16(),
     text: r.string(),
   });
+  const engine = () => ({ deviceId: readAid(r), name: r.string(), kind: r.u8(), rank: r.u8(), state: r.u8(), sends: r.u16(), maxBlocks: r.u16(), maxChannels: r.u16() });
   return {
     system: readAid(r),
-    delay: r.u16(),
-    chain: r.list(() => ({ deviceId: readAid(r), name: r.string(), state: r.u8() })),
-    maxLines: r.u16(),
+    chain: r.list(engine),
     wait: r.u16(),
     total: r.u32(),
     generation: r.u32(),
-    lines: r.list(line),
+    blocks: r.list(block),
     text: r.string(),
   };
 }
@@ -382,6 +380,6 @@ export const READERS = {
   acknowledgedAlerts: (r) => r.list(readAcknowledged),
   eventsCleared: readEventsCleared,
   outputGroups: (r) => r.list(readOutputGroup),
-  danteLines: readDanteLines,
+  danteBlocks: readDanteBlocks,
   metricsUrl: (r) => r.string(),
 };

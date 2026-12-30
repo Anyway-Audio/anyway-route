@@ -249,6 +249,18 @@ while Locked.
 As v2. In Locked mode an alert about a send or receive opens its trace; an alert about a clock
 opens the clock.
 
+### 8.6 Dante out: the output blocks
+
+- **A block is a Receive device like any other in the matrix**, after all of them, in the order of
+  priority. It is made there (the **+** after the last column) and routed there; no other view
+  chooses sound for it.
+- **The list under the matrix is for what the matrix cannot show:** the order of priority, who
+  sends each block, and the engines that send. Drag, Alt with an arrow key and the ↑ ↓ buttons do
+  the same; a phone has the buttons.
+- **A question is asked only where a block goes silent for it**, names the blocks and says for how
+  long. The button beside it says "Keep" for Remove, else "Cancel".
+- **Nothing claims that a Dante device plays a block:** nobody tells the engine. Sent is grey.
+
 ## 9. The workflows
 
 **Patch (Edit).** Matrix → fold to the locations in play → (optionally) focus a device →

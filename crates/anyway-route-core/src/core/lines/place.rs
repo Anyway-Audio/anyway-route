@@ -23,6 +23,9 @@ pub(super) struct Move {
     until_ms: u64,
 }
 
+/// How often it is looked at who sends the blocks.
+const WHO_EVERY_MS: u64 = 100;
+
 impl Core {
     /// What kind of engine this one is ([`Kind`]): written into its presence, and into its own
     /// entry in the chain when it joins it. The program says so at the start (`--kind`).
@@ -46,6 +49,21 @@ impl Core {
             max_blocks: most(profile.blocks()),
             max_channels: most(profile.block_channels()),
         }
+    }
+
+    /// An engine of the chain as it was last read to be: who added it may have known its name alone.
+    pub(super) fn as_told(&self, l: &Lines, c: &Computer) -> Computer {
+        if c.id == l.own {
+            return Computer {
+                name: c.name.clone(),
+                ..self.own_computer(l.own, c.rank)
+            };
+        }
+        let mut c = c.clone();
+        if let Some(p) = l.peers.get(&c.id).and_then(|p| p.seen.as_ref()) {
+            (c.kind, c.max_blocks, c.max_channels) = (p.kind, p.max_blocks, p.max_channels);
+        }
+        c
     }
 
     /// This engine's presence, of `l`.
@@ -136,6 +154,34 @@ impl Core {
             return BTreeMap::new();
         };
         self.sending(l, &self.heard_of(l, now_ms))
+    }
+
+    /// Raises the blocks where who sends them has changed: no other change need come with it (another
+    /// engine took one over), and a page reads them again only then. Ten times a second at most.
+    pub(super) fn tell_who_sends(&mut self, now_ms: u64) {
+        let Some(l) = self.lines.as_ref() else {
+            return;
+        };
+        if l.doc.is_none() || now_ms < l.who_ms.saturating_add(WHO_EVERY_MS) {
+            return;
+        }
+        let of = |(uid, id): (&Id, &u32)| {
+            let stands_by = matches!(self.sends.line_who(*id), OnLine::Standby(_));
+            (*uid, stands_by, self.sends.state(*id).map(|s| s.fine))
+        };
+        let now = WhoSends {
+            chain: self.line_carriers(now_ms),
+            senders: self.block_senders(now_ms),
+            sends: l.ids.iter().map(of).collect(),
+        };
+        let Some(l) = self.lines.as_mut() else {
+            return;
+        };
+        l.who_ms = now_ms;
+        if l.who != now {
+            l.who = now;
+            self.notices.push(Notice::Lines);
+        }
     }
 
     /// An engine found here by one of its addresses.
@@ -492,12 +538,12 @@ impl Core {
                 _ if *id == l.own => self.own_computer(l.own, *rank),
                 Some(c) => Computer {
                     rank: *rank,
-                    ..c.clone()
+                    ..self.as_told(l, c)
                 },
                 None => {
                     let found = self.engines.iter().find(|e| Id(e.aid) == *id);
                     let found = found.ok_or(LineError::NobodyHere)?;
-                    // Its kind and limits as it tells them, till it writes itself in.
+                    // Its kind and limits as it tells them, where it was read ([`Core::as_told`]).
                     let seen = l.peers.get(id).and_then(|p| p.seen.as_ref());
                     Computer {
                         id: *id,

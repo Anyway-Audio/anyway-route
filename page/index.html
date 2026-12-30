@@ -39,7 +39,7 @@
 <div id="view-matrix">
   <section class="block" id="matrix-block" aria-labelledby="routing-heading">
     <div class="title"><h2 id="routing-heading">Matrix</h2>
-      <div class="side" id="side"><label for="focus" data-word="page_show">Show</label><select id="focus"><option value="">All devices</option></select><button type="button" class="text go" id="lines-go" aria-controls="lines" hidden>Dante ↓</button></div>
+      <div class="side" id="side"><label for="focus" data-word="page_show">Show</label><select id="focus"><option value="">All devices</option></select><button type="button" class="text go" id="dante-go" aria-controls="dante-out" hidden>Dante out ↓</button></div>
     </div>
     <div class="body">
       <div class="matrix-wrap"><table class="matrix" id="matrix" aria-labelledby="routing-heading"></table></div>
@@ -58,9 +58,9 @@
       <div id="trace-body"></div>
     </aside>
   </section>
-  <details class="block" id="lines" hidden>
-    <summary><h2>Dante</h2></summary>
-    <div class="body" id="lines-body"></div>
+  <details class="block" id="dante-out" hidden>
+    <summary><h2>Dante out</h2></summary>
+    <div class="body" id="dante-body"></div>
   </details>
   <details class="block" id="pair" hidden>
     <summary><h2>Pair a phone</h2></summary>
@@ -130,7 +130,7 @@
   <form method="dialog">
     <p id="confirm-text"></p>
     <div class="dialog-buttons">
-      <button type="submit" value="keep" autofocus>Keep</button>
+      <button type="submit" value="keep" id="confirm-no" autofocus>Keep</button>
       <button type="submit" value="remove" class="danger" id="confirm-yes">Remove</button>
     </div>
   </form>

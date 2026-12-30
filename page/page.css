@@ -1690,111 +1690,92 @@ button.small,
   cursor: pointer;
 }
 
-/* --- the Dante devices: a row each; one being set up opens into who does what */
+/* --- the Dante output blocks: a row each, top first, and the engines that send them */
 
-.ln,
-.hop {
+ol.blocks {
+  list-style: none;
+  margin: var(--u) 0 calc(2 * var(--u));
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.blk-row {
   display: grid;
-  grid-template-columns: calc(25 * var(--u)) minmax(0, 1fr) auto;
+  grid-template-columns: calc(4 * var(--u)) calc(24 * var(--u)) calc(16 * var(--u)) minmax(0, 1fr) minmax(0, 1fr) auto;
   column-gap: calc(2 * var(--u));
   align-items: baseline;
   border-bottom: 1px solid var(--line);
-  padding: 12px 0;
-  line-height: 20px;
+  padding: var(--u) 0;
 }
 
-.ln p,
-.ln h4 {
-  margin: 0;
+.blk-row > .tools {
+  grid-column: -2;
+  display: flex;
+  gap: calc(1.5 * var(--u));
+  align-items: baseline;
 }
 
-.ln .who,
-.hop.now > :first-child,
-.ln h4 {
-  font-size: 15px;
+.blk-row .dev,
+.blk-row > b {
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
-#lines-body button.text,
-.facts button.text {
+.blk-row.moving {
+  opacity: 0.5;
+}
+
+.blk-row.to {
+  box-shadow: inset 0 2px 0 var(--fg);
+}
+
+.matrix button.add {
+  width: 100%;
+  text-align: center;
+}
+
+#device a.help {
+  color: var(--mute);
+}
+
+#device .facts + button {
+  margin-top: var(--u);
+}
+
+button.grip {
+  cursor: grab;
+  touch-action: none;
+}
+
+#dante-body .bad {
+  color: var(--red);
+}
+
+#dante-body .mute,
+.do .mute,
+.callout.form .mute {
+  color: var(--mute);
+}
+
+.facts button.text,
+.callout.form button.text {
+  font: inherit;
   text-align: left;
   color: inherit;
   letter-spacing: 0;
   text-transform: none;
 }
 
-#lines-body button.text:not(.who),
-.facts button.text {
-  font: inherit;
-}
-
-#lines-body > .quiet {
-  margin-top: 12px;
-}
-
-#lines-body .small:disabled {
-  border-color: var(--line);
-  color: var(--mute);
-}
-
-#lines-body p > .text {
-  text-decoration: underline;
-}
-
-.facts button.text.now {
+.facts button.text.now,
+.callout.form .sizes button[aria-pressed="true"] {
   font-weight: 700;
-}
-
-#lines-body .bad {
-  color: var(--red);
-}
-
-#lines-body .mute,
-.hop {
-  color: var(--mute);
-}
-
-.hop {
-  grid-column: 1 / -1;
-  border: 0;
-  border-top: 1px solid var(--line);
-}
-
-/* (The row's own line is under it.) */
-.hop:last-child {
-  padding-bottom: 0;
-}
-
-.ln > :nth-child(3) + .hop {
-  margin-top: 12px;
-}
-
-.hop .cap {
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.hop.now {
-  color: var(--fg);
-  border: solid var(--rule);
-  border-width: 2px 0;
-  padding-bottom: 16px;
-}
-
-.hop.now .cap {
-  font-weight: 700;
-}
-
-.hop.now + .hop {
-  border: 0;
 }
 
 .do {
   display: grid;
   grid-template-columns: calc(25 * var(--u)) calc(27 * var(--u)) minmax(0, 1fr);
   gap: var(--u) calc(2 * var(--u));
-  margin: 12px 0 calc(2 * var(--u));
+  margin: 0 0 calc(2 * var(--u));
 }
 
 .do i {
@@ -1803,14 +1784,8 @@ button.small,
   color: var(--mute);
 }
 
-.end {
-  display: flex;
-  flex-wrap: wrap;
-  gap: calc(2 * var(--u));
-  align-items: baseline;
-}
-
-.end select {
+.blk-row select,
+.callout.form select {
   border: 0;
   border-bottom: 1px solid var(--line);
   padding: 2px 0;
@@ -1818,55 +1793,39 @@ button.small,
   color: var(--fg);
 }
 
-.end option {
+.blk-row option,
+.callout.form option {
   background: var(--bg);
 }
 
-/* What a person has to look at, over the columns of its device: no taller than the row is with APPS. */
-.matrix th.blk.dante {
-  padding: 0;
+.callout.form {
+  pointer-events: auto;
 }
 
-.matrix th.blk.dante .vb {
-  max-height: none;
-  width: calc(2 * var(--u));
-  margin-left: 4px;
-  line-height: calc(2 * var(--u));
-  padding: 2px 0;
-  background: var(--fg);
-  color: var(--bg);
-  font-weight: 700;
+.callout.form > * {
+  margin: 0 0 var(--u);
 }
 
-.matrix th.blk.dante.gone .vb {
-  padding: 0;
-  background: none;
-  color: var(--red);
+.callout.form > label {
+  display: block;
+}
+
+.sizes {
+  display: flex;
+  gap: calc(2 * var(--u));
 }
 
 @media (max-width: 700px) {
-  .ln,
-  .hop {
-    grid-template-columns: minmax(0, 1fr) auto;
+  .blk-row {
+    grid-template-columns: calc(4 * var(--u)) minmax(0, 1fr) auto;
   }
 
-  .ln > :nth-child(2),
-  .hop > :nth-child(2) {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  /* "Not added": the button after it says it. */
-  .ln > span:nth-child(2):nth-last-child(2) {
-    display: none;
-  }
-
-  .hop > :first-child {
-    font-weight: 700;
+  .blk-row > :nth-child(n + 4) {
+    grid-column: 2 / -1;
   }
 
   .do {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     row-gap: 0;
   }
 
@@ -1874,8 +1833,9 @@ button.small,
     margin-bottom: 12px;
   }
 
-  #lines-body button,
-  #lines-body select {
+  #dante-body button,
+  #dante-body select,
+  .callout.form button {
     min-height: 44px;
   }
 }
@@ -2423,7 +2383,7 @@ body.phone .matrix thead th.corner {
   margin: 0;
 }
 
-/* A Dante line's red crosspoint: why, and the delay that mends it. It takes a press. */
+/* A Dante output block's red crosspoint: why, and the delay that mends it. It takes a press. */
 .callout.late {
   pointer-events: auto;
 }

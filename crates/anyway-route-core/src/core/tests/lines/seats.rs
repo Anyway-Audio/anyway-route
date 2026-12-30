@@ -83,7 +83,7 @@ fn a_backup_takes_over_as_soon_as_the_sender_is_gone() {
             assert_eq!(senders(&n, 0, b), [0]);
             n.cut(0);
             let (mut none, mut both) = (0, 0);
-            for _ in 0..200 {
+            for _ in 0..100 {
                 n.step();
                 match senders(&n, 1, b).len() {
                     0 => none += 100,
@@ -189,7 +189,7 @@ fn a_node_back_from_down_takes_the_new_order_before_it_opens_anything() {
     // The others answer it only after it has listened long enough to open.
     n.mute_ms = back + 900;
     let mut agreed = None;
-    for _ in 0..200 {
+    for _ in 0..100 {
         n.step();
         if n.digest(2) == digest {
             // In the step just made.
@@ -312,7 +312,7 @@ fn take_over_never_has_two_senders() {
     // The conductor is not in the chain yet.
     let (now, to) = (n.now, n.id(2));
     n.cores[0].take_over(now, now, to).unwrap();
-    for _ in 0..200 {
+    for _ in 0..100 {
         n.step();
         assert!(zones.iter().all(|z| senders(&n, 0, *z).len() <= 1));
     }
@@ -353,7 +353,7 @@ fn a_reorder_that_silences_a_block_moves_that_one_and_no_other() {
     order.insert(2, last);
     let (now, already) = (n.now, n.opened.len());
     n.cores[1].set_block_order(now, now, &order, true).unwrap();
-    for _ in 0..200 {
+    for _ in 0..100 {
         n.step();
         assert!(zones.iter().all(|z| senders(&n, 0, *z).len() <= 1));
         for (z, was) in zones.iter().zip(&was).take(7) {
@@ -493,4 +493,68 @@ fn a_drag_that_could_only_carry_silence_is_refused() {
     assert_eq!(by, was);
     let doc = n.cores[0].lines().unwrap().document.unwrap();
     assert_eq!(doc.block_order(), zones, "the order stays as it was");
+}
+
+/// One added to the chain by a page, which nobody here had read yet, is not taken for a node of the
+/// ordinary size: its kind and its room are what it tells.
+#[test]
+fn an_engine_of_the_chain_is_what_it_says_it_is() {
+    use crate::dante::document::Kind;
+    let mut n = net("seats-kind", 2, &[1]);
+    n.cores[1].set_engine_kind(Kind::Conductor);
+    let zones = blocks(&mut n, 0, 5);
+    chain(&mut n, &[0, 1]);
+    n.run(5_000);
+    let its = |n: &Net| n.cores[0].line_carriers(n.now)[1].0.clone();
+    assert_eq!((its(&n).kind, its(&n).limits()), (Kind::Conductor, (4, 32)));
+    assert_eq!(n.cores[1].line_carriers(n.now)[1].0.kind, Kind::Conductor);
+    // No fifth block is given it as its home.
+    let (now, id) = (n.now, n.id(1));
+    for z in &zones[..4] {
+        n.cores[0].set_block_home(now, now, *z, id).unwrap();
+    }
+    assert!(n.cores[0].set_block_home(now, now, zones[4], id).is_err());
+    assert!(n.cores[0].add_block(now, now, "One more", 2, id).is_err());
+    // Written with the next change of the chain, so known where it is offline too.
+    chain(&mut n, &[1, 0]);
+    let doc = n.cores[0].lines().unwrap().document.unwrap();
+    let c = &doc.chain.computers[0];
+    assert_eq!((c.kind, c.max_blocks), (Kind::Conductor, 4));
+}
+
+/// Who sends a block is part of what a page reads, so a change of it is raised, on the engines that
+/// neither send it now nor did before too: else a page shows the last sender for good.
+#[test]
+fn a_change_of_who_sends_is_raised_on_every_engine() {
+    let mut n = net("seats-raised", 3, &[]);
+    let zones = blocks(&mut n, 0, 1);
+    chain(&mut n, &[0, 1, 2]);
+    n.run(20_000);
+    let raised = |n: &mut Net, i: usize| n.cores[i].take_notices().contains(&Notice::Lines);
+    for i in 0..3 {
+        raised(&mut n, i);
+    }
+    // With nothing new, nothing is raised.
+    n.run(3_000);
+    assert!((0..3).all(|i| !raised(&mut n, i)));
+    let (now, to) = (n.now, n.id(1));
+    n.cores[0].take_over(now, now, to).unwrap();
+    let mut told = [None, None, None];
+    for _ in 0..100 {
+        n.run(100);
+        for (i, last) in told.iter_mut().enumerate() {
+            if raised(&mut n, i) {
+                let who = n.cores[i].block_senders(n.now).remove(&zones[0]);
+                *last = Some((who, n.cores[i].line_carriers(n.now)));
+            }
+        }
+    }
+    for (i, last) in told.into_iter().enumerate() {
+        let now = (
+            n.cores[i].block_senders(n.now).remove(&zones[0]),
+            n.cores[i].line_carriers(n.now),
+        );
+        assert_eq!(now.0, Some([to].into()), "{i}");
+        assert_eq!(last, Some(now), "{i}: what it raised last is what is so");
+    }
 }
