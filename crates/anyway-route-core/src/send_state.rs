@@ -684,7 +684,10 @@ impl Count {
         };
         let since = *self.since_ms.get_or_insert(now);
         // One window by itself may have been the bad one, or the first of a send.
-        if now.saturating_sub(since) < BACKS_MS || (self.apart == 1 && self.due == 0) {
+        // Nor are the first few after it, where it begins to listen closely.
+        if now.saturating_sub(since) < BACKS_MS
+            || (self.apart > 0 && self.due < 1_000 && (self.due > 0 || self.apart == 1))
+        {
             return None;
         }
         let of = match (self.came * 100).checked_div(self.due) {

@@ -147,6 +147,10 @@ pub(super) struct Lines {
     since_ms: u64,
     /// The ID of each line of the document: its send's, and its alerts'.
     ids: BTreeMap<Id, u32>,
+    /// Since when no engine is heard sending a block; and whether this engine could send at any time
+    /// since its start.
+    unsent: BTreeMap<Id, u64>,
+    could: bool,
     /// Who sends what, as a page was last told, and when that was looked at ([`Core::tell_who_sends`]).
     who: WhoSends,
     who_ms: u64,
@@ -627,6 +631,8 @@ impl Core {
             peer_joined: false,
             placement: Default::default(),
             heard: BTreeSet::new(),
+            unsent: BTreeMap::new(),
+            could: false,
             who: WhoSends::default(),
             who_ms: 0,
             last_seat: BTreeMap::new(),
@@ -1671,6 +1677,15 @@ impl Core {
 
     /// The computers that carry the lines, and what is known of each.
     pub fn line_carriers(&self, now_ms: u64) -> Vec<(Computer, Carrier)> {
+        let l = self.lines.as_ref();
+        l.map_or_else(Vec::new, |l| self.carriers_of(&self.heard_of(l, now_ms)))
+    }
+
+    /// [`Core::line_carriers`], with the presences heard.
+    fn carriers_of(
+        &self,
+        presences: &BTreeMap<Id, crate::dante::peers::Presence>,
+    ) -> Vec<(Computer, Carrier)> {
         let Some((l, doc)) = self.lines.as_ref().and_then(|l| Some((l, l.doc.as_ref()?))) else {
             return Vec::new();
         };
@@ -1680,7 +1695,6 @@ impl Core {
             send.is_some_and(|s| s.fine == crate::send_state::SendFine::Sending)
         };
         let own = l.ids.values().any(sends_here);
-        let presences = self.heard_of(l, now_ms);
         // Whom this one stands by for, by address.
         let sender = l
             .ids
@@ -1719,6 +1733,12 @@ impl Core {
         };
         let all = doc.chain.computers.iter();
         all.map(|c| (self.as_told(l, c), state(c))).collect()
+    }
+
+    /// The engine that is to send block `uid`, as of the last pass.
+    pub fn block_seat(&self, uid: Id) -> Option<Id> {
+        let l = self.lines.as_ref()?;
+        l.placement.seats.get(&uid).copied()
     }
 
     /// This engine's device ID, as the blocks know it; None where it carries none.
@@ -2321,7 +2341,7 @@ impl Core {
         }
         self.learn_sources(&mut l, now_ms, unix_ms);
         self.place_blocks(&mut l, now_ms);
-        let sent: Vec<Line> = self.lines_sent(&mut l);
+        let sent: Vec<Line> = self.lines_sent(&mut l, now_ms);
         self.watch_no_more(&mut l);
         self.follow_sends(&mut l, &sent, now_ms, unix_ms);
         self.give_places(&l, now_ms);
@@ -2339,8 +2359,9 @@ impl Core {
     /// The blocks this engine sends or stands by for, as the placement has it: as many as it takes,
     /// those seated here first, since nobody else sends them, and backups in what is left; of each,
     /// those it has already, so that none that comes takes the place of one that is there; else in
-    /// priority order.
-    fn lines_sent(&self, l: &mut Lines) -> Vec<Line> {
+    /// priority order. But a block that nobody has sent for a while comes before one that another engine
+    /// sends: else every small node would stand by for the same few, and the rest stay silent.
+    fn lines_sent(&self, l: &mut Lines, now_ms: u64) -> Vec<Line> {
         let was = std::mem::take(&mut l.sent);
         let Some(doc) = l.doc.as_ref().filter(|_| l.why_not().is_none()) else {
             return Vec::new();
@@ -2352,8 +2373,15 @@ impl Core {
         let order = doc.block_order();
         let by_order = |line: &Line| order.iter().position(|b| *b == line.uid);
         let mut sent: Vec<Line> = doc.lines.iter().filter(free).cloned().collect();
-        let backs_up = |line: &Line| l.placement.seats.get(&line.uid) != Some(&l.own);
-        sent.sort_by_key(|line| (backs_up(line), !was.contains(&line.uid), by_order(line)));
+        let on_air = self.on_air_of(&was, l);
+        let long = |t: &u64| now_ms.saturating_sub(*t) >= LINE_WATCH_MS;
+        let class = |line: &Line| match l.placement.seats.get(&line.uid) == Some(&l.own) {
+            true => 0,
+            _ if on_air.contains(&line.uid) => 1,
+            _ if l.unsent.get(&line.uid).is_some_and(long) => 2,
+            _ => 3,
+        };
+        sent.sort_by_key(|line| (class(line), !was.contains(&line.uid), by_order(line)));
         sent.truncate(self.patch.profile.blocks());
         l.sent = sent.iter().map(|line| line.uid).collect();
         sent

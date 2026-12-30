@@ -90,6 +90,9 @@ pub struct Peer {
     /// Its presence as last read, and when that was.
     pub seen: Option<Presence>,
     pub read_ms: Option<u64>,
+    /// Since when it is heard without a gap, and whether it could send at any time since.
+    pub since_ms: u64,
+    pub could: bool,
     /// The peer digest last pulled and joined, or read equal to this engine's own: this one holds
     /// all of that one.
     pub joined: Option<u64>,
@@ -144,6 +147,8 @@ impl Peer {
             at,
             seen: None,
             read_ms: None,
+            since_ms: 0,
+            could: false,
             joined: None,
             tried_ms: None,
             fresh: false,

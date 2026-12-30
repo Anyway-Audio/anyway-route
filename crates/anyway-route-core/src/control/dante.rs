@@ -205,8 +205,12 @@ pub(super) fn blocks(core: &Core, now_ms: u64) -> Option<DanteBlocksEntry> {
             .into_iter()
             .map(|l| {
                 let its = senders.get(&l.line.uid);
-                // This engine, where it is one of them.
-                let sender = its.and_then(|s| own.filter(|o| s.contains(o)).or(s.first().copied()));
+                // Of several for a moment: this engine, else the one that is to.
+                let seat = core.block_seat(l.line.uid);
+                let sender = its.and_then(|s| {
+                    let one = own.into_iter().chain(seat).find(|e| s.contains(e));
+                    one.or(s.first().copied())
+                });
                 block(l, sender)
             })
             .collect(),

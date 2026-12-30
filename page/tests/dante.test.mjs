@@ -31,6 +31,7 @@ import {
   Peer,
   BLOCKS_PAGE,
   dropBlocks,
+  labelProblem,
   inputBytes,
   movedTo,
   decodeAnswer,
@@ -337,6 +338,22 @@ test("a refusal is said in the engine's own words", async () => {
     throw new Error("the engine answered DeviceError");
   };
   await assert.rejects(network.changeBlocks(KEY, "removeDanteBlock", ["a", STAGE]), /no room$/);
+});
+
+test("a refusal that names the block alone is said too", async () => {
+  const { peer, network } = asked();
+  peer.callEngine = async () => {
+    peer.history = [{ seq: "9", line: "Pi 1: Stage amps was not renamed: a name like Foyer is taken" }];
+    throw new Error("the engine answered DeviceError");
+  };
+  await assert.rejects(network.changeBlocks(KEY, "renameDanteBlock", ["a", STAGE], ["s", "Foyer"]), /a name like Foyer is taken$/);
+});
+
+test("a block's name and labels are held to what the engine takes", () => {
+  assert.match(labelProblem("x".repeat(64), { most: 63 }), /63 bytes/);
+  assert.equal(labelProblem("x".repeat(63), { most: 63 }), "");
+  assert.match(labelProblem("Amp, left", { most: 40, comma: false }), /comma/);
+  assert.equal(labelProblem("Amp, left"), "");
 });
 
 test("a block moved up or down, and held at the ends", () => {

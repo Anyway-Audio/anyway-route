@@ -104,6 +104,10 @@ impl Core {
                 if p.held.is_some_and(|h| h.theirs != seen.digest) {
                     p.held = None;
                 }
+                if !p.is_heard(now_ms) {
+                    (p.since_ms, p.could) = (now_ms, false);
+                }
+                p.could |= !seen.cannot_send;
                 (p.seen, p.read_ms, p.fresh) = (Some(seen), Some(now_ms), true);
             }
             PeerEvent::Document(id, text) => {

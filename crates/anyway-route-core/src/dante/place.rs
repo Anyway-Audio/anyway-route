@@ -71,7 +71,12 @@ fn has_room(p: &Presence, load: Load, block: &Line) -> bool {
 /// The different sources an engine receives for its blocks. Its presence does not tell; one that sends
 /// fewer blocks than an ordinary engine has the small profile.
 fn most_sources(p: &Presence) -> usize {
-    let small = limits(p).0 < Profile::Ordinary.blocks();
+    sources_with(limits(p).0)
+}
+
+/// The same of an engine that sends `blocks` blocks at most.
+pub fn sources_with(blocks: usize) -> usize {
+    let small = blocks < Profile::Ordinary.blocks();
     let profile = if small {
         Profile::Small
     } else {
@@ -123,7 +128,8 @@ fn rank_key(r: Rank) -> u8 {
     }
 }
 
-/// The engines of the chain heard, in the order they are to take `block` (design 7a, CALL): its
+/// The engines of the chain heard, in the order they are to take `block` (design 7a, CALL): those that
+/// could send now before those that say they could not (no clock, no wired network); of these its
 /// home first; then by its fit there (every source within its delay, before one not measured,
 /// before one too late); then rank (primary, secondary, none); then how many of its sources the
 /// engine receives, most first; then the chain's order; then the device ID.
@@ -136,6 +142,7 @@ pub fn fresh_order(doc: &Document, block: &Line, heard: &BTreeMap<Id, Presence>)
         .collect();
     all.sort_by_key(|(i, c, p)| {
         (
+            p.cannot_send,
             c.id != block.home,
             fit(block, p),
             rank_key(c.rank),
@@ -201,7 +208,12 @@ pub fn place(
         let first = able.clone().next();
         // Late is worse than without a source.
         let in_time = |e: &Id| !late(e) || first.as_ref().is_some_and(late);
-        if let Some(e) = able.find(|e| receives(e) && in_time(e)).or(first) {
+        // One that cannot send is better than none, and than nothing else.
+        let sends = |e: &Id| !heard[e].cannot_send || first.is_some_and(|f| heard[&f].cannot_send);
+        if let Some(e) = able
+            .find(|e| receives(e) && in_time(e) && sends(e))
+            .or(first)
+        {
             seat(&mut out, &mut load, b, e);
             sources.entry(e).or_default().extend(streams(b));
             continue;

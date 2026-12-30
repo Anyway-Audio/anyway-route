@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! Dante output blocks: streams the engine sends for Dante receivers in AES67 mode. A line is made
-//! for one receiver, with an address and a session that never change; a person subscribes the
-//! receiver to it once, in Dante Controller, and from then on chooses on Route's page what each of
-//! its channels carries. The engine receives that source and sends it on, network to network.
+//! Dante output blocks: streams the engine sends for Dante receivers in AES67 mode. A block
+//! has a name, an address and a session that a receiver is subscribed to once, in Dante Controller;
+//! from then on a person chooses on Route's page what each of its channels carries. The engine receives that source and sends it on, network to network.
 //!
 //! A line carries only the source a person chose for the channel. While that is missing, or it
 //! cannot be told whose the audio is, the channel is silent: nothing else is ever sent in its

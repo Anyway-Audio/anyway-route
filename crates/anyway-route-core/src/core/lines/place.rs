@@ -23,6 +23,9 @@ pub(super) struct Move {
     until_ms: u64,
 }
 
+/// For how long the blocks of an engine that has just started wait for it to find its clock: no longer
+/// than the first backup waits before it opens.
+const CLOCK_FIRST_MS: u64 = 2 * LINE_WATCH_MS;
 /// How often it is looked at who sends the blocks.
 const WHO_EVERY_MS: u64 = 100;
 
@@ -66,8 +69,17 @@ impl Core {
         c
     }
 
-    /// This engine's presence, of `l`.
+    /// This engine's presence, of `l`, as others read it.
     pub(super) fn presence_of(&self, l: &Lines) -> Presence {
+        Presence {
+            digest: l.doc.as_ref().map_or(0, Document::digest),
+            ..self.presence_here(l)
+        }
+    }
+
+    /// The same for this engine alone, many times a second: without the document's digest, for which all
+    /// of it is written out.
+    fn presence_here(&self, l: &Lines) -> Presence {
         let profile = self.patch.profile;
         let most = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
         let mut p = Presence {
@@ -84,7 +96,7 @@ impl Core {
             if let Some(c) = doc.chain.computers.iter().find(|c| c.id == l.own) {
                 p.rank = c.rank;
             }
-            (p.digest, p.changes) = (doc.digest(), doc.change_total());
+            p.changes = doc.change_total();
             p.rebalance = doc.order.rebalance;
         }
         p
@@ -92,13 +104,17 @@ impl Core {
 
     /// The blocks this engine sends now, on the air: opened, and not standing by for another.
     pub(super) fn on_air(&self, l: &Lines) -> BTreeSet<Id> {
+        self.on_air_of(&l.sent, l)
+    }
+
+    /// Those of `sent`.
+    pub(super) fn on_air_of(&self, sent: &BTreeSet<Id>, l: &Lines) -> BTreeSet<Id> {
         let sends = |id: u32| {
             let fine = self.sends.state(id).map(|s| s.fine);
             let who = self.sends.line_who(id);
             fine == Some(SendFine::Sending) && !matches!(who, OnLine::Standby(_) | OnLine::Waits)
         };
-        let sent = l
-            .sent
+        let sent = sent
             .iter()
             .filter(|uid| l.ids.get(uid).is_some_and(|id| sends(*id)));
         sent.copied().collect()
@@ -138,7 +154,7 @@ impl Core {
     /// within [`crate::dante::peers::PEER_GONE_MS`].
     pub(super) fn heard_of(&self, l: &Lines, now_ms: u64) -> BTreeMap<Id, Presence> {
         let mut out = BTreeMap::new();
-        out.insert(l.own, self.presence_of(l));
+        out.insert(l.own, self.presence_here(l));
         for p in l.peers.values().filter(|p| p.is_heard(now_ms)) {
             if let Some(seen) = &p.seen {
                 out.insert(p.id, seen.clone());
@@ -147,8 +163,9 @@ impl Core {
         out
     }
 
-    /// Which engines send each block now, as far as this one knows: more than one only for the moment
-    /// after a network that was cut is whole again.
+    /// Which engines send each block now, as far as this one knows: more than one for a moment after a
+    /// block has moved, as the word of the one that sent it is up to a second old, and after a network
+    /// that was cut is whole again.
     pub fn block_senders(&self, now_ms: u64) -> BTreeMap<Id, BTreeSet<Id>> {
         let Some(l) = self.lines.as_ref() else {
             return BTreeMap::new();
@@ -169,9 +186,10 @@ impl Core {
             let stands_by = matches!(self.sends.line_who(*id), OnLine::Standby(_));
             (*uid, stands_by, self.sends.state(*id).map(|s| s.fine))
         };
+        let heard = self.heard_of(l, now_ms);
         let now = WhoSends {
-            chain: self.line_carriers(now_ms),
-            senders: self.block_senders(now_ms),
+            chain: self.carriers_of(&heard),
+            senders: self.sending(l, &heard),
             sends: l.ids.iter().map(of).collect(),
         };
         let Some(l) = self.lines.as_mut() else {
@@ -228,22 +246,40 @@ impl Core {
             l.placement = Placement::default();
             return;
         };
-        let heard = self.heard_of(l, now_ms);
+        let mut heard = self.heard_of(l, now_ms);
+        l.could |= self.sends.can_send_lines();
+        // One that has just started and has never sent yet looks for its clock: its blocks wait for it.
+        let starts = |t: u64| now_ms < t.saturating_add(CLOCK_FIRST_MS);
+        for (id, p) in heard.iter_mut().filter(|(_, p)| p.cannot_send) {
+            let new = match l.peers.get(id) {
+                Some(peer) => !peer.could && starts(peer.since_ms),
+                None => !l.could && starts(l.since_ms),
+            };
+            p.cannot_send = !new;
+        }
         let mut sending = self.sending(l, &heard);
+        l.unsent
+            .retain(|b, _| !sending.contains_key(b) && doc.line(*b).is_some());
+        for b in doc.lines.iter().filter(|b| !sending.contains_key(&b.uid)) {
+            l.unsent.entry(b.uid).or_insert(now_ms);
+        }
         // A Rebalance is followed once, by every engine that runs when it is pressed. One that starts
-        // finds it done. One of the chain that is found and not read yet is waited for: it may have
-        // come into the chain by this very change, to take blocks over.
+        // finds it done. One of the chain that is found and was never read yet is waited for: it may have
+        // come into the chain by this very change, to take blocks over. (One read before is gone.)
         let count = doc.order.rebalance;
         let was = l.rebalanced.or(settled.then_some(count));
         let due = was.is_some_and(|w| w < count);
         let since_ms = l.behind_ms.unwrap_or(now_ms);
         let mut found = self.engines.iter().map(|e| Id(e.aid));
-        let comes = found.any(|e| doc.is_carried_by(e) && !heard.contains_key(&e));
+        let read = |e: &Id| *e == l.own || l.peers.get(e).is_some_and(|p| p.seen.is_some());
+        let comes = found.any(|e| doc.is_carried_by(e) && !read(&e));
         let waits = due && comes && now_ms < since_ms + PEER_GONE_MS;
         if due && !waits {
             let now = place(doc, &heard, &sending, false);
             let until_ms = now_ms + TAKE_OVER_MS;
-            let all = moves(doc, &heard, &now, doc.order.scope).into_iter();
+            // (To one that still looks for its clock nothing is moved by hand.)
+            let told = self.heard_of(l, now_ms);
+            let all = moves(doc, &told, &now, doc.order.scope).into_iter();
             // A block still on its way to the engine that is to have it goes on: between its two
             // engines it looks as if it were there.
             l.moving

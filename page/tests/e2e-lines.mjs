@@ -266,6 +266,9 @@ export async function danteOut(browser, t) {
     ok(steps.includes("RTP Multicast Address Prefix") && steps.includes(stage.group), "Dante out: its view has the label, the address and the steps in Dante Controller");
     await shot("block");
     await press("10 ms", "#device");
+    await until("the delay's question", () => browser.evaluate(`document.getElementById('confirm-yes').textContent === "Change" && document.getElementById('confirm-yes').closest('dialog').open`));
+    ok(blocks(a)[0]?.delay === 5, "Dante out: another delay asks first");
+    await yes();
     await until("the delay", () => blocks(a)[0]?.delay === 10);
     ok(true, "Dante out: the delay is the block's own");
     await browser.evaluate(`location.hash = '#'`);

@@ -722,11 +722,14 @@ export function planShown(endpoints, ops, before) {
     }
   });
 }
-export function labelProblem(text, { empty = false } = {}) {
+const BLOCK_NAME_BYTES = 63;
+const BLOCK_LABEL_BYTES = 40;
+export function labelProblem(text, { empty = false, most = 255, comma = true } = {}) {
   if (typeof text !== "string") return "a name must be text";
   if (!empty && isBlank(text)) return "a name cannot be empty";
   if (/[\u0000-\u001f\u007f]/.test(text)) return "a name cannot hold a control character";
-  if (ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
+  if (ENCODER.encode(text).length > most) return `a name holds at most ${most} bytes`;
+  if (!comma && text.includes(",")) return "a label cannot hold a comma";
   return "";
 }
 const ROUTE_KINDS = ["engine", "host", "clock", "block"];
@@ -1086,7 +1089,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "08abee048d544707";
+export const PAGE_ID = "5eb63e89821727b0";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2478,7 +2481,7 @@ export class Network {
       }
       await new Promise((r) => setTimeout(r, 300));
       if (m === "removeDanteBlock" && !peer.danteBlocks?.blocks.some((l) => l.uid === inputs[0][1])) throw new Error("it is gone already");
-      const said = (peer.history ?? []).find((l) => BigInt(l.seq) > BigInt(before) && /Dante (line|block|output)/.test(l.line));
+      const said = (peer.history ?? []).find((l) => BigInt(l.seq) > BigInt(before) && /Dante output block| (was|were) not /.test(l.line));
       throw said ? new Error(said.line.slice(said.line.indexOf(": ") + 2)) : err;
     } finally {
       this.onChange();
@@ -2750,6 +2753,7 @@ function start() {
       if (m === "locked") {
         locEdit = null;
         pickAsked = null;
+        if (ui.dialog?.open) ui.dialog.close("");
         for (const i of ui.device.querySelectorAll("input.edit")) if (i.value !== i.dataset.was) i.value = i.dataset.was;
         if (ui.device.contains(document.activeElement)) document.activeElement.blur();
       }
@@ -4732,6 +4736,7 @@ function start() {
       plus.title = plus.disabled ? LOCKED_WHY : "Add Dante output block";
     }
     if (plus?.disabled !== false) closeAdd();
+    adding?.refresh();
     if (!able || !ui.dante.open || dragged) return;
     if (!needRest(queueDraw)) {
       text(ui.danteBody, restWords("view"));
@@ -4761,11 +4766,15 @@ function start() {
     if (had) danteFocus(had);
   }
   function danteFocus(had) {
-    const its = [...ui.danteBody.querySelectorAll("[data-focus]")].find((x) => x.dataset.focus === had && !x.disabled);
+    const [kind, id] = had.split(" ");
+    const next = { up: `down ${id}`, down: `up ${id}` }[kind];
+    const all = [...ui.danteBody.querySelectorAll("[data-focus]")].filter((x) => !x.disabled);
+    const its = [had, next, `name ${id}`].map((f) => all.find((x) => x.dataset.focus === f)).find(Boolean);
     (its ?? ui.dante.querySelector("summary")).focus({ preventScroll: true });
   }
   function dropped(p, uids) {
     if (!uids) return;
+    if (danteOut().list.map((x) => x.uid).join() !== p.list.map((x) => x.uid).join()) return say("The blocks have changed meanwhile. Look, and move it again.");
     const send = (order, takeOver) => changeBlocks("order of the blocks", p.engine, "setDanteBlockOrder", ["A", order], ["b", takeOver]);
     dropBlocks(JSON.parse(view.core.blockOrder(network.homeKey, uids.join(" "))), uids, ask, send);
   }
@@ -4788,23 +4797,29 @@ function start() {
     place.addEventListener("pointerdown", (ev) => {
       if (!free || !ev.isPrimary || ev.button !== 0) return;
       const rows = [...li.parentElement.children];
-      const mids = rows.map((x) => x.getBoundingClientRect()).map((b) => b.top + b.height / 2);
+      let y = ev.clientY;
       dragged = { uid: r.uid, to: at };
       place.setPointerCapture(ev.pointerId);
       li.classList.add("moving");
-      const mark = () => rows.forEach((x, i) => x.classList.toggle("to", i === dragged.to && i !== at));
-      place.onpointermove = (e) => {
-        const others = mids.filter((_, i) => i !== at);
-        dragged.to = others.filter((y) => y < e.clientY).length;
-        mark();
+      const look = () => {
+        const mids = rows.filter((x) => x !== li).map((x) => x.getBoundingClientRect()).map((b) => b.top + b.height / 2);
+        dragged.to = mids.filter((m) => m < y).length;
+        rows.forEach((x, i) => x.classList.toggle("to", i === dragged.to && i !== at));
       };
+      place.onpointermove = (e) => {
+        y = e.clientY;
+        look();
+      };
+      window.addEventListener("scroll", look, true);
       const end = (go) => {
+        look();
+        window.removeEventListener("scroll", look, true);
         const { to } = dragged;
         dragged = null;
         place.onpointermove = place.onpointerup = place.onpointercancel = null;
         li.classList.remove("moving");
         for (const x of rows) x.classList.remove("to");
-        if (go) dropped(p, movedTo(uids, r.uid, to));
+        if (go && mode !== "locked") dropped(p, movedTo(uids, r.uid, to));
         queueDraw();
       };
       place.onpointerup = () => end(true);
@@ -4859,36 +4874,57 @@ function start() {
   function addForm(at) {
     if (adding) return closeAdd(true);
     if (mode === "locked" || !needRest(() => at.isConnected && addForm(at))) return;
-    const p = danteOut();
     const box = el("form", "callout form");
     box.setAttribute("aria-label", "Add Dante output block");
     const name = field("", "Name", "new-block", {}, "");
     name.placeholder = "Name";
-    let size = p.add.sizes.at(-1);
     const sizes = el("p", "sizes");
-    for (const n of p.add.sizes) {
-      const b = danteButton(`${n} ch`, "", true, () => {
-        size = n;
-        for (const x of sizes.children) x.setAttribute("aria-pressed", String(x === b));
-      });
-      b.setAttribute("aria-pressed", String(n === size));
-      sizes.append(b);
-    }
-    const home = choice("Home", p.add.homes.map((h) => [h.id, h.name]), p.add.home);
-    const go = el("button", "small", "Add");
-    go.disabled = Boolean(p.add.whyNot);
+    const home = choice("Home", [], "");
     const from = el("label", "", "Home ");
     from.append(home);
-    box.append(name, sizes, from, el("p", "mute", p.add.whyNot || p.limits), go);
+    const note = el("p", "mute");
+    const go = el("button", "small", "Add");
+    let size = 0;
+    let read = "";
+    let engine = "";
+    const refresh = () => {
+      const p = danteOut();
+      const sig = JSON.stringify([p.engine, p.add, p.limits]);
+      if (sig === read) return;
+      read = sig;
+      engine = p.engine;
+      if (!p.add.sizes.includes(size)) size = p.add.sizes.at(-1);
+      if (p.add.sizes.join() !== [...sizes.children].map((b) => b.value).join()) {
+        sizes.replaceChildren(
+          ...p.add.sizes.map((n) => {
+            const b = danteButton(`${n} ch`, "", true, () => {
+              size = n;
+              for (const x of sizes.children) x.setAttribute("aria-pressed", String(x === b));
+            });
+            b.value = String(n);
+            return b;
+          }),
+        );
+      }
+      for (const b of sizes.children) b.setAttribute("aria-pressed", String(b.value === String(size)));
+      const chosen = p.add.homes.some((h) => h.id === home.value) ? home.value : p.add.home;
+      home.replaceChildren(...p.add.homes.map((h) => new Option(h.name, h.id)));
+      home.value = chosen;
+      text(note, p.add.whyNot || p.limits);
+      go.disabled = Boolean(p.add.whyNot);
+    };
+    refresh();
+    box.refresh = refresh;
+    box.append(name, sizes, from, note, go);
     box.addEventListener("submit", (ev) => {
       ev.preventDefault();
-      const problem = labelProblem(name.value);
+      const problem = labelProblem(name.value, { most: BLOCK_NAME_BYTES });
       if (problem) {
         say(problem);
         return name.focus();
       }
       closeAdd(true);
-      changeBlocks(`${name.value} added`, p.engine, "addDanteBlock", ["s", name.value], ["h", size], ["a", home.value]);
+      changeBlocks(`${name.value} added`, engine, "addDanteBlock", ["s", name.value], ["h", size], ["a", home.value]);
     });
     box.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape") return;
@@ -4910,7 +4946,7 @@ function start() {
     Object.assign(home.dataset, its, { edit: "block-home", was: d.home });
     const delay = el("span");
     for (const ms of d.delaysMs) {
-      const b = danteButton(`${ms} ms`, `delay ${ms}`, !held, () => ms !== d.delayMs && change(`delay ${ms} ms`, "setDanteBlockDelay", ["h", ms]));
+      const b = danteButton(`${ms} ms`, `delay ${ms}`, !held, () => ms !== d.delayMs && ask(`${d.name} is silent for a moment while its delay is changed to ${ms} ms.`, () => change(`delay ${ms} ms`, "setDanteBlockDelay", ["h", ms]), "Change"));
       b.classList.toggle("now", ms === d.delayMs);
       b.setAttribute("aria-pressed", String(ms === d.delayMs));
       delay.append(b, " ");
@@ -4958,7 +4994,7 @@ function start() {
     const { uid, engine, edit, id, was } = t.dataset;
     if (t.value === was) return;
     const label = edit === "block-label";
-    const problem = edit === "block-home" ? "" : labelProblem(t.value, { empty: label });
+    const problem = edit === "block-home" ? "" : labelProblem(t.value, label ? { empty: true, most: BLOCK_LABEL_BYTES, comma: false } : { most: BLOCK_NAME_BYTES });
     if (problem) {
       t.value = was;
       return say(problem);
@@ -6270,14 +6306,14 @@ function start() {
       const active = document.activeElement;
       const at =
         active && active.dataset
-          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
+          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold, add: active.matches("button.add") }
           : null;
       const anchor = anchorNow(stood ? stood.grid : gridPlaces(ui.matrix, gridOf()));
       buildMatrix(view, columns, rowList);
       keepAnchor(anchor);
       shape = sig;
-      if (at && (at.row || at.fold)) {
-        const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
+      if (at && (at.row || at.fold || at.add)) {
+        const again = at.add ? ui.matrix.querySelector("button.add") : at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
         if (again && again !== document.activeElement) again.focus({ preventScroll: true });
       }
     }

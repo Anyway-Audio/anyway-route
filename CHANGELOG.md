@@ -59,6 +59,10 @@ listed at its end.
   and Linux on x86_64 with the ordinary profile; node otherwise).
 - SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves
   out the home of a block, or the only engine that can carry one, is refused, naming the blocks.
+- An engine that runs but cannot send any more (its PTP clock or its wired network is lost) gives its
+  blocks to the engines that can, at once. One that has just started has 10 s to find its clock first. Small
+  nodes no longer all stand by for the same four blocks while others are silent.
+- Take over now and Rebalance no longer wait 3.5 s for an engine whose power went.
 - A backup says that packets of the engine that sends are lost on the way (alert 48) also while it listens
   only every 5 s: within 20 s, once two of its looks together miss more than one packet in ten.
 - An engine that stands by and begins to listen closely no longer says for a moment that a block it hears
@@ -72,6 +76,8 @@ listed at its end.
   priority (drag, Alt with an arrow key, or ↑ ↓) and who sends each, the engines that send, **Take over
   now** and **Rebalance**. A block's name opens its own view: name, home, delay, labels, Remove, and the
   settings to make once in Dante Controller. Every change reaches the other engines without the page.
+- A question that is open when the page locks is closed unanswered. A Dante device with no AES67 flow is
+  listed under **Not sending** as any other device.
 - **An engine added from a page is what it says it is:** its kind and its room come from the engine
   itself. It was taken for a node with room for 16 blocks.
 - **An engine that holds a copy of the blocks can add itself** under Engines, to send them in place of one

@@ -913,9 +913,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         last.filter(|l| o.by_location && l.key != THIS_DEVICE_KEY && l.location.is_none())
     {
         let nothing = |d: &mut SendDevice| d.kind == RowKind::Host && d.groups.is_empty();
-        let mut devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
-        // The Dante devices are listed under Dante, whichever engine finds them (blocks::dante_out).
-        devices.retain(|d| !d.dante || list.iter().all(|x| x.dante.is_none()));
+        let devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
         let silent = SendLocation {
             key: NOT_SENDING_KEY.to_string(),
             location: Location::default(),

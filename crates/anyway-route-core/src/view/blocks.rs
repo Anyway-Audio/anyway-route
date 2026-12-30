@@ -25,6 +25,7 @@ use serde::Serialize;
 
 use crate::dante::document::{BLOCK_SIZES, DELAYS_MS, MOST_NUMBER};
 use crate::dante::peers::TAKE_OVER_GAP_MS;
+use crate::dante::place::sources_with;
 use crate::ident::hex;
 use crate::profile::Profile;
 
@@ -686,14 +687,16 @@ fn chain_row(devices: &[Device], l: &DanteBlocksEntry, c: &DanteEngineEntry) -> 
     }
 }
 
-/// The engine whose section it is: the one of the page, else the first the page reaches that has blocks,
-/// else the first that could have some.
+/// The engine whose section it is: the one of the page where it has blocks, else the first the page reaches
+/// that has some, as in the matrix ([`is_shown`]); else that of the page, or the first that could have some.
 fn asked<'a>(devices: &'a [Device], home: &str) -> Option<(&'a Device, &'a DanteBlocksEntry)> {
     let able = || devices.iter().filter(|d| d.dante.is_some());
-    let d = able()
+    let has = || able().filter(|d| !known(d).is_empty());
+    let d = has()
         .find(|d| d.id == home)
-        .or_else(|| able().find(|d| d.reachable && !known(d).is_empty()))
-        .or_else(|| able().find(|d| !known(d).is_empty()))
+        .or_else(|| has().find(|d| d.reachable))
+        .or_else(|| has().next())
+        .or_else(|| able().find(|d| d.id == home))
         .or_else(|| able().next())?;
     Some((d, d.dante.as_ref()?))
 }
@@ -828,7 +831,9 @@ pub fn dante_out(devices: &[Device], home: &str) -> DanteOut {
     let own = chain.iter().find(|c| Some(c.device_id) == own_id(d));
     let outside = |x: &&Device| {
         let id = own_id(x);
-        x.reachable
+        // (The chain begins with the first block.)
+        !l.blocks.is_empty()
+            && x.reachable
             && x.dante.is_some()
             // (One that holds a copy of these blocks and is not among those that send them.)
             && (known(x).is_empty() || one_system(x, d))
@@ -842,7 +847,10 @@ pub fn dante_out(devices: &[Device], home: &str) -> DanteOut {
         engine: d.id.clone(),
         list: list.collect(),
         hint: words::DANTE_HINT,
-        limits: own.map_or(String::new(), |c| has(l, c).limits()),
+        // (Before the first block an engine has not said how many it sends.)
+        limits: own
+            .filter(|_| !l.blocks.is_empty())
+            .map_or(String::new(), |c| has(l, c).limits()),
         add: add_form(d, l, &chain),
         chain: l.chain.iter().map(|c| chain_row(devices, l, c)).collect(),
         others: others.collect(),
@@ -983,10 +991,21 @@ pub fn reorder(devices: &[Device], home: &str, uids: &[String]) -> Reorder {
         let mut its: Vec<usize> = new.iter().enumerate().filter(its).map(|x| x.0).collect();
         let mut channels: u16 = its.iter().map(|n| wide(new[*n])).sum();
         let mut out = Vec::new();
-        let full = |n: usize, channels: u16| {
-            n >= usize::from(c.max_blocks) || channels + wide(b) > c.max_channels
+        // Room for it, and for its sources beside those of the others.
+        let full = |its: &[usize], channels: u16| {
+            let all = its.iter().map(|n| new[*n]).chain([*b]);
+            let mut sources: Vec<&str> = all
+                .flat_map(|x| &x.channels)
+                .filter(|x| x.source.channel > 0)
+                .map(|x| x.source.stream.as_str())
+                .collect();
+            super::sort_with(&mut sources, |a, b| a.cmp(b));
+            sources.dedup();
+            its.len() >= usize::from(c.max_blocks)
+                || channels + wide(b) > c.max_channels
+                || (sources.len() > sources_with(c.max_blocks.into()) && !its.is_empty())
         };
-        while full(its.len(), channels) {
+        while full(&its, channels) {
             match its.pop().filter(|n| *n > place) {
                 Some(n) => {
                     channels -= wide(new[n]);
@@ -996,7 +1015,7 @@ pub fn reorder(devices: &[Device], home: &str, uids: &[String]) -> Reorder {
             }
         }
         let highest = out.last().copied().unwrap_or(usize::MAX);
-        if !full(its.len(), channels) && best.as_ref().is_none_or(|(h, _)| highest > *h) {
+        if !full(&its, channels) && best.as_ref().is_none_or(|(h, _)| highest > *h) {
             best = Some((highest, out));
         }
     }

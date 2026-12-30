@@ -626,7 +626,7 @@ fn the_add_form_offers_only_block_sizes_and_engines_with_room() {
         (homes(&o.add), o.add.why_not.as_str()),
         (vec!["Booth".into()], "")
     );
-    assert_eq!(o.limits, "Dante out: 0 of 16 blocks, 0 of 128 ch");
+    assert_eq!(o.limits, "");
 }
 
 #[test]
@@ -740,6 +740,23 @@ fn an_engine_with_a_copy_of_the_blocks_can_add_itself() {
     assert_eq!((names, o.chain.len()), (vec!["Booth"], 1));
 }
 
+/// Opened from an engine that has no blocks, the section is that of the engine whose blocks the matrix
+/// shows, and this one can be added to those that send.
+#[test]
+fn the_section_is_of_the_engine_whose_blocks_are_shown() {
+    let (_, mut rack) = pair(booth());
+    rack.dante = Some(DanteBlocksEntry::default());
+    let o = dante_out(&[rack.clone(), booth()], &rack.id);
+    assert_eq!((o.engine.as_str(), o.list.len()), (HOME, 2));
+    assert_eq!(o.others.len(), 1);
+    // Nobody has any: nothing is said of how many, and there is no chain to add to yet.
+    let mut none = booth();
+    none.dante = Some(DanteBlocksEntry::default());
+    let o = dante_out(&[none, rack], HOME);
+    assert_eq!((o.engine.as_str(), o.limits.as_str()), (HOME, ""));
+    assert_eq!((o.others.len(), o.chain.len()), (0, 0));
+}
+
 /// Asked where the drop leaves a silent block above one that plays, naming what goes silent; never else.
 #[test]
 fn a_new_order_asks_only_where_a_silent_block_takes_the_place_of_one_that_plays() {
@@ -809,9 +826,9 @@ fn a_block_opened_says_what_to_do_in_dante_controller() {
     assert_eq!(block_view(&ds, HOME, "00"), BlockView::default());
 }
 
-/// The Dante devices found are named by the steps, not by a row that sends nothing.
+/// A Dante device with no AES67 stream has its row, and by it its view, which says what to turn on.
 #[test]
-fn a_dante_device_found_is_not_among_those_that_send_nothing() {
+fn a_dante_device_found_is_among_those_that_send_nothing() {
     let mut d = booth();
     d.devices_found = vec![FoundDeviceEntry {
         name: "AVIO".into(),
@@ -825,7 +842,32 @@ fn a_dante_device_found_is_not_among_those_that_send_nothing() {
         let mut all = m.sends.iter().flat_map(|l| &l.devices);
         all.any(|x| x.name == "AVIO")
     };
-    assert!(!has(&d));
+    assert!(has(&d));
     d.dante = None;
     assert!(has(&d));
+}
+
+/// A small engine receives four sources: room for those of the block that comes is made too, and each that
+/// goes silent for it is named.
+#[test]
+fn a_new_order_counts_the_sources_as_the_engine_does() {
+    let mut d = booth();
+    let all: Vec<DanteBlockEntry> = (1..=5)
+        .map(|n| {
+            let mut b = block(n, &format!("B{n}"), 2);
+            let of = if n == 5 { 2 } else { 1 };
+            for (k, c) in b.channels.iter_mut().take(of).enumerate() {
+                c.source = source(1);
+                c.source.stream = format!("Box {n}{k}");
+            }
+            b
+        })
+        .collect();
+    *blocks(&mut d) = all;
+    silence(&mut blocks(&mut d)[4], "no room");
+    let c = &mut d.dante.as_mut().unwrap().chain[0];
+    (c.max_blocks, c.max_channels) = (4, 32);
+    let uids: Vec<String> = [1, 2, 5, 3, 4].iter().map(|n| hex(&[*n; 16])).collect();
+    let r = reorder(&[d], HOME, &uids);
+    assert_eq!(r.question, "B4 and B3 go silent so B5 can play.");
 }

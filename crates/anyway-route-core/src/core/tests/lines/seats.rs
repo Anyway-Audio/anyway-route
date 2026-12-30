@@ -558,3 +558,105 @@ fn a_change_of_who_sends_is_raised_on_every_engine() {
         assert_eq!(last, Some(now), "{i}: what it raised last is what is so");
     }
 }
+
+/// For how long each block had no sender, from now on for `ms`; None: it has none at the end.
+fn silent_ms(n: &mut Net, all: &[Id], ms: u64) -> Vec<Option<u64>> {
+    let groups: Vec<Ipv4Addr> = all.iter().map(|b| group_of(n, 0, *b)).collect();
+    let mut out = vec![Some(0); all.len()];
+    let mut last = vec![true; all.len()];
+    for _ in 0..ms / 100 {
+        n.run(100);
+        for (k, g) in groups.iter().enumerate() {
+            let on = n.senders(*g);
+            assert!(on.len() < 2, "two send block {k}: {on:?}");
+            last[k] = !on.is_empty();
+            out[k] = out[k].map(|t| t + if last[k] { 0 } else { 100 });
+        }
+    }
+    let ends = |(t, on): (Option<u64>, bool)| t.filter(|_| on);
+    out.into_iter().zip(last).map(ends).collect()
+}
+
+fn no_clock(n: &mut Net, i: usize) {
+    let now = n.now;
+    n.cores[i].send_clock(now, now, PtpState::Unlocked);
+}
+
+/// The review of the whole (critical): an engine that runs and has lost its clock, or its wired network,
+/// had its blocks still: they were silent, and those past what one node backs up for good.
+#[test]
+fn an_engine_that_can_send_no_more_loses_its_blocks_to_those_that_can() {
+    type Loss = fn(&mut Net);
+    let wireless: Loss = |n| {
+        let now = n.now;
+        n.cores[0].send_link(now, now, LinkKind::Wireless);
+    };
+    let unlocked: Loss = |n| no_clock(n, 0);
+    for (tag, count, nodes, does) in [
+        ("clock", 8, 2, unlocked),
+        ("wireless", 8, 2, wireless),
+        ("full", 16, 4, unlocked),
+    ] {
+        let small: Vec<usize> = (1..=nodes).collect();
+        let mut n = net(&format!("seats-{tag}"), nodes as u8 + 1, &small);
+        let all = blocks(&mut n, 0, count);
+        let of: Vec<usize> = (0..=nodes).collect();
+        chain(&mut n, &of);
+        n.run(40_000);
+        does(&mut n);
+        for (k, t) in silent_ms(&mut n, &all, 30_000).into_iter().enumerate() {
+            assert!(t.is_some_and(|t| t <= 3_000), "{tag}, block {k}: {t:?}");
+        }
+    }
+}
+
+/// Nor does a block of an engine that is gone go first to those that could not send it.
+#[test]
+fn a_block_goes_past_engines_that_cannot_send_it() {
+    let mut n = net("seats-past", 5, &[]);
+    let all = blocks(&mut n, 0, 1);
+    chain(&mut n, &[0, 1, 2, 3, 4]);
+    n.run(20_000);
+    (1..4).for_each(|i| no_clock(&mut n, i));
+    n.run(3_000);
+    n.cut(0);
+    let t = silent_ms(&mut n, &all, 40_000)[0];
+    assert!(t.is_some_and(|t| t <= FAILOVER_MS), "{t:?}");
+    assert_eq!(senders(&n, 1, all[0]), [4]);
+}
+
+/// After a power cut the home may find its clock a few seconds after the others: it has its blocks still.
+#[test]
+fn a_home_that_starts_and_finds_its_clock_last_has_its_blocks() {
+    let mut n = net("seats-late-clock", 3, &[]);
+    let all = blocks(&mut n, 0, 2);
+    chain(&mut n, &[0, 1, 2]);
+    n.run(20_000);
+    (0..3).for_each(|i| n.down(i));
+    n.run(5_000);
+    (0..3).for_each(|i| n.back(i));
+    no_clock(&mut n, 0);
+    n.run(6_000);
+    let now = n.now;
+    n.cores[0].send_clock(now, now, PtpState::Following);
+    n.run(20_000);
+    for b in &all {
+        assert_eq!(senders(&n, 1, *b), [0]);
+    }
+}
+
+/// An engine of the chain whose power went is found by DNS-SD for minutes: Take over now does not wait
+/// for it, as it does for one that has just been added.
+#[test]
+fn take_over_does_not_wait_for_an_engine_that_is_gone() {
+    let mut n = net("seats-gone", 4, &[]);
+    let all = blocks(&mut n, 0, 1);
+    chain(&mut n, &[0, 1, 2, 3]);
+    n.run(20_000);
+    n.cut(3);
+    n.run(20_000);
+    let (now, to) = (n.now, n.id(1));
+    n.cores[0].take_over(now, now, to).unwrap();
+    n.run(2_500);
+    assert_eq!(senders(&n, 0, all[0]), [1]);
+}

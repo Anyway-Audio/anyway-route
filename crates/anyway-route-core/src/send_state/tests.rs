@@ -2061,6 +2061,15 @@ fn a_backup_that_listens_now_and_then_finds_what_is_lost_too() {
     );
     now_and_then(&mut sim, &[100, 100, 100, 100]);
     assert_eq!(backs(&sim), Backs::default());
+    // It begins to listen closely: the first two windows alone are no measure either.
+    let mut closely = standing_by();
+    windows(&mut closely, 1, 100, 60, 3, 3);
+    closely.at(closely.now + LINE_WATCH_MS - 100);
+    windows(&mut closely, 1, 100, 60, 3, 3);
+    windows(&mut closely, 1, 60, 60, 3, 3);
+    assert_eq!(backs(&closely), Backs::default());
+    windows(&mut closely, 60, 100, 60, 3, 3);
+    assert_eq!(backs(&closely), Backs::default());
 }
 
 #[test]
