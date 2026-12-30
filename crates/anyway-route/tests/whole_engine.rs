@@ -1098,11 +1098,16 @@ fn an_output_given_to_a_stream_that_is_not_there_plays_on_and_that_is_said() {
     while card.out.len() < off + 60 * BLOCK * OUTPUTS {
         card.run();
     }
-    let after = &card.out[off + 20 * BLOCK * OUTPUTS..];
+    let since = output(&card.out[off..], 3);
+    let sounded = since.iter().rposition(|s| *s != 0.0);
+    let sounded = sounded.map_or(0, |n| n + 1);
     assert!(
-        output(after, 3).iter().all(|s| *s == 0.0),
-        "output 3 sounds"
+        sounded <= 20 * BLOCK,
+        "output 3 sounds for {} ms after it was switched off (the card was up to {} ms late)",
+        sounded / 48,
+        card.latest_ms
     );
+    let after = &card.out[off + 20 * BLOCK * OUTPUTS..];
     let peak = output(after, 2).iter().fold(0.0f32, |p, s| p.max(s.abs()));
     let level = 20.0 * f64::from(peak).log10();
     assert!(
