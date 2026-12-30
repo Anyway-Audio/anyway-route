@@ -685,10 +685,11 @@ def half_dead(net):
     net.shape("one", "loss", "60%")
     told("60 % lost", net.hear(12))
     said = net.said("two")
-    assert re.search(r"of 100 packets of Lab Amp 1 .* from 192.0.2.11 only \d+ arrive here", said), said
+    assert re.search(r"of 100 packets of Lab Amp 1 (.* )?from 192.0.2.11 only \d+ arrive here", said), said
     net.shape("one", "delay", "100ms")
     told("100 ms late", net.hear(12))
-    assert re.search(r"packets of Lab Amp 1 .* from 192.0.2.11 are \d+ ms late", net.said("two")), net.said("two")
+    assert re.search(r"packets of Lab Amp 1 (.* )?from 192.0.2.11 are \d+ ms late", net.said("two")), net.said("two")
+    assert "nothing listens there" not in net.said("two"), net.said("two")
 
 
 def quiet(net):

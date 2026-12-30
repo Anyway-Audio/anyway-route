@@ -1767,6 +1767,35 @@ fn one_that_is_not_told_of_any_window_stands_by_for_nobody() {
     }
 }
 
+/// One that stood by and listened now and then is to listen closely from here on: the windows it had until
+/// then came seconds apart, and that is no deafness. (The lab's half_dead, 2026-12-30: "the line is silent"
+/// for 0.15 s of one that was sent all the time.)
+#[test]
+fn one_that_begins_to_listen_closely_is_given_the_time_for_it() {
+    let mut sim = standing_by();
+    let placed = |seated| Placed {
+        seated,
+        single: false,
+        ..Placed::default()
+    };
+    sim.m.line_placed(LINE, placed(false));
+    sim.at(sim.now + 100);
+    sim.copies(&[9]);
+    sim.at(sim.now + LINE_WATCH_MS);
+    assert_eq!(sim.who(), OnLine::Standby(at(9)));
+    sim.m.line_placed(LINE, placed(true));
+    let from = sim.now;
+    sim.at(from + LINE_SETTLE_MS - 1);
+    assert_eq!(sim.who(), OnLine::Standby(at(9)));
+    // Then it is.
+    sim.at(from + LINE_SETTLE_MS);
+    assert_eq!(sim.who(), OnLine::Ours);
+    let Some(LineWhy::It(why)) = sim.m.line_why_not(LINE) else {
+        panic!("nothing is said");
+    };
+    assert!(why.contains("nothing listens there"), "{why}");
+}
+
 /// How closely the runner is to listen is told where it changes, and only there.
 #[test]
 fn a_line_that_is_sent_alone_is_listened_to_less_closely() {

@@ -564,8 +564,9 @@ struct LineSend {
     feed: Feed,
     /// Since when its group is listened to; None while it is not.
     listening_since: Option<u64>,
-    /// How closely, as the runner was last told.
+    /// How closely, as the runner was last told; and when it was.
     how: Listening,
+    how_ms: u64,
     /// When somebody else was last heard there, while it is not open.
     other_ms: Option<u64>,
     /// That one sent this very line, from another computer.
@@ -877,6 +878,7 @@ impl LineSend {
             feed,
             listening_since: None,
             how: Listening::Closely,
+            how_ms: 0,
             other_ms: None,
             other_copy: false,
             looked: false,
@@ -1065,7 +1067,9 @@ impl LineSend {
     /// Settled with time alone where nothing listens any more. Nor does it stand by then for one that
     /// it cannot hear: it listens anew, and is said to be deaf where that comes to nothing.
     fn age(&mut self, now: u64) {
-        let since = self.window_ms.max(self.listening_since.unwrap_or(now));
+        // (The windows of one that listened now and then came seconds apart.)
+        let since = self.window_ms.max(self.how_ms);
+        let since = since.max(self.listening_since.unwrap_or(now));
         let deaf_ms = match self.how {
             Listening::Seldom => LINE_WATCH_MS + LINE_SETTLE_MS,
             _ => LINE_SETTLE_MS,
@@ -1353,7 +1357,7 @@ impl Send {
         }
         let how = line.listening();
         if line.listening_since.is_none() || line.how != how {
-            line.how = how;
+            (line.how, line.how_ms) = (how, now);
             let at = Some(at);
             acts.push(SendAction::Listen { id, at, how });
         }

@@ -59,6 +59,8 @@ listed at its end.
   and Linux on x86_64 with the ordinary profile; node otherwise).
 - SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves
   out the home of a block, or the only engine that can carry one, is refused, naming the blocks.
+- An engine that stands by and begins to listen closely no longer says for a moment that a block it hears
+  is silent ("nothing listens there").
 
 ### Changed: a Dante output block is told by its description, not by its name
 
