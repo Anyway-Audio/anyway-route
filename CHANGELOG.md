@@ -9,6 +9,54 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-beta.9
+
+What a user notices first:
+
+- **Choosing another source no longer silences the output.** What plays goes on until the new sound is there.
+- **Dante output blocks.** A block is a stream of 1, 2, 4 or 8 channels that Dante Controller lists as a device of its
+  own, under the name you give it. You route to it in the matrix. It replaces 0.1.0-beta.8's Dante lines.
+- **Several computers can carry the blocks for each other.** If the one that sends goes away, another takes over.
+- **The page says how to begin and what its squares mean,** with fewer words and tags.
+- **Less memory:** `--profile small` keeps within its 32 MB again.
+
+Before the update:
+
+- **Update all computers together,** as with every beta.
+- **The patch file stays as it is.** To go back to 0.1.0-beta.8, install it (on Windows,
+  remove this version first); it reads the same files.
+- **On Linux, a computer in two networks hears streams only by the network it was started on** (`--interface`, and
+  `--second-interface` for a second path). A stream that reached 0.1.0-beta.8 by the other network, as the same
+  multicast group was in use in both, is silent now. Start the engine on the network that the stream comes by.
+- **The Dante lines you have become blocks,** at the same addresses, so nothing has to be set up again in Dante Controller.
+  On a Raspberry Pi the sound was away for 3.4 s at the update. The file of the lines stays, and 0.1.0-beta.8 reads it.
+- **On the page, "Dante lines" is now "Dante out",** and "Focus" is "Show".
+
+Known limits:
+
+- **Dante Controller shows the numbers of a block's channels, never their labels.**
+- **A block is silent for about 5 s at most when the computer that sends it goes away without a word:** 3.8 s when it was
+  killed, 2.1 s when it was stopped, on the bench.
+- **A sound device plays 64 sources at a time at most,** those that play on for an output still waiting for its new
+  one counted too. If you chose and hear all 64, which takes a device with more than 64 outputs, a new one stays
+  silent until you take one of them away, and an output you switch off can play on until then.
+- **The times below were measured on a PC with a simulated sound card,** not on a Raspberry Pi or another small
+  board, and not at the output of a real device. The memory of `--profile small` was measured on a PC too; the
+  figures for a Raspberry Pi in [docs/running.md](docs/running.md) are those of an earlier version.
+- **Two unicast streams that are both sent to one address and port of this computer** cannot be told apart by it: while
+  both are sent, either may be heard under the name of the one you chose. Give each a port of its own.
+- **A stream over two paths can play the wrong device, very rarely.** It takes all of this: the stream's device is off;
+  another device, heard on the second path only, was renamed and is still announced under the old name; and somebody
+  routes the stream again just then. When the right device comes back, the wrong one plays on. An alert says so after
+  some three minutes, and routing the stream again cures it. 0.1.0-beta.8 has it too.
+- **After a restart of the engine** an output is silent until its source comes: what it played before is not kept.
+- **PTP by address was not tried with a grandmaster of another make.**
+- **No screen offers another language yet,** though the alerts are ready for it.
+- **Dante was tried with one make of receiver,** Audinate's AVIO adapters.
+- **Those of 0.1.0-beta.8 stand:** no sound output on a real Mac or Windows computer has been tried, and the others
+  listed there but three: Dante devices have been tried now, a change of source on a Dante device has no gap now (but see "a unicast
+  stream" below), and a pair plays whichever path has another format.
+
 ### Breaking: Dante output blocks over AES70 (AnywayEngine class version 7)
 
 - **A block is made by its name, size and home** (AddDanteBlock, method 3.30): 1, 2, 4 or 8
@@ -19,7 +67,7 @@ listed at its end.
   SetDanteDelay and SetDanteSetUp. A page made for beta.8's lines has to be updated with the engine.
 - **A rename or a label is heard without a gap:** the block's send is described anew (a new version
   of the same session, announced at once) and goes on sending; its relay keeps what it carries.
-  Needs the Anyway Stream that has `SendSession::describe`.
+  This is new in Anyway Stream 0.1.0-beta.18 (`SendSession::describe`).
 - **Each block has its own delay, 5 or 10 ms** (SetDanteBlockDelay, 3.33): the one block is opened
   again, the others play on. A line of beta.8 keeps the delay its file had. "choose 10 ms" is said
   of the channel of the block that needs it.
@@ -104,49 +152,6 @@ listed at its end.
 - **The log's privacy blanking:** a block's name is a name a person gave, and is blanked like any
   other. Only "Anyway Out 3", which nobody gave, is shown as it is.
 
-## 0.1.0-beta.9 (2026-12-28)
-
-What a user notices first:
-
-- **Choosing another source no longer silences the output.** What plays goes on until the new sound is there.
-- **A Dante device on the page is one row that says who does what,** in three steps.
-- **The page says how to begin and what its squares mean,** with fewer words and tags.
-- **Less memory:** `--profile small` keeps within its 32 MB again.
-
-Before the update:
-
-- **Update all computers together,** as with every beta.
-- **The patch file stays as it is.** To go back to 0.1.0-beta.8, install it (on Windows,
-  remove this version first); it reads the same files.
-- **On Linux, a computer in two networks hears streams only by the network it was started on** (`--interface`, and
-  `--second-interface` for a second path). A stream that reached 0.1.0-beta.8 by the other network, as the same
-  multicast group was in use in both, is silent now. Start the engine on the network that the stream comes by.
-- **On the page, "Dante lines" is now "Dante",** "Carry them on this computer" is "Send from this computer", and
-  "Focus" is "Show".
-
-Known limits:
-
-- **"I have done this" is known only to the browser it was pressed in.** Another browser asks again for a Dante
-  device that nothing is routed to yet, and may not ask when you have accepted a replacement.
-- **A sound device plays 64 sources at a time at most,** those that play on for an output still waiting for its new
-  one counted too. If you chose and hear all 64, which takes a device with more than 64 outputs, a new one stays
-  silent until you take one of them away, and an output you switch off can play on until then.
-- **The times below were measured on a PC with a simulated sound card,** not on a Raspberry Pi or another small
-  board, and not at the output of a real device. The memory of `--profile small` was measured on a PC too; the
-  figures for a Raspberry Pi in [docs/running.md](docs/running.md) are those of an earlier version.
-- **Two unicast streams that are both sent to one address and port of this computer** cannot be told apart by it: while
-  both are sent, either may be heard under the name of the one you chose. Give each a port of its own.
-- **A stream over two paths can play the wrong device, very rarely.** It takes all of this: the stream's device is off;
-  another device, heard on the second path only, was renamed and is still announced under the old name; and somebody
-  routes the stream again just then. When the right device comes back, the wrong one plays on. An alert says so after
-  some three minutes, and routing the stream again cures it. 0.1.0-beta.8 has it too.
-- **After a restart of the engine** an output is silent until its source comes: what it played before is not kept.
-- **PTP by address was not tried with a grandmaster of another make.**
-- **No screen offers another language yet,** though the alerts are ready for it.
-- **Those of 0.1.0-beta.8 stand:** no real Dante device has been tried, nor a sound output on a real Mac or Windows
-  computer, and the others listed there but two: a change of source on a Dante device has no gap now (but see "a unicast
-  stream" below), and a pair plays whichever path has another format.
-
 ### Changed: what plays goes on until what you chose is there
 
 - **A press no longer silences the output.** The old sound is heard until the new one has come, and the two cross
@@ -178,19 +183,6 @@ Known limits:
 
 ### Changed: the page
 
-- **Each Dante device is one row.** Press **Add**, and it opens in three steps: your computer sends it a stream
-  (done); you set it up once in Dante Controller (to do, with where, what and which value); from then on you choose
-  its sound in the matrix. **I have done this** closes it to one line, "Booth sends it FOH mix 1, 2 from FOH desk".
-  - You are not asked about one that is in use already. You are asked again when you accept a replacement.
-  - When its sound does not arrive, the row says what to start or to check, and names that device while the page still
-    knows it. Some minutes after a device has lost power it is forgotten, and the row says "the device that sends it".
-    **To do** and **Silent** stand over its columns too.
-  - Where two computers have it, it has one column, of the one that sends. The other one's copy is never said to be sent,
-    and takes no press.
-  - **Remove** takes it from the copy of the other computer too, if the page reaches that one. If not, the page says later
-    that a copy is left there.
-  - Its name is its own everywhere. "Anyway Out 1" stands only beside **In Dante Controller**.
-  - The delay, 5 or 10 ms, is on the page of the computer that sends.
 - **Dante devices are listed only under Dante,** also those that only another computer finds. Other devices that send
   nothing are last on the Send side, under **Not sending**.
 - **"Press LOCKED to edit"** stands on the line under the tabs while there is nothing else to say.
@@ -205,7 +197,7 @@ Known limits:
   never have come.
 - The alert about too much PTP traffic says "1 management message", not "1 management messages".
 
-### Changed: on Anyway Stream 0.1.0-beta.17
+### Changed: on Anyway Stream 0.1.0-beta.18
 
 It was 0.1.0-beta.15. Beside what stands above:
 
