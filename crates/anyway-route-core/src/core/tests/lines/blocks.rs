@@ -277,7 +277,7 @@ fn a_rename_is_refused_where_another_is_named_alike_and_said() {
 
 /// In a release one engine sends the blocks: a home is this one, or one of a chain the file names.
 #[test]
-fn a_home_is_this_engine_and_no_other_is_put_in_the_chain_by_it() {
+fn a_home_found_here_joins_the_chain_at_its_end() {
     let mut r = Rig::new("blocks-home", &[]);
     let found = FoundEngine {
         name: "Rack".into(),
@@ -289,11 +289,25 @@ fn a_home_is_this_engine_and_no_other_is_put_in_the_chain_by_it() {
     };
     r.c.set_engines(r.now, vec![found]);
     let uid = r.c.add_block(r.now, r.now, "Stage amps", 2, OWN).unwrap();
-    let elsewhere = r.c.add_block(r.now, r.now, "Foyer", 2, Id([0x6b; 16]));
-    assert_eq!(elsewhere, Err(Refused::Line(LineError::BadChain)));
     let moved = r.c.set_block_home(r.now, r.now, uid, Id([0x6b; 16]));
-    assert_eq!(moved, Err(Refused::Line(LineError::NobodyHere)));
-    assert_eq!(r.c.set_block_home(r.now, r.now, uid, OWN), Ok(()));
+    assert_eq!(
+        moved,
+        Err(Refused::Line(LineError::NobodyHere)),
+        "not in the chain yet"
+    );
+    let unknown = r.c.add_block(r.now, r.now, "Lobby", 2, Id([0x6c; 16]));
+    assert_eq!(unknown, Err(Refused::Line(LineError::NobodyHere)));
+    let elsewhere =
+        r.c.add_block(r.now, r.now, "Foyer", 2, Id([0x6b; 16]))
+            .unwrap();
     let kept = r.kept().unwrap();
-    assert_eq!((kept.lines.len(), kept.chain.computers.len()), (1, 1));
+    let chain: Vec<Id> = kept.chain.computers.iter().map(|c| c.id).collect();
+    assert_eq!(chain, [OWN, Id([0x6b; 16])]);
+    assert_eq!(kept.line(elsewhere).unwrap().home, Id([0x6b; 16]));
+    assert_eq!(
+        r.c.set_block_home(r.now, r.now, uid, Id([0x6b; 16])),
+        Ok(())
+    );
+    // This engine writes itself in with its kind and limits.
+    assert_eq!(kept.chain.computers[0].max_blocks, 16);
 }

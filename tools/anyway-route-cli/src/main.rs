@@ -185,6 +185,35 @@ impl ProfileArg {
     }
 }
 
+/// `--kind`: what kind of engine this is for the Dante output blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum KindArg {
+    /// An engine on a Pi or a small device.
+    Node,
+    /// An engine on a PC.
+    Conductor,
+}
+
+/// The kind of engine: as `--kind` says, else a conductor on macOS and Windows, and on Linux on
+/// x86_64 with the ordinary profile; a node otherwise (CALL).
+fn engine_kind(
+    given: Option<KindArg>,
+    profile: ProfileArg,
+) -> anyway_route::core::dante::document::Kind {
+    use anyway_route::core::dante::document::Kind;
+    match given {
+        Some(KindArg::Node) => Kind::Node,
+        Some(KindArg::Conductor) => Kind::Conductor,
+        None if cfg!(any(target_os = "macos", target_os = "windows")) => Kind::Conductor,
+        None if cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && profile == ProfileArg::Ordinary =>
+        {
+            Kind::Conductor
+        }
+        None => Kind::Node,
+    }
+}
+
 /// `--ptp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum PtpArg {
@@ -413,6 +442,11 @@ struct Run {
     /// run, and an alert names the others; the patch file is left as it is
     #[arg(long, value_enum, default_value_t = ProfileArg::Ordinary)]
     profile: ProfileArg,
+    /// What kind of engine this is for the Dante output blocks: `node`, on a Pi or a small device,
+    /// or `conductor`, on a PC [default: conductor on macOS, Windows and Linux on x86_64 with the
+    /// ordinary profile; node otherwise]
+    #[arg(long, value_enum)]
+    kind: Option<KindArg>,
     /// The engine's name, for a new patch [default: the computer's name, as the default send's]
     #[arg(long)]
     name: Option<String>,
@@ -3082,6 +3116,7 @@ fn session(
     };
     // With no lines beside the patch file (dante.toml) nothing comes of it.
     let (now, unix) = clock.now();
+    lock(&core).set_engine_kind(engine_kind(run.kind, run.profile));
     lock(&core).carry_lines(now, unix, identity, address);
     lock(&core).set_instance(anyway_route::core::ident::instance());
     // What is said at start waits until the AES70 address is known, so that the lines naming

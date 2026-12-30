@@ -277,6 +277,8 @@ pub struct Core {
 
     /// The other AES70 devices found by DNS-SD, as the browser last said.
     engines: Vec<FoundEngine>,
+    /// What kind of engine this one is, as the program said ([`Core::set_engine_kind`]).
+    engine_kind: crate::dante::document::Kind,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
     metrics_url: String,
@@ -916,6 +918,7 @@ impl Core {
             audio: BTreeMap::new(),
             held_said: BTreeMap::new(),
             engines: Vec::new(),
+            engine_kind: crate::dante::document::Kind::Node,
             web_url: String::new(),
             metrics_url: String::new(),
             card: Default::default(),

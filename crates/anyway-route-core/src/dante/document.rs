@@ -575,6 +575,8 @@ pub enum LineError {
     },
     /// The engine is the home of these blocks.
     HomeOfBlocks(Vec<String>),
+    /// The engine is the only one of the chain that can carry these blocks.
+    OnlyCarrier(Vec<String>),
     /// An order names a block twice, or one that is not there.
     BadOrder,
     /// What a controller asks is built in a later version of this program (the name of it).
@@ -717,6 +719,10 @@ impl LineError {
             ),
             LineError::HomeOfBlocks(names) => refusal!(
                 "it is the home of {}: give them another home first",
+                line::name(names.join(", "))
+            ),
+            LineError::OnlyCarrier(names) => refusal!(
+                "it is the only engine that can carry {}: add another first",
                 line::name(names.join(", "))
             ),
             LineError::BadOrder => {
@@ -2151,10 +2157,55 @@ impl Document {
         Ok(())
     }
 
-    /// The computers that carry the lines, first to last. The first version knows one.
+    /// Every block's home is `to` from now on, each one change of a person's on `own`: the one
+    /// engine that carries them (a chain of one, as beta.8's was). Answers the blocks moved.
+    pub fn home_all_on(&mut self, own: Id, to: Id) -> Vec<Id> {
+        let away: Vec<Id> = self
+            .lines
+            .iter()
+            .filter(|l| l.home != to)
+            .map(|l| l.uid)
+            .collect();
+        for uid in &away {
+            if let Some(l) = self.lines.iter_mut().find(|l| l.uid == *uid) {
+                l.home = to;
+            }
+            self.count_line(own, *uid);
+        }
+        if !away.is_empty() {
+            self.settle();
+        }
+        away
+    }
+
+    /// The engines of the chain, first to last, up to [`MAX_CHAIN`], each with its rank. Refused,
+    /// before anything changes, where it leaves out the home of a block, or the only engine that can
+    /// carry one (by its limits), naming the blocks.
     pub fn set_chain(&mut self, own: Id, computers: Vec<Computer>) -> Result<bool, LineError> {
-        if check_computers(&computers).is_err() || computers.len() > 1 {
+        if check_computers(&computers).is_err() {
             return Err(LineError::BadChain);
+        }
+        let stays = |id: Id| computers.iter().any(|c| c.id == id);
+        let names = |of: &dyn Fn(&Line) -> bool| -> Vec<String> {
+            let all = self.block_order().into_iter().filter_map(|b| self.line(b));
+            all.filter(|l| of(l)).map(|l| l.name.clone()).collect()
+        };
+        let was_home = |l: &Line| self.is_carried_by(l.home) && !stays(l.home);
+        let homes = names(&was_home);
+        if !homes.is_empty() {
+            return Err(LineError::HomeOfBlocks(homes));
+        }
+        let carries = |c: &Computer, l: &Line| {
+            let (blocks, channels) = c.limits();
+            blocks >= 1 && channels >= usize::from(l.channels)
+        };
+        let only = |l: &Line| {
+            let now = self.chain.computers.iter().any(|c| carries(c, l));
+            now && !computers.iter().any(|c| carries(c, l))
+        };
+        let only = names(&only);
+        if !only.is_empty() {
+            return Err(LineError::OnlyCarrier(only));
         }
         if self.chain.computers == computers && self.kept_chains.is_empty() {
             return Ok(false);

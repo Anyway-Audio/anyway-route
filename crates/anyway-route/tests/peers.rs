@@ -174,8 +174,8 @@ fn two_engines_pass_a_change_with_no_page() {
         en::ADD_DANTE_BLOCK,
         &("Stage amps".to_string(), 2u16, a.aid),
     ));
-    // The second engine carries the blocks from now on: the first passes them to it.
-    let () = rt.block_on(call(&c, en::SET_DANTE_CHAIN, &(vec![b.aid],)));
+    // The second engine joins the chain, beside the block's home: the first passes them to it.
+    let () = rt.block_on(call(&c, en::SET_DANTE_CHAIN, &(vec![a.aid, b.aid],)));
     until("the blocks passed on", Duration::from_secs(3), || {
         file(&b).contains("Stage amps")
     });

@@ -19,9 +19,6 @@ exclude = ["tests/amwa-schemas"]
 # crate builds for wasm32-unknown-unknown (the routing page's module).
 default = ["engine"]
 engine = ["dep:tokio", "dep:anyway-control-net"]
-# Not for a release: two computers that stand by for each other with the same Dante lines, as the lab
-# tries them (scripts/test-dante-lines.py). Without it a file that names two sends nothing.
-two-computers = []
 
 # The tests that serve the face need it (feature engine): without it, as the page builds the
 # core, they are left out.

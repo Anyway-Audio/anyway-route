@@ -431,7 +431,7 @@ fn a_line_that_is_not_sent_says_why() {
             d.lines.push(twin);
             put_file(r, &d);
         }, "another line has its address"),
-        ("more lines in the file than it sends", |r| put_file(r, &many(20)), "sends 16 Dante lines, the most"),
+        ("more lines in the file than it sends", |r| put_file(r, &many(20)), "is silent: the engines heard have no room for it"),
     ];
     for (n, (what, does, want)) in cases.into_iter().enumerate() {
         let mut r = Rig::new(&format!("found-why-{n}"), &[]);

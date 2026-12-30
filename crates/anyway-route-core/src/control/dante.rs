@@ -61,7 +61,9 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         LineError::TooManyBlocks { .. } | LineError::TooManyChannels { .. } => FaceRefused::TooMany,
         LineError::BadSize(_) | LineError::BadOrder => FaceRefused::OutOfRange,
         LineError::BadName | LineError::BadLabel => FaceRefused::BadText,
-        LineError::NameTaken(_) | LineError::HomeOfBlocks(_) => FaceRefused::InTheWay,
+        LineError::NameTaken(_) | LineError::HomeOfBlocks(_) | LineError::OnlyCarrier(_) => {
+            FaceRefused::InTheWay
+        }
     }
 }
 
@@ -119,15 +121,21 @@ pub(super) fn edit(
                 Err(e) => Err(core.line_refused(unix_ms, e)),
             }
         }
-        // One engine sends the blocks in this version; the ranks wait for several.
-        Change::SetDanteBlockChain(ids) => match ids.as_slice() {
-            [(id, _)] => done(core.choose_carrier(now_ms, unix_ms, Id(*id))),
-            _ => Err(core.line_refused(unix_ms, LineError::BadChain.into())),
-        },
-        Change::SetDanteChain(ids) => match ids.as_slice() {
-            [id] => done(core.choose_carrier(now_ms, unix_ms, Id(*id))),
-            _ => Err(core.line_refused(unix_ms, LineError::BadChain.into())),
-        },
+        // The chain, with a rank for each engine; from an older controller, none.
+        Change::SetDanteBlockChain(ids) => {
+            let chain: Option<Vec<(Id, Rank)>> = ids
+                .iter()
+                .map(|(id, r)| Some((Id(*id), rank_of(*r)?)))
+                .collect();
+            match chain {
+                Some(chain) => done(core.set_block_chain(now_ms, unix_ms, &chain)),
+                None => Err(core.line_refused(unix_ms, LineError::BadChain.into())),
+            }
+        }
+        Change::SetDanteChain(ids) => {
+            let chain: Vec<(Id, Rank)> = ids.iter().map(|id| (Id(*id), Rank::None)).collect();
+            done(core.set_block_chain(now_ms, unix_ms, &chain))
+        }
         // From a page or another engine of the chain alike: joined with this one's.
         // From a page or another engine of the chain alike: joined with this one's. Bytes that are
         // no text do not read as a document either, and are said so.
@@ -299,6 +307,15 @@ fn kind_number(k: Kind) -> u8 {
     match k {
         Kind::Node => dante_engine_kind::NODE,
         Kind::Conductor => dante_engine_kind::CONDUCTOR,
+    }
+}
+
+fn rank_of(n: u8) -> Option<Rank> {
+    match n {
+        dante_rank::NONE => Some(Rank::None),
+        dante_rank::PRIMARY => Some(Rank::Primary),
+        dante_rank::SECONDARY => Some(Rank::Secondary),
+        _ => None,
     }
 }
 

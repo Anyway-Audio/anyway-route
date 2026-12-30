@@ -246,12 +246,7 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
         name: "x".into(),
         ..Computer::default()
     };
-    for chain in [
-        vec![],
-        vec![one(1), one(1)],
-        vec![one(1), one(2)],
-        vec![one(0)],
-    ] {
+    for chain in [vec![], vec![one(1), one(1)], vec![one(0)]] {
         assert_eq!(d.set_chain(own(), chain), Err(LineError::BadChain));
     }
     let accept = |d: &mut Document, uid, dev| d.accept_receiver(own(), uid, dev, "", 0);
@@ -634,7 +629,15 @@ fn random_histories_come_to_one_document() {
                         name: String::new(),
                         ..Computer::default()
                     };
-                    copies[i].set_chain(me, vec![to]).unwrap();
+                    // The home of every block stays.
+                    let c = &copies[i];
+                    let home = |id: Id| c.lines.iter().any(|l| l.home == id);
+                    let homes = c.chain.computers.iter().filter(|k| home(k.id));
+                    let mut chain: Vec<Computer> = homes.cloned().collect();
+                    if !chain.iter().any(|k| k.id == to.id) {
+                        chain.push(to);
+                    }
+                    copies[i].set_chain(me, chain).unwrap();
                 }
                 7 => {
                     let s = format!("S{}", random() % 5);
@@ -808,7 +811,7 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
     set(&mut b, computer(2), uid, "B's");
     let mut m = a.merge(&b).unwrap();
     assert_eq!(plays(&m, uid), "A's");
-    m.set_chain(own(), vec![one(2)]).unwrap();
+    m.set_chain(own(), vec![one(1), one(2)]).unwrap();
     assert_eq!((plays(&m, uid), m.kept_lines.len()), ("A's", 1));
     // Also for one that only has the other version, in either order.
     for d in [m.merge(&b).unwrap(), b.merge(&m).unwrap()] {
@@ -821,8 +824,8 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
 
     // Of two chains, the one that holds can be chosen again, which settles it.
     let (mut a, mut b) = (doc(1), doc(1));
-    a.set_chain(own(), vec![one(3)]).unwrap();
-    b.set_chain(computer(2), vec![one(2)]).unwrap();
+    a.set_chain(own(), vec![one(1), one(3)]).unwrap();
+    b.set_chain(computer(2), vec![one(1), one(2)]).unwrap();
     let mut m = a.merge(&b).unwrap();
     assert_eq!(m.kept_chains.len(), 1);
     let who = m.chain.computers.clone();
@@ -938,7 +941,7 @@ fn a_document_given_changes_no_line_but_by_what_a_person_chose() {
         ..Computer::default()
     };
     let mut elsewhere = here.clone();
-    elsewhere.set_chain(own(), vec![carried]).unwrap();
+    elsewhere.chain.computers = vec![carried];
     let mut both = elsewhere.clone();
     both.lines.clone_from(&more.lines);
     assert!(take(Some(&elsewhere), &both).is_ok(), "it sends none");

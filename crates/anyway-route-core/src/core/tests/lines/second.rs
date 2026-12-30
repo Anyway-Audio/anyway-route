@@ -95,6 +95,7 @@ fn lines_are_not_handed_to_a_computer_that_sends_fewer() {
             assert_eq!(give(&mut r, &d), Ok(Holds::Given), "it sends none of them");
             r.run(2_000);
         }
+        d.home_all_on(computer(1), OWN);
         d.set_chain(computer(1), one(OWN, "Small")).unwrap();
         let refused = give(&mut r, &d).unwrap_err().to_string();
         assert!(
@@ -167,6 +168,7 @@ fn a_document_that_relieves_a_computer_silences_none_of_its_lines() {
         r.add(n);
     });
     r.run(3_000);
+    other.home_all_on(computer(2), computer(2));
     other
         .set_chain(computer(2), one(computer(2), "C2"))
         .unwrap();
@@ -296,6 +298,7 @@ fn lines_that_change_computers_keep_their_unit() {
         a.pick(uid, 1, picked).unwrap();
         a.run(3_000);
         let mut d = doc_of(&a);
+        d.home_all_on(OWN, computer(2));
         d.set_chain(OWN, one(computer(2), "B")).unwrap();
         let mut b = Rig::new(&format!("second-to-{picked}-{late}"), &[]);
         b.c.stopping(b.now, b.now);

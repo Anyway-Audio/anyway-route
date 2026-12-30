@@ -42,6 +42,7 @@ use crate::send_state::{
 use crate::unit::{By, Last, Unit};
 
 mod peers;
+mod place;
 
 /// How long a line, or a routed channel, is silent before that is an alert: a source that has just
 /// been routed, or whose session starts again, has its time to come.
@@ -68,23 +69,6 @@ pub const RIGHT_ONE: &str = "It is the right one";
 pub const CARRY_HERE: &str = crate::words::screen::DANTE_CARRY_HERE;
 /// Where that is: on another computer's page it has the name of the one it is for.
 const ON_ITS_PAGE: &str = " under Dante on this computer's own page";
-
-#[cfg(test)]
-thread_local! {
-    /// The tests of several computers in one chain say so, each in its thread.
-    pub(crate) static SEVERAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether a file that names several computers for the lines is followed: two that stand by for each
-/// other. Not in a release: what a second one plays while the two differ is not settled, and no real Dante
-/// device was tried with it. The lab (`scripts/test-dante-lines.py`) builds the engine with it.
-fn several_computers() -> bool {
-    #[cfg(test)]
-    let test = SEVERAL.with(std::cell::Cell::get);
-    #[cfg(not(test))]
-    let test = false;
-    test || cfg!(feature = "two-computers")
-}
 
 /// The subscription a source is received by.
 struct SourceSub {
@@ -203,6 +187,14 @@ pub(super) struct Lines {
     peers: BTreeMap<Id, crate::dante::peers::Peer>,
     /// A peer's document was joined, or read to be this one's, since the start.
     peer_joined: bool,
+    /// Who is to send each block, as of the last pass ([`place`]); the engines heard then; the
+    /// engine that was last to send each block.
+    placement: crate::dante::place::Placement,
+    heard: BTreeSet<Id>,
+    last_seat: BTreeMap<Id, Id>,
+    /// Blocks this engine stays out of until then, and those it opens at once (Task 8a).
+    yields: BTreeMap<Id, u64>,
+    forced: BTreeSet<Id>,
 }
 
 /// The lines as a controller reads them.
@@ -276,17 +268,6 @@ impl Lines {
                 Stream,
                 "the Dante lines are made by rules {}, which this version does not know: it sends none",
                 doc.chain.rules
-            ));
-        }
-        let n = doc.chain.computers.len();
-        if n > 1 && !several_computers() {
-            return Some(entry!(
-                Error,
-                Stream,
-                "dante.toml names {} computers for the Dante lines, and one carries them: none is sent. To have this one do it, press {}{}",
-                n,
-                CARRY_HERE,
-                ON_ITS_PAGE
             ));
         }
         // One without lines is nobody's.
@@ -632,6 +613,11 @@ impl Core {
             told: BTreeMap::new(),
             peers: BTreeMap::new(),
             peer_joined: false,
+            placement: Default::default(),
+            heard: BTreeSet::new(),
+            last_seat: BTreeMap::new(),
+            yields: BTreeMap::new(),
+            forced: BTreeSet::new(),
         });
         l.load();
         l.look_before();
@@ -737,6 +723,7 @@ impl Core {
         let sessions = self.patch.sends.iter().map(|s| s.session_id).collect();
         let announced = self.names_to_avoid();
         let most = self.most();
+        let me = self.own_computer(home.id, crate::dante::document::Rank::None);
         let l = self.lines.as_mut().ok_or(LineError::NotHere)?;
         let system = self.patch.name.clone();
         // Without a block it is no system any more, whoever carried it; but for the numbers it gave.
@@ -748,6 +735,10 @@ impl Core {
             // Not kept unless the block is.
             let mut new = Document::new(l.own, &system, &mut random_u64);
             new.last_number = last.unwrap_or(0);
+            // It writes itself in with its kind and limits.
+            if let Some(c) = new.chain.computers.first_mut().filter(|c| c.id == me.id) {
+                (c.kind, c.max_blocks, c.max_channels) = (me.kind, me.max_blocks, me.max_channels);
+            }
             l.doc = Some(new);
         }
         let made = self.edit_lines(now_ms, unix_ms, |doc, own| {
@@ -794,14 +785,7 @@ impl Core {
             return Ok(c.clone());
         }
         if home == l.own {
-            return Ok(Computer {
-                id: home,
-                name: self.patch.name.clone(),
-                ..Computer::default()
-            });
-        }
-        if !several_computers() {
-            return Err(LineError::BadChain);
+            return Ok(self.own_computer(home, crate::dante::document::Rank::None));
         }
         let found = self.engines.iter().find(|e| Id(e.aid) == home);
         let found = found.ok_or(LineError::NobodyHere)?;
@@ -1338,6 +1322,10 @@ impl Core {
             if comes && needs > most {
                 return Err(LineError::NoRoom { needs, most });
             }
+            // One carries them all: their home with it.
+            if let [one] = computers.as_slice() {
+                doc.home_all_on(own, one.id);
+            }
             doc.set_chain(own, computers)
         });
         self.said(unix_ms, "who carries the Dante lines was not changed", done)?;
@@ -1592,7 +1580,7 @@ impl Core {
             shared: match who {
                 OnLine::Taken(a) => Some((a, false)),
                 OnLine::Intruder(a) | OnLine::Beside(a) => Some((a, true)),
-                OnLine::Ours | OnLine::Standby(_) => None,
+                OnLine::Ours | OnLine::Standby(_) | OnLine::Waits => None,
             },
             standby: match who {
                 OnLine::Standby(a) => Some(a),
@@ -1803,6 +1791,14 @@ impl Core {
             };
             return vec![silent(why, true, after_ms)];
         }
+        // Nobody can send it: said alike on every engine of the chain.
+        if let Some(why) = self.silent_words(l, line) {
+            return vec![silent(why, false, LINE_SILENT_MS)];
+        }
+        // Another engine's to send, and this one is no backup of it.
+        if !l.sent.contains(&line.uid) && !Self::is_placed_here(l, line.uid) {
+            return Vec::new();
+        }
         if let Some(why) = self.why_left_out(l, doc, line) {
             return vec![silent(why, true, LINE_SILENT_MS)];
         }
@@ -1851,7 +1847,16 @@ impl Core {
                 );
                 out.push(shared(why, false, LINE_BESIDE_MS));
             }
+            OnLine::Waits => return Vec::new(),
             OnLine::Ours => {}
+        }
+        // Seated elsewhere, and this one a backup of it.
+        if l.placement
+            .seats
+            .get(&line.uid)
+            .is_some_and(|e| *e != l.own)
+        {
+            return out;
         }
         match self.sends.line_why_not(id) {
             Some(LineWhy::AllOfThem(why)) => return vec![silent(why, true, LINE_SILENT_MS)],
@@ -2257,9 +2262,11 @@ impl Core {
             self.notices.push(Notice::Lines);
         }
         self.learn_sources(&mut l, now_ms, unix_ms);
+        self.place_blocks(&mut l, now_ms);
         let sent: Vec<Line> = self.lines_sent(&mut l);
         self.watch_no_more(&mut l);
         self.follow_sends(&mut l, &sent, now_ms, unix_ms);
+        self.give_places(&l, now_ms);
         self.watch(&mut l);
         self.follow_sources(&mut l, &sent, now_ms, unix_ms);
         self.learn_sources(&mut l, now_ms, unix_ms);
@@ -2270,18 +2277,22 @@ impl Core {
         self.lines = Some(l);
     }
 
-    /// The lines this engine sends, where it carries them: as many as it takes, those it sends
-    /// already first, so that none that comes takes the place of one that is there; else in the
-    /// document's order.
+    /// The blocks this engine sends or stands by for, as the placement has it: as many as it takes,
+    /// those it has already first, so that none that comes takes the place of one that is there;
+    /// else in priority order.
     fn lines_sent(&self, l: &mut Lines) -> Vec<Line> {
         let was = std::mem::take(&mut l.sent);
         let Some(doc) = l.doc.as_ref().filter(|_| l.why_not().is_none()) else {
             return Vec::new();
         };
         // With none sent, none is left out for the number of them.
-        let free = |line: &&Line| self.why_left_out(l, doc, line).is_none();
+        let free = |line: &&Line| {
+            Self::is_placed_here(l, line.uid) && self.why_left_out(l, doc, line).is_none()
+        };
+        let order = doc.block_order();
+        let by_order = |line: &Line| order.iter().position(|b| *b == line.uid);
         let mut sent: Vec<Line> = doc.lines.iter().filter(free).cloned().collect();
-        sent.sort_by_key(|line| !was.contains(&line.uid));
+        sent.sort_by_key(|line| (!was.contains(&line.uid), by_order(line)));
         sent.truncate(self.patch.profile.blocks());
         l.sent = sent.iter().map(|line| line.uid).collect();
         sent
@@ -2663,7 +2674,7 @@ impl Core {
         }
         self.send_actions.append(&mut told);
         for (id, lacks) in lacking {
-            self.sends.line_lacks(id, several, lacks);
+            self.sends.line_lacks(id, lacks);
         }
         self.line_routes.extend(changed);
         if now != l.channels {

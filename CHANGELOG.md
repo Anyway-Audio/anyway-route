@@ -30,6 +30,25 @@ listed at its end.
   for another system's block named like one of this system's (by its description, the same but for
   case and spaces), or for two of this system's named alike.
 
+### Changed: which engine sends a Dante output block
+
+- A chain of several engines is followed in a release now; the cargo feature `two-computers` is
+  gone. One rule, computed alike on every engine from the document and the engines heard, seats
+  each block: it stays on the engine that sends it while that one is heard (sticky), and moves only
+  off one that went away, to the first engine of its order with room (its home, then the one where
+  its sources arrive in time, the primary conductor, then the secondary, the one that receives most
+  of its sources, the chain's order). Blocks are placed top first; what does not fit is silent, from
+  the bottom up, with alert 41: "Stage amps is silent: Pi 2 is offline, no other engine can carry
+  it", or "... and the engines left have no room for it".
+- Of two engines that send one block, the later in its order stops at once. The audio no longer
+  decides who sends (the 0.3 s and 6 s rules are gone). A backup listens every 5 s; the engine seated
+  opens after 5 s with nobody heard, a backup at place k after (k + 2) x 5 s; an engine back from
+  down opens nothing until it has read another engine's document (or waited 2.5 s).
+- `--kind node|conductor` says what kind of engine this is (default: conductor on macOS, Windows
+  and Linux on x86_64 with the ordinary profile; node otherwise).
+- SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves
+  out the home of a block, or the only engine that can carry one, is refused, naming the blocks.
+
 ### Changed: a Dante output block is told by its description, not by its name
 
 - **A block's description says what it is:** `a=keywds:Anyway Dante out`. Its session is announced

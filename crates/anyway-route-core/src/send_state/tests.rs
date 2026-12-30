@@ -1546,7 +1546,7 @@ impl Sim {
         self.call(|m, now| {
             let line = Line { delay_ms, ..line() };
             let acts = m.upsert_line(now, LINE, &line);
-            m.line_lacks(LINE, true, false);
+            m.line_lacks(LINE, false);
             acts
         })
     }
@@ -1555,6 +1555,16 @@ impl Sim {
         self.window(&sounding(&heard), 3)
     }
     /// A line on a good network, listened to, open and sending.
+    /// The line's chain has other engines, none of them placed: of two copies, the lower address
+    /// goes on.
+    fn several(&mut self) {
+        let placed = Placed {
+            single: false,
+            ..Placed::default()
+        };
+        self.m.line_placed(LINE, placed);
+    }
+
     fn line_sending(&mut self) {
         self.link(LinkKind::Wired);
         self.clock(PtpState::Following);
@@ -1619,7 +1629,7 @@ fn a_block_is_announced_under_its_own_name() {
     );
     sim.call(|m, now| {
         let acts = m.upsert_line(now, LINE, &block);
-        m.line_lacks(LINE, true, false);
+        m.line_lacks(LINE, false);
         acts
     });
     let mut acts = sim.at(LINE_LISTEN_MS);
@@ -1858,31 +1868,35 @@ fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
     sim.link(LinkKind::Wired);
     sim.clock(PtpState::Following);
     sim.line(5);
+    sim.several();
     sim.at(LINE_LISTEN_MS);
     let acts = sim.copies(&[12]);
     assert_eq!(sim.who(), OnLine::Standby(at(12)));
     let why = said(&acts, LINE).unwrap();
     assert_eq!(why, "192.0.2.12 sends Amp 1: this computer stands by");
-    for _ in 0..COPY_GONE_MS / 100 - 1 {
+    // Seated, it waits one watch with nobody heard (a chain of one waits COPY_GONE_MS).
+    for _ in 0..LINE_WATCH_MS / 100 - 1 {
         sim.at(sim.now + 100);
         quiet(&sim.copies(&[]));
     }
     sim.at(sim.now + 100);
     assert_eq!(opens(&sim.copies(&[])).len(), 1);
     sim.report(LINE, sent(10));
-    // It is back before this one is settled, at the higher address: it has 3 s to give way.
+    // It is back, at the higher address, which knows no order here: this one goes on, and that one
+    // stops at once.
     quiet(&sim.copies(&[10]));
     let acts = sim.copies(&[10, 12]);
     assert!(closes(&acts).is_empty());
     assert_eq!(sim.who(), OnLine::Beside(at(12)));
     sim.packets(LINE_SETTLE_MS);
-    let acts = sim.copies(&[10, 12]);
-    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+    assert!(closes(&sim.copies(&[10, 12])).is_empty());
 
-    // Both settled, on two halves of a network that joins again: the lower address goes on.
+    // Both settled, on two halves of a network that joins again: the lower address goes on, and
+    // the higher stops in the first window that hears the other.
     for (other, gives_way) in [(9, true), (12, false)] {
         let mut sim = self::sim(&[]);
         sim.line_sending();
+        sim.several();
         let mut gave = false;
         for k in 1..=100u64 {
             sim.packets(100);
@@ -1890,7 +1904,7 @@ fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
             gave = !closes(&acts).is_empty();
             if gave {
                 assert_eq!(sim.who(), OnLine::Standby(at(9)));
-                assert_eq!(k, 61, "6 s after it was first heard");
+                assert_eq!(k, 1, "at once");
                 break;
             }
         }
@@ -1933,52 +1947,16 @@ fn windows(sim: &mut Sim, n: u64, packets: u32, age: i32, sounds: u8, sources: u
     }
 }
 
-/// The review of 2026-12-26: a computer deaf to the source sent silence for good, while the other one
-/// stood by with the audio.
+/// The review of 2026-12-26 had a computer deaf to the source send silence for good, while the
+/// other one stood by with the audio. The audio no longer decides who sends (design 7a: one rule,
+/// the placement): it is said ([`Backs`]), and the one that sends goes on.
 #[test]
-fn one_that_stands_by_covers_a_line_that_is_only_silent() {
+fn one_that_stands_by_stays_out_whatever_the_other_sends() {
     let mut sim = standing_by();
     windows(&mut sim, 25, 100, 60, 0, 3);
-    windows(&mut sim, 5, 100, 60, 3, 3);
-    windows(&mut sim, 25, 100, 60, 0, 3);
-    assert_eq!(sim.fine(LINE), SendFine::Conflict, "not for a pause");
-    windows(&mut sim, 60, 100, 60, 0, 0);
-    assert_eq!(
-        sim.fine(LINE),
-        SendFine::Conflict,
-        "nor with nothing better"
-    );
-    windows(&mut sim, 30, 100, 60, 0, 1);
+    windows(&mut sim, 100, 100, 60, 0, 1);
+    assert_eq!(sim.who(), OnLine::Standby(at(9)));
     assert_eq!(sim.fine(LINE), SendFine::Conflict);
-    windows(&mut sim, 2, 100, 60, 0, 1);
-    assert_eq!(sim.who(), OnLine::Beside(at(9)));
-    assert_eq!(sim.fine(LINE), SendFine::Opening);
-    // It goes on at the higher address, and the other gives way.
-    let copy = |n, sounds| LineHeard {
-        heard: Heard {
-            ssrc: line().ssrc(),
-            ..from(n)
-        },
-        sounds,
-        age: None,
-    };
-    sim.report(LINE, sent(10));
-    for _ in 0..100 {
-        sim.packets(100);
-        quiet(&sim.window(&[copy(9, 0), copy(10, 1)], 0));
-    }
-    let mut other = self::sim(&[]);
-    other.line_sending();
-    let mut gave = 0;
-    for k in 1..=10 {
-        other.packets(100);
-        let acts = other.window(&[copy(10, 0), copy(12, 1)], 0);
-        if !closes(&acts).is_empty() {
-            gave = k;
-            break;
-        }
-    }
-    assert_eq!((gave, other.who()), (4, OnLine::Standby(at(12))));
 }
 
 /// What one that stands by finds wrong with the line, in words of its own.
@@ -2007,6 +1985,8 @@ fn one_that_stands_by_finds_what_is_wrong_with_the_line() {
     // It stands still again and again.
     let mut sim = standing_by();
     for n in 0..4 {
+        // Taken over as by a chain of one; given back as by one of two, to the lower address.
+        sim.m.line_placed(LINE, Placed::default());
         windows(&mut sim, 40, 100, 60, 3, 3);
         assert_eq!(backs(&sim).often, n >= 3, "after {n}");
         for _ in 0..4 {
@@ -2015,6 +1995,7 @@ fn one_that_stands_by_finds_what_is_wrong_with_the_line() {
         }
         assert_eq!(sim.who(), OnLine::Ours);
         sim.report(LINE, sent(10));
+        sim.several();
         sim.copies(&[9, 10]);
         assert_eq!(sim.who(), OnLine::Standby(at(9)));
     }

@@ -425,7 +425,7 @@ fn what_the_core_refuses_of_the_blocks_is_answered_and_changes_nothing() {
         "no Dante output block was added: a name like Amp is taken: Dante Controller would list the two alike",
         "a Dante output block has 1, 2, 4 or 8 channels, not 3",
         "Amp was not given another home: no computer found here has that ID",
-        "one computer carries the Dante lines",
+        "the chain of the Dante output blocks was not changed: no computer found here has that ID",
         "a document of the Dante lines from another computer was not taken",
         "cannot carry a Dante line",
     ] {
@@ -523,8 +523,9 @@ impl Lines {
 }
 
 /// A document given over AES70 is joined, from a page or another engine of the chain alike (design
-/// 7a): PutDanteDocument answers whose holds. One that names two computers sends nothing in a
-/// release; and a block added here while another computer's are announced is refused, saying where.
+/// 7a): PutDanteDocument answers whose holds. One that names two computers is followed: the second
+/// stands by for the blocks, and sends those whose home it does not hear; and a block added here
+/// while another computer's are announced is refused, saying where.
 #[test]
 fn a_document_given_is_joined_and_a_second_computer_is_refused_a_block() {
     let mut a = Lines::new("dante-one-a", 100_000);
@@ -541,8 +542,8 @@ fn a_document_given_is_joined_and_a_second_computer_is_refused_a_block() {
     let done: Result<(u8,), _> = l.call(en::PUT_DANTE_DOCUMENT, &(blob,));
     assert_eq!(done, Ok((dante_document::GIVEN,)));
     assert!(
-        !lock(&l.core).sends_lines(),
-        "two computers: none in a release"
+        lock(&l.core).sends_lines(),
+        "two computers: the second carries what it does not hear sent"
     );
     // The same again is the one that is here.
     let mut c = Lines::rack("dante-one-copy");
@@ -617,13 +618,27 @@ fn the_lines_are_carried_here_once_chosen() {
         lock(&l.core).tick(now, now);
     };
     heard(&a, 141_000, true);
+    // Not without the block's home: refused before anything changes, naming the block.
     let refused: Result<(), _> = a.call(en::SET_DANTE_CHAIN, &(vec![RACK],));
     assert!(refused.is_err());
-    assert!(a.said().contains("192.0.2.10 sends them"), "{}", a.said());
-    heard(&a, 146_000, false);
-    let done: Result<(), _> = a.call(en::SET_DANTE_CHAIN, &(vec![RACK],));
+    let words = "it is the home of Amp: give them another home first";
+    assert!(a.said().contains(words), "{}", a.said());
+    // Beside it, this one stands by while the home is heard sending, and sends once it is not.
+    let done: Result<(), _> = a.call(en::SET_DANTE_CHAIN, &(vec![OWN, RACK],));
     assert_eq!(done, Ok(()));
-    assert!(lock(&a.core).sends_lines());
+    heard(&a, 142_000, true);
+    let standby = anyway_control_face::numbers::dante_line::NOT_OUR_TURN;
+    assert_eq!(a.blocks().blocks[0].state, standby, "it stands by");
+    let mut opened = false;
+    for t in (146_000..160_000).step_by(500) {
+        heard(&a, t, false);
+        let acts = lock(&a.core).take_send_actions();
+        opened |= acts
+            .iter()
+            .any(|x| matches!(x, crate::send_state::SendAction::Open { .. }));
+    }
+    assert!(opened, "it sends once the home is heard no more");
+    assert_ne!(a.blocks().blocks[0].state, standby);
     let now = a.blocks();
     assert_eq!((now.text.as_str(), now.blocks[0].uid), ("", made.uid));
 }

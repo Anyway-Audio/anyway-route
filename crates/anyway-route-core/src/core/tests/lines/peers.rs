@@ -29,7 +29,6 @@ struct Net {
 
 impl Net {
     fn new(tag: &str, n: u8) -> Net {
-        crate::core::lines::SEVERAL.with(|s| s.set(true));
         let now = 0;
         let mut net = Net {
             dirs: Vec::new(),

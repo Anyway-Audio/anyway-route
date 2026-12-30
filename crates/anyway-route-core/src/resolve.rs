@@ -227,7 +227,7 @@ pub(crate) use who::{
     LINE_SETTLE_MS,
 };
 use who::{Group, Other, Who};
-pub use who::{Heard, LineHeard, LISTEN_MS, NEWCOMER_MS};
+pub use who::{Heard, LineHeard, LINE_WATCH_MS, LISTEN_MS, NEWCOMER_MS};
 
 /// Rules 1 and 9: what a subscription with no description says while no stream of its name is
 /// announced. It is missing, and keeps looking for as long as it is enabled: every sighting is

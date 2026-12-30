@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Which engine sends each Dante output block (design 7a, "Placement"): one rule, computed alike
+//! on every engine from the same inputs, the document and the engines heard. No engine's own ID
+//! is an input, so two engines that hear the same always get the same answer.
+//!
+//! - **Priority** is the order of the blocks ([`Document::block_order`]), top first: what does not
+//!   fit goes silent from the bottom up.
+//! - **Sticky:** a block that a heard engine sends stays with it, counted against its room; it moves
+//!   only off an engine that went away. A home that comes back takes nothing back, and a conductor
+//!   that joins takes nothing that plays.
+//! - **Best effort:** the others go, in priority order, to the first engine of their fresh order
+//!   ([`fresh_order`]) that has room: [`Computer::limits`] blocks and channels.
+//!
+//! The runtime rule ([`crate::resolve::who::line`]) stays the safety net: of two that send one block,
+//! the later in its fresh order stops at once.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::document::{Computer, Document, Id, Line, Rank};
+use super::peers::{Fit, Presence};
+
+/// Why a block has nobody to send it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unseated {
+    /// No engine heard can carry it. `gone`: the name of the home if it is not heard, else of the
+    /// last sender.
+    NoEngine { gone: String },
+    /// The engines heard have no room left for it.
+    NoRoom { gone: String },
+}
+
+/// Who sends each block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// Block to engine.
+    pub seats: BTreeMap<Id, Id>,
+    /// The blocks nobody is to send, in priority order.
+    pub silent: Vec<(Id, Unseated)>,
+    /// Per block, the engines heard in its fresh order that have room for it (or send it): its
+    /// seat first among them where that is the first of its order, then the backups.
+    pub order: BTreeMap<Id, Vec<Id>>,
+}
+
+/// Blocks and channels an engine holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Load {
+    blocks: usize,
+    channels: usize,
+}
+
+/// The limits of a heard engine, as its presence tells (0: the ordinary profile's).
+fn limits(p: &Presence) -> (usize, usize) {
+    Computer {
+        max_blocks: p.max_blocks,
+        max_channels: p.max_channels,
+        ..Computer::default()
+    }
+    .limits()
+}
+
+fn has_room(p: &Presence, load: Load, block: &Line) -> bool {
+    let (blocks, channels) = limits(p);
+    load.blocks < blocks && load.channels + usize::from(block.channels) <= channels
+}
+
+/// How well a block's sources arrive at an engine: 0 every one within the block's delay, 1 one not
+/// measured, 2 one too late (or a stream it does not receive). A block with no source fits anywhere.
+fn fit(block: &Line, p: &Presence) -> u8 {
+    let of = |stream: &str| {
+        let fit = p.fits.iter().find(|(s, _)| s == stream).map(|(_, f)| *f);
+        match fit {
+            Some(Fit::Within5) => 0,
+            Some(Fit::Within10) if block.delay_ms >= 10 => 0,
+            Some(Fit::Unknown) => 1,
+            // Not received there: it is not known how it would arrive.
+            None => 1,
+            Some(Fit::Within10 | Fit::TooLate) => 2,
+        }
+    };
+    block
+        .routes
+        .iter()
+        .map(|r| of(&r.stream))
+        .max()
+        .unwrap_or(0)
+}
+
+/// How many of a block's sources an engine receives now.
+fn received(block: &Line, p: &Presence) -> usize {
+    let streams: BTreeSet<&str> = block.routes.iter().map(|r| r.stream.as_str()).collect();
+    streams
+        .iter()
+        .filter(|s| p.fits.iter().any(|(f, _)| f == *s))
+        .count()
+}
+
+fn rank_key(r: Rank) -> u8 {
+    match r {
+        Rank::Primary => 0,
+        Rank::Secondary => 1,
+        Rank::None => 2,
+    }
+}
+
+/// The engines of the chain heard, in the order they are to take `block` (design 7a, CALL): its
+/// home first; then by its fit there (every source within its delay, before one not measured,
+/// before one too late); then rank (primary, secondary, none); then how many of its sources the
+/// engine receives, most first; then the chain's order; then the device ID.
+pub fn fresh_order(doc: &Document, block: &Line, heard: &BTreeMap<Id, Presence>) -> Vec<Id> {
+    let chain = &doc.chain.computers;
+    let mut all: Vec<(usize, &Computer, &Presence)> = chain
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| Some((i, c, heard.get(&c.id)?)))
+        .collect();
+    all.sort_by_key(|(i, c, p)| {
+        (
+            c.id != block.home,
+            fit(block, p),
+            rank_key(c.rank),
+            std::cmp::Reverse(received(block, p)),
+            *i,
+            c.id,
+        )
+    });
+    all.into_iter().map(|(_, c, _)| c.id).collect()
+}
+
+/// Who sends each block, from the document, the engines heard (by their presence, this engine's
+/// among them) and who is heard sending each block now. `fresh`: as at a Rebalance, with nothing
+/// sticky.
+pub fn place(
+    doc: &Document,
+    heard: &BTreeMap<Id, Presence>,
+    sending: &BTreeMap<Id, BTreeSet<Id>>,
+    fresh: bool,
+) -> Placement {
+    let mut load: BTreeMap<Id, Load> = BTreeMap::new();
+    let mut out = Placement::default();
+    let blocks: Vec<&Line> = doc
+        .block_order()
+        .iter()
+        .filter_map(|uid| doc.line(*uid))
+        .collect();
+    let orders: Vec<Vec<Id>> = blocks.iter().map(|b| fresh_order(doc, b, heard)).collect();
+    let seat = |out: &mut Placement, load: &mut BTreeMap<Id, Load>, b: &Line, e: Id| {
+        let l = load.entry(e).or_default();
+        l.blocks += 1;
+        l.channels += usize::from(b.channels);
+        out.seats.insert(b.uid, e);
+    };
+    if !fresh {
+        for (b, order) in blocks.iter().zip(&orders) {
+            let Some(senders) = sending.get(&b.uid) else {
+                continue;
+            };
+            let first = order.iter().find(|e| senders.contains(e));
+            let room = |e: &&Id| has_room(&heard[*e], load.get(*e).copied().unwrap_or_default(), b);
+            if let Some(e) = first.filter(room) {
+                seat(&mut out, &mut load, b, *e);
+            }
+        }
+    }
+    for (b, order) in blocks.iter().zip(&orders) {
+        if out.seats.contains_key(&b.uid) {
+            continue;
+        }
+        let room = |e: &Id| has_room(&heard[e], load.get(e).copied().unwrap_or_default(), b);
+        if let Some(e) = order.iter().copied().find(room) {
+            seat(&mut out, &mut load, b, e);
+            continue;
+        }
+        let home = doc.chain.computers.iter().find(|c| c.id == b.home);
+        let gone = home.map(|c| c.name.clone()).unwrap_or_default();
+        out.silent.push((
+            b.uid,
+            match order.is_empty() {
+                true => Unseated::NoEngine { gone },
+                false => Unseated::NoRoom { gone },
+            },
+        ));
+    }
+    for (b, order) in blocks.iter().zip(orders) {
+        let seated = out.seats.get(&b.uid);
+        let sends = |e: &Id| sending.get(&b.uid).is_some_and(|s| s.contains(e));
+        let fits = |e: &Id| {
+            let mut l = load.get(e).copied().unwrap_or_default();
+            if seated == Some(e) {
+                l.blocks -= 1;
+                l.channels -= usize::from(b.channels);
+            }
+            has_room(&heard[e], l, b)
+        };
+        let order: Vec<Id> = order.into_iter().filter(|e| fits(e) || sends(e)).collect();
+        out.order.insert(b.uid, order);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

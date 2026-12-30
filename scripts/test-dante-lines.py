@@ -668,7 +668,7 @@ def main():
             print(f"{s.__name__}: {s.__doc__}")
         return 0
     if args.build:
-        run("cargo", "build", "--release", "-p", "anyway-route-cli", "--features", "anyway-route-cli/two-computers", "-p", "lines-lab", "--manifest-path", ROOT / "Cargo.toml")
+        run("cargo", "build", "--release", "-p", "anyway-route-cli", "-p", "lines-lab", "--manifest-path", ROOT / "Cargo.toml")
     LAB, ENGINE = pathlib.Path(args.bin) / "lines-lab", pathlib.Path(args.bin) / "anyway-route"
     if args.what == ["pi"]:
         if not args.interface or not args.stream:

@@ -7,8 +7,7 @@
 
 use super::*;
 use crate::dante::peers::{
-    self as rule, Fit, HeldBy, Peer, PeerEvent, PeerStep, Presence, FITS_MAX, PEER_SETTLE_MS,
-    SENDING_MAX,
+    self as rule, HeldBy, Peer, PeerEvent, PeerStep, Presence, PEER_SETTLE_MS,
 };
 
 impl Core {
@@ -16,27 +15,15 @@ impl Core {
     pub fn presence(&self) -> Presence {
         let profile = self.patch.profile;
         let most = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
-        let mut p = Presence {
-            max_blocks: most(profile.blocks()),
-            max_channels: most(profile.block_channels()),
-            ..Presence::default()
-        };
-        let Some(l) = self.lines.as_ref() else {
-            return p;
-        };
-        p.id = l.own;
-        p.sending = l.sent.iter().copied().take(SENDING_MAX).collect();
-        // Measured for each stream with the placement (Task 8); not measured yet.
-        let streams = l.sources.keys().take(FITS_MAX);
-        p.fits = streams.map(|s| (s.clone(), Fit::Unknown)).collect();
-        if let Some(doc) = l.doc.as_ref() {
-            if let Some(c) = doc.chain.computers.iter().find(|c| c.id == l.own) {
-                (p.kind, p.rank) = (c.kind, c.rank);
-            }
-            (p.digest, p.changes) = (doc.digest(), doc.change_total());
-            p.rebalance = doc.order.rebalance;
+        match self.lines.as_ref() {
+            Some(l) => self.presence_of(l),
+            None => Presence {
+                kind: self.engine_kind,
+                max_blocks: most(profile.blocks()),
+                max_channels: most(profile.block_channels()),
+                ..Presence::default()
+            },
         }
-        p
     }
 
     /// The calls due now to the other engines of the chain found by DNS-SD: reads once a second,
@@ -198,26 +185,21 @@ impl Core {
     /// The engines of the chain heard now, by their presence: this one, and the others read within
     /// [`crate::dante::peers::PEER_GONE_MS`].
     pub fn peers_heard(&self, now_ms: u64) -> BTreeMap<Id, Presence> {
-        let mut out = BTreeMap::new();
-        let Some(l) = self.lines.as_ref() else {
-            return out;
-        };
-        out.insert(l.own, self.presence());
-        for p in l.peers.values().filter(|p| p.is_heard(now_ms)) {
-            if let Some(seen) = &p.seen {
-                out.insert(p.id, seen.clone());
-            }
-        }
-        out
+        let l = self.lines.as_ref();
+        l.map(|l| self.heard_of(l, now_ms)).unwrap_or_default()
     }
 
     /// Whether this engine may act on its document: it has joined one other engine's (or read it
     /// to be the same) since it started, or [`PEER_SETTLE_MS`] have passed, or its chain has no
     /// other engine.
     pub fn settled_with_peers(&self, now_ms: u64) -> bool {
-        let Some(l) = self.lines.as_ref() else {
-            return true;
-        };
+        self.lines
+            .as_ref()
+            .is_none_or(|l| self.settled_of(l, now_ms))
+    }
+
+    /// [`Core::settled_with_peers`], of `l`.
+    pub(super) fn settled_of(&self, l: &Lines, now_ms: u64) -> bool {
         let alone = l
             .doc
             .as_ref()

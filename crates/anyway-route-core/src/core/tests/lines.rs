@@ -1105,7 +1105,15 @@ fn a_copied_folder_sends_nothing() {
         .iter()
         .any(|a| matches!(a, SendAction::Listen { .. })));
     let now = c.lines().unwrap();
-    assert_eq!((now.why_not, now.lines[0].line), (None, &was));
+    // The same block, at the same address, its home with the one that carries it.
+    let home = crate::dante::document::Line {
+        home: other,
+        changes: now.lines[0].line.changes.clone(),
+        by: other,
+        past: now.lines[0].line.past.clone(),
+        ..was
+    };
+    assert_eq!((now.why_not, now.lines[0].line), (None, &home));
 }
 
 #[test]
