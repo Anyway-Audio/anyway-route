@@ -67,6 +67,16 @@ pub(crate) fn started(program: &mut std::process::Command) -> std::process::Chil
 
 fn open(o: Options) -> (Log, Option<Line>) {
     let _none = lock(&STARTS);
+    // On Linux a start returns a moment before the new program has let go of these files.
+    let log = o.folder.as_ref().map(|f| names(f, o.stem.as_ref()).log);
+    let asked = Instant::now();
+    while asked.elapsed() < Duration::from_millis(500) {
+        let file = log.as_ref().and_then(|l| std::fs::File::open(l).ok());
+        if file.is_none_or(|f| f.try_lock().is_ok()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     Log::open(o)
 }
 
@@ -585,8 +595,10 @@ fn an_entry_is_in_the_file_though_the_program_is_killed_at_once() {
         assert!(said);
         // Some ms on a quiet computer; the program does nothing more for it.
         let there = || d.said().iter().filter(|l| *l == "the last line").count();
+        // While it is written a line may be read in part: one write is seen page by page.
+        let ended = || d.text().matches("the last line\n").count();
         let asked = Instant::now();
-        while there() < n && asked.elapsed() < Duration::from_secs(2) {
+        while ended() < n && asked.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(2));
         }
         child.kill().unwrap();
