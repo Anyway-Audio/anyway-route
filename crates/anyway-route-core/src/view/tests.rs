@@ -9,6 +9,7 @@
 use super::fixtures::*;
 use super::*;
 use crate::patch::MapEntry;
+use anyway_control_device::model::OcaMediaStreamCastMode;
 use anyway_control_device::model::OcaMediaStreamEndpointState as EpState;
 use anyway_control_device::model::OcaStatus as Status;
 
@@ -1206,4 +1207,26 @@ fn an_output_that_cannot_be_chosen_is_not_routed_to() {
     d.endpoints = Some(vec![sub(1, "Stagebox A", vec![to_output(1, 257)])]);
     assert_eq!(route_plan(&d, ("Stagebox A", ""), 1, 513, true), why);
     assert!(route_plan(&d, ("Stagebox A", ""), 1, 1, true).is_ok());
+}
+
+/// A send to a phone (docs/aes70.md, unicast) is that phone's own copy of a stream, not another
+/// source: no screen lists it. Owner, 12-30: a second "Chase's MacBook Neo" appeared on listening.
+#[test]
+fn a_send_to_a_phone_is_not_another_stream() {
+    let mut p = desk();
+    p.endpoints = Some(vec![
+        send(1, "Desk", &[1, 2]),
+        send(3, "Desk (phone 50004)", &[1, 2]),
+    ]);
+    p.send_states.push(SendStateEntry {
+        endpoint: 3,
+        fine: 1,
+        name: "Desk (phone 50004)".into(),
+        destination: "192.0.2.7:50004".into(),
+        ..SendStateEntry::default()
+    });
+    p.endpoints.as_mut().unwrap()[1].stream_cast_mode = OcaMediaStreamCastMode::Unicast;
+    let streams = routing(&[&p]).streams;
+    let names: Vec<&str> = streams.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Desk"]);
 }
