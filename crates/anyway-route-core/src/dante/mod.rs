@@ -17,4 +17,5 @@
 
 pub mod document;
 pub mod line;
+pub mod peers;
 pub mod store;

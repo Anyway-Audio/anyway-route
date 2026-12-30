@@ -1139,7 +1139,6 @@ mod tests {
             core.add_block(now, now, receivers[0], 2, own).unwrap_err();
             core.line_source(sources[0], 1, Some(at(stranger)), 1)
                 .unwrap_err();
-            core.refuse_document(now);
             core.take_lines(now, now, "Mallory is no document")
                 .unwrap_err();
             core.set_block_delay(now, now, uids[0], 10).unwrap();

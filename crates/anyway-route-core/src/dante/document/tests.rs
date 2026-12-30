@@ -1798,3 +1798,60 @@ fn a_blocks_keywords_are_read_from_its_description() {
     assert!(d.is_ours(d.lines[1].group));
     assert!(!d.is_ours(Ipv4Addr::new(239, 69, 200, 1)));
 }
+
+/// Task 3's finding: a block with a version kept beside it, which nobody changes, is carried on by
+/// every change of the chain (`go_on`). Changed apart again and again on several engines, its
+/// versions that say the same must become one, or merge would refuse past [`MAX_KEPT`] and the
+/// engines would stop taking each other's documents.
+#[test]
+fn a_chain_changed_apart_again_and_again_never_piles_up_versions_of_a_block() {
+    let mut base = doc(2);
+    for n in 2..=4 {
+        base.chain.computers.push(pi(n, &format!("Pi {n}")));
+    }
+    let mut all: Vec<Document> = (1..=4)
+        .map(|n| {
+            let mut d = base.clone();
+            d.own_id = Some(computer(n));
+            d
+        })
+        .collect();
+    // Block 1 changed apart on 1 and 2: one version holds, one is kept.
+    let one = base.lines[0].uid;
+    for (k, s) in [(0, "A"), (1, "B")] {
+        let by = computer(k as u8 + 1);
+        all[k]
+            .set_route(by, one, 1, Some(source(s, 1)), 32)
+            .unwrap();
+    }
+    let heal = |all: &mut Vec<Document>| {
+        let mut joined = all[0].clone();
+        for d in all.iter().skip(1) {
+            joined = joined.merge(d).unwrap();
+        }
+        for d in all.iter_mut() {
+            *d = d.merge(&joined).unwrap();
+        }
+    };
+    heal(&mut all);
+    assert_eq!(all[0].kept_lines.len(), 1);
+    for round in 0..40u8 {
+        // Apart, every engine changes the chain: who comes first.
+        for (k, d) in all.iter_mut().enumerate() {
+            let by = computer(k as u8 + 1);
+            let mut computers = d.chain.computers.clone();
+            computers.rotate_left(usize::from(round % 4) + 1);
+            d.chain.computers = computers;
+            d.count_chain(by);
+        }
+        heal(&mut all);
+        let versions = all[0].kept_lines.iter().filter(|l| l.uid == one).count();
+        assert!(versions <= 4, "round {round}: {versions} kept");
+        let digests: Vec<u64> = all.iter().map(Document::digest).collect();
+        assert!(digests.iter().all(|d| *d == digests[0]), "round {round}");
+    }
+    // What a person chose apart still waits, once.
+    let kept = all[0].kept_lines.iter().filter(|l| l.uid == one);
+    let differ = kept.filter(|k| !k.says_the_same(all[0].line(one).unwrap()));
+    assert_eq!(differ.count(), 1);
+}

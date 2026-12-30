@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use anyway_control_face::numbers::{caps, clock_role};
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, ClockPointEntry, DanteBlocksEntry, EventEntry, FoundDeviceEntry,
-    HealthEntry, LinkHealthEntry, OutputGroupEntry, StreamSeenEntry, WireTime,
+    AlertEntry, ClockEntry, ClockPointEntry, DanteBlocksEntry, DantePresenceEntry, EventEntry,
+    FoundDeviceEntry, HealthEntry, LinkHealthEntry, OutputGroupEntry, StreamSeenEntry, WireTime,
 };
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
@@ -945,6 +945,11 @@ impl EngineFacts for EngineHost<'_> {
 
     fn dante_document(&self) -> Option<Vec<u8>> {
         dante::document(self.core)
+    }
+
+    /// What another engine of the chain reads of this one.
+    fn dante_presence(&self) -> Option<DantePresenceEntry> {
+        dante::presence(self.core)
     }
 
     fn output_groups(&self, out: &mut Vec<OutputGroupEntry>) {

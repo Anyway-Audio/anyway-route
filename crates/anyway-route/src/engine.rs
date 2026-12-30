@@ -23,6 +23,7 @@ use crate::input_gaps::OutputErrors;
 use crate::line_relays::Relays;
 use crate::outputs::Outputs;
 use anyway_route_core::core::{lock, Core, HeardOn, Shared};
+use anyway_route_core::dante::peers::PeerStep;
 use anyway_route_core::dropouts::Sample;
 use anyway_route_core::entry;
 use anyway_route_core::line::{self, Area, Level, Line};
@@ -239,6 +240,37 @@ struct Alive(Arc<AtomicBool>);
 impl Drop for Alive {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// The engine's link to the other engines of its chain, made when there is a first call to make.
+#[derive(Default)]
+struct Peers(Option<crate::peers::PeerLink>);
+
+impl Peers {
+    fn step(&mut self, core: &mut Core, now: u64, unix: u64, interface: Ipv4Addr) {
+        let mut events = Vec::new();
+        if let Some(link) = self.0.as_mut() {
+            link.poll(&mut events);
+        }
+        for e in events {
+            core.peer_event(now, unix, e);
+        }
+        let steps = core.peer_steps(now);
+        if steps.is_empty() {
+            return;
+        }
+        let link = self
+            .0
+            .get_or_insert_with(|| crate::peers::PeerLink::new(interface));
+        let pushes = steps.iter().any(|s| matches!(s, PeerStep::Push(..)));
+        if pushes {
+            let doc = core.lines().and_then(|l| l.document);
+            link.hold(doc.and_then(|d| d.to_shared_text().ok()));
+        }
+        for step in steps {
+            link.start(step);
+        }
     }
 }
 
@@ -599,6 +631,8 @@ type LinkOf = Box<dyn Fn(Ipv4Addr) -> net::LinkKind + Send>;
 /// The engine thread's own state.
 struct Pass {
     core: Shared,
+    /// The calls to the other engines of the chain ([`crate::peers`]).
+    peers: Peers,
     /// The part of the pass it is in, for the watchdog.
     doing: Arc<Doing>,
     runner: Runner,
@@ -1579,6 +1613,10 @@ impl Pass {
                 .note(&self.events, self.options.interface, now);
             let discovery = self.browser.as_deref();
             take_described_events(&mut core, now, unix, &mut self.events, discovery);
+            // The other engines of the chain, beside what DNS-SD found of them: what came of the
+            // calls to them, and the calls due now.
+            self.peers
+                .step(&mut core, now, unix, self.options.interface);
             core.tick(now, unix);
             let actions = core
                 .take_actions()
@@ -1846,6 +1884,7 @@ impl Pass {
         let outputs = runner.take_outputs();
         Pass {
             core,
+            peers: Peers::default(),
             doing: Arc::default(),
             runner,
             sends,

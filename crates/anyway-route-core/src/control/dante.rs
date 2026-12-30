@@ -8,17 +8,20 @@
 use std::net::Ipv4Addr;
 
 use anyway_control_face::numbers::{
-    dante_carrier, dante_engine_kind, dante_line, dante_line_flags, dante_rank, dante_source,
+    dante_carrier, dante_document, dante_engine_kind, dante_fit, dante_line, dante_line_flags,
+    dante_rank, dante_source,
 };
 use anyway_control_face::wire::{
-    DanteBlockChannelEntry, DanteBlockEntry, DanteBlocksEntry, DanteEngineEntry, DanteSourceEntry,
+    DanteBlockChannelEntry, DanteBlockEntry, DanteBlocksEntry, DanteEngineEntry, DanteFitEntry,
+    DantePresenceEntry, DanteSourceEntry,
 };
 use anyway_control_face::{Applied, Change, Refused as FaceRefused};
 
 use crate::core::lines::{Carrier, LineNow};
 use crate::core::{Core, Refused};
-use crate::dante::document::{session_of, Id, Kind, LineError, Rank};
+use crate::dante::document::{session_of, Holds, Id, Kind, LineError, Rank};
 use crate::dante::line::SourceState;
+use crate::dante::peers::{Fit, Presence, FITS_MAX, SENDING_MAX};
 use crate::send_state::SendFine;
 
 pub(super) fn refused(e: LineError) -> FaceRefused {
@@ -125,7 +128,19 @@ pub(super) fn edit(
             [id] => done(core.choose_carrier(now_ms, unix_ms, Id(*id))),
             _ => Err(core.line_refused(unix_ms, LineError::BadChain.into())),
         },
-        Change::PutDanteDocument(_) => Err(core.refuse_document(unix_ms)),
+        // From a page or another engine of the chain alike: joined with this one's.
+        // From a page or another engine of the chain alike: joined with this one's. Bytes that are
+        // no text do not read as a document either, and are said so.
+        Change::PutDanteDocument(bytes) => {
+            let text = String::from_utf8_lossy(bytes);
+            core.take_lines(now_ms, unix_ms, &text).map(|h| {
+                Applied::DanteDocument(match h {
+                    Holds::Given => dante_document::GIVEN,
+                    Holds::Kept => dante_document::KEPT,
+                    Holds::Joined => dante_document::JOINED,
+                })
+            })
+        }
         Change::AddDanteLine { .. }
         | Change::AcceptDanteReceiver { .. }
         | Change::SetDanteDelay { .. }
@@ -150,15 +165,8 @@ pub(super) fn blocks(core: &Core, now_ms: u64) -> Option<DanteBlocksEntry> {
         DanteEngineEntry {
             device_id: c.id.0,
             name: c.name.clone(),
-            kind: match c.kind {
-                Kind::Node => dante_engine_kind::NODE,
-                Kind::Conductor => dante_engine_kind::CONDUCTOR,
-            },
-            rank: match c.rank {
-                Rank::None => dante_rank::NONE,
-                Rank::Primary => dante_rank::PRIMARY,
-                Rank::Secondary => dante_rank::SECONDARY,
-            },
+            kind: kind_number(c.kind),
+            rank: rank_number(c.rank),
             state: match state {
                 Carrier::Unknown => dante_carrier::UNKNOWN,
                 Carrier::Sends => dante_carrier::SENDS,
@@ -278,4 +286,112 @@ fn block(l: LineNow<'_>, own: Option<Id>) -> DanteBlockEntry {
 pub(super) fn document(core: &Core) -> Option<Vec<u8>> {
     let text = core.lines()?.document?.to_shared_text().ok()?;
     Some(text.into_bytes())
+}
+
+/// What another engine of the chain reads of this one (GetDantePresence); None where it carries no
+/// blocks.
+pub(super) fn presence(core: &Core) -> Option<DantePresenceEntry> {
+    core.lines()?;
+    Some(presence_entry(&core.presence()))
+}
+
+fn kind_number(k: Kind) -> u8 {
+    match k {
+        Kind::Node => dante_engine_kind::NODE,
+        Kind::Conductor => dante_engine_kind::CONDUCTOR,
+    }
+}
+
+fn rank_number(r: Rank) -> u8 {
+    match r {
+        Rank::None => dante_rank::NONE,
+        Rank::Primary => dante_rank::PRIMARY,
+        Rank::Secondary => dante_rank::SECONDARY,
+    }
+}
+
+pub fn presence_entry(p: &Presence) -> DantePresenceEntry {
+    let fit = |f: Fit| match f {
+        Fit::Unknown => dante_fit::UNKNOWN,
+        Fit::Within5 => dante_fit::WITHIN_5,
+        Fit::Within10 => dante_fit::WITHIN_10,
+        Fit::TooLate => dante_fit::TOO_LATE,
+    };
+    DantePresenceEntry {
+        device_id: p.id.0,
+        kind: kind_number(p.kind),
+        rank: rank_number(p.rank),
+        max_blocks: p.max_blocks,
+        max_channels: p.max_channels,
+        sending: p.sending.iter().take(SENDING_MAX).map(|id| id.0).collect(),
+        fits: p
+            .fits
+            .iter()
+            .take(FITS_MAX)
+            .map(|(stream, f)| DanteFitEntry {
+                stream: stream.clone(),
+                fit: fit(*f),
+            })
+            .collect(),
+        digest: p.digest,
+        changes: p.changes,
+        rebalance: p.rebalance,
+    }
+}
+
+/// Another engine's presence, as it answered: untrusted. Its numbers are known ones, its lists
+/// within what an answer carries, each stream's name text ([`crate::patch::check_text`]), and no ID
+/// zero; then sorted, as the rule reads them.
+pub fn presence_of(e: &DantePresenceEntry) -> Result<Presence, LineError> {
+    let bad = |why: &str| LineError::Unreadable(format!("a presence: {why}"));
+    let id = Id(e.device_id);
+    if id == Id::default() {
+        return Err(bad("no device ID"));
+    }
+    let kind = match e.kind {
+        dante_engine_kind::NODE => Kind::Node,
+        dante_engine_kind::CONDUCTOR => Kind::Conductor,
+        _ => return Err(bad("a kind not known here")),
+    };
+    let rank = match e.rank {
+        dante_rank::NONE => Rank::None,
+        dante_rank::PRIMARY => Rank::Primary,
+        dante_rank::SECONDARY => Rank::Secondary,
+        _ => return Err(bad("a rank not known here")),
+    };
+    if e.sending.len() > SENDING_MAX || e.fits.len() > FITS_MAX {
+        return Err(bad("longer lists than an answer carries"));
+    }
+    let mut sending: Vec<Id> = e.sending.iter().map(|b| Id(*b)).collect();
+    if sending.contains(&Id::default()) {
+        return Err(bad("a block of ID zero"));
+    }
+    sending.sort_unstable();
+    sending.dedup();
+    let mut fits = Vec::with_capacity(e.fits.len());
+    for f in &e.fits {
+        crate::patch::check_text("a stream's name", &f.stream).map_err(|_| bad("a name"))?;
+        let fit = match f.fit {
+            dante_fit::UNKNOWN => Fit::Unknown,
+            dante_fit::WITHIN_5 => Fit::Within5,
+            dante_fit::WITHIN_10 => Fit::Within10,
+            dante_fit::TOO_LATE => Fit::TooLate,
+            _ => return Err(bad("a fit not known here")),
+        };
+        fits.push((f.stream.clone(), fit));
+    }
+    fits.sort();
+    fits.dedup_by(|a, b| a.0 == b.0);
+    Ok(Presence {
+        id,
+        kind,
+        rank,
+        max_blocks: e.max_blocks,
+        max_channels: e.max_channels,
+        sending,
+        fits,
+        digest: e.digest,
+        changes: e.changes,
+        rebalance: e.rebalance,
+    })
 }

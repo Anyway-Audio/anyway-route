@@ -273,7 +273,9 @@ version = "0.1.0-beta.9"
 dependencies = [
  "alsa-sys",
  "anyway-card-bridge",
+ "anyway-control-client",
  "anyway-control-device",
+ "anyway-control-net",
  "anyway-dns",
  "anyway-route-core",
  "anyway-stream",

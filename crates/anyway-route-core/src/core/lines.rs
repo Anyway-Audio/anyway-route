@@ -41,6 +41,8 @@ use crate::send_state::{
 };
 use crate::unit::{By, Last, Unit};
 
+mod peers;
+
 /// How long a line, or a routed channel, is silent before that is an alert: a source that has just
 /// been routed, or whose session starts again, has its time to come.
 const LINE_SILENT_MS: u64 = 7_000;
@@ -197,6 +199,10 @@ pub(super) struct Lines {
     save_failing: Option<Words>,
     /// What the history has of each alert that stands, and since when.
     told: BTreeMap<(AlertKind, u32), (Words, u64)>,
+    /// The other engines of the chain found by DNS-SD, as this one reads them ([`peers`]).
+    peers: BTreeMap<Id, crate::dante::peers::Peer>,
+    /// A peer's document was joined, or read to be this one's, since the start.
+    peer_joined: bool,
 }
 
 /// The lines as a controller reads them.
@@ -624,6 +630,8 @@ impl Core {
             saved_ms: None,
             save_failing: None,
             told: BTreeMap::new(),
+            peers: BTreeMap::new(),
+            peer_joined: false,
         });
         l.load();
         l.look_before();
@@ -1376,28 +1384,22 @@ impl Core {
             .ok_or(LineError::Looking(wait))
     }
 
-    /// No document of another computer's is taken: one computer carries the lines, and no other needs a
-    /// copy. ([`Core::take_lines`] is for when a second one stands by.)
-    pub fn refuse_document(&mut self, unix_ms: u64) -> Refused {
-        let what = not_taken(&self.document_from());
-        let doc = self.lines.as_ref().and_then(|l| Some((l, l.doc.as_ref()?)));
-        let here = doc.filter(|(_, d)| !d.lines.is_empty()).map(|(l, d)| {
-            let at = self.own_address.filter(|_| d.is_carried_by(l.own));
-            at.map_or_else(|| carrier(d), |at| format!("{} at {at}", carrier(d)))
-        });
-        let elsewhere = || self.resolver.lines_elsewhere(self.own_address).next();
-        let who = here.or_else(|| elsewhere().map(|(at, _)| at.to_string()));
-        match self.said::<()>(unix_ms, what, Err(LineError::NoDocument(who).into())) {
-            Err(e) => e,
-            Ok(()) => LineError::NotHere.into(),
-        }
-    }
-
     /// Another computer's copy of the document, joined with this one's; whose holds now. What it
     /// changes is said, line by line, and lines that it takes away are an alert, with the document
     /// before it kept beside the file.
     pub fn take_lines(&mut self, now_ms: u64, unix_ms: u64, text: &str) -> Result<Holds, Refused> {
         let from = self.document_from();
+        self.take_lines_from(now_ms, unix_ms, text, from)
+    }
+
+    /// As [`Core::take_lines`], of a document from `from`: another engine of the chain, by its name.
+    fn take_lines_from(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        text: &str,
+        from: Words,
+    ) -> Result<Holds, Refused> {
         let done = self.take_document(now_ms, unix_ms, text, &from);
         self.said(unix_ms, not_taken(&from), done)
     }
@@ -2894,6 +2896,18 @@ impl Core {
             );
             out.push((AlertKind::LineVersions, text));
         }
+        let mut kept = doc.kept_orders.iter();
+        if let Some(kept) = kept.find(|k| k.blocks != doc.order.blocks) {
+            let text = entry!(
+                Warn,
+                File,
+                "the order of blocks was changed on two computers while they were apart. It is {}; {} chose {}. Choose again",
+                order_words(doc, &doc.order.blocks),
+                name_of(doc, kept.by, l.own),
+                order_words(doc, &kept.blocks)
+            );
+            out.push((AlertKind::LineVersions, text));
+        }
         for name in l.sources.keys() {
             if let Some(why) = self.in_doubt(l, name) {
                 let of = |line: &&Line| line.routes.iter().any(|r| r.stream == *name);
@@ -2979,6 +2993,16 @@ fn overtaken(was: &Document, now: &Document, here: Id) -> Vec<Words> {
         ))
     });
     let mut out: Vec<Words> = lines.collect();
+    if was.order_overtaken(here, now) {
+        out.push(entry!(
+            Warn,
+            File,
+            "the order of blocks was {} here; a document more than {} changes ahead came, and it is {} now. Look whether that is right, and choose again",
+            order_words(was, &was.order.blocks),
+            MAX_BEFORE,
+            order_words(now, &now.order.blocks)
+        ));
+    }
     if chain {
         out.push(entry!(
             Warn,
@@ -2990,4 +3014,14 @@ fn overtaken(was: &Document, now: &Document, here: Id) -> Vec<Words> {
         ));
     }
     out
+}
+
+/// An order of blocks by their names, top first, those of `doc` alone.
+fn order_words(doc: &Document, blocks: &[Id]) -> Words {
+    let named = blocks.iter().filter_map(|uid| doc.line(*uid));
+    let all: Vec<Words> = named.map(|l| entry!(Info, File, "{}", own(l))).collect();
+    match all.is_empty() {
+        true => "none named".into(),
+        false => first_few(&all),
+    }
 }

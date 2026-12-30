@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Engines of one chain pass the document to each other, with no page (design 7a): several cores,
+//! and the AES70 between them played by hand. Each step a core asks for is carried out against the
+//! other core as it is then, or is unreachable where that one is down or cut off.
+
+use std::net::SocketAddr;
+
+use super::*;
+use crate::dante::peers::{PeerEvent, PeerStep, PEER_READ_MS, PEER_SETTLE_MS};
+
+/// A peer's device ID, its name and its control address.
+fn engine(n: u8) -> (Id, String, SocketAddr) {
+    let id = Id([0x60 + n; 16]);
+    (id, format!("Pi {n}"), SocketAddr::from((host(n), 65000)))
+}
+
+struct Net {
+    dirs: Vec<Dir>,
+    cores: Vec<Core>,
+    /// Which are running, and which half of the network each is on.
+    up: Vec<bool>,
+    half: Vec<u8>,
+    now: u64,
+}
+
+impl Net {
+    fn new(tag: &str, n: u8) -> Net {
+        crate::core::lines::SEVERAL.with(|s| s.set(true));
+        let now = 0;
+        let mut net = Net {
+            dirs: Vec::new(),
+            cores: Vec::new(),
+            up: Vec::new(),
+            half: Vec::new(),
+            now,
+        };
+        for k in 1..=n {
+            let d = Dir::new(&format!("{tag}-{k}"));
+            let (id, name, _) = engine(k);
+            net.cores.push(start_named(&d, now, false, id, &name));
+            net.dirs.push(d);
+            net.up.push(true);
+            net.half.push(0);
+        }
+        net.found();
+        // Past the first look for other systems' blocks.
+        net.now = LOOK_FIRST_MS + 1_000;
+        net
+    }
+
+    fn id(&self, i: usize) -> Id {
+        engine(i as u8 + 1).0
+    }
+
+    fn reaches(&self, i: usize, j: usize) -> bool {
+        self.up[i] && self.up[j] && self.half[i] == self.half[j]
+    }
+
+    /// Each finds by DNS-SD the others it reaches.
+    fn found(&mut self) {
+        for i in 0..self.cores.len() {
+            let found = (0..self.cores.len())
+                .filter(|j| *j != i && self.reaches(i, *j))
+                .map(|j| {
+                    let (id, name, at) = engine(j as u8 + 1);
+                    FoundEngine {
+                        name,
+                        address: at.to_string(),
+                        aid: id.0,
+                        addresses: vec![host(j as u8 + 1)],
+                        ..FoundEngine::default()
+                    }
+                })
+                .collect();
+            let now = self.now;
+            self.cores[i].set_engines(now, found);
+        }
+    }
+
+    fn down(&mut self, i: usize) {
+        let now = self.now;
+        self.cores[i].stopping(now, now);
+        self.up[i] = false;
+        self.found();
+    }
+
+    /// Started again on its own files.
+    fn back(&mut self, i: usize) {
+        let (id, name, _) = engine(i as u8 + 1);
+        self.cores[i] = start_named(&self.dirs[i], self.now, false, id, &name);
+        self.up[i] = true;
+        self.found();
+    }
+
+    fn text(&self, i: usize) -> String {
+        let doc = self.cores[i].lines().unwrap().document.unwrap();
+        doc.to_shared_text().unwrap()
+    }
+
+    fn digest(&self, i: usize) -> u64 {
+        self.cores[i]
+            .lines()
+            .unwrap()
+            .document
+            .map_or(0, Document::digest)
+    }
+
+    /// Every step every running engine asks for now, carried out; then 100 ms on.
+    fn step(&mut self) -> Vec<(usize, PeerStep)> {
+        let mut done = Vec::new();
+        let now = self.now;
+        for i in 0..self.cores.len() {
+            if !self.up[i] {
+                continue;
+            }
+            for step in self.cores[i].peer_steps(now) {
+                done.push((i, step));
+                let (PeerStep::Read(id, _) | PeerStep::Pull(id, _) | PeerStep::Push(id, _)) = step;
+                let j = (0..self.cores.len()).find(|j| self.id(*j) == id);
+                // One found that is not of this network answers nothing either.
+                let Some(j) = j.filter(|j| self.reaches(i, *j)) else {
+                    self.cores[i].peer_event(now, now, PeerEvent::Unreachable(id));
+                    continue;
+                };
+                let e = if !self.reaches(i, j) {
+                    PeerEvent::Unreachable(id)
+                } else {
+                    match step {
+                        PeerStep::Read(..) => PeerEvent::Presence(id, self.cores[j].presence()),
+                        PeerStep::Pull(..) => PeerEvent::Document(id, self.text(j)),
+                        PeerStep::Push(..) => {
+                            let text = self.text(i);
+                            let taken = self.cores[j].take_lines(now, now, &text);
+                            PeerEvent::Pushed(id, taken.map(|_| ()).map_err(|e| format!("{e:?}")))
+                        }
+                    }
+                };
+                self.cores[i].peer_event(now, now, e);
+            }
+        }
+        self.now += 100;
+        done
+    }
+
+    fn run(&mut self, ms: u64) -> Vec<(usize, PeerStep)> {
+        let mut all = Vec::new();
+        for _ in 0..ms / 100 {
+            all.extend(self.step());
+        }
+        all
+    }
+
+    /// A chain of all of them, made on the first: a block for each, at home there.
+    fn chain(&mut self) -> Vec<Id> {
+        let now = self.now;
+        let mut blocks = Vec::new();
+        for k in 0..self.cores.len() {
+            let home = self.id(k);
+            let name = ["Stage amps", "Foyer", "Lobby", "Bar"][k];
+            blocks.push(self.cores[0].add_block(now, now, name, 2, home).unwrap());
+        }
+        blocks
+    }
+
+    fn all_alike(&self) -> bool {
+        let up = (0..self.cores.len()).filter(|i| self.up[*i]);
+        let digests: Vec<u64> = up.map(|i| self.digest(i)).collect();
+        digests.iter().all(|d| *d == digests[0] && *d != 0)
+    }
+
+    fn alerts_of(&self, i: usize, kind: AlertKind, what: &str) -> Vec<String> {
+        let all = self.cores[i].health().alerts().iter();
+        let all = all.filter(|a| a.kind == kind && a.text.contains(what));
+        all.map(|a| a.text.clone()).collect()
+    }
+}
+
+#[test]
+fn a_change_on_the_page_engine_is_pushed_to_every_engine_heard() {
+    let mut n = Net::new("peers-push", 3);
+    n.chain();
+    n.run(3 * PEER_READ_MS);
+    assert!(n.all_alike(), "the chain is passed on");
+    let now = n.now;
+    let a = n.id(0);
+    n.cores[0].add_block(now, now, "Bar", 2, a).unwrap();
+    // Within one read, with nothing read since.
+    let steps = n.cores[0].peer_steps(now);
+    let pushed: Vec<Id> = steps
+        .iter()
+        .filter_map(|s| match s {
+            PeerStep::Push(id, _) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pushed, [n.id(1), n.id(2)], "{steps:?}");
+}
+
+#[test]
+fn a_backup_offline_at_a_change_gets_the_newest_document_from_any_engine_when_back() {
+    let mut n = Net::new("peers-backup", 3);
+    let blocks = n.chain();
+    n.run(3 * PEER_READ_MS);
+    assert!(n.all_alike());
+    n.down(2);
+    let now = n.now;
+    n.cores[0]
+        .rename_block(now, now, blocks[0], "Main")
+        .unwrap();
+    n.run(2 * PEER_READ_MS);
+    assert_eq!(n.digest(0), n.digest(1));
+    n.down(0);
+    n.back(2);
+    assert!(
+        !n.cores[2].settled_with_peers(n.now),
+        "it has read nobody yet"
+    );
+    let steps = n.run(2 * PEER_READ_MS);
+    let pulled = steps
+        .iter()
+        .any(|(i, s)| *i == 2 && matches!(s, PeerStep::Pull(id, _) if *id == n.id(1)));
+    assert!(pulled, "{steps:?}");
+    assert_eq!(n.digest(2), n.digest(1));
+    let doc = n.cores[2].lines().unwrap().document.unwrap();
+    assert_eq!(doc.line(blocks[0]).unwrap().name, "Main");
+    assert!(n.cores[2].settled_with_peers(n.now));
+}
+
+#[test]
+fn two_engines_changed_apart_end_with_one_document_and_one_report() {
+    let mut n = Net::new("peers-apart", 2);
+    let blocks = n.chain();
+    n.run(3 * PEER_READ_MS);
+    assert!(n.all_alike());
+    let one = blocks[0];
+    n.cores[0].rename_block(n.now, n.now, one, "Amp 1").unwrap();
+    n.run(2 * PEER_READ_MS);
+    // Apart.
+    n.half[1] = 1;
+    n.found();
+    let now = n.now;
+    n.cores[0]
+        .rename_block(now, now, one, "Stage amps")
+        .unwrap();
+    n.cores[0]
+        .set_order_by_hand(now, &[blocks[1], blocks[0]])
+        .unwrap();
+    n.cores[1]
+        .rename_block(now, now, one, "Stage left")
+        .unwrap();
+    // An engine added to the chain on the other side, by a block at home there.
+    let c = engine(3);
+    n.cores[1].set_engines(
+        now,
+        vec![FoundEngine {
+            name: c.1.clone(),
+            address: c.2.to_string(),
+            aid: c.0 .0,
+            ..FoundEngine::default()
+        }],
+    );
+    n.cores[1].add_block(now, now, "Lobby", 2, c.0).unwrap();
+    n.run(PEER_READ_MS);
+    assert!(!n.all_alike());
+    // Healed: equal within two reads on both.
+    n.half[1] = 0;
+    n.found();
+    n.run(2 * PEER_READ_MS + 100);
+    assert!(n.all_alike(), "{} {}", n.digest(0), n.digest(1));
+    let doc = |i: usize| n.cores[i].lines().unwrap().document.unwrap().clone();
+    let (a, b) = (doc(0), doc(1));
+    assert_eq!(a.line(one).unwrap().name, b.line(one).unwrap().name);
+    assert_eq!(
+        a.line(one).unwrap().name,
+        "Stage amps",
+        "the engine first in the chain"
+    );
+    assert_eq!(
+        a.chain.computers.len(),
+        3,
+        "the engine added on the other side"
+    );
+    assert_eq!(a.block_order(), b.block_order());
+    for i in 0..2 {
+        let alerts = n.alerts_of(i, AlertKind::LineVersions, "Stage amps");
+        assert_eq!(alerts.len(), 1, "{i}: {alerts:?}");
+        let order = n.alerts_of(i, AlertKind::LineVersions, "the order of blocks");
+        assert_eq!(
+            order.len(),
+            usize::from(!a.kept_orders.is_empty()),
+            "{i}: {order:?}"
+        );
+    }
+    // Nothing more is passed once they agree.
+    let steps = n.run(2 * PEER_READ_MS);
+    assert!(
+        steps.iter().all(|(_, s)| matches!(s, PeerStep::Read(..))),
+        "{steps:?}"
+    );
+}
+
+#[test]
+fn a_document_of_another_system_is_refused_once_and_not_pulled_again() {
+    let mut n = Net::new("peers-other", 2);
+    n.chain();
+    n.run(3 * PEER_READ_MS);
+    // The second engine's folder is replaced by another system's, with the same chain.
+    let mut other = n.cores[1].lines().unwrap().document.unwrap().clone();
+    other.system = Id([0x77; 16]);
+    n.down(1);
+    let store = crate::dante::store::DanteStore::beside(&n.dirs[1].file(), Mode::Normal);
+    store.save(&other).unwrap();
+    n.back(1);
+    let steps = n.run(5 * PEER_READ_MS);
+    let pulls = |by: usize| {
+        let s = steps.iter().filter(|(i, _)| *i == by);
+        s.filter(|(_, s)| !matches!(s, PeerStep::Read(..))).count()
+    };
+    assert_eq!(pulls(0), 1, "{steps:?}");
+    assert_eq!(pulls(1), 1, "{steps:?}");
+    let said: Vec<String> = n.cores[0]
+        .history()
+        .since(0)
+        .iter()
+        .map(|e| e.line.clone())
+        .collect();
+    let refused = said.iter().filter(|l| l.contains("another system")).count();
+    assert_eq!(refused, 1, "{said:?}");
+    assert_ne!(n.digest(0), n.digest(1));
+}
+
+#[test]
+fn a_returning_engine_is_not_settled_until_it_has_joined_one_peer_or_waited_2500_ms() {
+    let mut n = Net::new("peers-settle", 2);
+    n.chain();
+    n.run(3 * PEER_READ_MS);
+    n.down(1);
+    n.back(1);
+    let back = n.now;
+    assert!(!n.cores[1].settled_with_peers(back));
+    n.step();
+    assert!(
+        n.cores[1].settled_with_peers(n.now),
+        "it read the same document"
+    );
+    // With nobody to read.
+    n.down(0);
+    n.down(1);
+    n.back(1);
+    let back = n.now;
+    n.run(PEER_SETTLE_MS - 100);
+    assert!(!n.cores[1].settled_with_peers(back + PEER_SETTLE_MS - 1));
+    assert!(n.cores[1].settled_with_peers(back + PEER_SETTLE_MS));
+}

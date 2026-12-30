@@ -6,7 +6,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyway_control_face::numbers::{dante_carrier, dante_source};
+use anyway_control_face::numbers::{dante_carrier, dante_document, dante_fit, dante_source};
+use anyway_control_face::wire::{DanteFitEntry, DantePresenceEntry};
 
 use anyway_control_device::model::OcaLongBlob;
 
@@ -406,7 +407,7 @@ fn what_the_core_refuses_of_the_blocks_is_answered_and_changes_nothing() {
     let two: Result<(), _> = l.call(en::SET_DANTE_CHAIN, &(vec![OWN, [7u8; 16]],));
     assert_eq!(two, Err(OcaStatus::ParameterOutOfRange));
     let text: Result<(u8,), _> = l.call(en::PUT_DANTE_DOCUMENT, &(OcaLongBlob(vec![0xff, 0xfe]),));
-    assert_eq!(text, Err(OcaStatus::InvalidRequest));
+    assert_eq!(text, Err(OcaStatus::ParameterError), "not text");
     // A block carries no block.
     let mut own = stage_box();
     let block = l.blocks().blocks.remove(0);
@@ -425,7 +426,7 @@ fn what_the_core_refuses_of_the_blocks_is_answered_and_changes_nothing() {
         "a Dante output block has 1, 2, 4 or 8 channels, not 3",
         "Amp was not given another home: no computer found here has that ID",
         "one computer carries the Dante lines",
-        "and no document changes that",
+        "a document of the Dante lines from another computer was not taken",
         "cannot carry a Dante line",
     ] {
         assert!(history.contains(words), "{words}: {history}");
@@ -521,40 +522,40 @@ impl Lines {
     }
 }
 
-/// One computer carries the lines. Neither a document makes a second one of another, nor does a line
-/// added there while the first one's are announced; and why is said with its address.
+/// A document given over AES70 is joined, from a page or another engine of the chain alike (design
+/// 7a): PutDanteDocument answers whose holds. One that names two computers sends nothing in a
+/// release; and a block added here while another computer's are announced is refused, saying where.
 #[test]
-fn a_second_computer_is_refused_everywhere() {
+fn a_document_given_is_joined_and_a_second_computer_is_refused_a_block() {
     let mut a = Lines::new("dante-one-a", 100_000);
     let made = a.add("Amp").unwrap();
     let (OcaLongBlob(document),): (OcaLongBlob,) = a.call(en::GET_DANTE_DOCUMENT, &()).unwrap();
     let text = String::from_utf8(document).unwrap();
-    let own = crate::ident::hex(&OWN);
     let rack = crate::ident::hex(&RACK);
     let two = format!("[[chain.computers]]\nid = \"{rack}\"\nname = \"Rack\"\n\n[chain.changes]");
     let two = text.replacen("[chain.changes]", &two, 1);
-    let alone = text.replace(&own, &rack);
-    for given in [&two, &alone, &text] {
-        assert!(Document::parse(given).is_ok(), "{given}");
-        for (tag, first) in [("first", true), ("second", false)] {
-            let mut l = match first {
-                true => Lines::new("dante-one-there", 100_000),
-                false => Lines::rack("dante-one-rack"),
-            };
-            l.found_block(&announced(&made));
-            let blob = OcaLongBlob(given.clone().into_bytes());
-            let done: Result<(u8,), _> = l.call(en::PUT_DANTE_DOCUMENT, &(blob,));
-            assert!(done.is_err(), "{tag}");
-            assert!(!lock(&l.core).sends_lines(), "{tag}");
-            if !first {
-                assert!(l.said().contains("192.0.2.10"), "{}", l.said());
-            }
-        }
-    }
-    // Its own document given back brings no second computer either.
-    let done: Result<(u8,), _> = a.call(en::PUT_DANTE_DOCUMENT, &(OcaLongBlob(two.into_bytes()),));
-    assert!(done.is_err());
-    assert_eq!(a.blocks().chain.len(), 1);
+    assert!(Document::parse(&two).is_ok(), "{two}");
+    let mut l = Lines::rack("dante-one-two");
+    l.found_block(&announced(&made));
+    let blob = OcaLongBlob(two.into_bytes());
+    let done: Result<(u8,), _> = l.call(en::PUT_DANTE_DOCUMENT, &(blob,));
+    assert_eq!(done, Ok((dante_document::GIVEN,)));
+    assert!(
+        !lock(&l.core).sends_lines(),
+        "two computers: none in a release"
+    );
+    // The same again is the one that is here.
+    let mut c = Lines::rack("dante-one-copy");
+    let blob = || OcaLongBlob(text.clone().into_bytes());
+    assert_eq!(
+        c.call(en::PUT_DANTE_DOCUMENT, &(blob(),)),
+        Ok((dante_document::GIVEN,))
+    );
+    assert_eq!(
+        c.call(en::PUT_DANTE_DOCUMENT, &(blob(),)),
+        Ok((dante_document::KEPT,))
+    );
+    assert_eq!(c.blocks().blocks.len(), 1);
 
     let mut b = Lines::rack("dante-one-b");
     b.found_block(&announced(&made));
@@ -625,4 +626,71 @@ fn the_lines_are_carried_here_once_chosen() {
     assert!(lock(&a.core).sends_lines());
     let now = a.blocks();
     assert_eq!((now.text.as_str(), now.blocks[0].uid), ("", made.uid));
+}
+
+fn a_presence() -> crate::dante::peers::Presence {
+    use crate::dante::peers::{Fit, Presence};
+    Presence {
+        id: Id([0x61; 16]),
+        kind: crate::dante::document::Kind::Conductor,
+        rank: crate::dante::document::Rank::Secondary,
+        max_blocks: 16,
+        max_channels: 128,
+        sending: vec![Id([1; 16]), Id([2; 16])],
+        fits: vec![("Desk".into(), Fit::Within5), ("Vox".into(), Fit::TooLate)],
+        digest: 0x1234_5678_9abc_def0,
+        changes: 42,
+        rebalance: 3,
+    }
+}
+
+#[test]
+fn presence_round_trips_through_its_entry() {
+    let p = a_presence();
+    let e = crate::control::presence_entry(&p);
+    assert_eq!(e.fits[0].fit, dante_fit::WITHIN_5);
+    assert_eq!(e.device_id, [0x61; 16]);
+    assert_eq!(crate::control::presence_of(&e), Ok(p));
+}
+
+#[test]
+fn a_presence_with_a_bad_name_is_refused() {
+    let good = crate::control::presence_entry(&a_presence());
+    let with = |f: &dyn Fn(&mut DantePresenceEntry)| {
+        let mut e = good.clone();
+        f(&mut e);
+        crate::control::presence_of(&e)
+    };
+    let bad_name = |e: &mut DantePresenceEntry| e.fits[0].stream = "De\nsk".into();
+    assert!(with(&bad_name).is_err(), "a control character");
+    let long = |e: &mut DantePresenceEntry| e.fits[1].stream = "x".repeat(300);
+    assert!(with(&long).is_err(), "past the text limit");
+    assert!(with(&|e| e.kind = 9).is_err());
+    assert!(with(&|e| e.rank = 9).is_err());
+    assert!(with(&|e| e.device_id = [0; 16]).is_err());
+    assert!(with(&|e| e.fits[0].fit = 9).is_err());
+    let many = |e: &mut DantePresenceEntry| {
+        e.fits = vec![DanteFitEntry::default(); 65];
+    };
+    assert!(with(&many).is_err(), "65 fits");
+    assert!(
+        with(&|e| e.sending = vec![[3; 16]; 17]).is_err(),
+        "17 blocks"
+    );
+    assert!(with(&|e| e.sending.push([0; 16])).is_err());
+}
+
+#[test]
+fn get_dante_presence_tells_the_document_held_and_what_is_sent() {
+    let mut l = Lines::new("dante-presence", 100_000);
+    l.add("Amp").unwrap();
+    let (e,): (DantePresenceEntry,) = l.call(en::GET_DANTE_PRESENCE, &()).unwrap();
+    let p = crate::control::presence_of(&e).unwrap();
+    let c = lock(&l.core);
+    let doc = c.lines().unwrap().document.unwrap();
+    assert_eq!(p.id, Id(OWN));
+    assert_eq!(p.digest, doc.digest());
+    assert_eq!(p.changes, doc.change_total());
+    assert_eq!((p.max_blocks, p.max_channels), (16, 128));
+    assert_eq!(p, c.presence());
 }

@@ -1534,6 +1534,45 @@ impl Document {
         (lines.map(|l| l.uid).collect(), chain)
     }
 
+    /// What tells copies apart: the same on every engine that holds the same, whatever each has
+    /// learned for itself. FNV-1a of [`Document::chosen`]'s shared text.
+    pub fn digest(&self) -> u64 {
+        let text = self.chosen().to_shared_text().unwrap_or_default();
+        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// Every version's changes, summed: of the blocks, kept ones included, the chain and the order.
+    pub fn change_total(&self) -> u64 {
+        let lines = self
+            .lines
+            .iter()
+            .chain(&self.kept_lines)
+            .map(|l| &l.changes);
+        let chains = self
+            .kept_chains
+            .iter()
+            .chain([&self.chain])
+            .map(|c| &c.changes);
+        let orders = self
+            .kept_orders
+            .iter()
+            .chain([&self.order])
+            .map(|o| &o.changes);
+        let all = lines.chain(chains).chain(orders);
+        all.fold(0, |a, c| a.saturating_add(changes_in(c)))
+    }
+
+    /// Whether the order of blocks was changed last on computer `own` and is in `merged` neither as
+    /// a version nor named as one that led there, as [`Document::overtaken`] tells it of the chain.
+    pub fn order_overtaken(&self, own: Id, merged: &Document) -> bool {
+        let mark = self.order.past.mark;
+        let mut then = std::iter::once(&merged.order).chain(&merged.kept_orders);
+        let lost = !then.any(|t| t.past.mark == mark || t.past.before.contains(&mark));
+        self.order.by == own && self.order.blocks != merged.order.blocks && lost
+    }
+
     /// Without what is learned and what is this copy's own, to compare copies by.
     pub fn chosen(&self) -> Document {
         Document {
@@ -1622,17 +1661,34 @@ impl Document {
     }
 
     /// The version of a line that holds goes on, by what a person changed elsewhere on computer
-    /// `own`; what is kept beside it stays kept.
+    /// `own`; what is kept beside it and says something else stays kept. Kept versions that say
+    /// the same as the one that holds (each engine carried it on apart) become part of it, as
+    /// nothing a person chose is lost by that: else every change of the chain made apart would add
+    /// one more, until the document holds no more of them.
     fn go_on(&mut self, own: Id, uid: Id) {
-        let kept = self.kept_lines.iter().filter(|l| l.uid == uid);
-        let over = kept.map(|l| l.confirmed).max();
-        if let Some(l) = self.lines.iter_mut().find(|l| l.uid == uid) {
-            l.past = Past::after(std::iter::once(&l.past));
-            count(&mut l.changes, own);
-            l.by = own;
-            l.confirmed = over.map_or(l.confirmed, |o| o.max(l.confirmed).saturating_add(1));
-            l.mark();
+        let Some(i) = self.lines.iter().position(|l| l.uid == uid) else {
+            return;
+        };
+        let holds = self.lines[i].clone();
+        let same = |l: &Line| l.uid == uid && l.says_the_same(&holds);
+        let (alike, kept): (Vec<Line>, Vec<Line>) = self.kept_lines.drain(..).partition(same);
+        self.kept_lines = kept;
+        let over = self.kept_lines.iter().filter(|l| l.uid == uid);
+        let over = over.map(|l| l.confirmed).max();
+        let l = &mut self.lines[i];
+        for a in &alike {
+            l.learn(a);
         }
+        l.past = Past::after(std::iter::once(&holds.past).chain(alike.iter().map(|a| &a.past)));
+        l.changes = joined(std::iter::once(&holds.changes).chain(alike.iter().map(|a| &a.changes)));
+        count(&mut l.changes, own);
+        l.by = own;
+        let confirmed = alike
+            .iter()
+            .map(|a| a.confirmed)
+            .fold(l.confirmed, u64::max);
+        l.confirmed = over.map_or(confirmed, |o| o.max(confirmed).saturating_add(1));
+        l.mark();
     }
 
     fn count_chain(&mut self, own: Id) {

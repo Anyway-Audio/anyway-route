@@ -267,10 +267,27 @@ Where the page reaches two computers that have the lines, it offers one button, 
 now: **Send from** it. The other is told to give them up, and the question names each line and route
 that it has otherwise. One that stands by is never offered, as its copy may be an old one.
 
+## Passed between engines
+
+The engines of a chain pass the document to each other over AES70, with no page open
+([aes70.md](aes70.md), "An engine is a controller of the other engines of its chain"). Each reads the
+others' presence once a second, which carries a digest of the document each holds (the same on every
+engine that holds the same, whatever each has learned of its sources for itself); pulls a document that
+differs and joins it as two copies that meet are joined (below); and gives its own to one that holds
+less. Each copy taken is said in the history ("a document from Pi 2: …"), what it takes away is alert 46
+and what was changed on two engines apart alert 47. An engine that comes back opens nothing before it
+has read one other engine's document, or found none for 2.5 s.
+
+A block that nobody changes, with a version kept beside it, is carried on by each change of the chain;
+versions of it that say the same become one there, so changes made apart again and again never fill the
+document.
+
+Choosing another engine to carry the blocks (method 3.25) gives that engine the document the same way.
+
 ## A copy for another computer
 
-The file is the only way back to the same addresses when the computer that carries the lines is gone. No
-engine passes it on: a person copies it.
+The file is the way back to the same addresses when no engine of the chain is left that has the blocks:
+a person copies it.
 
 1. On the other computer Anyway Route has run once already, so that it has a `device-id` of its own.
    Without that file it takes the first computer's ID from the copy.

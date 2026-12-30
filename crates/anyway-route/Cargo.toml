@@ -21,6 +21,11 @@ anyway-stream-audio = "=0.1.0-beta.17"
 anyway-dns = "0.1.0-beta.4"
 # Already in the lock file (anyway-stream's); here for the room a line's ear has in the system.
 socket2 = "0.6"
+# The engine as a controller of the other engines of its chain (src/peers.rs): already in the lock
+# file at these pins (anyway-route-mobile's, and anyway-route-core's tests').
+anyway-control-client = "=0.1.0-beta.14"
+anyway-control-net = { version = "=0.1.0-beta.14", features = ["controller"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the lock file (cpal's); here for snd_lib_error_set_local, which keeps alsa-lib's own

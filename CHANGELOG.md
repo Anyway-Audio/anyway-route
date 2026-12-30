@@ -160,6 +160,14 @@ It was 0.1.0-beta.15. Beside what stands above:
 
 ### Added
 
+- Engines of one chain pass the Dante output blocks to each other over AES70, with no page open:
+  each reads the others' presence (GetDantePresence, now answered) once a second, pulls a document
+  that differs and pushes its own where another holds less (PutDanteDocument now joins the document
+  given, from an engine or a page, and answers whose holds). An engine that was off at a change gets
+  it from any engine when back; what a document takes away is alert 46, what was changed apart alert
+  47 (the order of blocks included), both live now. Versions of a block that say the same become one
+  when the chain changes, so changes made apart again and again never fill the document.
+
 - **PTP by address**, for a network that passes no multicast (IPv4 only, off by default). `--ptp-unicast-leader ADDRESS`
   follows the clock at that address. `--ptp-unicast-serve` gives time to computers that ask for it, and
   `--ptp-unicast-client ADDRESS` to one on another subnet. They are options of the program; the page does not show
