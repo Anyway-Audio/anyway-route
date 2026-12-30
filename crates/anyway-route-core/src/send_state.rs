@@ -133,6 +133,9 @@ pub const COPY_GONE_MS: u64 = 400;
 const COPY_GONE_WINDOWS: u32 = 3;
 /// S10: over how long the packets of the computer that sends are counted and timed by one that stands by.
 const BACKS_MS: u64 = 3_000;
+/// Windows of listening no further apart are one after the other, with nothing between them that was not
+/// heard: [`Listening::Closely`], not the one each second of [`Listening::Steadily`].
+const IN_A_ROW_MS: u64 = 500;
 /// S10: a packet of 1 ms leaves once it is full, and a Dante receiver plays it [`DANTE_AES67_LATENCY_MS`]
 /// after its first sample's time; one that comes later than this, in frames, is of no use to it.
 const TOO_OLD: i32 = 48 * (DANTE_AES67_LATENCY_MS as i32 + 1);
@@ -666,14 +669,14 @@ impl Count {
         let at = h.heard.timestamp;
         let was = self.newest.replace(at);
         let last = self.last_ms.replace(now);
-        if last.is_some_and(|t| now.saturating_sub(t) > 1_000) {
+        if last.is_some_and(|t| now.saturating_sub(t) > IN_A_ROW_MS) {
             // What came between is not known: each counts by itself, for the packets of its own time.
             self.apart += 1;
             self.most = self.most.max(h.heard.packets);
         } else if let Some(was) = was {
             let on = at.wrapping_sub(was) / 48;
-            // Longer than any window: it began again.
-            if on <= 1_000 {
+            // Longer than between two of them: it began again.
+            if u64::from(on) <= 2 * IN_A_ROW_MS {
                 self.due += u64::from(on);
                 self.came += u64::from(h.heard.packets);
             }
@@ -683,17 +686,16 @@ impl Count {
             (a, b) => a.or(b),
         };
         let since = *self.since_ms.get_or_insert(now);
-        // One window by itself may have been the bad one, or the first of a send.
-        // Nor are the first few after it, where it begins to listen closely.
-        if now.saturating_sub(since) < BACKS_MS
-            || (self.apart > 0 && self.due < 1_000 && (self.due > 0 || self.apart == 1))
-        {
+        // By the windows in a row, where there were enough of them; else by those that stood apart. One of
+        // these by itself may have been the bad one, or the first of a send or of listening closely.
+        let in_a_row = self.due >= 1_000 || self.apart == 0;
+        if now.saturating_sub(since) < BACKS_MS || (!in_a_row && self.apart == 1) {
             return None;
         }
         let of = match (self.came * 100).checked_div(self.due) {
-            Some(of) => of,
-            None if self.apart > 0 => u64::from(self.most) * 100 / crate::resolve::LISTEN_MS,
-            None => 100,
+            Some(of) if in_a_row => of,
+            None if in_a_row => 100,
+            _ => u64::from(self.most) * 100 / crate::resolve::LISTEN_MS,
         };
         let late = self.age.filter(|age| *age > TOO_OLD);
         let late = late.map(|age| (age - 48) as u32 / 48);

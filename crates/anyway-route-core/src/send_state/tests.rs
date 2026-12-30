@@ -2061,6 +2061,22 @@ fn a_backup_that_listens_now_and_then_finds_what_is_lost_too() {
     );
     now_and_then(&mut sim, &[100, 100, 100, 100]);
     assert_eq!(backs(&sim), Backs::default());
+    // One each second (Listening::Steadily, before a block moves): the second between is not one of loss
+    // (bench 2026-12-30: "only 84 arrive", with none lost).
+    let mut steadily = standing_by();
+    windows(&mut steadily, 80, 100, 60, 3, 3);
+    assert_eq!(backs(&steadily), Backs::default());
+    for _ in 0..8 {
+        steadily.at(steadily.now + 900);
+        windows(&mut steadily, 1, 100, 60, 3, 3);
+        assert_eq!(backs(&steadily), Backs::default());
+    }
+    // And what is lost from then on is found, though it listened closely before.
+    for _ in 0..8 {
+        steadily.at(steadily.now + 900);
+        windows(&mut steadily, 1, 60, 60, 3, 3);
+    }
+    assert_eq!(backs(&steadily).arrive, Some(60));
     // It begins to listen closely: the first two windows alone are no measure either.
     let mut closely = standing_by();
     windows(&mut closely, 1, 100, 60, 3, 3);

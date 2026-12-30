@@ -65,6 +65,7 @@ listed at its end.
 - Take over now and Rebalance no longer wait 3.5 s for an engine whose power went.
 - A backup says that packets of the engine that sends are lost on the way (alert 48) also while it listens
   only every 5 s: within 20 s, once two of its looks together miss more than one packet in ten.
+  It no longer says so right after a block has moved, with nothing lost.
 - An engine that stands by and begins to listen closely no longer says for a moment that a block it hears
   is silent ("nothing listens there").
 
