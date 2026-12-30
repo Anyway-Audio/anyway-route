@@ -840,7 +840,6 @@ pub(crate) struct Placed {
     pub place: Option<usize>,
     pub places: BTreeMap<Ipv4Addr, usize>,
     pub yield_until: Option<u64>,
-    pub forced: bool,
     pub settled: bool,
     /// The chain has no other engine.
     pub single: bool,
@@ -853,7 +852,6 @@ impl Default for Placed {
             place: Some(0),
             places: BTreeMap::new(),
             yield_until: None,
-            forced: false,
             settled: true,
             single: true,
         }
@@ -990,7 +988,6 @@ impl LineSend {
                 seated: p.seated,
                 place: p.place,
                 yield_until: p.yield_until,
-                forced: p.forced,
                 alone: p.single,
                 settled: p.settled,
                 now_ms: now,
@@ -1053,7 +1050,7 @@ impl LineSend {
 
     /// How closely it is to be listened to from here on.
     fn listening(&self) -> Listening {
-        let next = self.placed.seated || self.placed.forced;
+        let next = self.placed.seated;
         match (self.stands, self.who) {
             // The other one, once it is heard, is to have the line soon: its packets have the same
             // numbers, and this one's silence covers them.

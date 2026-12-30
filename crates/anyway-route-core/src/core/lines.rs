@@ -192,9 +192,12 @@ pub(super) struct Lines {
     placement: crate::dante::place::Placement,
     heard: BTreeSet<Id>,
     last_seat: BTreeMap<Id, Id>,
-    /// Blocks this engine stays out of until then, and those it opens at once (Task 8a).
-    yields: BTreeMap<Id, u64>,
-    forced: BTreeSet<Id>,
+    /// The blocks that a person had moved, on their way ([`place::Move`]); the count of Rebalance
+    /// followed last (None before the engine is settled); and since when there is a later one that
+    /// this engine has not followed.
+    moving: BTreeMap<Id, place::Move>,
+    rebalanced: Option<u64>,
+    behind_ms: Option<u64>,
 }
 
 /// The lines as a controller reads them.
@@ -616,8 +619,9 @@ impl Core {
             placement: Default::default(),
             heard: BTreeSet::new(),
             last_seat: BTreeMap::new(),
-            yields: BTreeMap::new(),
-            forced: BTreeSet::new(),
+            moving: BTreeMap::new(),
+            rebalanced: None,
+            behind_ms: None,
         });
         l.load();
         l.look_before();

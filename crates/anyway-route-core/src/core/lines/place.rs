@@ -7,9 +7,21 @@
 
 use super::*;
 use crate::dante::document::{Kind, Rank};
-use crate::dante::peers::{fit_of, Fit, Presence, FITS_MAX, SENDING_MAX};
-use crate::dante::place::{place, Placement, Unseated};
+use crate::dante::peers::{fit_of, Fit, Presence, FITS_MAX, PEER_GONE_MS, SENDING_MAX};
+use crate::dante::place::{arrives_too_late, moves, place, Placement, Unseated};
 use crate::send_state::{Placed, SendFine};
+
+/// How long a block that a person had moved is kept for the engine it goes to, and out of the hands
+/// of the one that sent it. It takes far less where both are heard; after this the placement goes on
+/// as ever, so that a block whose new engine fails meanwhile is not silent for good.
+pub const TAKE_OVER_MS: u64 = 5_000;
+
+/// A block on its way to another engine (None: it goes silent, for one above it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Move {
+    to: Option<Id>,
+    until_ms: u64,
+}
 
 impl Core {
     /// What kind of engine this one is ([`Kind`]): written into its presence, and into its own
@@ -155,12 +167,45 @@ impl Core {
 
     /// The placement of the blocks now, as every engine that hears the same computes it.
     pub(super) fn place_blocks(&self, l: &mut Lines, now_ms: u64) {
+        let settled = self.settled_of(l, now_ms);
         let Some(doc) = l.doc.as_ref().filter(|d| d.chain.rules == RULES) else {
             l.placement = Placement::default();
             return;
         };
         let heard = self.heard_of(l, now_ms);
-        let sending = self.sending(l, &heard);
+        let mut sending = self.sending(l, &heard);
+        // A Rebalance is followed once, by every engine that runs when it is pressed. One that starts
+        // finds it done. One of the chain that is found and not read yet is waited for: it may have
+        // come into the chain by this very change, to take blocks over.
+        let count = doc.order.rebalance;
+        let was = l.rebalanced.or(settled.then_some(count));
+        let due = was.is_some_and(|w| w < count);
+        let since_ms = l.behind_ms.unwrap_or(now_ms);
+        let mut found = self.engines.iter().map(|e| Id(e.aid));
+        let comes = found.any(|e| doc.is_carried_by(e) && !heard.contains_key(&e));
+        let waits = due && comes && now_ms < since_ms + PEER_GONE_MS;
+        if due && !waits {
+            let now = place(doc, &heard, &sending, false);
+            let until_ms = now_ms + TAKE_OVER_MS;
+            let all = moves(doc, &heard, &now, doc.order.scope).into_iter();
+            l.moving = all.map(|(b, to)| (b, Move { to, until_ms })).collect();
+        }
+        l.rebalanced = if waits { was } else { was.map(|_| count) };
+        let ahead = heard.values().any(|p| p.rebalance > count);
+        l.behind_ms = (ahead || waits).then_some(since_ms);
+        // On its way a block is the engine's it goes to, whoever still sends it.
+        l.moving.retain(|b, m| {
+            let there = m.to.map(|e| BTreeSet::from([e]));
+            let done = there.is_some() && sending.get(b) == there.as_ref();
+            now_ms < m.until_ms && !done && doc.line(*b).is_some()
+        });
+        for (b, m) in &l.moving {
+            match m.to {
+                Some(e) if heard.contains_key(&e) => sending.insert(*b, BTreeSet::from([e])),
+                Some(_) => None,
+                None => sending.remove(b),
+            };
+        }
         let p = place(doc, &heard, &sending, false);
         for (b, e) in &p.seats {
             l.last_seat.insert(*b, *e);
@@ -179,7 +224,10 @@ impl Core {
 
     /// What each block this engine sends or backs up is told of its place.
     pub(super) fn give_places(&mut self, l: &Lines, now_ms: u64) {
-        let settled = self.settled_of(l, now_ms);
+        // One that has not followed a Rebalance yet would take a block that is on its way elsewhere for
+        // one that nobody sends. Its document comes at once; where it does not, that ends.
+        let behind = l.behind_ms.is_some_and(|t| now_ms < t + TAKE_OVER_MS);
+        let settled = self.settled_of(l, now_ms) && !behind;
         let single = l.doc.as_ref().is_none_or(|d| d.chain.computers.len() <= 1);
         for uid in &l.sent {
             let Some(id) = l.ids.get(uid) else {
@@ -196,8 +244,10 @@ impl Core {
                 seated: l.placement.seats.get(uid) == Some(&l.own),
                 place: order.iter().position(|e| *e == l.own),
                 places,
-                yield_until: l.yields.get(uid).copied(),
-                forced: l.forced.contains(uid),
+                yield_until: l.moving.get(uid).and_then(|m| {
+                    let there = m.to.is_none_or(|e| l.heard.contains(&e));
+                    (m.to != Some(l.own) && there).then_some(m.until_ms)
+                }),
                 settled,
                 single,
             };
@@ -272,6 +322,134 @@ impl Core {
             self.say(unix_ms, 0, text);
         }
         Ok(())
+    }
+
+    /// Take over now: `to`, this engine, another of the chain or one found here, is the home of every
+    /// block it can carry, and sends them from now on ([`Document::take_over`]).
+    pub fn take_over(&mut self, now_ms: u64, unix_ms: u64, to: Id) -> Result<(), Refused> {
+        let what = "no Dante output block was taken over";
+        let its = self.one_to_take_over(now_ms, to).map_err(Refused::from);
+        let (its, seen) = self.said(unix_ms, what, its)?;
+        self.follows_rebalance();
+        let can = |b: &Line| !seen.as_ref().is_some_and(|p| arrives_too_late(b, p));
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| {
+            let moved = doc.take_over(own, &its, &can)?;
+            let names = moved.iter().filter_map(|b| doc.line(*b));
+            Ok(names
+                .map(|b| entry!(Info, Control, "{}", line::name(&b.name)))
+                .collect())
+        });
+        let moved: Vec<Words> = self.said(unix_ms, what, done)?;
+        let name = line::name(its.name);
+        let text = match moved.is_empty() {
+            false => entry!(Info, Control, "{} takes over {}", name, first_few(&moved)),
+            true => entry!(
+                Info,
+                Control,
+                "{} takes over: it was the home of every Dante output block it can carry",
+                name
+            ),
+        };
+        self.say(unix_ms, 0, text);
+        Ok(())
+    }
+
+    /// The engine that is to take over, as the chain has it or is to have it, and its presence.
+    fn one_to_take_over(
+        &self,
+        now_ms: u64,
+        to: Id,
+    ) -> Result<(Computer, Option<Presence>), LineError> {
+        let l = self.lines.as_ref().ok_or(LineError::NotHere)?;
+        let mut had = l.doc.iter().flat_map(|d| &d.chain.computers);
+        let had = had.find(|c| c.id == to);
+        let seen = self.heard_of(l, now_ms).remove(&to);
+        // One of the chain that is not heard would send nothing of it.
+        if had.is_some() && seen.is_none() {
+            return Err(LineError::NobodyHere);
+        }
+        let rank = had.map_or(Rank::None, |c| c.rank);
+        let mut its = self.chain_of(&[(to, rank)])?;
+        Ok((its.remove(0), seen))
+    }
+
+    /// Rebalance: each block goes to its home where that is heard, the rest where the placement puts
+    /// them best, top first.
+    pub fn rebalance(&mut self, now_ms: u64, unix_ms: u64) -> Result<(), Refused> {
+        self.follows_rebalance();
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| Ok(doc.rebalance(own)));
+        self.said(unix_ms, "the Dante output blocks were not rebalanced", done)?;
+        let text =
+            "the Dante output blocks are rebalanced: each goes to its home, or where it fits best";
+        self.say(unix_ms, 0, entry!(Info, Control, "{}", text));
+        Ok(())
+    }
+
+    /// The order of the blocks from now on, top first. Nothing that plays moves for it. With
+    /// `take_over`, the silent block that was dragged above one that plays takes its place at once, and
+    /// that one goes silent: a person was asked.
+    pub fn set_block_order(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        order: &[Id],
+        take_over: bool,
+    ) -> Result<(), Refused> {
+        let over = self.dragged(order).filter(|_| take_over);
+        self.follows_rebalance();
+        let done = self.edit_lines(now_ms, unix_ms, |doc, own| {
+            let changed = match over {
+                Some(b) => doc.set_order_over(own, order, b).map(|()| true),
+                None => doc.set_order(own, order),
+            }?;
+            let all = doc.block_order().into_iter().filter_map(|b| doc.line(b));
+            let names: Vec<Words> = all
+                .map(|b| entry!(Info, Control, "{}", line::name(&b.name)))
+                .collect();
+            Ok(changed.then_some(names))
+        });
+        let what = "the order of the Dante output blocks was not changed";
+        let Some(names) = self.said(unix_ms, what, done)? else {
+            return Ok(());
+        };
+        let few = first_few(&names);
+        let text = entry!(
+            Info,
+            Control,
+            "the order of the Dante output blocks is {}",
+            few
+        );
+        self.say(unix_ms, 0, text);
+        if let Some(b) = over {
+            self.say_line(unix_ms, b, |l| {
+                entry!(Info, Control, "{} takes the place of one below it", own(l))
+            });
+        }
+        Ok(())
+    }
+
+    /// The block that a person dragged up, of those that nobody sends: a controller gives the whole
+    /// order. The first of them that moved up past a block that is sent.
+    fn dragged(&self, order: &[Id]) -> Option<Id> {
+        let l = self.lines.as_ref()?;
+        let was = l.doc.as_ref()?.block_order();
+        let sent = |b: &Id| l.placement.seats.contains_key(b);
+        let above = |all: &[Id], b: Id| -> BTreeSet<Id> {
+            all.iter().copied().take_while(|o| *o != b).collect()
+        };
+        let passed = |b: &Id| {
+            let (before, now) = (above(&was, *b), above(order, *b));
+            before.difference(&now).any(sent)
+        };
+        order.iter().copied().find(|b| !sent(b) && passed(b))
+    }
+
+    /// A person's press is followed here too where the engine has only just started.
+    fn follows_rebalance(&mut self) {
+        if let Some(l) = self.lines.as_mut() {
+            let count = l.doc.as_ref().map(|d| d.order.rebalance);
+            l.rebalanced = l.rebalanced.or(count);
+        }
     }
 
     fn chain_of(&self, chain: &[(Id, Rank)]) -> Result<Vec<Computer>, LineError> {

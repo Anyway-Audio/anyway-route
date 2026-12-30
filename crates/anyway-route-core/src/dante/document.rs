@@ -384,6 +384,10 @@ pub struct Order {
     /// How often a person pressed Rebalance.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rebalance: u64,
+    /// The one block the last of those was for: dragged above one that plays, it takes over, and no
+    /// other block moves for it but what it displaces. None: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Id>,
     pub changes: Changes,
     pub by: Id,
     pub past: Past,
@@ -579,8 +583,6 @@ pub enum LineError {
     OnlyCarrier(Vec<String>),
     /// An order names a block twice, or one that is not there.
     BadOrder,
-    /// What a controller asks is built in a later version of this program (the name of it).
-    NotBuilt(&'static str),
 }
 
 /// The words of a refusal.
@@ -728,7 +730,6 @@ impl LineError {
             LineError::BadOrder => {
                 refusal!("the order names a block twice, or one that is not there")
             }
-            LineError::NotBuilt(what) => refusal!("{} is not in this build yet", what),
         }
     }
 }
@@ -1168,6 +1169,9 @@ impl Order {
         if self.rebalance > MAX_COUNT {
             return fail("its count of Rebalance is out of range");
         }
+        if self.scope.is_some_and(|b| b.is_none()) {
+            return fail("the block that takes over has no uid");
+        }
         check_changes(&self.changes, self.by)?;
         self.past.check(&self.changes)
     }
@@ -1221,6 +1225,7 @@ impl Document {
             order: Order {
                 blocks: Vec::new(),
                 rebalance: 0,
+                scope: None,
                 changes: Changes::from([(own, 1)]),
                 by: own,
                 past: Past::default(),
@@ -1976,9 +1981,66 @@ impl Document {
 
     /// A person pressed Rebalance: one change of the order.
     pub fn rebalance(&mut self, own: Id) -> bool {
-        self.order.rebalance = (self.order.rebalance + 1).min(MAX_COUNT);
-        self.count_order(own);
+        self.count_rebalance(own, None);
         true
+    }
+
+    /// As [`Document::set_order`], and `block` takes over at once from what it needs the place of:
+    /// one change.
+    pub fn set_order_over(&mut self, own: Id, blocks: &[Id], block: Id) -> Result<(), LineError> {
+        if self.line(block).is_none() {
+            return Err(LineError::BadOrder);
+        }
+        let mut new = self.clone();
+        new.set_order(own, blocks)?;
+        // One change, not two: counted from what was.
+        self.order.blocks = new.order.blocks;
+        self.count_rebalance(own, Some(block));
+        Ok(())
+    }
+
+    fn count_rebalance(&mut self, own: Id, scope: Option<Id>) {
+        self.order.rebalance = (self.order.rebalance + 1).min(MAX_COUNT);
+        self.order.scope = scope;
+        self.count_order(own);
+    }
+
+    /// `to` is the home of every block it can carry from now on, those it is the home of already
+    /// first, then the others, top first, as long as it has room (and `can` says so); and the blocks
+    /// are rebalanced. It comes last into the chain where it is not in it. The blocks that changed
+    /// their home.
+    pub fn take_over(
+        &mut self,
+        own: Id,
+        to: &Computer,
+        can: &dyn Fn(&Line) -> bool,
+    ) -> Result<Vec<Id>, LineError> {
+        if !self.is_carried_by(to.id) {
+            let mut chain = self.chain.computers.clone();
+            chain.push(to.clone());
+            self.set_chain(own, chain)?;
+        }
+        let (blocks, channels) = to.limits();
+        let mut has = self.blocks_on(to.id);
+        let mut moved = Vec::new();
+        for uid in self.block_order() {
+            let Some(l) = self.lines.iter_mut().find(|l| l.uid == uid) else {
+                continue;
+            };
+            let wide = usize::from(l.channels);
+            let room = has.0 < blocks && has.1 + wide <= channels;
+            if l.home == to.id || !room || !can(l) {
+                continue;
+            }
+            has = (has.0 + 1, has.1 + wide);
+            l.home = to.id;
+            moved.push(uid);
+        }
+        for uid in &moved {
+            self.count_line(own, *uid);
+        }
+        self.count_rebalance(own, None);
+        Ok(moved)
     }
 
     /// Every block once, top first: those the order names that are here, then the others by

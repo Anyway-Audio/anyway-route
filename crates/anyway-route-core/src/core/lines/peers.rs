@@ -234,10 +234,4 @@ impl Core {
         let was = std::mem::replace(&mut l.store, mended.unwrap_or(broken));
         Some(was)
     }
-
-    /// The order of the blocks, set as a person will (Task 8a builds the call).
-    pub(crate) fn set_order_by_hand(&mut self, now_ms: u64, blocks: &[Id]) -> Result<(), Refused> {
-        let done = self.edit_lines(now_ms, now_ms, |doc, own| doc.set_order(own, blocks));
-        done.map(|_| ())
-    }
 }

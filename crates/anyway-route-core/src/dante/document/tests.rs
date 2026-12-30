@@ -1858,3 +1858,61 @@ fn a_chain_changed_apart_again_and_again_never_piles_up_versions_of_a_block() {
     let differ = kept.filter(|k| !k.says_the_same(all[0].line(one).unwrap()));
     assert_eq!(differ.count(), 1);
 }
+
+#[test]
+fn take_over_makes_the_conductor_home_of_every_block_it_can_carry_and_no_other() {
+    let (mut d, me) = (blocks(&[2; 6]), own());
+    let order: Vec<Id> = d.block_order().into_iter().rev().collect();
+    d.set_order(me, &order).unwrap();
+    let was = d.clone();
+    let rack = Computer {
+        id: computer(9),
+        name: "Rack PC".into(),
+        max_blocks: 4,
+        max_channels: 32,
+        ..Computer::default()
+    };
+    // All but the first of the order: that arrives there too late.
+    let moved = d.take_over(me, &rack, &|b| b.uid != order[0]).unwrap();
+    assert_eq!(moved, order[1..5]);
+    for b in &d.lines {
+        let home = if moved.contains(&b.uid) {
+            rack.id
+        } else {
+            was.line(b.uid).unwrap().home
+        };
+        assert_eq!(b.home, home);
+    }
+    assert!(d.is_carried_by(rack.id));
+    assert_eq!(
+        (d.order.rebalance, d.order.scope),
+        (was.order.rebalance + 1, None)
+    );
+    assert_eq!(
+        Document::parse(&d.to_shared_text().unwrap()).unwrap().order,
+        d.order
+    );
+    // Again: it has them, and is full.
+    assert!(d.take_over(me, &rack, &|_| true).unwrap().is_empty());
+}
+
+#[test]
+fn an_order_with_a_block_that_takes_over_is_one_change() {
+    let mut d = blocks(&[2, 2]);
+    let was = d.clone();
+    let order: Vec<Id> = d.block_order().into_iter().rev().collect();
+    d.set_order_over(own(), &order, order[0]).unwrap();
+    assert_eq!(d.block_order(), order);
+    assert_eq!(d.change_total(), was.change_total() + 1);
+    assert_eq!(d.order.scope, Some(order[0]));
+    assert_eq!(
+        Document::parse(&d.to_shared_text().unwrap()).unwrap().order,
+        d.order
+    );
+    // A Rebalance after it is for all.
+    d.rebalance(own());
+    assert_eq!(d.order.scope, None);
+    let twice = [order[0], order[0]];
+    let refused = d.set_order_over(own(), &twice, order[0]);
+    assert_eq!(refused, Err(LineError::BadOrder));
+}

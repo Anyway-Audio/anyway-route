@@ -385,10 +385,9 @@ pub struct LineGroup<'a> {
     pub seated: bool,
     /// This engine's index in the block's fresh order; None where it is not in it.
     pub place: Option<usize>,
-    /// Until then this engine stays out of the block (Take over now, Rebalance: Task 8a).
+    /// Until then this engine stays out of the block: a person had it moved (Take over now,
+    /// Rebalance).
     pub yield_until: Option<u64>,
-    /// It opens after one window with nobody heard, wherever it is placed.
-    pub forced: bool,
     /// The chain has no other engine: a copy is nobody's word (the SSRC is in every
     /// packet, for all to copy), so it goes on beside one.
     pub alone: bool,
@@ -429,7 +428,6 @@ pub enum OnLine {
 /// | Sends, `yield_until` not past | anybody or nobody | stops: `Standby` |
 /// | Waits, not `settled` | anybody or nobody | waits |
 /// | Waits, `seated` | nobody | opens: the placement seats it once the sender's presence is gone |
-/// | Waits, `forced`, not seated | nobody for one [`LINE_WATCH_MS`] | opens |
 /// | Waits, not seated, `place` = k | nobody for (k + 2) x [`LINE_WATCH_MS`] | opens |
 /// | Waits | anybody | waits: `Standby` or `Taken` |
 ///
@@ -474,8 +472,7 @@ pub fn line(g: LineGroup<'_>, heard: &[Heard]) -> OnLine {
                 return OnLine::Standby(a);
             }
             let need = match g.place {
-                _ if g.seated || (g.forced && g.alone) => Some(0),
-                _ if g.forced => Some(LINE_WATCH_MS),
+                _ if g.seated => Some(0),
                 Some(k) => Some((k as u64 + 2) * LINE_WATCH_MS),
                 None => None,
             };
@@ -653,13 +650,12 @@ mod tests {
         let c = |n: u8| (n, LINE);
         let x = |n: u8| (n, 5);
         let place_of = |a: Ipv4Addr| a.octets()[3].checked_sub(20).map(usize::from);
-        // (what, stands, seated, yield_until, forced, settled, quiet, heard, at place 0, 1, 2)
+        // (what, stands, seated, yield_until, settled, quiet, heard, at place 0, 1, 2)
         type Row = (
             &'static str,
             Stands,
             bool,
             Option<u64>,
-            bool,
             bool,
             Option<u64>,
             Vec<(u8, u32)>,
@@ -669,30 +665,28 @@ mod tests {
         let waits = Stands::Waits;
         #[rustfmt::skip]
         let rows: Vec<Row> = vec![
-            ("sends, nobody", Settled(0), false, None, false, true, Some(0), vec![], [Ours, Ours, Ours]),
-            ("just opened, nobody", New(100), true, None, false, true, Some(0), vec![], [Ours, Ours, Ours]),
-            ("sends, its own packets", Settled(0), false, None, false, true, Some(0), vec![c(10)], [Ours, Ours, Ours]),
-            ("sends, a copy from place 1", Settled(0), true, None, false, true, Some(0), vec![c(21)], [Beside(at(21)), Ours, Standby(at(21))]),
-            ("just opened, a copy from place 0", New(0), true, None, false, true, Some(0), vec![c(20)], [Ours, Standby(at(20)), Standby(at(20))]),
-            ("sends, a copy of no place: the lower address", Settled(0), true, None, false, true, Some(0), vec![c(9)], [Standby(at(9)); 3]),
-            ("sends, a stranger", Settled(0), true, None, false, true, Some(0), vec![x(9)], [Intruder(at(9)); 3]),
-            ("just opened, a stranger: it was first", New(100), true, None, false, true, Some(0), vec![x(9)], [Taken(at(9)); 3]),
-            ("sends, yields, nobody", Settled(0), true, Some(2_000), false, true, Some(0), vec![], [Waits; 3]),
-            ("sends, yields, a copy later", Settled(0), true, Some(2_000), false, true, Some(0), vec![c(22)], [Standby(at(22)), Standby(at(22)), Waits]),
-            ("sends, yielded before", Settled(0), true, Some(1_000), false, true, Some(0), vec![], [Ours; 3]),
-            ("waits, not settled", waits, true, None, true, false, Some(60_000), vec![], [Waits; 3]),
-            ("waits, seated, nobody", waits, true, None, false, true, Some(0), vec![], [Ours; 3]),
-            ("waits, forced, not yet", waits, false, None, true, true, Some(w - 1), vec![], [Waits; 3]),
-            ("waits, forced", waits, false, None, true, true, Some(w), vec![], [Ours; 3]),
-            ("waits, seated, before any window", waits, true, None, false, true, None, vec![], [Waits; 3]),
-            ("waits, seated, yields", waits, true, Some(2_000), false, true, Some(w), vec![], [Waits; 3]),
-            ("waits, not seated, two windows", waits, false, None, false, true, Some(2 * w), vec![], [Ours, Waits, Waits]),
-            ("waits, not seated, three windows", waits, false, None, false, true, Some(3 * w), vec![], [Ours, Ours, Waits]),
-            ("waits, not seated, four windows", waits, false, None, false, true, Some(4 * w), vec![], [Ours; 3]),
-            ("waits, a copy", waits, true, None, false, true, Some(60_000), vec![c(30)], [Standby(at(30)); 3]),
-            ("waits, a stranger", waits, true, None, true, true, Some(60_000), vec![x(30), c(31)], [Taken(at(30)); 3]),
+            ("sends, nobody", Settled(0), false, None, true, Some(0), vec![], [Ours, Ours, Ours]),
+            ("just opened, nobody", New(100), true, None, true, Some(0), vec![], [Ours, Ours, Ours]),
+            ("sends, its own packets", Settled(0), false, None, true, Some(0), vec![c(10)], [Ours, Ours, Ours]),
+            ("sends, a copy from place 1", Settled(0), true, None, true, Some(0), vec![c(21)], [Beside(at(21)), Ours, Standby(at(21))]),
+            ("just opened, a copy from place 0", New(0), true, None, true, Some(0), vec![c(20)], [Ours, Standby(at(20)), Standby(at(20))]),
+            ("sends, a copy of no place: the lower address", Settled(0), true, None, true, Some(0), vec![c(9)], [Standby(at(9)); 3]),
+            ("sends, a stranger", Settled(0), true, None, true, Some(0), vec![x(9)], [Intruder(at(9)); 3]),
+            ("just opened, a stranger: it was first", New(100), true, None, true, Some(0), vec![x(9)], [Taken(at(9)); 3]),
+            ("sends, yields, nobody", Settled(0), true, Some(2_000), true, Some(0), vec![], [Waits; 3]),
+            ("sends, yields, a copy later", Settled(0), true, Some(2_000), true, Some(0), vec![c(22)], [Standby(at(22)), Standby(at(22)), Waits]),
+            ("sends, yielded before", Settled(0), true, Some(1_000), true, Some(0), vec![], [Ours; 3]),
+            ("waits, not settled", waits, true, None, false, Some(60_000), vec![], [Waits; 3]),
+            ("waits, seated, nobody", waits, true, None, true, Some(0), vec![], [Ours; 3]),
+            ("waits, seated, before any window", waits, true, None, true, None, vec![], [Waits; 3]),
+            ("waits, seated, yields", waits, true, Some(2_000), true, Some(w), vec![], [Waits; 3]),
+            ("waits, not seated, two windows", waits, false, None, true, Some(2 * w), vec![], [Ours, Waits, Waits]),
+            ("waits, not seated, three windows", waits, false, None, true, Some(3 * w), vec![], [Ours, Ours, Waits]),
+            ("waits, not seated, four windows", waits, false, None, true, Some(4 * w), vec![], [Ours; 3]),
+            ("waits, a copy", waits, true, None, true, Some(60_000), vec![c(30)], [Standby(at(30)); 3]),
+            ("waits, a stranger", waits, true, None, true, Some(60_000), vec![x(30), c(31)], [Taken(at(30)); 3]),
         ];
-        for (what, stands, seated, yield_until, forced, settled, quiet_ms, heard, want) in rows {
+        for (what, stands, seated, yield_until, settled, quiet_ms, heard, want) in rows {
             for (k, want) in want.into_iter().enumerate() {
                 let ours = [at(20 + k as u8), at(10)];
                 let from: Vec<u8> = heard.iter().map(|h| h.0).collect();
@@ -705,7 +699,6 @@ mod tests {
                     seated,
                     place: Some(k),
                     yield_until,
-                    forced,
                     alone: false,
                     settled,
                     now_ms: 1_500,
@@ -715,7 +708,7 @@ mod tests {
                 assert_eq!(line(g, &all), want, "{what}, at place {k}");
             }
         }
-        // Not in the order at all: it never opens by itself, only seated or forced.
+        // Not in the order at all: it never opens by itself, only seated.
         let g = LineGroup {
             ours: &[at(10)],
             ssrc: LINE,
@@ -723,7 +716,6 @@ mod tests {
             seated: false,
             place: None,
             yield_until: None,
-            forced: false,
             alone: false,
             settled: true,
             now_ms: 0,

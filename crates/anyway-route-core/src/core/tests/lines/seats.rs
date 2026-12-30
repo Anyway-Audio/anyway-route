@@ -148,7 +148,7 @@ fn a_node_back_from_down_takes_the_new_order_before_it_opens_anything() {
     // Meanwhile the last two are put on top.
     let order = [&zones[4..], &zones[..4], &own[..]].concat();
     let now = n.now;
-    n.cores[1].set_order_by_hand(now, &order).unwrap();
+    n.cores[1].set_block_order(now, now, &order, false).unwrap();
     n.run(2 * PEER_READ_MS);
     let already = n.opened.len();
     n.back(2);
@@ -204,4 +204,155 @@ fn the_sources_of_a_seated_block_come_before_those_it_backs_up() {
     assert_eq!(senders(&n, 1, own), [1]);
     let now = received(&n);
     assert!(now.len() == 4 && now.contains(&"E".to_string()), "{now:?}");
+}
+
+/// Steps on for `ms`: for how long nobody sent block `b`, as the engines that run hear it. Two never
+/// send it at once.
+fn never_two(n: &mut Net, b: Id, ms: u64) -> u64 {
+    let mut none = 0;
+    for _ in 0..ms / 100 {
+        n.step();
+        match senders(n, 0, b).len() {
+            0 => none += 100,
+            1 => {}
+            _ => panic!("two send at {}", n.now),
+        }
+    }
+    none
+}
+
+/// The longest a block is silent when a person has it moved: the engine that sends it hears of it
+/// within a second, and stops; the other hears that.
+const MOVE_MS: u64 = 1_500;
+
+#[test]
+fn rebalance_puts_a_block_back_on_its_home_and_never_has_two_senders() {
+    for engines in [2, 3] {
+        for (after, by) in [(0, 0), (300, 1), (700, 1), (900, usize::from(engines) - 1)] {
+            let mut n = net(&format!("seats-again-{engines}-{after}"), engines, &[]);
+            let b = blocks(&mut n, 0, 1)[0];
+            chain(&mut n, &(0..usize::from(engines)).collect::<Vec<_>>());
+            n.run(20_000);
+            n.cut(0);
+            n.run(10_000);
+            n.back(0);
+            n.run(20_000 + after);
+            assert_eq!(
+                senders(&n, 0, b),
+                [1],
+                "the home that is back takes nothing"
+            );
+            let now = n.now;
+            n.cores[by].rebalance(now, now).unwrap();
+            let none = never_two(&mut n, b, 20_000);
+            assert_eq!(senders(&n, 0, b), [0]);
+            assert!(none <= MOVE_MS, "silent for {none} ms");
+        }
+    }
+}
+
+#[test]
+fn a_rebalance_seen_twice_is_applied_once() {
+    let mut n = net("seats-once", 2, &[]);
+    let b = blocks(&mut n, 0, 1)[0];
+    chain(&mut n, &[0, 1]);
+    n.run(20_000);
+    let now = n.now;
+    n.cores[1].rebalance(now, now).unwrap();
+    n.run(20_000);
+    // Its home fails, and comes back with the count in its file: that was followed already.
+    n.cut(0);
+    n.run(10_000);
+    n.back(0);
+    assert_eq!(never_two(&mut n, b, 30_000), 0);
+    assert_eq!(senders(&n, 0, b), [1]);
+}
+
+#[test]
+fn take_over_never_has_two_senders() {
+    let mut n = net("seats-over", 3, &[0]);
+    let zones = blocks(&mut n, 0, 3);
+    n.run(20_000);
+    // The conductor is not in the chain yet.
+    let (now, to) = (n.now, n.id(2));
+    n.cores[0].take_over(now, now, to).unwrap();
+    for _ in 0..200 {
+        n.step();
+        assert!(zones.iter().all(|z| senders(&n, 0, *z).len() <= 1));
+    }
+    assert!(zones.iter().all(|z| senders(&n, 0, *z) == [2]));
+    // Back again, asked on the one that gives them up; and one that is not heard takes nothing over.
+    let (now, to) = (n.now, n.id(0));
+    n.cores[2].take_over(now, now, to).unwrap();
+    let none = never_two(&mut n, zones[0], 20_000);
+    assert!(none <= MOVE_MS, "silent for {none} ms");
+    assert!(zones.iter().all(|z| senders(&n, 0, *z) == [0]));
+    n.cut(2);
+    n.run(10_000);
+    let (now, to) = (n.now, n.id(2));
+    let refused = n.cores[0].take_over(now, now, to).unwrap_err();
+    assert!(matches!(refused, Refused::Line(LineError::NobodyHere)));
+}
+
+/// Two small engines, full: the last two of the first's blocks are silent since the third was cut.
+fn full(tag: &str) -> (Net, Vec<Id>) {
+    let mut n = net(tag, 3, &[0, 1]);
+    let zones = blocks(&mut n, 2, 10);
+    chain(&mut n, &[0, 1, 2]);
+    n.run(20_000);
+    n.cut(2);
+    n.run(20_000);
+    let by: Vec<usize> = zones.iter().map(|z| senders(&n, 0, *z).len()).collect();
+    assert_eq!(by, [1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    (n, zones)
+}
+
+#[test]
+fn a_reorder_that_silences_a_block_moves_that_one_and_no_other() {
+    let (mut n, zones) = full("seats-drag");
+    let was: Vec<Vec<usize>> = zones.iter().map(|z| senders(&n, 0, *z)).collect();
+    // The last is dragged to the third place.
+    let mut order = zones.clone();
+    let last = order.pop().unwrap();
+    order.insert(2, last);
+    let (now, already) = (n.now, n.opened.len());
+    n.cores[1].set_block_order(now, now, &order, true).unwrap();
+    for _ in 0..200 {
+        n.step();
+        assert!(zones.iter().all(|z| senders(&n, 0, *z).len() <= 1));
+        for (z, was) in zones.iter().zip(&was).take(7) {
+            assert_eq!(senders(&n, 0, *z), *was, "no other block moves");
+        }
+    }
+    // The lowest that played makes room, on its engine.
+    assert_eq!(senders(&n, 0, last), was[7]);
+    assert_eq!(senders(&n, 0, zones[7]), [0; 0]);
+    assert_eq!(senders(&n, 0, zones[8]), [0; 0]);
+    assert_eq!(n.opened.len(), already + 1);
+}
+
+#[test]
+fn a_reorder_that_silences_nothing_moves_nothing() {
+    let (mut n, zones) = full("seats-order");
+    let was: Vec<Vec<usize>> = zones.iter().map(|z| senders(&n, 0, *z)).collect();
+    let up: Vec<Id> = zones.iter().rev().copied().collect();
+    let already = n.opened.len();
+    // Two that play change places, though the answer to a question is given; then all of them, without.
+    let mut two = zones.clone();
+    two.swap(0, 1);
+    for (order, take_over) in [(two, true), (up, false)] {
+        let now = n.now;
+        n.cores[0]
+            .set_block_order(now, now, &order, take_over)
+            .unwrap();
+        n.run(20_000);
+        let by: Vec<Vec<usize>> = zones.iter().map(|z| senders(&n, 0, *z)).collect();
+        assert_eq!(by, was);
+        // Passed to every engine heard.
+        for i in [0, 1] {
+            let doc = n.cores[i].lines().unwrap().document.unwrap();
+            assert_eq!(doc.block_order(), order);
+        }
+    }
+    assert_eq!(n.opened.len(), already);
 }

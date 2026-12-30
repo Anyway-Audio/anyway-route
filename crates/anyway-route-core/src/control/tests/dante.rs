@@ -709,3 +709,42 @@ fn get_dante_presence_tells_the_document_held_and_what_is_sent() {
     assert_eq!((p.max_blocks, p.max_channels), (16, 128));
     assert_eq!(p, c.presence());
 }
+
+/// Methods 3.35, 3.37 and 3.38, by one engine alone: what they change in the document, what the
+/// history says, and what is refused.
+#[test]
+fn take_over_the_order_and_rebalance_over_aes70() {
+    let mut l = Lines::new("dante-order", 40_000);
+    let (a, b) = (
+        l.add("Stage amps").unwrap().uid,
+        l.add("Foyer").unwrap().uid,
+    );
+    let count = |l: &Lines| {
+        let core = lock(&l.core);
+        let doc = core.lines().unwrap().document.unwrap();
+        (doc.block_order(), doc.order.rebalance)
+    };
+    let order = |l: &mut Lines, uids: Vec<[u8; 16]>, over: bool| -> Result<(), OcaStatus> {
+        l.call(en::SET_DANTE_BLOCK_ORDER, &(uids, over))
+    };
+    order(&mut l, vec![b, a], false).unwrap();
+    assert_eq!(count(&l), (vec![Id(b), Id(a)], 0));
+    assert!(said(&l.core).contains("the order of the Dante output blocks is Foyer, Stage amps"));
+    // Both are sent: nothing is to be taken over, whatever a page asks.
+    order(&mut l, vec![a, b], true).unwrap();
+    assert_eq!(count(&l), (vec![Id(a), Id(b)], 0));
+    for wrong in [vec![a, a], vec![a, [7; 16]]] {
+        assert!(order(&mut l, wrong, true).is_err());
+    }
+    let done: Result<(), _> = l.call(en::REBALANCE_DANTE_BLOCKS, &());
+    done.unwrap();
+    assert_eq!(count(&l).1, 1);
+    let own = lock(&l.core).own_line_id().unwrap().0;
+    let done: Result<(), _> = l.call(en::TAKE_OVER_DANTE_BLOCKS, &(own,));
+    done.unwrap();
+    assert_eq!(count(&l).1, 2);
+    // One that nobody has found.
+    let nobody: Result<(), _> = l.call(en::TAKE_OVER_DANTE_BLOCKS, &([7u8; 16],));
+    assert!(nobody.is_err());
+    assert_eq!(count(&l).1, 2);
+}

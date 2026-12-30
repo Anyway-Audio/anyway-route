@@ -47,7 +47,7 @@ pub(super) fn refused(e: LineError) -> FaceRefused {
         | LineError::Moved(_)
         | LineError::Ahead => FaceRefused::BadText,
         LineError::TooLong { .. } => FaceRefused::TooLong,
-        LineError::NotHere | LineError::NotBuilt(_) => FaceRefused::NotImplemented,
+        LineError::NotHere => FaceRefused::NotImplemented,
         LineError::Looking(_) => FaceRefused::NotYet,
         LineError::Paired(_)
         | LineError::OtherSystem(_)
@@ -77,16 +77,16 @@ pub(super) fn edit(
     change: &Change,
 ) -> Option<Result<Applied, Refused>> {
     let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
-    // Built in a later task of the blocks; until then refused, and said.
-    let mut later =
-        |what: &'static str| Err(core.line_refused(unix_ms, LineError::NotBuilt(what).into()));
     Some(match change {
         Change::SetDanteBlockDelay { uid, ms } => {
             done(core.set_block_delay(now_ms, unix_ms, Id(*uid), *ms))
         }
-        Change::TakeOverDanteBlocks(_) => later("Take over now"),
-        Change::SetDanteBlockOrder { .. } => later("the order of the blocks"),
-        Change::RebalanceDanteBlocks => later("Rebalance"),
+        Change::TakeOverDanteBlocks(to) => done(core.take_over(now_ms, unix_ms, Id(*to))),
+        Change::SetDanteBlockOrder { uids, take_over } => {
+            let order: Vec<Id> = uids.iter().map(|b| Id(*b)).collect();
+            done(core.set_block_order(now_ms, unix_ms, &order, *take_over))
+        }
+        Change::RebalanceDanteBlocks => done(core.rebalance(now_ms, unix_ms)),
         Change::AddDanteBlock {
             name,
             channels,

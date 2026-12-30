@@ -57,7 +57,8 @@ before = ["1-88776655"]
 
 [order]                                      # the blocks' priority, a version as the chain is
 blocks = ["c4ca4238a0b923820dcc509a6f75849b"]
-rebalance = 1                                # how often Rebalance was pressed
+rebalance = 1                                # how often Rebalance or Take over now was pressed
+# scope = "c4ca4238a0b923820dcc509a6f75849b"   # the last was for this one block, dragged above one that plays
 by = "0123456789abcdef0123456789abcdef"
 
 [order.changes]

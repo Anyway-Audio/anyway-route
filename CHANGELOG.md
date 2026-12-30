@@ -48,6 +48,12 @@ listed at its end.
   engine's document (or waited 2.5 s).
 - An engine with the small profile holds the whole document of its chain, also with more blocks or
   sources than it can carry itself, and sends the blocks seated on it before it backs up others.
+- **Take over now, Rebalance and the order of blocks** (methods 3.35, 3.38 and 3.37). Take over now
+  makes an engine the home of every block it can carry; Rebalance puts each block back on its home, the
+  rest where they fit best. A new order moves nothing that plays, unless a silent block is dragged above
+  one that plays and the person says yes: then that one takes over, the lowest goes silent, and no other
+  moves. The engine that sends a block stops before the other starts: about a second of silence, never
+  two senders.
 - `--kind node|conductor` says what kind of engine this is (default: conductor on macOS, Windows
   and Linux on x86_64 with the ordinary profile; node otherwise).
 - SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves

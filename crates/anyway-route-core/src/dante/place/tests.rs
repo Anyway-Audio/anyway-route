@@ -507,7 +507,6 @@ fn group<'a>(
         seated: p.seats.get(&b) == Some(&me),
         place: order.iter().position(|e| *e == me),
         yield_until: None,
-        forced: false,
         alone: false,
         settled: true,
         now_ms: 100_000,

@@ -119,6 +119,7 @@ pub fn read(text: &str, name: MigratedName) -> Result<Document, ReadError> {
     let mut order = Order {
         blocks: by_number.into_iter().map(|(_, uid)| uid).collect(),
         rebalance: 0,
+        scope: None,
         changes: Changes::from([(old.chain.by, 1)]),
         by: old.chain.by,
         past: Past::default(),

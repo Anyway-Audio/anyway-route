@@ -382,7 +382,7 @@ fn two_engines_changed_apart_end_with_one_document_and_one_report() {
         .rename_block(now, now, one, "Stage amps")
         .unwrap();
     n.cores[0]
-        .set_order_by_hand(now, &[blocks[1], blocks[0]])
+        .set_block_order(now, now, &[blocks[1], blocks[0]], false)
         .unwrap();
     n.cores[1]
         .rename_block(now, now, one, "Stage left")
@@ -563,8 +563,10 @@ fn two_engines_both_ordering_blocks_apart_keep_one_order_and_name_the_other() {
         [blocks[2], blocks[0], blocks[1]],
         [blocks[1], blocks[2], blocks[0]],
     );
-    n.cores[0].set_order_by_hand(now, &first).unwrap();
-    n.cores[1].set_order_by_hand(now, &second).unwrap();
+    n.cores[0].set_block_order(now, now, &first, false).unwrap();
+    n.cores[1]
+        .set_block_order(now, now, &second, false)
+        .unwrap();
     n.run(PEER_READ_MS);
     n.half[1] = 0;
     n.found();
@@ -606,7 +608,9 @@ fn an_order_made_on_an_old_copy_and_lost_is_told() {
             0 => [blocks[1], blocks[0]],
             _ => [blocks[0], blocks[1]],
         };
-        n.cores[1].set_order_by_hand(n.now, &order).unwrap();
+        n.cores[1]
+            .set_block_order(n.now, n.now, &order, false)
+            .unwrap();
         n.step();
     }
     n.run(2 * PEER_READ_MS);
@@ -623,7 +627,9 @@ fn an_order_made_on_an_old_copy_and_lost_is_told() {
     } else {
         lost
     };
-    n.cores[1].set_order_by_hand(n.now, &lost).unwrap();
+    n.cores[1]
+        .set_block_order(n.now, n.now, &lost, false)
+        .unwrap();
     n.run(PEER_READ_MS);
     n.half[1] = 0;
     n.found();

@@ -200,5 +200,63 @@ pub fn place(
     out
 }
 
+/// The blocks that move when a person has them rebalanced, each with the engine that is to send it
+/// (None: nobody any more), from who sends them `now`. All, as [`place`] puts them with nothing
+/// sticky; or, with `scope`, that one block, which nobody sends: onto the engine where it displaces
+/// what is lowest in the order, and of that no more than it needs the room of.
+pub fn moves(
+    doc: &Document,
+    heard: &BTreeMap<Id, Presence>,
+    now: &Placement,
+    scope: Option<Id>,
+) -> BTreeMap<Id, Option<Id>> {
+    let Some(uid) = scope else {
+        let fresh = place(doc, heard, &BTreeMap::new(), true);
+        let all = doc.lines.iter().map(|b| (b.uid, fresh.seats.get(&b.uid)));
+        let away = all.filter(|(b, to)| now.seats.get(b) != *to);
+        return away.map(|(b, to)| (b, to.copied())).collect();
+    };
+    let order = doc.block_order();
+    let at = |b: Id| order.iter().position(|o| *o == b);
+    let (Some(b), None) = (doc.line(uid), now.seats.get(&uid)) else {
+        return BTreeMap::new();
+    };
+    let over = |(k, e): (usize, Id)| {
+        let p = &heard[&e];
+        let mut load = Load::default();
+        // What it sends, top first.
+        let mut its: Vec<&Line> = order
+            .iter()
+            .filter(|o| now.seats.get(o) == Some(&e))
+            .filter_map(|o| doc.line(*o))
+            .collect();
+        for l in &its {
+            load.blocks += 1;
+            load.channels += usize::from(l.channels);
+        }
+        let mut out = Vec::new();
+        while !has_room(p, load, b) {
+            let last = its.pop().filter(|l| at(l.uid) > at(uid))?;
+            load.blocks -= 1;
+            load.channels -= usize::from(last.channels);
+            out.push(last.uid);
+        }
+        let highest = out.last().and_then(|l| at(*l)).unwrap_or(usize::MAX);
+        let late = arrives_too_late(b, p);
+        Some(((late, std::cmp::Reverse(highest), out.len(), k), e, out))
+    };
+    let all = fresh_order(doc, b, heard).into_iter().enumerate();
+    let best = all.filter_map(over).min_by_key(|(key, ..)| *key);
+    best.map_or(BTreeMap::new(), |(_, e, out)| {
+        let gone = out.into_iter().map(|b| (b, None));
+        gone.chain([(uid, Some(e))]).collect()
+    })
+}
+
+/// Whether a source of the block is known to arrive too late at an engine for the block's delay.
+pub fn arrives_too_late(block: &Line, p: &Presence) -> bool {
+    fit(block, p) == 2
+}
+
 #[cfg(test)]
 mod tests;
