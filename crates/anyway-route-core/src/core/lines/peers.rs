@@ -227,7 +227,7 @@ impl Core {
         self.store = store.with_mode(mode);
     }
 
-    /// The file of the Dante lines can no longer be saved, or (`mended`) can again.
+    /// The file of the Dante output blocks can no longer be saved, or (`mended`) can again.
     pub(crate) fn break_dante_file(&mut self, mended: Option<DanteStore>) -> Option<DanteStore> {
         let l = self.lines.as_mut()?;
         let broken = DanteStore::beside(Path::new("/dev/null/patch.toml"), Mode::Normal);

@@ -364,8 +364,8 @@ pub enum Call {
     Delete { id: u32 },
     /// ApplyEndpointCommand(id, Start).
     Start { id: u32 },
-    /// SetDanteRoute(uid, channel, source): what a channel of a Dante line carries; an empty source is
-    /// silence.
+    /// SetDanteRoute(uid, channel, source): what a channel of a Dante output block carries; an
+    /// empty source is silence.
     DanteRoute {
         uid: [u8; 16],
         channel: u16,

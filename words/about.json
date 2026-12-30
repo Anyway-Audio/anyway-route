@@ -143,29 +143,8 @@
     "note": "After a setting: the device may ask to be restarted.",
     "places": []
   },
-  "dante_link_two": {
-    "note": "As dante_link_one, for two channels.",
-    "places": [
-      { "name": "device", "kind": "name", "example": "Stage left amp" }
-    ]
-  },
-  "dante_link_to": {
-    "note": "After dante_link_one; to subscribe is Dante Controller’s word for connecting a receiver to a transmitter.",
-    "places": [
-      { "name": "name", "kind": "name", "example": "Anyway Out 1" }
-    ]
-  },
-  "dante_help": {
-    "note": "A link to the guide.",
-    "places": []
-  },
   "dante_starting": {
     "note": "The computer begins to send.",
-    "places": []
-  },
-  "dante_carry_here": {
-    "note": "A button: this computer sends to the Dante devices from now on. The engine’s alerts name it in English, so it stays.",
-    "keep": ["Send from this computer"],
     "places": []
   },
   "dante_looking": {

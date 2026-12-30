@@ -25,14 +25,14 @@
 //! On a send thread, Anyway Route's own code allocates nothing, takes no lock and prints nothing,
 //! except at a caught panic, and a try-lock (it never waits) when the session announces a new
 //! version, to copy the announced text for the RAVENNA listing into room made at the open, and
-//! another when a Dante line is described anew, to take its new name and channel names, which
-//! Anyway Stream's `SendSession::describe` then makes a new description of (it allocates, once
-//! per rename or label). Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
-//! does: it builds each SAP announcement in a new buffer (at 1, 2, 4, 8 and 16 s, then every
-//! 30 s), locks the PTP service once a second on a send timed by PTP (`status()`, for the
-//! grandmaster) and builds a new description when the grandmaster changes, reads the system's
-//! sleep states once per process at its first wait, and grows its packet buffer at the first
-//! packet. Those are Paradiso's to remove.
+//! another when a Dante output block is described anew, to take its new name and channel names,
+//! which Anyway Stream's `SendSession::describe` then makes a new description of (it allocates,
+//! once per rename or label). Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
+//! does: it builds each SAP announcement in a new buffer (at 1, 2, 4, 8 and 16 s, then every 30 s),
+//! locks the PTP service once a second on a send timed by PTP (`status()`, for the grandmaster) and
+//! builds a new description when the grandmaster changes, reads the system's sleep states once per
+//! process at its first wait, and grows its packet buffer at the first packet. Those are Paradiso's
+//! to remove.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -87,11 +87,11 @@ pub trait SendPath: Send {
     /// Closes the send's path, if it has one. `Withdraw` also takes down an announcement left up
     /// by an earlier `LeaveAnnounced`; with neither path nor announcement it does nothing.
     fn close(&mut self, id: u32, how: Close);
-    /// Gives the open Dante line `id` a new name and channel names, as a new version of its
+    /// Gives the open Dante output block `id` a new name and channel names, as a new version of its
     /// session, while it goes on sending (`SendAction::Describe`). A path that cannot reports the
     /// send as one that died, so that it is opened again; one with no such open send does
-    /// nothing (its next open is made with the new ones). A path that sends no Dante lines is
-    /// never asked.
+    /// nothing (its next open is made with the new ones). A path that sends no Dante output blocks
+    /// is never asked.
     fn describe(&mut self, _id: u32, _name: &str, _channel_names: &[String]) {}
     /// One report per open path.
     fn reports(&mut self) -> Vec<(u32, SendReport)>;
@@ -117,12 +117,12 @@ pub trait SendPath: Send {
     fn input_gaps(&self) -> (u64, u64) {
         (0, 0)
     }
-    /// What each channel of an open Dante line carries from now on (None: silence).
+    /// What each channel of an open Dante output block carries from now on (None: silence).
     fn set_taps(&mut self, _line: u32, _taps: Vec<Option<Tap>>) -> Result<(), String> {
-        Err("this path sends no Dante lines".to_string())
+        Err("this path sends no Dante output blocks".to_string())
     }
-    /// What the relay of each open Dante line has counted, with the generation of its open; and frees
-    /// the taps that were replaced.
+    /// What the relay of each open Dante output block has counted, with the generation of its open;
+    /// and frees the taps that were replaced.
     fn relayed(&mut self) -> Vec<(u32, u64, Vec<RelayCounts>)> {
         Vec::new()
     }
@@ -245,7 +245,7 @@ struct Running {
     /// The session this one replaces, parked with its announcement up, until this one has
     /// announced itself.
     predecessor: Option<SendSession>,
-    /// The other end of its feed, where it is a Dante line.
+    /// The other end of its feed, where it is a Dante output block.
     relay: Option<RelayControl>,
     /// The name it was last described with, for `stream` once the send thread has taken it.
     described_name: Option<String>,
@@ -253,7 +253,8 @@ struct Running {
     descriptions: u64,
 }
 
-/// A Dante line's feed: what other streams bring. (Its missing audio is counted by the relay.)
+/// A Dante output block's feed: what other streams bring. (Its missing audio is counted by the
+/// relay.)
 impl SendFeed for RelaySource {}
 
 impl Running {
@@ -417,7 +418,7 @@ pub struct SessionSends {
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
-    /// Those that are Dante lines, parked or not.
+    /// Those that are Dante output blocks, parked or not.
     lines_parked: BTreeSet<u32>,
     /// Threads that did not end when told to.
     left: Vec<Left>,
@@ -742,7 +743,7 @@ impl SendPath for SessionSends {
         if control.is_some() {
             self.lines_parked.insert(spec.id);
         }
-        // Nor a Dante line: a Dante device takes what SAP announces.
+        // Nor a Dante output block: a Dante device takes what SAP announces.
         let listed = spec.group.is_multicast() && control.is_none();
         if let Some(listing) = self.listing.as_mut().filter(|_| listed) {
             listing.list(spec.id, stream.session_id, &stream.name, &announced);
@@ -945,7 +946,7 @@ impl SendPath for SessionSends {
     fn level_points(&self, points: &mut Points) {
         let input = self.source.as_ref().and_then(|s| s.input_point());
         points.inputs = input.map(|p| (self.source_number, p));
-        // (A Dante line is no endpoint: its ID says nothing to a controller.)
+        // (A Dante output block is no endpoint: its ID says nothing to a controller.)
         points.sends = self
             .running
             .iter()

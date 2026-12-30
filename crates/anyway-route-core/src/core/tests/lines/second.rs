@@ -99,7 +99,7 @@ fn lines_are_not_handed_to_a_computer_that_sends_fewer() {
         d.set_chain(computer(1), one(OWN, "Small")).unwrap();
         let refused = give(&mut r, &d).unwrap_err().to_string();
         assert!(
-            refused.contains("10 Dante lines, and this computer sends 4"),
+            refused.contains("10 Dante output blocks, and this engine sends 4"),
             "{refused}"
         );
         r.run(5_000);
@@ -178,7 +178,7 @@ fn a_document_that_relieves_a_computer_silences_none_of_its_lines() {
     let seq = r.c.history().last_seq();
     let refused = give(&mut r, &other).unwrap_err().to_string();
     assert!(
-        refused.contains("18 Dante lines, and this computer sends 16: remove 2"),
+        refused.contains("18 Dante output blocks, and this engine sends 16: remove 2"),
         "{refused}"
     );
     assert!(
@@ -515,7 +515,7 @@ fn a_document_that_is_not_saved_leaves_no_copy() {
     fs::create_dir(r.d.0.join("dante.toml.tmp")).unwrap();
     let why = give(&mut r, &d).unwrap_err().to_string();
     assert!(
-        why.starts_with("the Dante lines could not be saved: "),
+        why.starts_with("the Dante output blocks could not be saved: "),
         "{why}"
     );
     assert!(!r.d.0.join("dante.toml.before").exists());

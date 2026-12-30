@@ -456,7 +456,7 @@ pub struct Runner {
     level_hub: Option<Arc<LevelHub>>,
     /// The computer's other sound outputs, until the engine takes them (see set_outputs).
     outputs: Option<Outputs>,
-    /// What the Dante lines receive and hear.
+    /// What the Dante output blocks receive and hear.
     lines: lines::LineSide,
 }
 
@@ -2340,7 +2340,7 @@ impl Runner {
             && !self.domains_joined().any(|d| d == domain)
     }
 
-    /// The PTP domains of the joins held, the Dante lines' sources too.
+    /// The PTP domains of the joins held, the Dante output blocks' sources too.
     fn domains_joined(&self) -> impl Iterator<Item = u8> + '_ {
         let joins = self.held.values().chain(self.lines.joins());
         joins.filter_map(|h| h.domain)

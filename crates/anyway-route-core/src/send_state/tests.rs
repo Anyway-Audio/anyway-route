@@ -2030,6 +2030,39 @@ fn one_that_stands_by_finds_what_is_wrong_with_the_line() {
     }
 }
 
+/// A backup listens for 0.1 s every 5 s: what is lost is counted in each of those, as nothing is known of
+/// what came between. (The lab's half_dead, 2026-12-30: said in one run of two.) One bad one is no loss.
+#[test]
+fn a_backup_that_listens_now_and_then_finds_what_is_lost_too() {
+    let backs = |sim: &Sim| sim.m.line_backs(LINE).unwrap().clone();
+    let mut sim = standing_by();
+    let now_and_then = |sim: &mut Sim, packets: &[u32]| {
+        for n in packets {
+            sim.at(sim.now + LINE_WATCH_MS - 100);
+            windows(sim, 1, *n, 60, 3, 3);
+            assert_eq!(sim.who(), OnLine::Standby(at(9)));
+        }
+    };
+    sim.m.line_placed(
+        LINE,
+        Placed {
+            seated: false,
+            single: false,
+            ..Placed::default()
+        },
+    );
+    now_and_then(&mut sim, &[100, 100, 98, 100, 30, 100, 100, 20, 100]);
+    assert_eq!(backs(&sim).arrive, None);
+    now_and_then(&mut sim, &[41, 38, 40, 37]);
+    assert!(
+        matches!(backs(&sim).arrive, Some(38..=41)),
+        "{:?}",
+        backs(&sim)
+    );
+    now_and_then(&mut sim, &[100, 100, 100, 100]);
+    assert_eq!(backs(&sim), Backs::default());
+}
+
 #[test]
 fn why_a_line_is_not_sent_is_told() {
     let mut sim = sim(&[]);
@@ -2090,8 +2123,8 @@ fn a_blocks_channel_names_are_its_labels_or_the_channels_numbers() {
     assert_eq!(channel_names(&line), ["Amp L", "2", "3", "4"]);
 }
 
-/// A Dante line whose name or channel names alone change is described anew; anything else that
-/// changes beside them opens it again, and so does a rename of a send from the inputs.
+/// A Dante output block whose name or channel names alone change is described anew; anything else
+/// that changes beside them opens it again, and so does a rename of a send from the inputs.
 #[test]
 fn only_a_lines_name_and_channel_names_are_described_anew() {
     let line = SendSpec {

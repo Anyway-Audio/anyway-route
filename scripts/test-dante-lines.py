@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
-"""Dante lines over a real network stack: sources, engines and a receiver as strict as a Dante
+"""Dante output blocks over a real network stack: sources, engines and a receiver as strict as a Dante
 device (tools/lines-lab), each in a network namespace of its own on one bridge.
 
   scripts/test-dante-lines.py [--build] [SCENARIO ...]     all of them without a name; --list
@@ -682,12 +682,13 @@ def one_channel_deaf(net):
 def half_dead(net):
     "most packets of the one that sends are lost, then all of them come late: the other one says so"
     pair(net)
+    # A backup listens every 5 s, and says it of two windows together.
     net.shape("one", "loss", "60%")
-    told("60 % lost", net.hear(12))
+    told("60 % lost", net.hear(25))
     said = net.said("two")
     assert re.search(r"of 100 packets of Lab Amp 1 (.* )?from 192.0.2.11 only \d+ arrive here", said), said
     net.shape("one", "delay", "100ms")
-    told("100 ms late", net.hear(12))
+    told("100 ms late", net.hear(25))
     assert re.search(r"packets of Lab Amp 1 (.* )?from 192.0.2.11 are \d+ ms late", net.said("two")), net.said("two")
     assert "nothing listens there" not in net.said("two"), net.said("two")
 
@@ -806,7 +807,7 @@ def pi(args):
             print(time.strftime("%H:%M:%S"), f"{whole_} % of one core", by, {k: round(v, 1) for k, v in memory.items()}, flush=True)
             lines = (state / "engine.log").read_text(errors="replace").splitlines()
             for line in lines[said:]:
-                if "alert" in line or "Dante lines" in line or "Anyway Out" in line:
+                if "alert" in line or "Dante output blocks" in line or "Anyway Out" in line:
                     print("   ", line, flush=True)
             said = len(lines)
     finally:

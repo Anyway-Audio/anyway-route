@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The core's Dante lines ([`crate::dante`]): the document they are kept in, a send for each, a
-//! subscription for each source, and what each channel carries from now on. Nothing of it runs
-//! until the program says so ([`Core::carry_lines`]).
+//! The core's Dante output blocks ([`crate::dante`]): the document they are kept in, a send for
+//! each, a subscription for each source, and what each channel carries from now on. Nothing of it
+//! runs until the program says so ([`Core::carry_lines`]).
 //!
 //! The document says what a person chose; all else follows from it at every pass
 //! ([`Core::follow_lines`]).
@@ -62,13 +62,11 @@ const ASK_AGAIN_MS: u64 = 30_000;
 const TELL_AGAIN_MS: u64 = 10_000;
 /// The lines an alert names, and the changes it tells, at most.
 const NAMED: usize = 6;
-/// The panel's button by which a person says that the device found for a line's channel is the right one
-/// (the source it has, given again), and the one that has this computer carry the lines
-/// ([`Core::choose_carrier`]).
+/// The button of a block's own view by which a person says that the device found for its channel is the
+/// right one (the source it has, given again).
 pub const RIGHT_ONE: &str = "It is the right one";
-pub const CARRY_HERE: &str = crate::words::screen::DANTE_CARRY_HERE;
-/// Where that is: on another computer's page it has the name of the one it is for.
-const ON_ITS_PAGE: &str = " under Dante on this computer's own page";
+/// How this engine comes to send blocks that another is to: the page's list of the engines that send.
+pub const ADD_HERE: &str = "add this engine under Engines, in Dante out on the page";
 
 /// The subscription a source is received by.
 struct SourceSub {
@@ -280,7 +278,7 @@ impl Lines {
             return Some(entry!(
                 Error,
                 Stream,
-                "the Dante lines are made by rules {}, which this version does not know: it sends none",
+                "the Dante output blocks are made by rules {}, which this version does not know: it sends none",
                 doc.chain.rules
             ));
         }
@@ -318,8 +316,8 @@ impl Lines {
             }
             LinesLoaded::NotRead(why, copy) => {
                 let then = match copy {
-                    Some(_) => "the copy before it is used, and no line can be changed",
-                    None => "no Dante line is sent, and none can be changed",
+                    Some(_) => "the copy before it is used, and no block can be changed",
+                    None => "no Dante output block is sent, and none can be changed",
                 };
                 let why = entry!(Error, File, "{}: {}", why, then);
                 (self.not_read, self.file) = (Some(why.clone()), Some(why));
@@ -388,7 +386,7 @@ fn carrier(doc: &Document) -> String {
 
 /// Whose a line's packets are that come from `a`, where this computer alone is to send them.
 fn copy_words(a: Ipv4Addr, line: &Line) -> Words {
-    entry!(Error, Stream, "{} sends {}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off, or see Dante on the page", a, own(line))
+    entry!(Error, Stream, "{} sends {}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off, or see Dante out on the page", a, own(line))
 }
 
 /// Words of a subscription's that end in what a person does with one, for a line's channel. `other`: the
@@ -410,7 +408,7 @@ fn right_one(words: Words, other: Option<&str>) -> Words {
         Ok(words) => words.followed_by(entry!(
             Info,
             Stream,
-            "If it is the right one, press {} under Dante",
+            "If it is the right one, press {} at the block, in Dante out",
             RIGHT_ONE
         )),
         Err(words) => words,
@@ -547,14 +545,14 @@ fn delay_words(line: &Line) -> Words {
 
 fn carried_by(name: &str) -> Words {
     let name = line::name(name);
-    entry!(Info, Control, "Dante lines are carried by {}", name)
+    entry!(Info, Control, "Dante output blocks are carried by {}", name)
 }
 
 fn not_taken(from: &Words) -> Words {
     entry!(
         Info,
         Control,
-        "a document of the Dante lines from {} was not taken",
+        "a document of the Dante output blocks from {} was not taken",
         from
     )
 }
@@ -584,10 +582,10 @@ impl Core {
         done
     }
 
-    /// Carries Dante lines from here on, as `dante.toml` beside the patch file says. They go by the
-    /// engine's device ID (are they this computer's to send?) and by the address that they leave from
-    /// (which of the packets on their groups are its own?), so both are given here; a later change of
-    /// address with [`Core::set_own_address`].
+    /// Carries Dante output blocks from here on, as `dante.toml` beside the patch file says. They
+    /// go by the engine's device ID (are they this computer's to send?) and by the address that
+    /// they leave from (which of the packets on their groups are its own?), so both are given here;
+    /// a later change of address with [`Core::set_own_address`].
     pub fn carry_lines(
         &mut self,
         now_ms: u64,
@@ -646,7 +644,7 @@ impl Core {
             let was = d.own_id.replace(own);
             l.unsaved = true;
             if was.is_some() && !d.is_carried_by(own) {
-                let line = "the Dante lines here were kept by another computer: this one sends none of them until it is chosen to";
+                let line = "the Dante output blocks here were kept by another engine: this one sends none of them until it is chosen to";
                 self.say(unix_ms, 0, Words::from(line).of(Area::File).at(Level::Warn));
             }
         }
@@ -952,7 +950,7 @@ impl Core {
 
     pub fn remove_line(&mut self, now_ms: u64, unix_ms: u64, uid: Id) -> Result<(), Refused> {
         let gone = self.edit_lines(now_ms, unix_ms, |doc, _| doc.remove_line(uid));
-        let gone = self.said(unix_ms, "the Dante line was not removed", gone)?;
+        let gone = self.said(unix_ms, "the Dante output block was not removed", gone)?;
         self.say(unix_ms, 0, entry!(Info, Control, "{} removed", own(&gone)));
         Ok(())
     }
@@ -981,7 +979,7 @@ impl Core {
                 own(l),
                 channel
             ),
-            None => "a Dante line's channel was not changed".into(),
+            None => "a Dante output block's channel was not changed".into(),
         };
         let done = self.change_route(now_ms, unix_ms, uid, channel, source);
         self.said(unix_ms, what, done)
@@ -1282,7 +1280,7 @@ impl Core {
         set_up: bool,
     ) -> Result<(), Refused> {
         let done = self.edit_lines(now_ms, unix_ms, |doc, own| doc.say_set_up(own, uid, set_up));
-        if self.said(unix_ms, "the Dante line was not changed", done)? {
+        if self.said(unix_ms, "the Dante output block was not changed", done)? {
             self.say_line(unix_ms, uid, |l| match set_up {
                 true => entry!(
                     Info,
@@ -1351,7 +1349,11 @@ impl Core {
             }
             doc.set_chain(own, computers)
         });
-        self.said(unix_ms, "who carries the Dante lines was not changed", done)?;
+        self.said(
+            unix_ms,
+            "who carries the Dante output blocks was not changed",
+            done,
+        )?;
         let name = name.unwrap_or_default();
         self.say(unix_ms, 0, carried_by(&name));
         Ok(())
@@ -1361,7 +1363,11 @@ impl Core {
     /// Not this one while another is heard sending them: there would be two.
     pub fn choose_carrier(&mut self, now_ms: u64, unix_ms: u64, id: Id) -> Result<(), Refused> {
         let may = self.may_carry(now_ms, id).map_err(Refused::from);
-        self.said(unix_ms, "who carries the Dante lines was not changed", may)?;
+        self.said(
+            unix_ms,
+            "who carries the Dante output blocks was not changed",
+            may,
+        )?;
         let name = self.computer_name(id);
         self.set_line_carriers(
             now_ms,
@@ -1511,14 +1517,14 @@ impl Core {
         Ok(holds)
     }
 
-    /// Whether the audio of subscription `id` is for the Dante lines: it has no place in the patch, no
-    /// map and no player.
+    /// Whether the audio of subscription `id` is for the Dante output blocks: it has no place in
+    /// the patch, no map and no player.
     pub fn is_line_source(&self, id: u32) -> bool {
         self.line_sources.contains_key(&id)
     }
 
-    /// Whether this engine has Dante lines to send, now or as soon as it may: it needs a PTP clock for
-    /// them as for an enabled send, and no input device.
+    /// Whether this engine has Dante output blocks to send, now or as soon as it may: it needs a
+    /// PTP clock for them as for an enabled send, and no input device.
     pub fn sends_lines(&self) -> bool {
         !self.line_names.is_empty()
     }
@@ -1689,7 +1695,11 @@ impl Core {
             .any(|w| w.heard && w.empty < WATCHED_EMPTY);
         let state = |c: &Computer| {
             if c.id == l.own {
-                return if own { Carrier::Sends } else { Carrier::Ready };
+                return match (own, self.sends.can_send_lines()) {
+                    (true, _) => Carrier::Sends,
+                    (false, true) => Carrier::Ready,
+                    (false, false) => Carrier::Unknown,
+                };
             }
             // By its own word, where it is read.
             if let Some(p) = presences.get(&c.id) {
@@ -1731,7 +1741,7 @@ impl Core {
     /// A change that was refused before the lines saw it, in the history as those they refuse.
     #[cfg(feature = "engine")]
     pub(crate) fn line_refused(&mut self, unix_ms: u64, e: Refused) -> Refused {
-        let what = "the Dante lines were not changed";
+        let what = "the Dante output blocks were not changed";
         match self.said::<()>(unix_ms, what, Err(e)) {
             Err(e) => e,
             Ok(()) => LineError::NotHere.into(),
@@ -1803,27 +1813,30 @@ impl Core {
             // One alone in the chain that is heard sending is not offline, whatever its presence says.
             let alone = doc.chain.computers.len() == 1 && l.watched.values().any(heard);
             let offline = self.silent_words(l, line).filter(|_| !mine && !alone);
-            // The button is there while nobody is heard sending any of them, and the page does not reach
-            // the one that is to ([`crate::view::lines::panel`]).
             let why = if !others {
                 why
             } else if l.watched.values().any(heard) && offline.is_none() {
                 let who = line::name(carrier(doc));
-                entry!(Error, Stream, "{} sends other Dante lines and not this one, which its copy of them may not have: look there", who)
+                entry!(Error, Stream, "{} sends other Dante output blocks and not this one, which its copy of them may not have: look there", who)
             } else if let Some(why) = offline {
                 why
             } else if found {
-                entry!(Error, Stream, "{}, and nothing is heard from it: switch it on, or look there. While it does not answer, the page offers to send from here", why)
+                entry!(
+                    Error,
+                    Stream,
+                    "{}, and nothing is heard from it: switch it on, look there, or {}",
+                    why,
+                    ADD_HERE
+                )
             } else if mine {
-                entry!(Error, Stream, "{}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): press {}{}", why, CARRY_HERE, ON_ITS_PAGE)
+                entry!(Error, Stream, "{}, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): {}", why, ADD_HERE)
             } else {
                 entry!(
                     Error,
                     Stream,
-                    "{}, and it is not heard on the network: switch it on, or press {}{}",
+                    "{}, and it is not heard on the network: switch it on, or {}",
                     why,
-                    CARRY_HERE,
-                    ON_ITS_PAGE
+                    ADD_HERE
                 )
             };
             return vec![silent(why, true, after_ms)];
@@ -1953,7 +1966,7 @@ impl Core {
             return Some(entry!(
                 Error,
                 Stream,
-                "another line has its address, {}",
+                "another block has its address, {}",
                 line.group
             ));
         }
@@ -1974,7 +1987,7 @@ impl Core {
             entry!(
                 Error,
                 Stream,
-                "this computer sends {} Dante lines, the most: remove some",
+                "this engine sends {} Dante output blocks, the most: remove some",
                 most
             )
         })
@@ -2012,7 +2025,7 @@ impl Core {
             false => entry!(
                 Error,
                 Stream,
-                "{}, too long for a Dante line: set it to 1 ms",
+                "{}, too long for a Dante output block: set it to 1 ms",
                 long
             ),
         })
@@ -2060,24 +2073,24 @@ impl Core {
             SourceState::Loop => entry!(
                 Error,
                 Stream,
-                "{} is a Dante line itself: route what that line carries",
+                "{} is a Dante output block itself: route what that block carries",
                 name
             ),
             SourceState::Silent => match state {
                 None => entry!(
                     Error,
                     Stream,
-                    "{} is not received: the lines carry {} different sources already, the most",
+                    "{} is not received: the blocks carry {} different sources already, the most",
                     name,
                     self.patch.profile.line_sources()
                 ),
                 Some(st) => self.moved_words(l, stream).or_else(|| not_played(stream, st)).map(|w| right_one(w, st.taken.as_deref())).unwrap_or_else(|| match st.fine {
                     Fine::Conflict => entry!(Error, Stream, "two sources are named {}: route the right one again, or give one of them another name", name),
                     Fine::FormatMismatch => match self.other_rate(sub, stream) {
-                        Some(rate) => entry!(Error, Stream, "{} is at {} Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz", name, rate),
+                        Some(rate) => entry!(Error, Stream, "{} is at {} Hz, and a Dante output block carries 48000 Hz only: set it to 48000 Hz", name, rate),
                         None => entry!(Error, Stream, "{}: its format cannot be sent on", name),
                     },
-                    Fine::Held => entry!(Error, Stream, "{}: this computer has no room for its audio: use fewer channels of the lines' sources", name),
+                    Fine::Held => entry!(Error, Stream, "{}: this engine has no room for its audio: use fewer channels of the blocks' sources", name),
                     _ if failed.is_some() => {
                         entry!(Error, Stream, "{} cannot be received: {}", name, failed)
                     }
@@ -2889,7 +2902,7 @@ impl Core {
         let file = l.file.iter().map(|t| (AlertKind::LinesFile, t.clone()));
         out.extend(file);
         if let Some(why) = &l.save_failing {
-            let text = entry!(Error, File, "which devices the Dante lines carry is not saved ({}): after a restart another one of the same name may be taken for one of them", why);
+            let text = entry!(Error, File, "which devices the Dante output blocks carry is not saved ({}): after a restart another one of the same name may be taken for one of them", why);
             out.push((AlertKind::LinesFile, text));
         }
         if !l.taken_away.is_empty() {
@@ -2942,7 +2955,7 @@ impl Core {
                 let text = entry!(
                     Warn,
                     File,
-                    "{} was changed on two computers while they were apart. It carries {}; {} chose {}. Route any channel of it again, as it should be, to settle it",
+                    "{} was changed on two engines while they were apart. It carries {}; {} chose {}. Route any channel of it again, as it should be, to settle it",
                     name,
                     all_of(line),
                     name_of(doc, kept.by, l.own),
@@ -2956,7 +2969,7 @@ impl Core {
             let text = entry!(
                 Warn,
                 File,
-                "who carries the Dante lines was changed on two computers while they were apart. It is {}; {} chose {}. Choose again",
+                "who carries the Dante output blocks was changed on two engines while they were apart. It is {}; {} chose {}. Choose again",
                 line::name(carrier(doc)),
                 name_of(doc, kept.by, l.own),
                 line::name(kept.computers.first().map_or("", |c| c.name.as_str()))
@@ -2982,7 +2995,7 @@ impl Core {
                 let on: Vec<Words> = on
                     .map(|line| entry!(Info, Stream, "{}", own(line)))
                     .collect();
-                let text = entry!(Warn, Stream, "on {}, {}. If it is the right one, press {} under Dante; if not, route the right one", first_few(&on), why, RIGHT_ONE);
+                let text = entry!(Warn, Stream, "on {}, {}. If it is the right one, press {} at the block, in Dante out; if not, route the right one", first_few(&on), why, RIGHT_ONE);
                 out.push((AlertKind::LineSource, text));
             }
         }
@@ -3074,7 +3087,7 @@ fn overtaken(was: &Document, now: &Document, here: Id) -> Vec<Words> {
         out.push(entry!(
             Warn,
             File,
-            "{} was to carry the Dante lines, as chosen here; a document more than {} changes ahead came, and it is {} now. Look whether that is right, and choose again",
+            "{} was to carry the Dante output blocks, as chosen here; a document more than {} changes ahead came, and it is {} now. Look whether that is right, and choose again",
             line::name(carrier(was)),
             MAX_BEFORE,
             line::name(carrier(now))

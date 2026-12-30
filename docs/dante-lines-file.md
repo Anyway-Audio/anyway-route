@@ -1,24 +1,18 @@
-# The file of the Dante lines
+# The file of the Dante output blocks
 
-A **Dante line** is a stream that Anyway Route sends for one Dante receiver in AES67 mode. Its
-address and its session never change, so a person subscribes the receiver to it once, in Dante
-Controller; what its channels carry is chosen in Route. The lines are kept in `dante.toml`,
-beside the [patch file](patch-file.md). There is none until the first line is made.
+A **Dante output block** is a stream that Anyway Route sends for Dante receivers in AES67 mode, with
+a name, a label for each channel, a delay and a home engine of its own. Its address, its session and
+its SSRC never change, so a person subscribes a receiver to it once, in Dante Controller; what its
+channels carry is chosen in Route. The blocks have an order, their priority. They are kept in
+`dante.toml`, beside the [patch file](patch-file.md). There is none until the first block is made.
 
-**Status.** The routing page and any AES70 controller make and change the lines ([aes70.md](aes70.md)). No
-real Dante device has been tried with them yet. The format has a version number of its own; from
-0.1.0-beta.8 on, a change that an older program could not read gets a new number.
+**Status.** The routing page and any AES70 controller make and change the blocks
+([aes70.md](aes70.md)). Two Dante AVIO adapters have played them; other Dante devices are untried.
 
-**Version 2: Dante output blocks.** From the release after 0.1.0-beta.8 the file is version 2. A line
-becomes a **block**: one stream with a fixed address, session and SSRC as before, now with a name, a
-label per channel, a delay and a home engine of its own, and no receiver. The blocks have an order,
-their priority. A version 1 file is read as blocks and written back as version 2, which beta.8 does
-not read; it is kept first ([Back to beta.8](#back-to-beta8)). What is said below of lines holds for
-blocks unless the section on version 2 says otherwise.
-
-**One computer carries the lines.** What is said below of two computers with one line, and of copies that
-meet, is built and tried in the lab, and out of reach in a release: no document is taken from another
-computer, and a file that names two computers sends nothing and says so.
+**The versions of the file.** 0.1.0-beta.8 had **lines** in place of blocks, each for one Dante receiver,
+in a file of version 1. Later releases read that file as blocks and write it back as version 2, which
+beta.8 does not read; the old one is kept first ([Back to beta.8](#back-to-beta8)). What is said below
+of lines holds for blocks unless the section on version 2 says otherwise.
 
 **Not to be edited by hand.** The file ends with a checksum line, as the patch file does. Unlike
 there, a file that does not match it counts as damaged: one changed digit could be another
@@ -297,8 +291,8 @@ Do it again after each change of the lines. **The copy sends what it has:** a li
 and a channel routed otherwise since goes back to its old source. The page lists what the copy has before
 it sends it, and what it has read of the other computer if it was open when that one went.
 
-When the first computer is gone, press **Send from this computer** under Dante on the page of the
-one with the copy. It is refused while the lines are still heard, and for the first 35 s after a start.
+When the first computer is gone, open the page of the one with the copy, and under **Dante out**, Engines,
+choose this one in **Add an engine**. It sends the blocks from then on, in place of the one that is gone.
 
 **Without a copy** the lines are made anew. Another computer can add its first line once the old ones are not
 announced any more, five minutes after the last word of the one that is gone. The new lines have new
@@ -323,8 +317,8 @@ addresses, and every receiver is subscribed again in Dante Controller.
 
 **The device ID.** The engine sends the lines only if its own ID is among `computers`. Its ID is in the
 file `device-id`; when that is missing or damaged it is taken from `own_id`. When `device-id` reads and
-`own_id` is another, the file came from another computer, and this one sends nothing until it is chosen: **Send from this computer** on the page, or
-SetDanteChain with its ID. It is refused while another is heard sending them. To give a copied disk an ID of
+`own_id` is another, the file came from another computer, and this one sends nothing until it is added to the engines that send: **Add an
+engine**, under Dante out on its page, or SetDanteChain with its ID added. To give a copied disk an ID of
 its own, delete `device-id`, `dante.toml` and `dante.toml.previous`: while one of the last two is there, the
 ID comes back from it.
 

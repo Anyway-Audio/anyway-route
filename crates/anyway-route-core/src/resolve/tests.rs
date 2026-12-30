@@ -3531,8 +3531,8 @@ mod whose;
 
 // Rule 26
 
-/// A Dante line's source is received with no output and no sound device; everything else of it is
-/// as for any subscription: it becomes Receiving, its unit is weighed, a spare is flagged.
+/// A Dante output block's source is received with no output and no sound device; everything else of
+/// it is as for any subscription: it becomes Receiving, its unit is weighed, a spare is flagged.
 #[test]
 fn a_subscription_only_a_line_uses_is_received_with_no_output_and_no_sound_device() {
     let st = stream("Stage box : 1", "239.10.0.1", 5004);

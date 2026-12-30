@@ -193,7 +193,8 @@
 //!   alone if it has no device ID. So nothing is left for an address where nobody sends, nor for a
 //!   format that its map cannot play. After that, or once the device has been heard, the ordinary
 //!   rule holds: who plays, plays on until a person picks again.
-//! - **Rule 27, received for a Dante line.** A subscription the core holds for the Dante lines
+//! - **Rule 27, received for a Dante output block.** A subscription the core holds for the Dante
+//!   output blocks
 //!   (in a resolver of their own, `Resolver::for_lines`) is received though no output uses it and with
 //!   no sound device: an empty map and an absent device do not stop its join. A line needs its source
 //!   timed by PTP, so one that names a PTP clock and is timed by its own is joined again for it: after
@@ -4226,7 +4227,7 @@ pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
     /// Those that are on and do not run.
     not_run: BTreeSet<u32>,
-    /// Rule 27: its subscriptions are the Dante lines'.
+    /// Rule 27: its subscriptions are the Dante output blocks'.
     for_lines: bool,
     /// Those in front (rules 17 and 20), drawn from `held` at every change of it.
     sources: Vec<Source>,
@@ -4297,10 +4298,10 @@ impl Resolver {
         self.not_run = held;
     }
 
-    /// Rule 27: one for the subscriptions held for the Dante lines, with all that is announced and
-    /// found now and none of these subscriptions. What an old announcement counts for depends on who
-    /// still holds to it (rule 17): in one resolver a line would change what a person's own
-    /// subscription follows, and that what the line carries.
+    /// Rule 27: one for the subscriptions held for the Dante output blocks, with all that is
+    /// announced and found now and none of these subscriptions. What an old announcement counts for
+    /// depends on who still holds to it (rule 17): in one resolver a line would change what a
+    /// person's own subscription follows, and that what the line carries.
     pub fn for_lines(&self) -> Resolver {
         let mut r = Resolver {
             subs: BTreeMap::new(),
@@ -4321,7 +4322,7 @@ impl Resolver {
         r
     }
 
-    /// Its subscriptions are the Dante lines' from here on, or no more.
+    /// Its subscriptions are the Dante output blocks' from here on, or no more.
     #[cfg(test)]
     pub(crate) fn set_for_lines(&mut self, now_ms: u64, on: bool) -> Vec<Action> {
         self.for_lines = on;
@@ -5312,10 +5313,11 @@ impl Resolver {
         by_device.next().or_else(|| by_session.next()).copied()
     }
 
-    /// The sessions of every stream announced as a Dante line, whoever's: one of them is a line under
-    /// whatever other name it is announced again. Not by the word of another host (over SAP, or in a
-    /// listing of its own) on a session that is announced under a name of no line's too: one packet of
-    /// anybody's would make a source a line. Nor on one of `known`, the sources' own.
+    /// The sessions of every stream announced as a Dante output block, whoever's: one of them is a
+    /// line under whatever other name it is announced again. Not by the word of another host (over
+    /// SAP, or in a listing of its own) on a session that is announced under a name of no line's
+    /// too: one packet of anybody's would make a source a line. Nor on one of `known`, the sources'
+    /// own.
     pub(crate) fn line_sessions(
         &self,
         known: &[crate::dante::document::Session],
@@ -5367,7 +5369,8 @@ impl Resolver {
             .filter_map(|a| a.keywords.as_deref())
     }
 
-    /// The Dante lines that another computer than the one at `own` announces: from where, and the name.
+    /// The Dante output blocks that another computer than the one at `own` announces: from where,
+    /// and the name.
     pub(crate) fn lines_elsewhere(
         &self,
         own: Option<Ipv4Addr>,

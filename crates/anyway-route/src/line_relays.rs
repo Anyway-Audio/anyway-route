@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What each channel of an open Dante line carries: the taps of its relay, kept as the core said
-//! ([`LineRoutes`]) once a pass, and what comes of it told back ([`Carried`]).
+//! What each channel of an open Dante output block carries: the taps of its relay, kept as the core
+//! said ([`LineRoutes`]) once a pass, and what comes of it told back ([`Carried`]).
 //!
 //! A tap is taken a shift and a packet before it is given to the relay, since a channel that nobody
 //! used has nothing from before: the source before plays on until then, so that a change of route, or

@@ -515,7 +515,7 @@ pub enum LineError {
     /// It announces no device ID, so it could not be told from another of its name.
     NoIdentity,
     BadText(&'static str),
-    /// The source is a Dante line, of this system or another.
+    /// The source is a Dante output block, of this system or another.
     Loop,
     /// The source is not announced, and not known as one of the lines'.
     NoSource(String),
@@ -556,7 +556,7 @@ pub enum LineError {
     Unreadable(String),
     /// The engine has no network address, which a line's session names.
     NoAddress,
-    /// The engine does not carry Dante lines.
+    /// The engine does not carry Dante output blocks.
     NotHere,
     /// A new block has 1, 2, 4 or 8 channels ([`BLOCK_SIZES`]).
     BadSize(u16),
@@ -608,25 +608,25 @@ impl LineError {
     pub fn line(&self) -> line::Line {
         let numbered = |n: &u16| line::name(line_name(*n));
         match self {
-            LineError::TooManyLines { of } => refusal!("{} of {} Dante lines in use", of, of),
+            LineError::TooManyLines { of } => refusal!("{} of {} Dante output blocks in use", of, of),
             LineError::TooManySources { of } => refusal!(
-                "the Dante lines carry {} different sources already, the most",
+                "the Dante output blocks carry {} different sources already, the most",
                 of
             ),
             LineError::LinesPast { lines, of } => refusal!(
-                "there would be {} Dante lines, and this computer sends {}: remove {} first, or let another computer carry them",
+                "there would be {} Dante output blocks, and this engine sends {}: remove {} first, or let another engine send them",
                 lines,
                 of,
                 lines.saturating_sub(*of)
             ),
             LineError::SourcesPast { sources, of } => refusal!(
-                "the Dante lines would carry {} different sources, and this computer receives {} for them: take {} away first, or let another computer carry them",
+                "the Dante output blocks would carry {} different sources, and this engine receives {} for them: take {} away first, or let another engine send them",
                 sources,
                 of,
                 sources.saturating_sub(*of)
             ),
             LineError::NoRoom { needs, most } => refusal!(
-                "the audio of the Dante lines' sources would take {} MB, and this computer has {} MB for it: use fewer of their channels, or let another computer carry the lines",
+                "the audio of the Dante output blocks' sources would take {} MB, and this engine has {} MB for it: use fewer of their channels, or let another engine send the blocks",
                 line::Built(in_mb(*needs)),
                 line::Built(in_mb(*most))
             ),
@@ -637,27 +637,27 @@ impl LineError {
                 at
             ),
             LineError::NotSaved(why) => {
-                refusal!("the Dante lines could not be saved: {}", line::other(why)).at(Level::Error)
+                refusal!("the Dante output blocks could not be saved: {}", line::other(why)).at(Level::Error)
             }
-            LineError::UnknownLine => refusal!("there is no such Dante line"),
-            LineError::UnknownChannel(c) => refusal!("the Dante line has no channel {}", c),
+            LineError::UnknownLine => refusal!("there is no such Dante output block"),
+            LineError::UnknownChannel(c) => refusal!("the Dante output block has no channel {}", c),
             LineError::BadChannels(n) => refusal!(
-                "a Dante line has 1 to {} channels, not {}",
+                "a Dante output block has 1 to {} channels, not {}",
                 MAX_LINE_CHANNELS,
                 n
             ),
             LineError::BadDelay(ms) => refusal!("the delay is 5 or 10 ms, not {}", ms),
-            LineError::BadChain => refusal!("one computer carries the Dante lines"),
-            LineError::Paired(n) => refusal!("it has a line already: {}", numbered(n)),
+            LineError::BadChain => refusal!("the chain is not one that can be: 1 to {} engines, each once, one primary at most", MAX_CHAIN),
+            LineError::Paired(n) => refusal!("it has a block already: {}", numbered(n)),
             LineError::NoIdentity => {
                 refusal!("it announces no device ID, so it could not be told from another of its name")
             }
             LineError::BadText(what) => refusal!("the {} is empty, too long or not text", what),
-            LineError::Loop => refusal!("a Dante line cannot carry a Dante line"),
+            LineError::Loop => refusal!("a Dante output block cannot carry a Dante output block"),
             LineError::NotThatOne => refusal!("another device has that name by now"),
-            LineError::Looking(s) => refusal!("Looking for other lines first ({} s)", s),
+            LineError::Looking(s) => refusal!("Looking for other blocks first ({} s)", s),
             LineError::OtherSystem(id) => refusal!(
-                "these are another system's lines ({}): to take them, remove the lines here first",
+                "these are another system's blocks ({}): to take them, remove the blocks here first",
                 line::id(id)
             ),
             LineError::NoSource(name) => {
@@ -668,36 +668,36 @@ impl LineError {
                 numbered(n)
             ),
             LineError::Ahead => refusal!("its counts of changes are out of range"),
-            LineError::Empty => refusal!("it has no lines"),
+            LineError::Empty => refusal!("it has no blocks"),
             LineError::TooLong { most } => refusal!("it is longer than {} bytes", most),
             LineError::SameAddress(n) => refusal!(
-                "another line has the address of {} too: remove one of the two first",
+                "another block has the address of {} too: remove one of the two first",
                 numbered(n)
             ),
             LineError::NotCarrier(who) => {
-                refusal!("{} carries the Dante lines: add it there", line::name(who))
+                refusal!("{} carries the Dante output blocks: add it there", line::name(who))
             }
             LineError::Elsewhere { at, line } => refusal!(
-                "{} carries the Dante lines ({}): add it there. When that computer is off for good, its lines are forgotten here within five minutes",
+                "{} carries the Dante output blocks ({}): add it there. When that engine is off for good, its blocks are forgotten here within five minutes",
                 at,
                 line::name(line)
             ),
             LineError::StillSent(at) => refusal!(
-                "{} sends them, and one computer does: stop it there first, or switch that computer off",
+                "{} sends them, and one engine does: stop it there first, or switch it off",
                 at
             ),
-            LineError::NobodyHere => refusal!("no computer found here has that ID"),
+            LineError::NobodyHere => refusal!("no engine found here has that ID"),
             LineError::NoDocument(Some(who)) => refusal!(
-                "one computer carries the Dante lines, {}, and no document changes that",
+                "one engine carries the Dante output blocks, {}, and no document changes that",
                 line::name(who)
             ),
             LineError::NoDocument(None) => {
-                refusal!("one computer carries the Dante lines: add them on the one that is to")
+                refusal!("one engine carries the Dante output blocks: add them on the one that is to")
             }
             LineError::Newer(why) => refusal!("{}", why),
             LineError::Unreadable(why) => refusal!("{}", line::other(why)),
-            LineError::NoAddress => refusal!("this computer has no network address"),
-            LineError::NotHere => refusal!("this engine carries no Dante lines"),
+            LineError::NoAddress => refusal!("this engine has no network address"),
+            LineError::NotHere => refusal!("this engine carries no Dante output blocks"),
             LineError::BadSize(n) => refusal!(
                 "a Dante output block has 1, 2, 4 or 8 channels, not {}",
                 n
@@ -1442,7 +1442,7 @@ impl Document {
         }
         let mut given = Document::parse(text).map_err(|e| match e {
             ReadError::Newer(v) => LineError::Newer(refusal!(
-                "version {} of the Dante lines is not known here",
+                "version {} of the Dante output blocks is not known here",
                 v
             )),
             ReadError::Syntax(why) | ReadError::Contradicts(why) => LineError::Unreadable(why),
@@ -1452,7 +1452,10 @@ impl Document {
         let rules = given.kept_chains.iter().map(|c| c.rules);
         let odd = rules.chain([given.chain.rules]).find(|r| *r != RULES);
         if let Some(r) = odd {
-            let why = refusal!("the rules {} of the Dante lines are not known here", r);
+            let why = refusal!(
+                "the rules {} of the Dante output blocks are not known here",
+                r
+            );
             return Err(LineError::Newer(why));
         }
         let on_air = here.filter(|d| d.is_carried_by(own));

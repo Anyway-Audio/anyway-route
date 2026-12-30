@@ -711,7 +711,7 @@ impl SendStream {
     }
 }
 
-/// The groups a send or a Dante line may be given: 239.69.0.1 to 239.69.255.254.
+/// The groups a send or a Dante output block may be given: 239.69.0.1 to 239.69.255.254.
 const GROUPS: u32 = 256 * 254;
 
 fn nth_group(n: u32) -> Ipv4Addr {

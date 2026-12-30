@@ -333,7 +333,7 @@ test("a route of a block is taken by any engine of the chain, one that does not 
 test("a refusal is said in the engine's own words", async () => {
   const { peer, network } = asked();
   peer.callEngine = async () => {
-    peer.history = [{ seq: "9", line: "Pi 1: the Dante lines were not changed: Pi 1 has no room" }];
+    peer.history = [{ seq: "9", line: "Pi 1: the Dante output blocks were not changed: Pi 1 has no room" }];
     throw new Error("the engine answered DeviceError");
   };
   await assert.rejects(network.changeBlocks(KEY, "removeDanteBlock", ["a", STAGE]), /no room$/);

@@ -421,13 +421,13 @@ fn what_the_core_refuses_of_the_blocks_is_answered_and_changes_nothing() {
     assert_eq!(l.file(), was, "nothing was written");
     let history = said(&l.core);
     for words in [
-        "Looking for other lines first (30 s)",
+        "Looking for other blocks first (30 s)",
         "no Dante output block was added: a name like Amp is taken: Dante Controller would list the two alike",
         "a Dante output block has 1, 2, 4 or 8 channels, not 3",
-        "Amp was not given another home: no computer found here has that ID",
-        "the chain of the Dante output blocks was not changed: no computer found here has that ID",
-        "a document of the Dante lines from another computer was not taken",
-        "cannot carry a Dante line",
+        "Amp was not given another home: no engine found here has that ID",
+        "the chain of the Dante output blocks was not changed: no engine found here has that ID",
+        "a document of the Dante output blocks from another computer was not taken",
+        "cannot carry a Dante output block",
     ] {
         assert!(history.contains(words), "{words}: {history}");
     }
@@ -563,7 +563,7 @@ fn a_document_given_is_joined_and_a_second_computer_is_refused_a_block() {
     assert!(b.add("Amp").is_err());
     let said = b.said();
     assert!(
-        said.contains("192.0.2.10 carries the Dante lines (Amp): add it there"),
+        said.contains("192.0.2.10 carries the Dante output blocks (Amp): add it there"),
         "{said}"
     );
     // Once that one is gone for good, and its announcement with it, one can be made here.

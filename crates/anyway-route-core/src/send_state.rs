@@ -75,7 +75,8 @@
 //! - **S8, the device.** NeedsWiredNetwork holds while the link is not wired (and not absent),
 //!   Wi-Fi is not allowed, and a send is enabled. NoInputDevice holds while a send is enabled
 //!   and there is no input device. Each change is one `Device` and one engine line (id 0).
-//! - **S10, a Dante line** ([`SendMachine::upsert_line`]). A send whose audio is what the engine
+//! - **S10, a Dante output block** ([`SendMachine::upsert_line`]). A send whose audio is what the
+//!   engine
 //!   receives: it needs no input device (S5) and is sent with silence while its channels carry
 //!   nothing, so that its receiver's subscription stays good; what they carry is no part of what it
 //!   is opened as, so a change of that opens and closes nothing. It is timed by PTP or not at all: on
@@ -489,8 +490,8 @@ pub enum SendAction {
         id: u32,
         how: Close,
     },
-    /// A Dante line's description changed, and nothing else of it: the open send takes its new
-    /// name and channel names as a new version of the same session, announced at once, and goes
+    /// A Dante output block's description changed, and nothing else of it: the open send takes its
+    /// new name and channel names as a new version of the same session, announced at once, and goes
     /// on sending (its relay too). The send's open spec has them from now on.
     Describe {
         id: u32,
@@ -647,9 +648,14 @@ pub(crate) struct Backs {
 #[derive(Clone, Copy, Debug, Default)]
 struct Count {
     since_ms: Option<u64>,
+    /// When the last window was told, and its newest packet.
+    last_ms: Option<u64>,
     newest: Option<u32>,
     came: u64,
     due: u64,
+    /// Windows with time between them ([`Listening::Seldom`]): how many, and the most packets in one.
+    apart: u32,
+    most: u32,
     /// The least any was late by, in frames.
     age: Option<i32>,
 }
@@ -658,7 +664,13 @@ impl Count {
     /// Takes in one window; what is wrong, each [`BACKS_MS`].
     fn window(&mut self, now: u64, h: &LineHeard) -> Option<(Option<u8>, Option<u32>)> {
         let at = h.heard.timestamp;
-        if let Some(was) = self.newest.replace(at) {
+        let was = self.newest.replace(at);
+        let last = self.last_ms.replace(now);
+        if last.is_some_and(|t| now.saturating_sub(t) > 1_000) {
+            // What came between is not known: each counts by itself, for the packets of its own time.
+            self.apart += 1;
+            self.most = self.most.max(h.heard.packets);
+        } else if let Some(was) = was {
             let on = at.wrapping_sub(was) / 48;
             // Longer than any window: it began again.
             if on <= 1_000 {
@@ -671,14 +683,20 @@ impl Count {
             (a, b) => a.or(b),
         };
         let since = *self.since_ms.get_or_insert(now);
-        if now.saturating_sub(since) < BACKS_MS {
+        // One window by itself may have been the bad one, or the first of a send.
+        if now.saturating_sub(since) < BACKS_MS || (self.apart == 1 && self.due == 0) {
             return None;
         }
-        let of = (self.came * 100).checked_div(self.due).unwrap_or(100);
+        let of = match (self.came * 100).checked_div(self.due) {
+            Some(of) => of,
+            None if self.apart > 0 => u64::from(self.most) * 100 / crate::resolve::LISTEN_MS,
+            None => 100,
+        };
         let late = self.age.filter(|age| *age > TOO_OLD);
         let late = late.map(|age| (age - 48) as u32 / 48);
         *self = Count {
             since_ms: Some(now),
+            last_ms: self.last_ms,
             newest: self.newest,
             ..Count::default()
         };
@@ -1300,7 +1318,8 @@ impl Send {
     /// S10.
     fn line_blocked(&self, line: &LineSend, world: &World) -> Option<(SendFine, Line)> {
         if !matches!(world.rules.clock, SendClock::Ptp { .. }) {
-            let why = "a Dante line is timed by PTP, and this engine sends on its own clock";
+            let why =
+                "a Dante output block is timed by PTP, and this engine sends on its own clock";
             return Some((SendFine::NoClock, why.into()));
         }
         if world.ptp == PtpState::Unlocked {
@@ -1436,8 +1455,8 @@ impl Send {
     }
 }
 
-/// The new name and channel names of a Dante line whose open spec `was` differs from `now` in
-/// those alone; None where anything else differs too (it opens again), or where it is no line (a
+/// The new name and channel names of a Dante output block whose open spec `was` differs from `now`
+/// in those alone; None where anything else differs too (it opens again), or where it is no line (a
 /// send from the inputs opens again on a rename: the RAVENNA listing knows it by its name).
 fn described_anew(was: &SendSpec, now: &SendSpec) -> Option<(String, Vec<String>)> {
     let (Feed::Line { channel_names, .. }, Feed::Line { .. }) = (&now.feed, &was.feed) else {
@@ -1691,8 +1710,8 @@ impl SendMachine {
         self.finish(acts)
     }
 
-    /// S10: a Dante line added, or changed as a whole (its own delay, its name, its labels). `id`:
-    /// its send's.
+    /// S10: a Dante output block added, or changed as a whole (its own delay, its name, its
+    /// labels). `id`: its send's.
     pub fn upsert_line(&mut self, now_ms: u64, id: u32, line: &DanteLine) -> Vec<SendAction> {
         let feed = Feed::Line {
             channels: line.channels,

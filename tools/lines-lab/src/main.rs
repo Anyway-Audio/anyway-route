@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What a test of the Dante lines needs beside the engine, each a command of its own, so that each can
-//! run on another computer, or in another network namespace (scripts/test-dante-lines.py):
+//! What a test of the Dante output blocks needs beside the engine, each a command of its own, so
+//! that each can run on another computer, or in another network namespace
+//! (scripts/test-dante-lines.py):
 //!
 //! - `clock`: a PTP grandmaster.
 //! - `source`: streams timed by PTP whose every sample says which stream, channel and moment it is of.

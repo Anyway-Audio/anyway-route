@@ -5,11 +5,7 @@
 
 pub const DANTE_SAME_TAB: &str = "Same tab";
 pub const DANTE_RESTART: &str = "(restart if asked)";
-pub const DANTE_LINK_TWO: &str = "{device}, channels 1 and 2";
-pub const DANTE_LINK_TO: &str = "subscribe to the same channels of {name}";
-pub const DANTE_HELP: &str = "Help";
 pub const DANTE_STARTING: &str = "Starting";
-pub const DANTE_CARRY_HERE: &str = "Send from this computer";
 pub const DANTE_LOOKING: &str = "Checking the network, up to 35 s";
 pub const DANTE_ANOTHER_ENGINE: &str = "another engine";
 pub const DANTE_NOT_REPORTED: &str = "whether the receiver plays it is not reported";
@@ -62,11 +58,7 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
     ("en-x-pirate", &[
         ("dante_same_tab", "Same tab, matey"),
         ("dante_restart", "(careen her if asked)"),
-        ("dante_link_two", "{device}, channels 1 and 2"),
-        ("dante_link_to", "shackle to the same channels of {name}"),
-        ("dante_help", "Help"),
         ("dante_starting", "Weighin’ anchor"),
-        ("dante_carry_here", "Send from this computer"),
         ("dante_looking", "Scannin’ the horizon, up to 35 s"),
         ("dante_another_engine", "another ship"),
         ("dante_not_reported", "whether the receiver plays it, no lookout has said"),

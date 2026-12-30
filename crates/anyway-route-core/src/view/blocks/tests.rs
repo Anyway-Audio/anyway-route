@@ -727,6 +727,19 @@ fn an_engine_outside_the_chain_can_be_added_and_another_system_is_named() {
     assert_eq!((o.others.len(), o.notes), (0, vec![words.to_string()]));
 }
 
+/// One with a copy of the blocks (its folder came from the engine that is gone, or it was taken out of
+/// the chain) puts itself in from its own page: nothing else sends them.
+#[test]
+fn an_engine_with_a_copy_of_the_blocks_can_add_itself() {
+    let mut d = booth();
+    let l = d.dante.as_mut().unwrap();
+    l.chain = vec![node(RACK, "Rack PC")];
+    l.chain[0].state = dante_carrier::NOT_HERE;
+    let o = out_of(&d);
+    let names: Vec<&str> = o.others.iter().map(|x| x.name.as_str()).collect();
+    assert_eq!((names, o.chain.len()), (vec!["Booth"], 1));
+}
+
 /// Asked where the drop leaves a silent block above one that plays, naming what goes silent; never else.
 #[test]
 fn a_new_order_asks_only_where_a_silent_block_takes_the_place_of_one_that_plays() {

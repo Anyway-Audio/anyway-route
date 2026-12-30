@@ -830,7 +830,8 @@ pub fn dante_out(devices: &[Device], home: &str) -> DanteOut {
         let id = own_id(x);
         x.reachable
             && x.dante.is_some()
-            && known(x).is_empty()
+            // (One that holds a copy of these blocks and is not among those that send them.)
+            && (known(x).is_empty() || one_system(x, d))
             && id.is_some_and(|id| chain.iter().all(|c| c.device_id != id))
     };
     let others = devices.iter().filter(outside).map(|x| Engine {

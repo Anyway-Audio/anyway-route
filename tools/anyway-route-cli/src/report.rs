@@ -79,7 +79,7 @@ impl Place {
         name.into()
     }
 
-    /// The file of the Dante lines, and the copy before it.
+    /// The file of the Dante output blocks, and the copy before it.
     fn dante(&self) -> [PathBuf; 2] {
         let previous = format!("{DANTE_FILE}.previous");
         [self.state().join(DANTE_FILE), self.state().join(previous)]
@@ -492,13 +492,13 @@ fn read_dante(file: &Path) -> Result<Document, Option<Line>> {
     })
 }
 
-/// The Dante lines in their file, field by field; nothing where there never was one.
+/// The Dante output blocks in their file, field by field; nothing where there never was one.
 fn dante(t: &mut String, place: &Place, blank: &mut Blank) {
     let [file, previous] = place.dante().map(|f| read_dante(&f));
     if matches!((&file, &previous), (Err(None), Err(None))) {
         return;
     }
-    head(t, "Dante lines");
+    head(t, "Dante output blocks");
     let doc = match file {
         Ok(doc) => doc,
         Err(why) => {
@@ -1015,8 +1015,9 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The Dante lines: whoever receives them, what they carry, who sends to their addresses and who
-    /// meddles with them, in the log, the summary and their file, also a damaged one.
+    /// The Dante output blocks: whoever receives them, what they carry, who sends to their
+    /// addresses and who meddles with them, in the log, the summary and their file, also a damaged
+    /// one.
     #[test]
     fn no_planted_word_of_the_dante_lines_is_in_a_report() {
         use anyway_route::core::core::Identity;
@@ -1207,13 +1208,13 @@ mod tests {
         clean(&told);
         // What helps the search is there: which lines, how each stands and why.
         for kept in [
-            "== Dante lines\nversion 2, rules 1, carried by name-",
+            "== Dante output blocks\nversion 2, rules 1, carried by name-",
             "name-1 (number 1), 2 channels, 10 ms, to 239.69.",
             ", from addr-5; labels: 1 name-7; channel 1: name-",
-            "Dante lines: 0 of 3 are well",
-            "Dante line name-",
+            "Dante output blocks: 0 of 3 are well",
+            "Dante output block name-",
             "already sends to name-6's address",
-            "E stream [0] alert: another device sends to a Dante line's address: ",
+            "E stream [0] alert: another device sends to a Dante output block's address: ",
             "W control [0] no Dante output block was added: a name like name-1 is taken",
         ] {
             assert!(told.contains(kept), "{kept}:\n{told}");
@@ -1243,7 +1244,7 @@ mod tests {
         second.end(How::Stopped, "".into(), Duration::from_secs(10));
         let told = report(&mut Blank::new(false, None));
         clean(&told);
-        let kept = "E file [0] alert: the file of the Dante lines: ";
+        let kept = "E file [0] alert: the file of the Dante output blocks: ";
         assert!(told.contains(kept), "{told}");
         std::fs::remove_dir_all(&d).unwrap();
     }

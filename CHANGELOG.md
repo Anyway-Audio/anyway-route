@@ -59,6 +59,8 @@ listed at its end.
   and Linux on x86_64 with the ordinary profile; node otherwise).
 - SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves
   out the home of a block, or the only engine that can carry one, is refused, naming the blocks.
+- A backup says that packets of the engine that sends are lost on the way (alert 48) also while it listens
+  only every 5 s: within 20 s, once two of its looks together miss more than one packet in ten.
 - An engine that stands by and begins to listen closely no longer says for a moment that a block it hears
   is silent ("nothing listens there").
 
@@ -72,6 +74,11 @@ listed at its end.
   settings to make once in Dante Controller. Every change reaches the other engines without the page.
 - **An engine added from a page is what it says it is:** its kind and its room come from the engine
   itself. It was taken for a node with room for 16 blocks.
+- **An engine that holds a copy of the blocks can add itself** under Engines, to send them in place of one
+  that is gone for good. This replaces "Send from this computer".
+- **An engine without a wired network or a PTP clock says of itself that it cannot send,** so Rebalance is
+  not offered where it would do nothing.
+- The words of the alerts, refusals and the report say "Dante output block" where they said "Dante line".
 - **A page is told when another engine takes a block over** (GetDanteBlocks is raised): it went on
   showing the engine that sent it before.
 

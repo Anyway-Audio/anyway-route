@@ -1,6 +1,6 @@
 [package]
 name = "lines-lab"
-description = "Sources, a clock and a strict receiver for Dante lines, for scripts/test-dante-lines.py"
+description = "Sources, a clock and a strict receiver for Dante output blocks, for scripts/test-dante-lines.py"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

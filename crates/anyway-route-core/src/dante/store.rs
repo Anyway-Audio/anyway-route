@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! Where the Dante lines are kept: `dante.toml`, beside the patch file (docs/dante-lines-file.md).
-//! Written as the patch file is: whole or not at all, with the copy before it as
+//! Where the Dante output blocks are kept: `dante.toml`, beside the patch file
+//! (docs/dante-lines-file.md). Written as the patch file is: whole or not at all, with the copy
+//! before it as
 //! `dante.toml.previous` and a checksum line at its end. Unlike the patch file it is no file to
 //! edit by hand: one that has no checksum line (it was cut short) or does not match it counts as
 //! damaged, since a changed digit could be another group or another channel. So does one that has
@@ -34,7 +35,7 @@ pub const V1_FILE: &str = "dante-v1.toml";
 /// The most bytes of it that are read: far past what its limits come to.
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
-const HEAD: &str = "# Anyway Route's Dante lines. Written by the program, not to be edited: docs/dante-lines-file.md.\n";
+const HEAD: &str = "# Anyway Route's Dante output blocks. Written by the program, not to be edited: docs/dante-lines-file.md.\n";
 
 pub struct DanteStore {
     path: PathBuf,
@@ -368,7 +369,7 @@ impl DanteStore {
         if self.left_alone {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "the file of the Dante lines could not be read, so it is left alone",
+                "the file of the Dante output blocks could not be read, so it is left alone",
             ));
         }
         let body = doc.to_text().map_err(io::Error::other)?;

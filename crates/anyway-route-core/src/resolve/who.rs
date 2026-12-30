@@ -329,7 +329,7 @@ pub const LINE_COVERS_MS: u64 = 3_000;
 /// k + 2 of these.
 pub const LINE_WATCH_MS: u64 = 5_000;
 
-/// One sender heard in a window on a Dante line's group, with what its packets carry.
+/// One sender heard in a window on a Dante output block's group, with what its packets carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineHeard {
     pub heard: Heard,
@@ -361,7 +361,7 @@ pub enum Sound {
     More { ms: u64, silent: bool },
 }
 
-/// Where a Dante line of this engine stands.
+/// Where a Dante output block of this engine stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
     /// It is not sent.
@@ -400,7 +400,7 @@ pub struct LineGroup<'a> {
     pub place_of: &'a dyn Fn(Ipv4Addr) -> Option<usize>,
 }
 
-/// Who sends on a Dante line's group.
+/// Who sends on a Dante output block's group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnLine {
     /// This engine alone may.

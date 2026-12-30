@@ -711,7 +711,7 @@ struct Pass {
     /// The core's trusted-leader list as last given to the clocks, by its generation; None
     /// before the first pass.
     guards_given: Option<u64>,
-    /// What the open Dante lines carry.
+    /// What the open Dante output blocks carry.
     relays: Relays,
     /// What a line is to carry whose open waits for the clock.
     held_routes: BTreeMap<u32, LineRoutes>,
@@ -1288,9 +1288,9 @@ impl Pass {
     }
 
     /// The clock of the send domain: its service is started, to serve in the patch's clock
-    /// role, once the patch holds an enabled send, there is a Dante line to send, or a role is pinned (tried again every
-    /// RETRY_MS), and what it says goes to the core when it changes. A new grandmaster followed
-    /// is a slew to the sends.
+    /// role, once the patch holds an enabled send, there is a Dante output block to send, or a role
+    /// is pinned (tried again every RETRY_MS), and what it says goes to the core when it changes. A
+    /// new grandmaster followed is a slew to the sends.
     fn check_send_clock(&mut self, due: bool) {
         // The send domain's clock may serve only while a send is enabled or the clock is pinned
         // (primary or backup: it is to lead, sends or not); with the sends on the engine's own
@@ -1302,7 +1302,7 @@ impl Pass {
         let (enabled, pin) = {
             let core = lock(&self.core);
             let patch = core.patch();
-            // A Dante line is timed as a send is, and lets the clock lead as a send does.
+            // A Dante output block is timed as a send is, and lets the clock lead as a send does.
             let sends = patch.sends.iter().any(|s| s.enabled) || core.sends_lines();
             (sends, core.clock_pin())
         };
@@ -1517,7 +1517,7 @@ impl Pass {
         }
     }
 
-    /// A Join, Leave or Watch for a source of the Dante lines, which carry `used` of it.
+    /// A Join, Leave or Watch for a source of the Dante output blocks, which carry `used` of it.
     /// `chosen`: a line still carries it.
     fn apply_line_source(&mut self, action: &Action, used: &[u16], chosen: bool) {
         let (id, used) = (action_id(action), channel_set(used));
@@ -1543,8 +1543,8 @@ impl Pass {
         }
     }
 
-    /// The Dante lines' part of a pass: who is heard at their addresses, what their sources bring, and
-    /// what each channel of them carries. Nothing at all while there is no line.
+    /// The Dante output blocks' part of a pass: who is heard at their addresses, what their sources
+    /// bring, and what each channel of them carries. Nothing at all while there is no line.
     fn follow_lines(&mut self) {
         let now_ns = local_now_ns();
         self.runner.measure_line_lateness(now_ns);
@@ -1791,7 +1791,7 @@ impl Pass {
             for (id, report) in reports {
                 // Its description is not that of what comes: read again, where that can be asked. (Of
                 // each listing: the one it follows may be one the device has given up.)
-                // Nor, for a Dante line, whose clock it follows after a change of leader.
+                // Nor, for a Dante output block, whose clock it follows after a change of leader.
                 let ask = report.misread_ms.is_some() || core.line_source_to_ask(now, id);
                 let keys = if ask {
                     core.described_by(id)

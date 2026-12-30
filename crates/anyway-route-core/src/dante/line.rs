@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What a Dante line's channels carry now, and what is seen of its receiver. Pure.
+//! What a Dante output block's channels carry now, and what is seen of its receiver. Pure.
 //!
 //! Whose audio a source is, the resolver decides, and nothing is added to that here: a line
 //! carries a subscription's stream only while that subscription may play it (`resolve.rs`, rules 20

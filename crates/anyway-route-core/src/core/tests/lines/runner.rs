@@ -134,7 +134,7 @@ fn what_goes_out_in_part_says_so() {
     let said = r.alert(AlertKind::LineLoses).unwrap();
     assert_eq!(
         said,
-        format!("a Dante line loses audio: Amp 1, channel 1: Mic: {much}")
+        format!("a Dante output block loses audio: Amp 1, channel 1: Mic: {much}")
     );
     r.relay = Relay::Goes;
     r.run(45_000);
@@ -154,7 +154,7 @@ fn a_source_whose_packets_are_too_long_for_the_delay_is_said_at_once() {
     let said = r.alert(AlertKind::LineLoses).unwrap();
     assert_eq!(
         said,
-        "a Dante line loses audio: Amp 1, channel 1: Mic: its packets are 4 ms long: choose 10 ms"
+        "a Dante output block loses audio: Amp 1, channel 1: Mic: its packets are 4 ms long: choose 10 ms"
     );
     r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
     r.take();
@@ -173,7 +173,7 @@ fn a_source_at_another_rate_is_said_with_the_rate() {
     r.run(10_000);
     assert_eq!(
         r.alert(AlertKind::LineSilent).unwrap(),
-        "a Dante line is silent: Amp 1, channel 1: Mic is at 96000 Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz"
+        "a Dante output block is silent: Amp 1, channel 1: Mic is at 96000 Hz, and a Dante output block carries 48000 Hz only: set it to 48000 Hz"
     );
 }
 
@@ -272,7 +272,7 @@ fn what_is_said_of_a_lines_source_reaches_a_person() {
         .map(|e| (e.subscription, e.line.as_str()))
         .collect();
     let want = [
-        (0, "for the Dante lines, Mic: joined on PTP"),
+        (0, "for the Dante output blocks, Mic: joined on PTP"),
         (0, "Amp 1: opened late"),
     ];
     assert_eq!(all, want);
@@ -333,7 +333,7 @@ fn the_lines_have_a_share_of_the_memory_and_no_more() {
     assert_eq!(taken, 24);
     let refused = refused.unwrap();
     assert!(
-        refused.contains("would take 8.3 MB, and this computer has 8 MB for it"),
+        refused.contains("would take 8.3 MB, and this engine has 8 MB for it"),
         "{refused}"
     );
     assert!(doc_of(&r).audio_bytes() <= small.line_audio_bytes());

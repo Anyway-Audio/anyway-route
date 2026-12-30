@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What the Dante lines receive, and whom they hear at their addresses: a receiving session for each
-//! source of a line, with no player and no map ([`Runner::apply_line`]), the taps by which a relay
-//! sends its channels on, and an ear for each line's group.
+//! What the Dante output blocks receive, and whom they hear at their addresses: a receiving session
+//! for each source of a line, with no player and no map ([`Runner::apply_line`]), the taps by which
+//! a relay sends its channels on, and an ear for each line's group.
 //!
 //! Beside the patch's joins, never among them: nothing here is touched by a feed or a sound device,
 //! and with no line there is nothing here at all. The memory of its audio is a share of its own: the
@@ -340,8 +340,9 @@ pub fn channel_set(all: &[u16]) -> ChannelSet {
 }
 
 impl Runner {
-    /// The engine carries Dante lines: `patch` bytes are the most that the patch's received audio
-    /// takes from now on, and `lines` the lines'. Without this call the limit is the program's own.
+    /// The engine carries Dante output blocks: `patch` bytes are the most that the patch's received
+    /// audio takes from now on, and `lines` the lines'. Without this call the limit is the
+    /// program's own.
     pub fn give_lines_a_share(&mut self, patch: u64, lines: u64) {
         self.lines.shares = Some((patch, lines));
         self.lines.bound(0);

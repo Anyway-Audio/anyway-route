@@ -691,8 +691,9 @@ fn in_a_storm_of_one_alert_each_other_one_is_still_told() {
     assert!(count.contains("silence: no packets"), "{count}");
 }
 
-/// The alerts of the most Dante lines that an engine takes, 16 or on a small device 4, all at once: each line's own three, raised and over again, at the
-/// length that eight silent channels make them; and what each of their sources says.
+/// The alerts of the most Dante output blocks that an engine takes, 16 or on a small device 4, all
+/// at once: each line's own three, raised and over again, at the length that eight silent channels
+/// make them; and what each of their sources says.
 #[test]
 fn sixteen_dante_lines_that_fail_at_once_are_all_told() {
     all_lines_fail("dante", false, 16, 64);
@@ -725,7 +726,7 @@ fn all_lines_fail(tag: &str, small: bool, lines: u32, streams: u32) {
     // Without words of a form, as dropouts are said: told apart by their own, not by what a line
     // puts before them.
     for n in 0..streams {
-        let before = || line_of!(Info, Stream, "for the Dante lines, {}: ", name(n));
+        let before = || line_of!(Info, Stream, "for the Dante output blocks, {}: ", name(n));
         for own in ["stopped receiving after 3 s", "receives again, 2 s without"] {
             all.push(before().then(Line::from(own.to_string())));
         }

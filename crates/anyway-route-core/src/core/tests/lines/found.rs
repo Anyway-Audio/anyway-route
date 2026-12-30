@@ -411,7 +411,7 @@ fn a_line_that_is_not_sent_says_why() {
             r.open.clear();
             r.listens.clear();
             r.c = start(&r.d, r.now, false, computer(8));
-        }, "press Send from this computer"),
+        }, "add this engine under Engines"),
         ("a send of the patch file has its address", |r| {
             r.c.set_inputs(r.now, r.now, vec!["In 1".into()]).unwrap();
             let mic = NewSend { name: "Mic".into(), sources: vec![1], enabled: true };
@@ -430,13 +430,13 @@ fn a_line_that_is_not_sent_says_why() {
             twin.receiver = receiver(2);
             d.lines.push(twin);
             put_file(r, &d);
-        }, "another line has its address"),
+        }, "another block has its address"),
         ("one more than it sends, and one of them without an address of its own", |r| {
             let mut d = many(17);
             d.lines[1].group = d.lines[0].group;
             put_file(r, &d);
-        }, "this computer sends 16 Dante lines, the most"),
-        ("more lines in the file than it sends", |r| put_file(r, &many(20)), "this computer sends 16 Dante lines, the most"),
+        }, "this engine sends 16 Dante output blocks, the most"),
+        ("more lines in the file than it sends", |r| put_file(r, &many(20)), "this engine sends 16 Dante output blocks, the most"),
     ];
     for (n, (what, does, want)) in cases.into_iter().enumerate() {
         let mut r = Rig::new(&format!("found-why-{n}"), &[]);
@@ -458,6 +458,45 @@ fn a_line_that_is_not_sent_says_why() {
             "{what}"
         );
     }
+}
+
+/// What the alert says to do is what helps: the engine that has the copy is added to those that send,
+/// beside the one that is gone for good, and sends.
+#[test]
+fn an_engine_with_a_copy_sends_once_it_is_added() {
+    use crate::dante::document::Rank;
+    let mut r = Rig::new("found-copy", &[]);
+    let uid = r.add(1);
+    r.run(5_000);
+    r.c.stopping(r.now, r.now);
+    r.sessions.clear();
+    r.open.clear();
+    r.listens.clear();
+    r.c = start(&r.d, r.now, false, computer(8));
+    r.run(60_000);
+    let said = r.alert(AlertKind::LineSilent).unwrap();
+    assert!(said.contains(crate::core::lines::ADD_HERE), "{said}");
+    let gone = doc_of(&r).chain.computers[0].id;
+    let chain = [(gone, Rank::None), (computer(8), Rank::None)];
+    r.c.set_block_chain(r.now, r.now, &chain).unwrap();
+    r.run(60_000);
+    assert_eq!(r.alert(AlertKind::LineSilent), None);
+    let by = r.c.block_senders(r.now);
+    assert_eq!(by[&uid], [computer(8)].into());
+}
+
+/// Without a wired network it says of itself what it says of another: it cannot send.
+#[test]
+fn an_engine_that_cannot_send_says_so_of_itself() {
+    use crate::core::lines::Carrier;
+    let mut r = Rig::new("found-cannot", &[]);
+    r.add(1);
+    r.run(5_000);
+    let state = |r: &Rig| r.c.line_carriers(r.now)[0].1;
+    assert_eq!(state(&r), Carrier::Sends);
+    r.c.send_link(r.now, r.now, LinkKind::Wireless);
+    r.run(5_000);
+    assert_eq!(state(&r), Carrier::Unknown);
 }
 
 /// The alert goes when the line is heard again, by whomever.
@@ -506,7 +545,7 @@ fn a_line_that_another_computer_sends_is_not_silent() {
     let refused = r.c.add_amp(r.now, 2, 2).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "Rack carries the Dante lines: add it there"
+        "Rack carries the Dante output blocks: add it there"
     );
 }
 
@@ -530,7 +569,7 @@ fn why_a_channel_is_silent_is_the_true_reason() {
     let said = r.alert(AlertKind::LineSilent).unwrap();
     assert!(!said.contains("no audio arrives"), "{said}");
     assert!(
-        said.contains("not received: the lines carry 32 different sources already"),
+        said.contains("not received: the blocks carry 32 different sources already"),
         "{said}"
     );
     assert_eq!(r.sessions.len(), 32);
@@ -691,7 +730,7 @@ fn lines_that_come_take_no_lines_place() {
     let full = d.clone();
     more(&mut d, 40);
     let refused = give(&mut r, &d).unwrap_err();
-    assert_eq!(refused.to_string(), "there would be 17 Dante lines, and this computer sends 16: remove 1 first, or let another computer carry them");
+    assert_eq!(refused.to_string(), "there would be 17 Dante output blocks, and this engine sends 16: remove 1 first, or let another engine send them");
     assert_eq!(doc_of(&r).lines.len(), 4);
     assert!(give(&mut r, &full).is_ok());
     r.run(3_000);
@@ -825,7 +864,7 @@ fn a_file_that_can_be_read_again_is() {
     r.run(5_000);
     assert_eq!(r.open.len(), 1, "the copy before it, with one line");
     let said = r.alert(AlertKind::LinesFile).unwrap();
-    assert!(said.contains("no line can be changed"), "{said}");
+    assert!(said.contains("no block can be changed"), "{said}");
     let refused = r.c.set_block_delay(r.now, r.now, uid, 10);
     assert!(refused.is_err());
     fs::remove_dir(&file).unwrap();

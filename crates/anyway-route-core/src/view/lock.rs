@@ -168,7 +168,7 @@ pub struct Crossing {
     /// none.
     pub short: String,
     /// The row's engine is the column's: a device's own send on its own receive (drawn shaded,
-    /// still routable: a loopback). Not on a Dante line it carries: that is another device.
+    /// still routable: a loopback). Not on a Dante output block it carries: that is another device.
     pub own: bool,
 }
 

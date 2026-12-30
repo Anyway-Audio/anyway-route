@@ -263,7 +263,7 @@ pub(super) fn planned(
         grown: bool,
     }
     readable(d)?;
-    // Those of Dante lines are each a call of its own, and bring nothing else.
+    // Those of Dante output blocks are each a call of its own, and bring nothing else.
     let mut on_lines = Vec::new();
     let mut others: Vec<Line> = Vec::new();
     for (output, to) in lines {
@@ -460,7 +460,8 @@ fn who(d: &Device) -> String {
     }
 }
 
-/// The same of what `output` is of: a Dante line's, the line too, as its number may be another's later.
+/// The same of what `output` is of: a Dante output block's, the line too, as its number may be
+/// another's later.
 fn who_at(d: &Device, output: u16) -> String {
     match super::blocks::block_at(d, output) {
         Some((l, _)) => [&who(d), LINE, &crate::ident::hex(&l.uid)].concat(),
@@ -609,7 +610,7 @@ impl Edit {
             return not(f, &self.receive(), SINCE);
         }
         let to = receive_words(devices, &self.device, self.output);
-        // (A Dante line's is the Dante device's name, without the computer's.)
+        // (A Dante output block's is the Dante device's name, without the computer's.)
         let out = to.strip_prefix(&d.name).filter(|_| !is_block(self.output));
         e.out = out.unwrap_or(&to).trim_start().to_string();
         e.device_name.clone_from(&d.name);
@@ -1717,7 +1718,7 @@ pub fn column_words(m: &Matrix, col: &str) -> Option<(String, String)> {
                         rest.push_str(t);
                     }
                 }
-                // A Dante line's is called by the device's name already.
+                // A Dante output block's is called by the device's name already.
                 let what = match b.kind {
                     BlockKind::DanteOut => c.label.clone(),
                     _ => [&d.name, " · ", &c.label].concat(),

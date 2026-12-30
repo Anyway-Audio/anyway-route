@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The Dante lines in the core: by hand first, then over random networks. The runner is played by
-//! a small model: units send to groups, a session takes the packets of the one sender it was told
-//! to, and a line sends on what it was told to take from where.
+//! The Dante output blocks in the core: by hand first, then over random networks. The runner is
+//! played by a small model: units send to groups, a session takes the packets of the one sender it
+//! was told to, and a line sends on what it was told to take from where.
 
 use super::*;
 use crate::dante::document::tests::{add_paired, numbers, receiver, source};
@@ -714,7 +714,7 @@ fn another_systems_block_is_found_by_its_keywords_not_its_name() {
     let refused = c.add_amp(now, 1, 2).unwrap_err();
     let said = refused.to_string();
     assert!(
-        said.starts_with("192.0.2.31 carries the Dante lines (Stage amps): add it there"),
+        said.starts_with("192.0.2.31 carries the Dante output blocks (Stage amps): add it there"),
         "{said}"
     );
     // Without it, "Anyway Out 1" is anybody's stream.
@@ -727,7 +727,7 @@ fn an_engine_looks_for_other_lines_before_it_numbers_one() {
     let d = Dir::new("lines-first");
     let mut c = start(&d, 1_000, false, OWN);
     let early = c.add_amp(6_000, 1, 2).unwrap_err();
-    assert_eq!(early.to_string(), "Looking for other lines first (30 s)");
+    assert_eq!(early.to_string(), "Looking for other blocks first (30 s)");
     let mut theirs = Unit::new("Anyway Out 1", 30).stream();
     theirs.destination = "239.69.40.2".parse().unwrap();
     let sighting = Sighting {
@@ -741,7 +741,7 @@ fn an_engine_looks_for_other_lines_before_it_numbers_one() {
     let refused = c.add_amp(now, 1, 2).unwrap_err();
     let said = refused.to_string();
     assert!(
-        said.starts_with("192.0.2.30 carries the Dante lines (Anyway Out 1): add it there"),
+        said.starts_with("192.0.2.30 carries the Dante output blocks (Anyway Out 1): add it there"),
         "{said}"
     );
     c.lost(now, now, &key);
@@ -1186,7 +1186,7 @@ fn a_change_that_cannot_be_saved_changes_nothing() {
     let not = |e: Result<(), Refused>| {
         let why = e.unwrap_err().to_string();
         assert!(
-            why.starts_with("the Dante lines could not be saved: "),
+            why.starts_with("the Dante output blocks could not be saved: "),
             "{why}"
         );
     };

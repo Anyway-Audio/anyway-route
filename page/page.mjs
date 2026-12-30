@@ -169,7 +169,7 @@ export const DANTE_ONLY = "To hear it here, turn on AES67 and create a multicast
 export const DANTE_ONLY_SHORT = "no AES67 flow";
 
 /**
- * The delay to Dante that the engine's words for a Dante line's channel ask for (`reason`: "… too
+ * The delay to Dante that the engine's words for a Dante output block's channel ask for (`reason`: "… too
  * late for a delay of 5 ms: choose 10 ms"), when the lines have another now (`now`, ms); else
  * null. The engine offers one only where it covers how late the source is measured to be; "too
  * late for any delay", or not measured yet, asks for none.

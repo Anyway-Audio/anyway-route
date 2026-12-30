@@ -5,7 +5,7 @@
 
 use super::found::{dante, doc_of, with_device};
 use super::*;
-use crate::core::lines::CARRY_HERE;
+use crate::core::lines::ADD_HERE;
 use crate::dante::peers::{PeerEvent, Presence};
 use crate::unit::Unit as Known;
 
@@ -271,10 +271,9 @@ fn a_renamed_source_is_said_with_what_the_panel_has() {
 }
 
 /// Another computer carries the lines, by this one's copy. While it is not heard at all, that it is
-/// offline is said; heard and sending nothing, that it is to be looked at; and no button is named that
-/// is not there (`view::lines::panel`).
+/// offline is said; heard and sending nothing, that it is to be looked at, or this one added.
 #[test]
-fn an_alert_of_another_computers_line_names_a_button_only_where_it_is() {
+fn an_alert_of_another_engines_block_says_what_helps() {
     let rack = Computer {
         id: Id([9; 16]),
         name: "Rack".into(),
@@ -313,7 +312,7 @@ fn an_alert_of_another_computers_line_names_a_button_only_where_it_is() {
     }
     let said = r.alert(AlertKind::LineSilent).unwrap();
     assert!(
-        !said.contains(CARRY_HERE) && said.contains("look there"),
+        said.contains(ADD_HERE) && said.contains("look there"),
         "{said}"
     );
     // It sends one of the two.
@@ -321,9 +320,9 @@ fn an_alert_of_another_computers_line_names_a_button_only_where_it_is() {
     r.others.push((9, line.group, line.ssrc()));
     r.run(60_000);
     let said = r.alert(AlertKind::LineSilent).unwrap();
-    assert!(!said.contains(CARRY_HERE), "{said}");
+    assert!(!said.contains(ADD_HERE), "{said}");
     assert!(
-        said.contains("Rack sends other Dante lines and not this one"),
+        said.contains("Rack sends other Dante output blocks and not this one"),
         "{said}"
     );
 }
