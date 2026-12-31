@@ -762,7 +762,8 @@ fn a_change_of_source_just_after_its_session_was_replaced_has_no_hole() {
             lab.run(after);
             lab.runner.end_line_source(u32::from(now));
             lab.route(Some((u32::from(next), 1)), None);
-            lab.run(400);
+            // By the clock: what was left is sent on for 2 s at most.
+            lab.run_for(400);
             lab.join(next, false);
             lab.run(700);
             let (_, silent, _) = lab.count(0, (now, 1));
