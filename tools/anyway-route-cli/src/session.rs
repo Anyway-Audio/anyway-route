@@ -101,6 +101,7 @@ pub(super) fn session(
     };
     // With no lines beside the patch file (dante.toml) nothing comes of it.
     let (now, unix) = clock.now();
+    lock(&core).set_engine_kind(engine_kind(run.kind, run.profile));
     lock(&core).carry_lines(now, unix, identity, address);
     lock(&core).set_instance(anyway_route::core::ident::instance());
     // What is said at start waits until the AES70 address is known, so that the lines naming

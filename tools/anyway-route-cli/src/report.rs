@@ -79,7 +79,7 @@ impl Place {
         name.into()
     }
 
-    /// The file of the Dante lines, and the copy before it.
+    /// The file of the Dante output blocks, and the copy before it.
     fn dante(&self) -> [PathBuf; 2] {
         let previous = format!("{DANTE_FILE}.previous");
         [self.state().join(DANTE_FILE), self.state().join(previous)]
@@ -492,13 +492,13 @@ fn read_dante(file: &Path) -> Result<Document, Option<Line>> {
     })
 }
 
-/// The Dante lines in their file, field by field; nothing where there never was one.
+/// The Dante output blocks in their file, field by field; nothing where there never was one.
 fn dante(t: &mut String, place: &Place, blank: &mut Blank) {
     let [file, previous] = place.dante().map(|f| read_dante(&f));
     if matches!((&file, &previous), (Err(None), Err(None))) {
         return;
     }
-    head(t, "Dante lines");
+    head(t, "Dante output blocks");
     let doc = match file {
         Ok(doc) => doc,
         Err(why) => {
@@ -524,10 +524,9 @@ fn dante(t: &mut String, place: &Place, blank: &mut Blank) {
     let line = entry!(
         Info,
         Stream,
-        "version {}, rules {}, {} ms, carried by {}",
+        "version {}, rules {}, carried by {}",
         doc.version,
         doc.chain.rules,
-        doc.chain.delay_ms,
         line::joined(&computers, ", ")
     );
     let _ = writeln!(t, "{}", blank.line(&line));
@@ -562,20 +561,33 @@ fn dante_line(l: &document::Line) -> Line {
             )
         })
         .collect();
-    let model = Some(&l.receiver.model).filter(|m| !m.is_empty());
-    let model = model.map(|m| entry!(Info, Stream, ", {}", line::name(m)));
+    // A line of beta.8 still names its receiver; a block has none.
+    let receiver = Some(&l.receiver).filter(|r| !r.name.is_empty()).map(|r| {
+        let model = Some(&r.model).filter(|m| !m.is_empty());
+        let model = model.map(|m| entry!(Info, Stream, ", {}", line::name(m)));
+        let (to, id) = (line::name(&r.name), line::id(r.device));
+        entry!(Info, Stream, " for {} ({}{})", to, id, model)
+    });
+    let labels: Vec<Line> = (1..)
+        .zip(&l.labels)
+        .filter(|(_, label)| !label.is_empty())
+        .map(|(c, label)| entry!(Info, Stream, "{} {}", c, line::name(label)))
+        .collect();
+    let labels = (!labels.is_empty())
+        .then(|| entry!(Info, Stream, "; labels: {}", line::joined(&labels, ", ")));
     entry!(
         Info,
         Stream,
-        "{} for {} ({}{}), {} channels to {}:{}, from {}{}",
-        line::name(l.name()),
-        line::name(&l.receiver.name),
-        line::id(l.receiver.device),
-        model,
+        "{} (number {}){}, {} channels, {} ms, to {}:{}, from {}{}{}",
+        line::name(&l.name),
+        l.number,
+        receiver,
         l.channels,
+        l.delay_ms,
         l.group,
         l.port,
         l.origin,
+        labels,
         line::joined(&routes, "")
     )
 }
@@ -1004,12 +1016,13 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The Dante lines: whoever receives them, what they carry, who sends to their addresses and who
-    /// meddles with them, in the log, the summary and their file, also a damaged one.
+    /// The Dante output blocks: whoever receives them, what they carry, who sends to their
+    /// addresses and who meddles with them, in the log, the summary and their file, also a damaged
+    /// one.
     #[test]
     fn no_planted_word_of_the_dante_lines_is_in_a_report() {
         use anyway_route::core::core::Identity;
-        use anyway_route::core::dante::document::{Id, Receiver, Source as Carried};
+        use anyway_route::core::dante::document::{Id, Source as Carried};
         use anyway_route::core::dante::line::{GONE_MS, LOOK_FIRST_MS};
         use anyway_route::core::network::{ClockState, FoundEngine, CAP_DANTE_FOUND};
         use anyway_route::core::resolve::{Heard, LineHeard, Sighting};
@@ -1079,17 +1092,12 @@ mod tests {
         let mut who = anyway_route::core::event_log::Source::Aes70.who();
         (who.kind, who.name) = (2, "wanda".into());
         who.peer = format!("{stranger}:50000");
-        let receiver = |n: usize, name: &str| Receiver {
-            device: device(n as u8),
-            name: name.into(),
-            model: "Model Mallory".into(),
-            paired_unix_ms: 0,
-        };
         for n in 0..sources.len() {
             use anyway_stream::proto::sdp::Sdp;
             let stream = Sdp::parse(&sdp(n)).unwrap().streams().remove(0);
             let addresses = vec![(stream.destination, stream.port)];
             let sighting = Sighting {
+                keywords: None,
                 stream,
                 key: format!("sap {sender} 7{n}"),
                 heard_from: Some(at(sender)),
@@ -1112,7 +1120,8 @@ mod tests {
         core.made_by(who, |core| {
             let mut uids = Vec::new();
             for (n, name) in receivers.iter().enumerate() {
-                let uid = core.add_line(now, now, receiver(n, name), 2).unwrap();
+                let own = core.own_line_id().unwrap();
+                let uid = core.add_block(now, now, name, 2, own).unwrap();
                 for (channel, k) in [(1, n), (2, (n + 1) % 3)] {
                     let source = Carried {
                         stream: sources[k].into(),
@@ -1124,17 +1133,17 @@ mod tests {
                 }
                 uids.push(uid);
             }
+            // A label is a person's text too.
+            core.set_block_label(now, now, uids[0], 1, "Mallory")
+                .unwrap();
             // Refused, each in its own words.
-            core.add_line(now, now, receiver(0, receivers[0]), 2)
-                .unwrap_err();
+            let own = core.own_line_id().unwrap();
+            core.add_block(now, now, receivers[0], 2, own).unwrap_err();
             core.line_source(sources[0], 1, Some(at(stranger)), 1)
                 .unwrap_err();
-            core.accept_line_receiver(now, now, uids[0], device(7))
-                .unwrap_err();
-            core.refuse_document(now);
             core.take_lines(now, now, "Mallory is no document")
                 .unwrap_err();
-            core.set_line_delay(now, now, 10).unwrap();
+            core.set_block_delay(now, now, uids[0], 10).unwrap();
             // Another unit has a receiver's name; then nobody has any.
             core.set_engines(now, found(&receivers, 40));
         });
@@ -1200,15 +1209,16 @@ mod tests {
         clean(&told);
         // What helps the search is there: which lines, how each stands and why.
         for kept in [
-            "== Dante lines\nversion 1, rules 1, 10 ms, carried by name-",
-            "Anyway Out 1 for name-",
-            "Dante lines: 0 of 3 are well, 10 ms",
-            "Dante line Anyway Out 1 for name-",
-            "already sends to Anyway Out 3's address",
-            "E stream [0] alert: another device sends to a Dante line's address: ",
-            "W stream [0] alert: another unit answers to the name of a Dante line's receiver: ",
-            "W control [0] no Dante line was added for name-",
-            "not here",
+            "== Dante output blocks\nversion 2, rules 1, carried by name-",
+            "name-1 (number 1), 2 channels, 10 ms, to 239.69.",
+            // (Which number an address has depends on how many this computer has.)
+            ", from addr-",
+            "; labels: 1 name-7; channel 1: name-",
+            "Dante output blocks: 0 of 3 are well",
+            "Dante output block name-",
+            "already sends to name-6's address",
+            "E stream [0] alert: another device sends to a Dante output block's address: ",
+            "W control [0] no Dante output block was added: a name like name-1 is taken",
         ] {
             assert!(told.contains(kept), "{kept}:\n{told}");
         }
@@ -1228,7 +1238,7 @@ mod tests {
         let told = report(&mut Blank::new(false, None));
         clean(&told);
         assert!(
-            told.contains("this is the copy before it:\nversion 1"),
+            told.contains("this is the copy before it:\nversion 2"),
             "{told}"
         );
         let second = log("two");
@@ -1237,7 +1247,7 @@ mod tests {
         second.end(How::Stopped, "".into(), Duration::from_secs(10));
         let told = report(&mut Blank::new(false, None));
         clean(&told);
-        let kept = "E file [0] alert: the file of the Dante lines: ";
+        let kept = "E file [0] alert: the file of the Dante output blocks: ";
         assert!(told.contains(kept), "{told}");
         std::fs::remove_dir_all(&d).unwrap();
     }

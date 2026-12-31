@@ -52,12 +52,11 @@ listed at its end.
   An app that is updated opens Locked as before.
 - The iPhone answers the finger: a press, a take done, a refusal, Direct.
 
-### Added: Dante lines in the apps
+### Added: Dante output blocks in the apps
 
-- A Dante line is a Receive column on the iPhone as on the routing page, routed in Direct and by Take.
-  Its crosspoints are grey ("sent on"), never white: what a Dante device plays is not reported. Where a
-  line is set up is said on the Dante device's page: on the routing page, under **Dante lines**. The
-  desktop app shows the engine's own page, with all of it.
+- A Dante output block is a Receive section on the iPhone as on the routing page, routed in Direct and by
+  Take. What a Dante device plays is not reported. A block is set up on the routing page, under
+  **Dante out**. The desktop app shows the engine's own page, with all of it.
 - **Changed:** the iPhone app keeps one log of its listening, `listen.engine.log`, in two files of 1 MiB at
   most, in the engine's form. `listen-history.log` is not written any more; an old one is left alone.
 
@@ -165,12 +164,14 @@ listed at its end.
 - **For AES70 controllers:** a new object, `Anyway Routes`, changes single entries of a channel map
   ([docs/aes70.md](docs/aes70.md#anywayroutes-role-anyway-routes)). SetEndpointChannelMap is as it was.
 
-## 0.1.0-beta.9 (2026-12-28)
+## 0.1.0-beta.9
 
 What a user notices first:
 
 - **Choosing another source no longer silences the output.** What plays goes on until the new sound is there.
-- **A Dante device on the page is one row that says who does what,** in three steps.
+- **Dante output blocks.** A block is a stream of 1, 2, 4 or 8 channels that Dante Controller lists as a device of its
+  own, under the name you give it. You route to it in the matrix. It replaces 0.1.0-beta.8's Dante lines.
+- **Several computers can carry the blocks for each other.** If the one that sends goes away, another takes over.
 - **The page says how to begin and what its squares mean,** with fewer words and tags.
 - **Less memory:** `--profile small` keeps within its 32 MB again.
 
@@ -182,13 +183,15 @@ Before the update:
 - **On Linux, a computer in two networks hears streams only by the network it was started on** (`--interface`, and
   `--second-interface` for a second path). A stream that reached 0.1.0-beta.8 by the other network, as the same
   multicast group was in use in both, is silent now. Start the engine on the network that the stream comes by.
-- **On the page, "Dante lines" is now "Dante",** "Carry them on this computer" is "Send from this computer", and
-  "Focus" is "Show".
+- **The Dante lines you have become blocks,** at the same addresses, so nothing has to be set up again in Dante Controller.
+  On a Raspberry Pi the sound was away for 3.4 s at the update. The file of the lines stays, and 0.1.0-beta.8 reads it.
+- **On the page, "Dante lines" is now "Dante out",** and "Focus" is "Show".
 
 Known limits:
 
-- **"I have done this" is known only to the browser it was pressed in.** Another browser asks again for a Dante
-  device that nothing is routed to yet, and may not ask when you have accepted a replacement.
+- **Dante Controller shows the numbers of a block's channels, never their labels.**
+- **A block is silent for about 5 s at most when the computer that sends it goes away without a word:** 3.8 s when it was
+  killed, 2.1 s when it was stopped, on the bench.
 - **A sound device plays 64 sources at a time at most,** those that play on for an output still waiting for its new
   one counted too. If you chose and hear all 64, which takes a device with more than 64 outputs, a new one stays
   silent until you take one of them away, and an output you switch off can play on until then.
@@ -204,9 +207,105 @@ Known limits:
 - **After a restart of the engine** an output is silent until its source comes: what it played before is not kept.
 - **PTP by address was not tried with a grandmaster of another make.**
 - **No screen offers another language yet,** though the alerts are ready for it.
-- **Those of 0.1.0-beta.8 stand:** no real Dante device has been tried, nor a sound output on a real Mac or Windows
-  computer, and the others listed there but two: a change of source on a Dante device has no gap now (but see "a unicast
+- **Dante was tried with one make of receiver,** Audinate's AVIO adapters.
+- **Those of 0.1.0-beta.8 stand:** no sound output on a real Mac or Windows computer has been tried, and the others
+  listed there but three: Dante devices have been tried now, a change of source on a Dante device has no gap now (but see "a unicast
   stream" below), and a pair plays whichever path has another format.
+
+### Breaking: Dante output blocks over AES70 (AnywayEngine class version 7)
+
+- **A block is made by its name, size and home** (AddDanteBlock, method 3.30): 1, 2, 4 or 8
+  channels, silent until something is routed to it, with no receiver chosen. Renamed (3.31), labelled
+  channel by channel (3.32), given a home (3.34); GetDanteBlocks (3.29) lists them in their order, 8 a
+  page. Its address, session and SSRC never change.
+- **The lines' own members answer NotImplemented:** GetDanteLines, AddDanteLine, AcceptDanteReceiver,
+  SetDanteDelay and SetDanteSetUp. A page made for beta.8's lines has to be updated with the engine.
+- **A rename or a label is heard without a gap:** the block's send is described anew (a new version
+  of the same session, announced at once) and goes on sending; its relay keeps what it carries.
+  This is new in Anyway Stream 0.1.0-beta.18 (`SendSession::describe`).
+- **Each block has its own delay, 5 or 10 ms** (SetDanteBlockDelay, 3.33): the one block is opened
+  again, the others play on. A line of beta.8 keeps the delay its file had. "choose 10 ms" is said
+  of the channel of the block that needs it.
+- **Limits by profile:** 16 blocks and 128 channels on the ordinary profile, 4 and 32 on the small
+  one; the 17th is refused in words ("16 of 16 Dante output blocks on Pi 2. Add a conductor, or put
+  the block on another engine").
+- **Alert 40 (line receiver) is withdrawn;** its number is not given again. **Alert 43** is raised
+  for another system's block named like one of this system's (by its description, the same but for
+  case and spaces), or for two of this system's named alike.
+
+### Changed: which engine sends a Dante output block
+
+- A chain of several engines is followed in a release now; the cargo feature `two-computers` is
+  gone. One rule, computed alike on every engine from the document and the engines heard, seats
+  each block: it stays on the engine that sends it while that one is heard (sticky), and moves only
+  off one that went away, to the first engine of its order with room (its home, then the one where
+  its sources arrive in time, the primary conductor, then the secondary, the one that receives most
+  of its sources, the chain's order). Blocks are placed top first; what does not fit is silent, from
+  the bottom up, with alert 41: "Stage amps is silent: Pi 2 is offline, no other engine can carry
+  it", or "... and the engines left have no room for it".
+- Of two engines that send one block, the later in its order stops at once. The audio no longer
+  decides who sends (the 0.3 s and 6 s rules are gone). A backup listens every 5 s. When the engine
+  that sends is gone (its presence not read for 3.5 s) the next one is seated and opens at once: the
+  block is silent for about 5 s at most. A backup that is not seated opens after (k + 2) x 5 s with
+  nobody heard, k its place. An engine back from down opens nothing until it has read another
+  engine's document (or waited 2.5 s).
+- An engine with the small profile holds the whole document of its chain, also with more blocks or
+  sources than it can carry itself, and sends the blocks seated on it before it backs up others.
+- **Take over now, Rebalance and the order of blocks** (methods 3.35, 3.38 and 3.37). Take over now
+  makes an engine the home of every block it can carry; Rebalance puts each block back on its home, the
+  rest where they fit best. A new order moves nothing that plays, unless a silent block is dragged above
+  one that plays and the person says yes: then that one takes over, the lowest goes silent, and no other
+  moves. The engine that sends a block stops before the other starts: about half a second of silence
+  (median of 6 in the lab: 0.48 s), never two senders. No block is given to an engine that has no PTP
+  clock or no wired network, nor to one with no room for the block's sources: that is refused, with words.
+- `--kind node|conductor` says what kind of engine this is (default: conductor on macOS, Windows
+  and Linux on x86_64 with the ordinary profile; node otherwise).
+- SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves
+  out the home of a block, or the only engine that can carry one, is refused, naming the blocks.
+- An engine that runs but cannot send any more (its PTP clock or its wired network is lost) gives its
+  blocks to the engines that can, at once. One that has just started has 10 s to find its clock first. Small
+  nodes no longer all stand by for the same four blocks while others are silent.
+- Take over now and Rebalance no longer wait 3.5 s for an engine whose power went.
+- A backup says that packets of the engine that sends are lost on the way (alert 48) also while it listens
+  only every 5 s: within 20 s, once two of its looks together miss more than one packet in ten.
+  It no longer says so right after a block has moved, with nothing lost.
+- An engine that stands by and begins to listen closely no longer says for a moment that a block it hears
+  is silent ("nothing listens there").
+
+### Changed: Dante out on the page
+
+- **Blocks are columns of the matrix,** after all devices, one per channel, under the block's name;
+  the **+** after the last adds one. They are routed as any other column is.
+- **Dante out, under the matrix,** replaces the panel of Dante devices: the blocks in their order of
+  priority (drag, Alt with an arrow key, or ↑ ↓) and who sends each, the engines that send, **Take over
+  now** and **Rebalance**. A block's name opens its own view: name, home, delay, labels, Remove, and the
+  settings to make once in Dante Controller. Every change reaches the other engines without the page.
+- A question that is open when the page locks is closed unanswered. A Dante device with no AES67 flow is
+  listed under **Not sending** as any other device.
+- **An engine added from a page is what it says it is:** its kind and its room come from the engine
+  itself. It was taken for a node with room for 16 blocks.
+- **An engine that holds a copy of the blocks can add itself** under Engines, to send them in place of one
+  that is gone for good. This replaces "Send from this computer".
+- **An engine without a wired network or a PTP clock says of itself that it cannot send,** so Rebalance is
+  not offered where it would do nothing.
+- The words of the alerts, refusals and the report say "Dante output block" where they said "Dante line".
+- **A page is told when another engine takes a block over** (GetDanteBlocks is raised): it went on
+  showing the engine that sent it before.
+
+### Changed: a Dante output block is told by its description, not by its name
+
+- **A block's description says what it is:** `a=keywds:Anyway out`. Its session is announced
+  under the block's own name (`s=Stage amps`), and its channels are named as a Dante device names its
+  own (`i=8 channels: Amp L, 2, 3, …`; a channel with no label, or one the line cannot hold, by its
+  number).
+- **Another system's block is found by those words,** whatever it is called: it is refused as a
+  source (no loop), and an engine that has none of its own says that the other one carries the blocks.
+- **A stream of another make named "Anyway Out 3"** whose description says something else is
+  anybody's stream, and may be routed.
+- **Legacy rule (F9):** a stream whose description has no keywords is a block only by beta.8's name
+  "Anyway Out 3". This rule is for 0.1.0-beta.8's lines, and goes in the release after the next.
+- **The log's privacy blanking:** a block's name is a name a person gave, and is blanked like any
+  other. Only "Anyway Out 3", which nobody gave, is shown as it is.
 
 ### Changed: what plays goes on until what you chose is there
 
@@ -239,19 +338,6 @@ Known limits:
 
 ### Changed: the page
 
-- **Each Dante device is one row.** Press **Add**, and it opens in three steps: your computer sends it a stream
-  (done); you set it up once in Dante Controller (to do, with where, what and which value); from then on you choose
-  its sound in the matrix. **I have done this** closes it to one line, "Booth sends it FOH mix 1, 2 from FOH desk".
-  - You are not asked about one that is in use already. You are asked again when you accept a replacement.
-  - When its sound does not arrive, the row says what to start or to check, and names that device while the page still
-    knows it. Some minutes after a device has lost power it is forgotten, and the row says "the device that sends it".
-    **To do** and **Silent** stand over its columns too.
-  - Where two computers have it, it has one column, of the one that sends. The other one's copy is never said to be sent,
-    and takes no press.
-  - **Remove** takes it from the copy of the other computer too, if the page reaches that one. If not, the page says later
-    that a copy is left there.
-  - Its name is its own everywhere. "Anyway Out 1" stands only beside **In Dante Controller**.
-  - The delay, 5 or 10 ms, is on the page of the computer that sends.
 - **Dante devices are listed only under Dante,** also those that only another computer finds. Other devices that send
   nothing are last on the Send side, under **Not sending**.
 - **"Press LOCKED to edit"** stands on the line under the tabs while there is nothing else to say.
@@ -266,7 +352,7 @@ Known limits:
   never have come.
 - The alert about too much PTP traffic says "1 management message", not "1 management messages".
 
-### Changed: on Anyway Stream 0.1.0-beta.17
+### Changed: on Anyway Stream 0.1.0-beta.18
 
 It was 0.1.0-beta.15. Beside what stands above:
 
@@ -279,6 +365,14 @@ It was 0.1.0-beta.15. Beside what stands above:
 - **One sender with very many announcements no longer keeps new devices off the list.**
 
 ### Added
+
+- Engines of one chain pass the Dante output blocks to each other over AES70, with no page open:
+  each reads the others' presence (GetDantePresence, now answered) once a second, pulls a document
+  that differs and pushes its own where another holds less (PutDanteDocument now joins the document
+  given, from an engine or a page, and answers whose holds). An engine that was off at a change gets
+  it from any engine when back; what a document takes away is alert 46, what was changed apart alert
+  47 (the order of blocks included), both live now. Versions of a block that say the same become one
+  when the chain changes, so changes made apart again and again never fill the document.
 
 - **PTP by address**, for a network that passes no multicast (IPv4 only, off by default). `--ptp-unicast-leader ADDRESS`
   follows the clock at that address. `--ptp-unicast-serve` gives time to computers that ask for it, and
@@ -302,8 +396,8 @@ It was 0.1.0-beta.15. Beside what stands above:
 - **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was the first.
 - **What you answered about another sender stands when you route again.** If that device was off, the answer was
   forgotten, and the same alert came once more when it was back.
-- **`--profile small` takes 30.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
-  `scripts/test-memory.sh`). The program's file is 11.4 MB, not 18.8.
+- **`--profile small` takes 31.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
+  `scripts/test-memory.sh`). The program's file is 13.5 MB, not 18.8 (Linux, x86-64).
 - **With more than 1,024 streams announced on the network** a new one could stay missing until it was announced anew.
   There is room for all that discovery holds.
 

@@ -1,0 +1,127 @@
+# Anyway Route's Dante lines. Written by the program, not to be edited: docs/dante-lines-file.md.
+version = 1
+system = "9f3a5c0e7b2d4a6188c1d0e2f4a6b8c0"
+own_id = "0123456789abcdef0123456789abcdef"
+last_number = 2
+
+[chain]
+rules = 1
+delay_ms = 10
+by = "0123456789abcdef0123456789abcdef"
+
+[[chain.computers]]
+id = "0123456789abcdef0123456789abcdef"
+name = "Rack Pi"
+
+[chain.changes]
+0123456789abcdef0123456789abcdef = 2
+
+[chain.past]
+mark = "2-f697979a"
+before = ["1-7068ed81"]
+
+[[line]]
+uid = "757c27282bd3438697dbf965ed4d46dd"
+number = 1
+session_id = 55359669
+origin = "192.0.2.22"
+group = "239.69.204.197"
+port = 5004
+channels = 2
+by = "0123456789abcdef0123456789abcdef"
+
+[line.changes]
+0123456789abcdef0123456789abcdef = 7
+
+[line.past]
+mark = "7-452358f6"
+before = ["6-cc74bd61", "5-4c5715a4", "4-9c28ede8", "3-ea9b1c7a", "2-859e6580", "1-c3ca6f4e"]
+
+[line.receiver]
+device = "001dc1fffe0000010000000000000000"
+name = "Stage left amp"
+paired_unix_ms = 1798514879231
+
+[[line.route]]
+channel = 1
+stream = "Test tone"
+from = 1
+unit = "from=192.0.2.22;session=192.0.2.22/1368299682;last=192.0.2.22@239.69.82.2:5004;by=announcement"
+sdp = """
+v=0\r
+o=- 1368299682 1798466673 IN IP4 192.0.2.22\r
+s=Test tone\r
+c=IN IP4 239.69.82.2/32\r
+t=0 0\r
+m=audio 5004 RTP/AVP 97\r
+c=IN IP4 239.69.82.2/32\r
+a=rtpmap:97 L24/48000/2\r
+a=recvonly\r
+a=ptime:1\r
+a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-00-00-02:0\r
+a=mediaclk:direct=0\r
+a=source-filter: incl IN IP4 239.69.82.2 192.0.2.22\r
+"""
+
+[[line.route]]
+channel = 2
+stream = "Desk adapter : 2"
+from = 2
+unit = "device=001dc1fffe0000020000000000000000;from=192.0.2.44;session=192.0.2.44/453261026;last=192.0.2.44@239.69.24.85:5004;by=announcement"
+sdp = """
+v=0\r
+o=- 453261026 453261032 IN IP4 192.0.2.44\r
+s=Desk adapter : 2\r
+c=IN IP4 239.69.24.85/32\r
+t=0 0\r
+m=audio 5004 RTP/AVP 97\r
+c=IN IP4 239.69.24.85/32\r
+a=rtpmap:97 L24/48000/2\r
+a=recvonly\r
+a=ptime:1\r
+a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-00-00-02:0\r
+a=mediaclk:direct=3082089874\r
+"""
+
+[[line]]
+uid = "992499104df7c5ebc2f94e6f36195a44"
+number = 2
+session_id = 1169184723
+origin = "192.0.2.22"
+group = "239.69.18.227"
+port = 5004
+channels = 2
+by = "0123456789abcdef0123456789abcdef"
+
+[line.changes]
+0123456789abcdef0123456789abcdef = 2
+
+[line.past]
+mark = "2-fddc994a"
+before = ["1-114477b6"]
+
+[line.receiver]
+device = "001dc1fffe0000020000000000000000"
+name = "Desk adapter"
+paired_unix_ms = 1798515021283
+
+[[line.route]]
+channel = 1
+stream = "Desk adapter : 2"
+from = 2
+unit = "device=001dc1fffe0000020000000000000000;from=192.0.2.44;session=192.0.2.44/453261026;last=192.0.2.44@239.69.24.85:5004;by=announcement"
+sdp = """
+v=0\r
+o=- 453261026 453261032 IN IP4 192.0.2.44\r
+s=Desk adapter : 2\r
+c=IN IP4 239.69.24.85/32\r
+t=0 0\r
+m=audio 5004 RTP/AVP 97\r
+c=IN IP4 239.69.24.85/32\r
+a=rtpmap:97 L24/48000/2\r
+a=recvonly\r
+a=ptime:1\r
+a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-00-00-02:0\r
+a=mediaclk:direct=3082089874\r
+"""
+# crc32 2f0e0cd9: written by Anyway Route over the lines above; remove this line if you edit the file by hand

@@ -31,17 +31,17 @@ const LAYOUTS: &[(&str, &str)] = &[
         "[{time:t,role:b,locked:o,known:h,offsetNs:i,pathDelayNs:i,jitterNs:i,leader:s}]",
     ),
     (
+        "danteBlocks",
+        "{system:a,chain:[{deviceId:a,name:s,kind:b,rank:b,state:b,sends:h,maxBlocks:h,maxChannels:h}],\
+         wait:h,total:w,generation:w,\
+         blocks:[{uid:a,number:h,name:s,group:s,port:h,\
+         channels:[{label:s,source:{stream:s,origin:s,session:Q,channel:h},state:b,text:s,late:h}],\
+         delay:h,home:a,sender:a,changes:q,state:b,flags:h,text:s}],text:s}",
+    ),
+    (
         "deviceInfo",
         "{coreVersion:h,aid:a,caps:w,state:w,bootCounter:w,restartCount:w,uptime:q,time:t,\
          maxSenders:h,maxReceivers:h,maxChannelsPerSend:h,historySize:h}",
-    ),
-    (
-        "danteLines",
-        "{system:a,delay:h,chain:[{deviceId:a,name:s,state:b}],maxLines:h,wait:h,total:w,generation:w,\
-         lines:[{uid:a,number:h,name:s,group:s,port:h,\
-         channels:[{source:{stream:s,origin:s,session:Q,channel:h},state:b,text:s}],\
-         receiver:{deviceId:a,name:s,model:s},paired:t,receiverState:b,heard:a,changes:q,state:b,\
-         flags:h,text:s}],text:s}",
     ),
     ("deviceStates", "[{code:h,text:s}]"),
     ("devicesFound", "[{name:s,wsUrl:s,address:s,aid:a,caps:w}]"),
@@ -385,7 +385,7 @@ mod tests {
             ("alerts", &wire::ALERT),
             ("clock", &wire::DEVICE_CLOCK),
             ("clockHistory", &wire::CLOCK_POINT),
-            ("danteLines", &wire::DANTE_LINES),
+            ("danteBlocks", &wire::DANTE_BLOCKS),
             ("deviceInfo", &wire::DEVICE_INFO),
             ("deviceStates", &wire::DEVICE_STATE),
             ("devicesFound", &wire::FOUND_DEVICE),

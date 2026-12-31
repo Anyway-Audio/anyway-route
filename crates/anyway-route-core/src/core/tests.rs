@@ -105,6 +105,7 @@ fn saved(d: &Dir) -> Patch {
 
 fn sighting(name: &str) -> Sighting {
     Sighting {
+        keywords: None,
         stream: stream(name),
         key: "sap 192.0.2.10 1".to_string(),
         heard_from: None,

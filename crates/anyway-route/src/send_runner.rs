@@ -24,12 +24,15 @@
 //!
 //! On a send thread, Anyway Route's own code allocates nothing, takes no lock and prints nothing,
 //! except at a caught panic, and a try-lock (it never waits) when the session announces a new
-//! version, to copy the announced text for the RAVENNA listing into room made at the open. Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
-//! does: it builds each SAP announcement in a new buffer (at 1, 2, 4, 8 and 16 s, then every
-//! 30 s), locks the PTP service once a second on a send timed by PTP (`status()`, for the
-//! grandmaster) and builds a new description when the grandmaster changes, reads the system's
-//! sleep states once per process at its first wait, and grows its packet buffer at the first
-//! packet. Those are Paradiso's to remove.
+//! version, to copy the announced text for the RAVENNA listing into room made at the open, and
+//! another when a Dante output block is described anew, to take its new name and channel names,
+//! which Anyway Stream's `SendSession::describe` then makes a new description of (it allocates,
+//! once per rename or label). Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
+//! does: it builds each SAP announcement in a new buffer (at 1, 2, 4, 8 and 16 s, then every 30 s),
+//! locks the PTP service once a second on a send timed by PTP (`status()`, for the grandmaster) and
+//! builds a new description when the grandmaster changes, reads the system's sleep states once per
+//! process at its first wait, and grows its packet buffer at the first packet. Those are Paradiso's
+//! to remove.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -39,6 +42,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anyway_route_core::dante::document::BLOCK_KEYWORDS;
 use anyway_route_core::entry;
 use anyway_route_core::line::{self, Area, Line};
 use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec, LEFT_LATE_NS};
@@ -48,7 +52,7 @@ use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::relay::{relay, RelayControl, RelayCounts, RelaySource, Tap};
-use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
+use anyway_stream::send_session::{check_channel_names, PacketSource, SendConfig, SendSession};
 
 use crate::input_gaps::InputGaps;
 use crate::levels::{Levels, MeteredFeed, Points};
@@ -83,6 +87,12 @@ pub trait SendPath: Send {
     /// Closes the send's path, if it has one. `Withdraw` also takes down an announcement left up
     /// by an earlier `LeaveAnnounced`; with neither path nor announcement it does nothing.
     fn close(&mut self, id: u32, how: Close);
+    /// Gives the open Dante output block `id` a new name and channel names, as a new version of its
+    /// session, while it goes on sending (`SendAction::Describe`). A path that cannot reports the
+    /// send as one that died, so that it is opened again; one with no such open send does
+    /// nothing (its next open is made with the new ones). A path that sends no Dante output blocks
+    /// is never asked.
+    fn describe(&mut self, _id: u32, _name: &str, _channel_names: &[String]) {}
     /// One report per open path.
     fn reports(&mut self) -> Vec<(u32, SendReport)>;
     /// The source: a failed one is let go at once; a missing one is opened when `open`.
@@ -107,12 +117,12 @@ pub trait SendPath: Send {
     fn input_gaps(&self) -> (u64, u64) {
         (0, 0)
     }
-    /// What each channel of an open Dante line carries from now on (None: silence).
+    /// What each channel of an open Dante output block carries from now on (None: silence).
     fn set_taps(&mut self, _line: u32, _taps: Vec<Option<Tap>>) -> Result<(), String> {
-        Err("this path sends no Dante lines".to_string())
+        Err("this path sends no Dante output blocks".to_string())
     }
-    /// What the relay of each open Dante line has counted, with the generation of its open; and frees
-    /// the taps that were replaced.
+    /// What the relay of each open Dante output block has counted, with the generation of its open;
+    /// and frees the taps that were replaced.
     fn relayed(&mut self) -> Vec<(u32, u64, Vec<RelayCounts>)> {
         Vec::new()
     }
@@ -148,6 +158,15 @@ struct Shared {
     /// listing serves. Bumped in `announced_texts` after each copy.
     announced_text: Mutex<String>,
     announced_texts: AtomicU64,
+    /// A new name and channel names for the session, for the send thread to take
+    /// (`SendSession::describe`) between two packets; it only tries the lock, never waits.
+    description: Mutex<Option<(String, Vec<String>)>>,
+    /// `description` holds one not taken yet.
+    description_owed: AtomicBool,
+    /// The session version the send thread last described the session at, and how many times
+    /// it has (bumped after the version is stored).
+    described_version: AtomicU64,
+    descriptions: AtomicU64,
 }
 
 impl Shared {
@@ -178,6 +197,32 @@ impl Shared {
         }
         true
     }
+
+    /// On the send thread: describes the session anew if a description is owed and the engine
+    /// thread does not hold it this moment. True if the description changed; an Err is said
+    /// in `died`.
+    fn take_description(&self, session: &mut SendSession) -> Result<bool, String> {
+        if !self.description_owed.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let mut slot = match self.description.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+        };
+        self.description_owed.store(false, Ordering::Release);
+        let Some((name, channel_names)) = slot.take() else {
+            return Ok(false);
+        };
+        drop(slot);
+        let changed = session
+            .describe(name, channel_names)
+            .map_err(|e| format!("its new description was refused: {e}"))?;
+        self.described_version
+            .store(session.stream().session_version, Ordering::Relaxed);
+        self.descriptions.fetch_add(1, Ordering::Release);
+        Ok(changed)
+    }
 }
 
 /// What a send thread hands back when it ends: its session, to be withdrawn or parked.
@@ -200,11 +245,16 @@ struct Running {
     /// The session this one replaces, parked with its announcement up, until this one has
     /// announced itself.
     predecessor: Option<SendSession>,
-    /// The other end of its feed, where it is a Dante line.
+    /// The other end of its feed, where it is a Dante output block.
     relay: Option<RelayControl>,
+    /// The name it was last described with, for `stream` once the send thread has taken it.
+    described_name: Option<String>,
+    /// The `Shared::descriptions` last followed in `stream`.
+    descriptions: u64,
 }
 
-/// A Dante line's feed: what other streams bring. (Its missing audio is counted by the relay.)
+/// A Dante output block's feed: what other streams bring. (Its missing audio is counted by the
+/// relay.)
 impl SendFeed for RelaySource {}
 
 impl Running {
@@ -314,6 +364,14 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
                     // longer): what the listing serves follows it.
                     text_owed = true;
                 }
+                match shared.take_description(&mut session) {
+                    // A new version, announced with the next packet.
+                    Ok(changed) => text_owed |= changed,
+                    Err(why) => {
+                        *shared.died.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+                        break;
+                    }
+                }
                 if text_owed {
                     text_owed = !shared.offer_announced(session.description());
                 }
@@ -360,7 +418,7 @@ pub struct SessionSends {
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
-    /// Those that are Dante lines, parked or not.
+    /// Those that are Dante output blocks, parked or not.
     lines_parked: BTreeSet<u32>,
     /// Threads that did not end when told to.
     left: Vec<Left>,
@@ -632,9 +690,18 @@ impl SendPath for SessionSends {
         config.destination = Some(spec.group);
         config.port = spec.port;
         config.session_id = Some(spec.session_id);
-        if let Feed::Line { ssrc, origin, .. } = &spec.feed {
+        if let Feed::Line {
+            ssrc,
+            origin,
+            channel_names,
+            ..
+        } = &spec.feed
+        {
             // The same packets, whichever computer sends the line, and after every start.
             (config.numbered, config.origin) = (Some(*ssrc), Some(*origin));
+            // A block is told by its description, whatever its name.
+            config.keywords = Some(BLOCK_KEYWORDS.to_string());
+            config.channel_names = channel_names.clone();
             // What is late after a standstill is of no use to a Dante receiver, which plays 2 ms after:
             // a hundred packets of every line at once would only fill its port.
             config.late_burst = false;
@@ -677,7 +744,7 @@ impl SendPath for SessionSends {
         if control.is_some() {
             self.lines_parked.insert(spec.id);
         }
-        // Nor a Dante line: a Dante device takes what SAP announces.
+        // Nor a Dante output block: a Dante device takes what SAP announces.
         let listed = spec.group.is_multicast() && control.is_none();
         if let Some(listing) = self.listing.as_mut().filter(|_| listed) {
             listing.list(spec.id, stream.session_id, &stream.name, &announced);
@@ -698,9 +765,33 @@ impl SendPath for SessionSends {
                 ptp,
                 predecessor,
                 relay: control,
+                described_name: None,
+                descriptions: 0,
             },
         );
         Ok(())
+    }
+
+    fn describe(&mut self, id: u32, name: &str, channel_names: &[String]) {
+        let Some(r) = self.running.get_mut(&id) else {
+            return;
+        };
+        let checked = check_channel_names(channel_names, r.stream.channels);
+        let mut slot = r
+            .shared
+            .description
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = checked {
+            // Never, as the core writes only names a description holds: opened again, with them.
+            let why = format!("its new description was refused: {e}");
+            *r.shared.died.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+            r.shared.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        *slot = Some((name.to_string(), channel_names.to_vec()));
+        r.shared.description_owed.store(true, Ordering::Release);
+        r.described_name = Some(name.to_string());
     }
 
     fn close(&mut self, id: u32, how: Close) {
@@ -778,6 +869,17 @@ impl SendPath for SessionSends {
                     r.sdp = described(&r.stream);
                 }
             }
+            // A new description, once the send thread has taken it: what is reported follows.
+            let descriptions = s.descriptions.load(Ordering::Acquire);
+            if descriptions != r.descriptions {
+                r.descriptions = descriptions;
+                let version = s.described_version.load(Ordering::Relaxed);
+                r.stream.session_version = r.stream.session_version.max(version);
+                if let Some(name) = r.described_name.take() {
+                    r.stream.name = name;
+                }
+                r.sdp = described(&r.stream);
+            }
             // The listing serves what SAP announces, re-served at each new version.
             let texts = s.announced_texts.load(Ordering::Acquire);
             if texts != r.announced_texts {
@@ -845,7 +947,7 @@ impl SendPath for SessionSends {
     fn level_points(&self, points: &mut Points) {
         let input = self.source.as_ref().and_then(|s| s.input_point());
         points.inputs = input.map(|p| (self.source_number, p));
-        // (A Dante line is no endpoint: its ID says nothing to a controller.)
+        // (A Dante output block is no endpoint: its ID says nothing to a controller.)
         points.sends = self
             .running
             .iter()
@@ -2018,6 +2120,116 @@ mod tests {
             "the phone's send is not listed"
         );
         sends.close(2, Close::Withdraw);
+    }
+
+    /// A block of 8 channels named "Stage amps", labelled "Amp L" and the rest empty, as the core
+    /// makes it, and the SAP announcement of its send as it opens.
+    fn a_blocks_announcement(last: u8) -> Option<String> {
+        use anyway_route_core::dante::document::{Avoid, Document, Id, Most};
+        let interface = interface()?;
+        let mut n = 0x5eed_u64;
+        let mut random = move || {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            n
+        };
+        let own = Id([1; 16]);
+        let mut doc = Document::new(own, "Booth", &mut random);
+        let avoid = Avoid {
+            groups: Default::default(),
+            sessions: Vec::new(),
+            name: &|_| None,
+        };
+        let most = Most {
+            audio: 0,
+            sources: 0,
+            lines: 16,
+            bytes: 0,
+            blocks: 16,
+            channels: 128,
+        };
+        let home = doc.chain.computers[0].clone();
+        let uid = doc.add_block(
+            own,
+            interface,
+            "Stage amps",
+            8,
+            &home,
+            most,
+            &avoid,
+            &mut random,
+        );
+        let uid = uid.unwrap();
+        doc.set_label(own, uid, 1, "Amp L").unwrap();
+        let line = &doc.lines[0];
+        let s = SendSpec {
+            name: line.name.clone(),
+            feed: Feed::Line {
+                channels: 8,
+                shift_frames: 96,
+                ssrc: line.ssrc(),
+                origin: interface,
+                channel_names: anyway_route_core::send_state::channel_names(line),
+            },
+            ..spec(1, 4_000_040 + u64::from(last), last, 1)
+        };
+        let sap = net::open_receiver(
+            anyway_stream::proto::sap::MULTICAST,
+            anyway_stream::proto::sap::PORT,
+            interface,
+            true,
+        )
+        .expect("a member of SAP's group on loopback");
+        sap.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let _member = net::open_receiver(s.group, s.port, interface, true).unwrap();
+        let mut sends = SessionSends::new(interface, tone(2));
+        sends.open(&s, None).unwrap();
+        let began = Instant::now();
+        let mut buf = [0u8; 4096];
+        let text = loop {
+            assert!(began.elapsed() < DEADLINE, "the block was not announced");
+            let Ok(n) = sap.recv(&mut buf) else { continue };
+            let Ok(p) = anyway_stream::proto::sap::SapPacket::parse(&buf[..n]) else {
+                continue;
+            };
+            if !p.deletion && p.payload.contains("s=Stage amps\r\n") {
+                break p.payload.to_string();
+            }
+        };
+        sends.close(1, Close::Withdraw);
+        Some(text)
+    }
+
+    /// A block's session is its name, and its description says what it is, which is how
+    /// another system tells it (whole engine: the core's spec, the send, SAP, the reading).
+    #[test]
+    fn a_blocks_description_has_its_name_and_keywords() {
+        use anyway_route_core::dante::document::{is_block, keywords_of, BLOCK_KEYWORDS};
+        let Some(text) = a_blocks_announcement(41) else {
+            return;
+        };
+        assert!(text.contains("\r\ns=Stage amps\r\n"), "{text}");
+        assert!(text.contains("\r\na=keywds:Anyway out\r\n"), "{text}");
+        // Dante Controller does not list a session whose keywords have that word.
+        assert!(!BLOCK_KEYWORDS.to_lowercase().contains("dante"));
+        let keywords = keywords_of(&text);
+        assert_eq!(keywords.as_deref(), Some(BLOCK_KEYWORDS));
+        assert!(is_block("Stage amps", keywords.as_deref()));
+    }
+
+    /// Where its labels are written ([`LABELS_IN_SDP`]): as a Dante device writes its own, a
+    /// channel with no label by its number.
+    #[test]
+    fn a_blocks_description_has_its_labels() {
+        use anyway_route_core::dante::document::LABELS_IN_SDP;
+        if !LABELS_IN_SDP {
+            return;
+        }
+        let Some(text) = a_blocks_announcement(42) else {
+            return;
+        };
+        let labels = "\r\ni=8 channels: Amp L, 2, 3, 4, 5, 6, 7, 8\r\n";
+        assert!(text.contains(labels), "{text}");
     }
 
     /// The send thread's copy of the announced text: taken when the engine thread does not hold

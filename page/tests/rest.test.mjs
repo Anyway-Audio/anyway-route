@@ -43,6 +43,8 @@ const instantiateRest = (bytes = restBytes, ns = `first-${id}`) => new WebAssemb
 /** The second part as another build would have made it: the same code under another ID. */
 const OTHER = "0123456789abcdef";
 function ofAnotherBuild() {
+  // Without one the search below would never end.
+  assert.ok(id, "page.mjs is as scripts/page.sh built it, with its ID");
   const bytes = Buffer.from(restBytes);
   let n = 0;
   for (let at = bytes.indexOf(id); at >= 0; at = bytes.indexOf(id, at + 1)) {
@@ -106,7 +108,7 @@ test("a second part of another build is refused before it is linked, and would n
   // The first part still works after the refusals: nothing was linked into it.
   const v = buildView([], { now: 0 });
   assert.equal(typeof v.core.matrix(), "string");
-  for (const screen of [() => v.core.devicePage("x"), () => v.core.tree("{}"), () => v.core.linesPanel("x")]) assert.throws(screen, WebAssembly.RuntimeError);
+  for (const screen of [() => v.core.devicePage("x"), () => v.core.tree("{}"), () => v.core.danteOut("x")]) assert.throws(screen, WebAssembly.RuntimeError);
   v.core.free();
 });
 
@@ -258,7 +260,7 @@ test("the first load draws the page's first view, and the rest's screens trap un
   const v = buildView([], { now: 0 });
   assert.ok(Array.isArray(v.sends) && Array.isArray(v.alerts));
   assert.equal(typeof v.core.matrix(), "string");
-  for (const screen of [() => v.core.devicePage("x"), () => v.core.tree("{}"), () => v.core.linesPanel("x")]) assert.throws(screen, WebAssembly.RuntimeError);
+  for (const screen of [() => v.core.devicePage("x"), () => v.core.tree("{}"), () => v.core.danteOut("x")]) assert.throws(screen, WebAssembly.RuntimeError);
   assert.throws(() => glue.locationParse("Rack 1"), WebAssembly.RuntimeError);
 
   // Asked for: not there yet, loading; told when it ends. A second ask does not load twice.
@@ -284,7 +286,7 @@ test("the first load draws the page's first view, and the rest's screens trap un
   assert.equal(JSON.parse(glue.locationParse(" Rack 1 ")).text, "Rack 1");
   assert.equal(typeof v.core.devicePage("x"), "string");
   assert.equal(typeof v.core.tree("{}"), "string");
-  assert.equal(JSON.parse(v.core.linesPanel("x")).engine, "");
+  assert.equal(JSON.parse(v.core.danteOut("x")).engine, "");
   assert.equal(typeof v.core.traceView("{}", "{}"), "string");
   v.core.free();
 });

@@ -657,7 +657,7 @@ impl Core {
             id: u.id,
             edit: u.id,
             name: u.name.clone(),
-            saved_at: crate::control::host::wire_time(u.unix_ms),
+            saved_at: crate::history::face_time(0, u.unix_ms).into(),
             saved_by: u.by.clone(),
             flags: set_flags::UNDO,
             take: u.take,

@@ -33,6 +33,7 @@ fn announce(c: &mut Core, name: &str, host: u8, session: u64) {
             heard_from: None,
             second: None,
             addresses: Vec::new(),
+            keywords: None,
         },
     );
 }

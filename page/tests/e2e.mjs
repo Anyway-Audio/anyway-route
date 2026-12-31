@@ -21,7 +21,7 @@
 // the serving engine's page (which no DNS-SD finds for them either). Stops
 // only what it started.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, readlinkSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import net from "node:net";
@@ -32,7 +32,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 import { crossings } from "./e2e-crossing.mjs";
 import { hands } from "./e2e-hands.mjs";
-import { clearPictures, danteCables, danteLines, dantePictures, onDemand } from "./e2e-lines.mjs";
+import { clearPictures, danteOut, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
@@ -42,7 +42,7 @@ import { takePictures, takes } from "./e2e-take.mjs";
 // allowed the test stops; E2E_SHARED_NETWORK=1 runs it on the shared network anyway.
 if (process.platform === "linux" && !process.env.ANYWAY_E2E_ISOLATED && process.env.E2E_SHARED_NETWORK !== "1") {
   const up = "ip link set lo up && ip link set lo multicast on && ip route add 224.0.0.0/4 dev lo";
-  const ns = ["--user", "--map-root-user", "--net", "sh", "-c"];
+  const ns = ["--user", "--map-root-user", "--net", "--mount", "sh", "-c"];
   // Tried first, so that a system that does not allow it is told apart from a test that fails.
   const probe = spawnSync("unshare", [...ns, up], { stdio: ["ignore", "ignore", "pipe"] });
   if (probe.error || probe.status !== 0) {
@@ -144,7 +144,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1", again = false } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1", again = false, host = "" } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -174,7 +174,15 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
     ...(at === "127.0.0.1" ? ["--send-on-wifi", "--send-own-clock", "--no-announce"] : []),
     ...extra,
   ];
-  const child = spawn(BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
+  // With `host`, on a computer of its own: a name, and a network at the far end of the test's cable (e2e1).
+  const there = `hostname ${host} && ip link set lo up && until ip link set eth0 up 2>/dev/null; do sleep 0.05; done && ip addr add ${at}/24 dev eth0 && ip route add 224.0.0.0/4 dev eth0 && exec "$0" "$@"`;
+  const [bin, before] = host ? ["unshare", ["--net", "--uts", "sh", "-c", there, BIN]] : [BIN, []];
+  const child = spawn(bin, [...before, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+  if (host) {
+    const net = (pid) => readlinkSync(`/proc/${pid}/ns/net`);
+    await until("a network of its own", () => net(child.pid) !== net("self"));
+    spawnSync("ip", ["link", "set", "e2e1", "netns", String(child.pid), "name", "eth0"], { stdio: "inherit" });
+  }
   started.push(child);
   let log = "";
   child.stdout.on("data", (d) => (log += d));
@@ -342,7 +350,7 @@ function sendOpen(ws, message, rej) {
 }
 
 /** The keys the steps hold down: their code, their number and what they write. */
-const KEY_CODES = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40], Control: ["ControlLeft", 17] };
+const KEY_CODES = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], s: ["KeyS", 83, "s"], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40], Control: ["ControlLeft", 17] };
 
 async function startChrome(folder = "chrome") {
   const profile = join(temp, folder);
@@ -1487,8 +1495,23 @@ async function main() {
   ok(aUnder === "This device", `the matrix keeps A under "This device", whatever its location (${aUnder})`);
   await cb.setRole("");
   await until("B's location cleared", () => cb.role === "");
-  // A send's name.
-  await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
+  // A send's name, typed and Entered: the question it raises stays open (the same Enter pressed
+  // its first button, Keep, and nothing was renamed: 12-28). Escape first puts it back.
+  const NAME = '#device input[data-edit="send-name"][data-id="1"]';
+  // Its last letter typed by a key (a value set by a script raises no change when the field is left).
+  const typeName = async (v) => {
+    await browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(NAME)}); i.focus(); i.value = ${JSON.stringify(v.slice(0, -1))}; i.setSelectionRange(i.value.length, i.value.length); return true; })()`);
+    await browser.keyDown(v.at(-1));
+    await browser.keyUp(v.at(-1));
+  };
+  await typeName("Not thiss");
+  await key(browser, "Escape", "Escape", 27);
+  const back = await browser.evaluate(`[document.querySelector(${JSON.stringify(NAME)}).value, document.getElementById('confirm').open]`);
+  await typeName("Studio mics");
+  await key(browser, "Enter", "Enter", 13);
+  await sleep(300);
+  const nameAsked = await browser.evaluate(`document.getElementById('confirm').open`);
+  ok(back[1] === false && back[0] !== "Not thiss" && nameAsked, `a send's name: Escape puts it back, Enter asks and the question stays (${JSON.stringify([back, nameAsked])})`);
   await confirmYes();
   ok(await until("A's send renamed", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.name === "Studio mics"), "a send is renamed, once asked (SetEndpointUserLabel)");
   // A send's pick of inputs, in the device view: channel 1 carries input 2, then a third channel.
@@ -3736,7 +3759,7 @@ async function movedUnderThePointer(browser) {
   for (const p of [ca, cb]) p.close();
 }
 
-/** The part of the page loaded on demand, and the Dante lines (e2e-lines.mjs). */
+/** The part of the page loaded on demand, and the Dante output blocks (e2e-lines.mjs). */
 const lines = (browser, scene) => scene(browser, { ok, until, startEngine, checker, freePort, firstSend, viewport, cellAt, settled, lockTo, screenshot, PAGE, SHOTS, temp });
 
 /** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
@@ -3751,7 +3774,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { ondemand: (b) => lines(b, onDemand), lines: (b) => lines(b, danteLines), cables: (b) => lines(b, danteCables), dantepictures: (b) => lines(b, dantePictures), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3767,11 +3790,8 @@ try {
     return lines(b, onDemand);
   }, browser);
   if (ISOLATED) {
-    await played(function linesOfDante(b) {
-      return lines(b, danteLines);
-    }, browser);
-    await played(function cablesOfDante(b) {
-      return lines(b, danteCables);
+    await played(function danteOutput(b) {
+      return lines(b, danteOut);
     }, browser);
   }
   await played(virtualCard, browser);

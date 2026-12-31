@@ -991,9 +991,25 @@ impl RouteView {
         })
     }
 
-    pub(crate) fn lines_panel_json(&self, home: &str) -> String {
+    pub(crate) fn dante_out_json(&self, home: &str) -> String {
         self.on(|_| {
-            crate::out::value(view::lines::panel(&self.devices, home)).map_err(|e| e.to_string())
+            crate::out::value(view::blocks::dante_out(&self.devices, home))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn block_view_json(&self, home: &str, uid: &str) -> String {
+        self.on(|_| {
+            crate::out::value(view::blocks::block_view(&self.devices, home, uid))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn block_order_json(&self, home: &str, uids: &str) -> String {
+        self.on(|_| {
+            let uids: Vec<String> = uids.split(' ').map(str::to_string).collect();
+            crate::out::value(view::blocks::reorder(&self.devices, home, &uids))
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -1126,10 +1142,23 @@ impl RouteView {
         self.clocks_json(options)
     }
 
-    /// The panel of the Dante lines (`lines::Panel`), for a page of engine `home`.
-    #[wasm_bindgen(js_name = linesPanel)]
-    pub fn lines_panel(&self, home: &str) -> String {
-        self.lines_panel_json(home)
+    /// The section "Dante out" (`blocks::DanteOut`), for a page of engine `home`.
+    #[wasm_bindgen(js_name = danteOut)]
+    pub fn dante_out(&self, home: &str) -> String {
+        self.dante_out_json(home)
+    }
+
+    /// Dante output block `uid` opened (`blocks::BlockView`; its `uid` is "" where there is none).
+    #[wasm_bindgen(js_name = blockView)]
+    pub fn block_view(&self, home: &str, uid: &str) -> String {
+        self.block_view_json(home, uid)
+    }
+
+    /// What a new order of the blocks would silence (`blocks::Reorder`): `uids` top first, a space
+    /// between.
+    #[wasm_bindgen(js_name = blockOrder)]
+    pub fn block_order(&self, home: &str, uids: &str) -> String {
+        self.block_order_json(home, uids)
     }
 
     /// Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.

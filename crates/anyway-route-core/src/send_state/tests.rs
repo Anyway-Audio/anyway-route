@@ -1557,8 +1557,9 @@ fn sounding(heard: &[Heard]) -> Vec<LineHeard> {
 impl Sim {
     fn line(&mut self, delay_ms: u16) -> Vec<SendAction> {
         self.call(|m, now| {
-            let acts = m.upsert_line(now, LINE, &line(), delay_ms);
-            m.line_lacks(LINE, true, false);
+            let line = Line { delay_ms, ..line() };
+            let acts = m.upsert_line(now, LINE, &line);
+            m.line_lacks(LINE, false);
             acts
         })
     }
@@ -1567,6 +1568,16 @@ impl Sim {
         self.window(&sounding(&heard), 3)
     }
     /// A line on a good network, listened to, open and sending.
+    /// The line's chain has other engines, none of them placed: of two copies, the lower address
+    /// goes on.
+    fn several(&mut self) {
+        let placed = Placed {
+            single: false,
+            ..Placed::default()
+        };
+        self.m.line_placed(LINE, placed);
+    }
+
     fn line_sending(&mut self) {
         self.link(LinkKind::Wired);
         self.clock(PtpState::Following);
@@ -1616,6 +1627,30 @@ fn listens(acts: &[SendAction]) -> Vec<bool> {
     all.collect()
 }
 
+/// A block is announced under its own name, not under the one beta.8 gave its lines ("Anyway Out 1").
+#[test]
+fn a_block_is_announced_under_its_own_name() {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    let mut block = line();
+    block.name = "Stage amps".into();
+    assert_ne!(
+        block.name,
+        block.name(),
+        "a name that is not the legacy one"
+    );
+    sim.call(|m, now| {
+        let acts = m.upsert_line(now, LINE, &block);
+        m.line_lacks(LINE, false);
+        acts
+    });
+    let mut acts = sim.at(LINE_LISTEN_MS);
+    acts.extend(sim.heard(&[]));
+    let spec = opens(&acts)[0].clone();
+    assert_eq!(spec.name, "Stage amps");
+}
+
 #[test]
 fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
     let mut sim = sim(&[]);
@@ -1639,8 +1674,10 @@ fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
     let line = line();
     assert_eq!((spec.group, spec.port), (line.group, SEND_PORT));
     assert_eq!(spec.session_id, line.session_id);
-    assert_eq!(spec.name, "Anyway Out 1");
+    assert_eq!(spec.name, "Amp 1");
+    // No labels: each channel by its number (LABELS_IN_SDP).
     let feed = Feed::Line {
+        channel_names: vec!["1".into(), "2".into()],
         channels: 2,
         shift_frames: 144,
         ssrc: line.ssrc(),
@@ -1696,7 +1733,7 @@ fn a_line_is_not_started_beside_another_and_starts_when_that_has_gone() {
     let why = said(&acts, LINE).unwrap();
     assert_eq!(
         why,
-        "192.0.2.9 already sends to Anyway Out 1's address: not sent beside it"
+        "192.0.2.9 already sends to Amp 1's address: not sent beside it"
     );
     assert_eq!(sim.who(), OnLine::Taken(at(9)));
     // Heard again after a moment of silence, and after 5 s of it.
@@ -1743,6 +1780,35 @@ fn one_that_is_not_told_of_any_window_stands_by_for_nobody() {
     }
 }
 
+/// One that stood by and listened now and then is to listen closely from here on: the windows it had until
+/// then came seconds apart, and that is no deafness. (The lab's half_dead, 2026-12-30: "the line is silent"
+/// for 0.15 s of one that was sent all the time.)
+#[test]
+fn one_that_begins_to_listen_closely_is_given_the_time_for_it() {
+    let mut sim = standing_by();
+    let placed = |seated| Placed {
+        seated,
+        single: false,
+        ..Placed::default()
+    };
+    sim.m.line_placed(LINE, placed(false));
+    sim.at(sim.now + 100);
+    sim.copies(&[9]);
+    sim.at(sim.now + LINE_WATCH_MS);
+    assert_eq!(sim.who(), OnLine::Standby(at(9)));
+    sim.m.line_placed(LINE, placed(true));
+    let from = sim.now;
+    sim.at(from + LINE_SETTLE_MS - 1);
+    assert_eq!(sim.who(), OnLine::Standby(at(9)));
+    // Then it is.
+    sim.at(from + LINE_SETTLE_MS);
+    assert_eq!(sim.who(), OnLine::Ours);
+    let Some(LineWhy::It(why)) = sim.m.line_why_not(LINE) else {
+        panic!("nothing is said");
+    };
+    assert!(why.contains("nothing listens there"), "{why}");
+}
+
 /// How closely the runner is to listen is told where it changes, and only there.
 #[test]
 fn a_line_that_is_sent_alone_is_listened_to_less_closely() {
@@ -1774,10 +1840,7 @@ fn a_line_that_is_sent_goes_on_when_a_stranger_comes_and_names_it() {
     let acts = sim.heard(&[10, 9]);
     assert!(closes(&acts).is_empty());
     let why = said(&acts, LINE).unwrap();
-    assert_eq!(
-        why,
-        "192.0.2.9 sends to Anyway Out 1's address too: Anyway Out 1 goes on"
-    );
+    assert_eq!(why, "192.0.2.9 sends to Amp 1's address too: Amp 1 goes on");
     assert_eq!(sim.who(), OnLine::Intruder(at(9)));
     quiet(&sim.heard(&[10, 9]));
     // Stray packets are nobody's stream.
@@ -1847,14 +1910,13 @@ fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
     sim.link(LinkKind::Wired);
     sim.clock(PtpState::Following);
     sim.line(5);
+    sim.several();
     sim.at(LINE_LISTEN_MS);
     let acts = sim.copies(&[12]);
     assert_eq!(sim.who(), OnLine::Standby(at(12)));
     let why = said(&acts, LINE).unwrap();
-    assert_eq!(
-        why,
-        "192.0.2.12 sends Anyway Out 1: this computer stands by"
-    );
+    assert_eq!(why, "192.0.2.12 sends Amp 1: this computer stands by");
+    // Seated, it opens once that one is gone: COPY_GONE_MS, in a chain of several as in one of one.
     for _ in 0..COPY_GONE_MS / 100 - 1 {
         sim.at(sim.now + 100);
         quiet(&sim.copies(&[]));
@@ -1862,19 +1924,21 @@ fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
     sim.at(sim.now + 100);
     assert_eq!(opens(&sim.copies(&[])).len(), 1);
     sim.report(LINE, sent(10));
-    // It is back before this one is settled, at the higher address: it has 3 s to give way.
+    // It is back, at the higher address, which knows no order here: this one goes on, and that one
+    // stops at once.
     quiet(&sim.copies(&[10]));
     let acts = sim.copies(&[10, 12]);
     assert!(closes(&acts).is_empty());
     assert_eq!(sim.who(), OnLine::Beside(at(12)));
     sim.packets(LINE_SETTLE_MS);
-    let acts = sim.copies(&[10, 12]);
-    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+    assert!(closes(&sim.copies(&[10, 12])).is_empty());
 
-    // Both settled, on two halves of a network that joins again: the lower address goes on.
+    // Both settled, on two halves of a network that joins again: the lower address goes on, and
+    // the higher stops in the first window that hears the other.
     for (other, gives_way) in [(9, true), (12, false)] {
         let mut sim = self::sim(&[]);
         sim.line_sending();
+        sim.several();
         let mut gave = false;
         for k in 1..=100u64 {
             sim.packets(100);
@@ -1882,7 +1946,7 @@ fn of_two_computers_with_one_line_one_sends_and_the_other_stands_by() {
             gave = !closes(&acts).is_empty();
             if gave {
                 assert_eq!(sim.who(), OnLine::Standby(at(9)));
-                assert_eq!(k, 61, "6 s after it was first heard");
+                assert_eq!(k, 1, "at once");
                 break;
             }
         }
@@ -1925,52 +1989,16 @@ fn windows(sim: &mut Sim, n: u64, packets: u32, age: i32, sounds: u8, sources: u
     }
 }
 
-/// The review of 2026-12-26: a computer deaf to the source sent silence for good, while the other one
-/// stood by with the audio.
+/// The review of 2026-12-26 had a computer deaf to the source send silence for good, while the
+/// other one stood by with the audio. The audio no longer decides who sends (design 7a: one rule,
+/// the placement): it is said ([`Backs`]), and the one that sends goes on.
 #[test]
-fn one_that_stands_by_covers_a_line_that_is_only_silent() {
+fn one_that_stands_by_stays_out_whatever_the_other_sends() {
     let mut sim = standing_by();
     windows(&mut sim, 25, 100, 60, 0, 3);
-    windows(&mut sim, 5, 100, 60, 3, 3);
-    windows(&mut sim, 25, 100, 60, 0, 3);
-    assert_eq!(sim.fine(LINE), SendFine::Conflict, "not for a pause");
-    windows(&mut sim, 60, 100, 60, 0, 0);
-    assert_eq!(
-        sim.fine(LINE),
-        SendFine::Conflict,
-        "nor with nothing better"
-    );
-    windows(&mut sim, 30, 100, 60, 0, 1);
+    windows(&mut sim, 100, 100, 60, 0, 1);
+    assert_eq!(sim.who(), OnLine::Standby(at(9)));
     assert_eq!(sim.fine(LINE), SendFine::Conflict);
-    windows(&mut sim, 2, 100, 60, 0, 1);
-    assert_eq!(sim.who(), OnLine::Beside(at(9)));
-    assert_eq!(sim.fine(LINE), SendFine::Opening);
-    // It goes on at the higher address, and the other gives way.
-    let copy = |n, sounds| LineHeard {
-        heard: Heard {
-            ssrc: line().ssrc(),
-            ..from(n)
-        },
-        sounds,
-        age: None,
-    };
-    sim.report(LINE, sent(10));
-    for _ in 0..100 {
-        sim.packets(100);
-        quiet(&sim.window(&[copy(9, 0), copy(10, 1)], 0));
-    }
-    let mut other = self::sim(&[]);
-    other.line_sending();
-    let mut gave = 0;
-    for k in 1..=10 {
-        other.packets(100);
-        let acts = other.window(&[copy(10, 0), copy(12, 1)], 0);
-        if !closes(&acts).is_empty() {
-            gave = k;
-            break;
-        }
-    }
-    assert_eq!((gave, other.who()), (4, OnLine::Standby(at(12))));
 }
 
 /// What one that stands by finds wrong with the line, in words of its own.
@@ -1999,6 +2027,8 @@ fn one_that_stands_by_finds_what_is_wrong_with_the_line() {
     // It stands still again and again.
     let mut sim = standing_by();
     for n in 0..4 {
+        // Taken over as by a chain of one; given back as by one of two, to the lower address.
+        sim.m.line_placed(LINE, Placed::default());
         windows(&mut sim, 40, 100, 60, 3, 3);
         assert_eq!(backs(&sim).often, n >= 3, "after {n}");
         for _ in 0..4 {
@@ -2007,9 +2037,68 @@ fn one_that_stands_by_finds_what_is_wrong_with_the_line() {
         }
         assert_eq!(sim.who(), OnLine::Ours);
         sim.report(LINE, sent(10));
+        sim.several();
         sim.copies(&[9, 10]);
         assert_eq!(sim.who(), OnLine::Standby(at(9)));
     }
+}
+
+/// A backup listens for 0.1 s every 5 s: what is lost is counted in each of those, as nothing is known of
+/// what came between. (The lab's half_dead, 2026-12-30: said in one run of two.) One bad one is no loss.
+#[test]
+fn a_backup_that_listens_now_and_then_finds_what_is_lost_too() {
+    let backs = |sim: &Sim| sim.m.line_backs(LINE).unwrap().clone();
+    let mut sim = standing_by();
+    let now_and_then = |sim: &mut Sim, packets: &[u32]| {
+        for n in packets {
+            sim.at(sim.now + LINE_WATCH_MS - 100);
+            windows(sim, 1, *n, 60, 3, 3);
+            assert_eq!(sim.who(), OnLine::Standby(at(9)));
+        }
+    };
+    sim.m.line_placed(
+        LINE,
+        Placed {
+            seated: false,
+            single: false,
+            ..Placed::default()
+        },
+    );
+    now_and_then(&mut sim, &[100, 100, 98, 100, 30, 100, 100, 20, 100]);
+    assert_eq!(backs(&sim).arrive, None);
+    now_and_then(&mut sim, &[41, 38, 40, 37]);
+    assert!(
+        matches!(backs(&sim).arrive, Some(38..=41)),
+        "{:?}",
+        backs(&sim)
+    );
+    now_and_then(&mut sim, &[100, 100, 100, 100]);
+    assert_eq!(backs(&sim), Backs::default());
+    // One each second (Listening::Steadily, before a block moves): the second between is not one of loss
+    // (bench 2026-12-30: "only 84 arrive", with none lost).
+    let mut steadily = standing_by();
+    windows(&mut steadily, 80, 100, 60, 3, 3);
+    assert_eq!(backs(&steadily), Backs::default());
+    for _ in 0..8 {
+        steadily.at(steadily.now + 900);
+        windows(&mut steadily, 1, 100, 60, 3, 3);
+        assert_eq!(backs(&steadily), Backs::default());
+    }
+    // And what is lost from then on is found, though it listened closely before.
+    for _ in 0..8 {
+        steadily.at(steadily.now + 900);
+        windows(&mut steadily, 1, 60, 60, 3, 3);
+    }
+    assert_eq!(backs(&steadily).arrive, Some(60));
+    // It begins to listen closely: the first two windows alone are no measure either.
+    let mut closely = standing_by();
+    windows(&mut closely, 1, 100, 60, 3, 3);
+    closely.at(closely.now + LINE_WATCH_MS - 100);
+    windows(&mut closely, 1, 100, 60, 3, 3);
+    windows(&mut closely, 1, 60, 60, 3, 3);
+    assert_eq!(backs(&closely), Backs::default());
+    windows(&mut closely, 60, 100, 60, 3, 3);
+    assert_eq!(backs(&closely), Backs::default());
 }
 
 #[test]
@@ -2058,4 +2147,66 @@ fn a_line_is_withdrawn_only_when_it_is_removed() {
         assert_eq!(listens(&acts), [false]);
         assert!(sim.m.state(LINE).is_none());
     }
+}
+
+/// A block's channel names in its description: its labels, and the channel's number where a label
+/// is empty or could not be written there (a comma; past the 31 bytes a description's name holds).
+#[test]
+fn a_blocks_channel_names_are_its_labels_or_the_channels_numbers() {
+    let mut line = line();
+    line.channels = 4;
+    line.labels = vec!["Amp L".into(), String::new(), "L, R".into(), "x".repeat(32)];
+    assert_eq!(channel_names(&line), ["Amp L", "2", "3", "4"]);
+    line.labels.truncate(1);
+    assert_eq!(channel_names(&line), ["Amp L", "2", "3", "4"]);
+}
+
+/// A Dante output block whose name or channel names alone change is described anew; anything else
+/// that changes beside them opens it again, and so does a rename of a send from the inputs.
+#[test]
+fn only_a_lines_name_and_channel_names_are_described_anew() {
+    let line = SendSpec {
+        id: LINE,
+        name: "Stage amps".into(),
+        uid: "u".into(),
+        session_id: 7,
+        group: Ipv4Addr::new(239, 69, 0, 9),
+        port: SEND_PORT,
+        feed: Feed::Line {
+            channels: 2,
+            shift_frames: 144,
+            ssrc: 9,
+            origin: Ipv4Addr::new(192, 0, 2, 1),
+            channel_names: vec!["1".into(), "2".into()],
+        },
+        clock: SendClock::Ptp { domain: DOMAIN },
+        generation: 3,
+    };
+    let mut renamed = line.clone();
+    renamed.name = "Foyer".into();
+    renamed.generation = 0;
+    if let Feed::Line { channel_names, .. } = &mut renamed.feed {
+        channel_names[1] = "Amp R".into();
+    }
+    assert_eq!(
+        described_anew(&line, &renamed),
+        Some(("Foyer".into(), vec!["1".into(), "Amp R".into()]))
+    );
+    let mut moved = renamed.clone();
+    moved.group = Ipv4Addr::new(239, 69, 0, 10);
+    assert_eq!(described_anew(&line, &moved), None);
+    let mut later = renamed.clone();
+    if let Feed::Line { shift_frames, .. } = &mut later.feed {
+        *shift_frames = 384;
+    }
+    assert_eq!(described_anew(&line, &later), None);
+    let inputs = SendSpec {
+        feed: Feed::Inputs(vec![1, 2]),
+        ..line.clone()
+    };
+    let inputs_renamed = SendSpec {
+        name: "Foyer".into(),
+        ..inputs.clone()
+    };
+    assert_eq!(described_anew(&inputs, &inputs_renamed), None);
 }

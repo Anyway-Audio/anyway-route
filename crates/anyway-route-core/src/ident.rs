@@ -57,7 +57,7 @@ pub(crate) fn read_hex(text: &str) -> Option<[u8; 16]> {
 }
 
 /// The engine's device ID (the device core's `aid`): read from `DEVICE_ID_FILE` in `dir`, or,
-/// when there is none or it does not read, the one the file of the Dante lines keeps
+/// when there is none or it does not read, the one the file of the Dante output blocks keeps
 /// ([`crate::dante::store::kept_id`]: with another, this computer would not know itself among those
 /// that carry the lines), else 16 random bytes; written there when `write` (kept
 /// for this run only otherwise). Never in the patch file. The line says what was done, when
@@ -243,8 +243,8 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The engine must find itself among the computers that carry the Dante lines after a flash
-    /// fault in the small file alone.
+    /// The engine must find itself among the computers that carry the Dante output blocks after a
+    /// flash fault in the small file alone.
     #[test]
     fn a_lost_or_damaged_device_id_is_taken_from_the_dante_lines() {
         use crate::dante::{document, store};

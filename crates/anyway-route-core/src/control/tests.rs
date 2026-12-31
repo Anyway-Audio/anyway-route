@@ -534,6 +534,7 @@ fn an_endpoint_is_followed_by_its_name_unless_an_sdp_that_nothing_announces_is_a
     let core = open(&d);
     let (mut dev, t, _, mut p, _) = rig(&core);
     let sighted = |name: &str| Sighting {
+        keywords: None,
         stream: stream(name),
         key: format!("sap {name}"),
         heard_from: None,
@@ -1074,6 +1075,7 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
         2,
         2_000,
         Sighting {
+            keywords: None,
             stream: stream("Stream A"),
             key: "sap 192.0.2.10 1".to_string(),
             heard_from: None,
@@ -1315,7 +1317,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
         ]
     );
     // Past their last members.
-    for (ono, index) in [(x, 19), (e, 29)] {
+    for (ono, index) in [(x, 19), (e, 42)] {
         let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
         assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
     }
@@ -3642,6 +3644,7 @@ fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
             caps: 0,
         };
         let seen = |n: u8| Sighting {
+            keywords: None,
             stream: StreamInfo {
                 origin: at(n),
                 source: Some(at(n)),
@@ -3758,6 +3761,7 @@ fn a_renamed_device_is_taken_over_by_the_name_a_person_saw() {
             ..stream(name)
         };
         let seen = |s: &StreamInfo| Sighting {
+            keywords: None,
             stream: s.clone(),
             key: format!("sap {}", s.session_id),
             heard_from: Some(s.origin),
@@ -3834,6 +3838,7 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
         ..stream(name)
     };
     let sighted = |s: &StreamInfo| Sighting {
+        keywords: None,
         stream: s.clone(),
         key: format!("sap {} {}", s.origin, s.session_id),
         heard_from: Some(s.origin),

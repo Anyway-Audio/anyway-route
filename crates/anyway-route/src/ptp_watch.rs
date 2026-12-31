@@ -58,8 +58,8 @@ impl PtpWatch {
         let mut out = Vec::new();
         for e in events {
             match &e.event {
-                PtpEvent::MasterContested { master } => out.push(ClockEvent::Contested {
-                    master: format!("{}/{}", master.clock, master.port),
+                PtpEvent::LeaderContested { leader } => out.push(ClockEvent::Contested {
+                    master: format!("{}/{}", leader.clock, leader.port),
                 }),
                 PtpEvent::PathDelayChanged {
                     grandmaster,
@@ -182,8 +182,8 @@ mod tests {
     fn a_contested_master_and_a_path_delay_jump_are_told_as_they_come() {
         let mut w = PtpWatch::default();
         let told = w.take(&timed(vec![
-            PtpEvent::MasterContested {
-                master: PortIdentity { clock: A, port: 1 },
+            PtpEvent::LeaderContested {
+                leader: PortIdentity { clock: A, port: 1 },
             },
             PtpEvent::PathDelayChanged {
                 grandmaster: A,

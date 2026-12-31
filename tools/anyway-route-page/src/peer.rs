@@ -20,8 +20,8 @@ use anyway_control_device::model::{
 };
 use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, ClockPointEntry, DanteCarrierEntry, DanteChannelEntry, DanteLineEntry,
-    DanteLinesEntry, DanteReceiverEntry, DanteSourceEntry, DeviceClockEntry, DeviceInfoEntry,
+    AlertEntry, ClockEntry, ClockPointEntry, DanteBlockChannelEntry, DanteBlockEntry,
+    DanteBlocksEntry, DanteEngineEntry, DanteSourceEntry, DeviceClockEntry, DeviceInfoEntry,
     DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry,
     OutputGroupEntry, SendStateEntry, SourceEntry, StateEntry, StreamSeenEntry, WireTime,
 };
@@ -446,7 +446,7 @@ struct Snapshot {
     send_states: Vec<SendStateEntry>,
     streams_seen: Vec<StreamSeenEntry>,
     devices_found: Vec<FoundDeviceEntry>,
-    dante: Option<DanteLinesEntry>,
+    dante: Option<DanteBlocksEntry>,
     alerts: Vec<AlertEntry>,
     health: Option<HealthEntry>,
     clock: Option<Clock>,
@@ -649,40 +649,42 @@ members!(lenient DanteSourceEntry {
     "session" => session: num,
     "channel" => channel: num,
 });
-members!(lenient DanteChannelEntry {
+members!(lenient DanteBlockChannelEntry {
+    "label" => label: text,
     "source" => source: |v| any(v, record::<DanteSourceEntry>),
     "state" => state: num,
     "text" => text: text,
+    "late" => late_ms: num,
 });
-members!(lenient DanteReceiverEntry {
-    "deviceId" => device_id: aid,
-    "name" => name: text,
-});
-members!(lenient DanteLineEntry {
+members!(lenient DanteBlockEntry {
     "uid" => uid: aid,
     "number" => number: num,
     "name" => name: text,
     "group" => group: text,
-    "channels" => channels: |v| list(v, record::<DanteChannelEntry>),
-    "receiver" => receiver: |v| any(v, record::<DanteReceiverEntry>),
-    "receiverState" => receiver_state: num,
-    "heard" => heard: aid,
+    "port" => port: num,
+    "channels" => channels: |v| list(v, record::<DanteBlockChannelEntry>),
+    "delay" => delay_ms: num,
+    "home" => home: aid,
+    "sender" => sender: aid,
     "state" => state: num,
     "flags" => flags: num,
     "text" => text: text,
 });
-members!(lenient DanteCarrierEntry {
+members!(lenient DanteEngineEntry {
     "deviceId" => device_id: aid,
     "name" => name: text,
+    "kind" => kind: num,
+    "rank" => rank: num,
     "state" => state: num,
+    "sends" => sends: num,
+    "maxBlocks" => max_blocks: num,
+    "maxChannels" => max_channels: num,
 });
-members!(lenient DanteLinesEntry {
+members!(lenient DanteBlocksEntry {
     "system" => system: aid,
-    "delay" => delay_ms: num,
-    "chain" => chain: |v| list(v, record::<DanteCarrierEntry>),
-    "maxLines" => max_lines: num,
+    "chain" => chain: |v| list(v, record::<DanteEngineEntry>),
     "wait" => wait: num,
-    "lines" => lines: |v| list(v, record::<DanteLineEntry>),
+    "blocks" => blocks: |v| list(v, record::<DanteBlockEntry>),
     "text" => text: text,
 });
 members!(lenient DeviceStateEntry { "code" => code: num, "text" => text: text });
@@ -713,7 +715,7 @@ members!(lenient Snapshot {
     "sendStates" => send_states: |v| list(v, record::<SendStateEntry>),
     "streamsSeen" => streams_seen: |v| list(v, record::<StreamSeenEntry>),
     "devicesFound" => devices_found: |v| list(v, record::<FoundDeviceEntry>),
-    "danteLines" => dante: |v| opt(v, record::<DanteLinesEntry>),
+    "danteBlocks" => dante: |v| opt(v, record::<DanteBlocksEntry>),
     "alerts" => alerts: |v| list(v, record::<AlertEntry>),
     "health" => health: |v| opt(v, record::<HealthEntry>),
     "clock" => clock: |v| opt(v, record::<Clock>),
@@ -763,7 +765,6 @@ impl Snapshot {
             send_states: self.send_states,
             streams_seen: self.streams_seen,
             devices_found: self.devices_found,
-            carries_lines: None,
             dante: self.dante,
             alerts: self.alerts,
             health: self.health,

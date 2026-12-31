@@ -705,8 +705,8 @@ mod tests {
         assert_eq!(l, "1, 2");
     }
 
-    /// What a Dante line's name is put before stays what it was: else the log would file it as an
-    /// ordinary entry, private as a whole, and count all lines' as one kind.
+    /// What a Dante output block's name is put before stays what it was: else the log would file it
+    /// as an ordinary entry, private as a whole, and count all lines' as one kind.
     #[test]
     fn what_stands_before_a_line_changes_nothing_of_its_kind() {
         let at: Ipv4Addr = "192.0.2.9".parse().unwrap();

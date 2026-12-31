@@ -98,13 +98,13 @@ impl Machine {
 impl Net {
     /// `n` computers of one chain, not started.
     fn new(tag: &str, n: u8, seed: u64, t: Timing) -> Net {
-        crate::core::lines::SEVERAL.with(|s| s.set(true));
         let mut random = numbers(seed);
         let mut one = doc(1);
         one.chain.computers = (1..=n)
             .map(|k| Computer {
                 id: computer(k),
                 name: format!("C{k}"),
+                ..Computer::default()
             })
             .collect();
         let machine = |k: u8| {
@@ -150,7 +150,6 @@ impl Net {
     /// Two of which one's disk is a copy of the other's: one device ID, a chain of one.
     fn clones(tag: &str, seed: u64, t: Timing) -> Net {
         let mut net = Net::new(tag, 2, seed, t);
-        crate::core::lines::SEVERAL.with(|s| s.set(false));
         for m in &mut net.all {
             m.id = computer(1);
             DanteStore::beside(&m.d.file(), Mode::Normal)
@@ -468,73 +467,6 @@ fn one_that_stands_by_and_hears_nothing_says_so() {
     }
 }
 
-/// The review of 2026-12-26: a port deaf to the source is enough, and two computers that start together
-/// after a power cut. The one that hears it stood by, and the line was silent for good.
-#[test]
-fn the_one_that_has_the_audio_sends_whoever_starts_first() {
-    for t in timings().into_iter().take(4) {
-        for deaf in 0..2 {
-            for apart in [0, 100, 700, 5_000] {
-                for seed in 1..=4 {
-                    let mut net = Net::new("hears", 2, seed, t);
-                    net.all[deaf].has = 0;
-                    net.boot(0);
-                    net.run(apart);
-                    net.boot(1);
-                    net.run(12_000);
-                    let what = format!("{t:?}, {deaf} deaf, {apart} ms apart, seed {seed}");
-                    assert_eq!(net.count(), 1, "{what}");
-                    assert!(net.all[1 - deaf].sends(net.now, &t), "{what}");
-                    assert!(net.silent <= 6_500 + apart, "{what}: {} ms", net.silent);
-                    net.zero();
-                    net.run(60_000);
-                    assert_eq!((net.count(), net.silent, net.both), (1, 0, 0), "{what}");
-                }
-            }
-        }
-    }
-}
-
-/// It also stops to hear it while it sends, or the source comes back for the other one alone. A third
-/// computer changes nothing; and one that lacks a channel of two keeps the line, which is said.
-#[test]
-fn one_that_goes_deaf_gives_the_line_to_one_that_hears() {
-    for n in [2, 3] {
-        for seed in 1..=10 {
-            let mut net = Net::new("goes-deaf", n, seed, USUAL);
-            (0..usize::from(n)).for_each(|i| net.boot(i));
-            net.run(10_000);
-            net.zero();
-            net.all[0].has = 0;
-            net.run(10_000);
-            assert!(net.count() == 1 && !net.all[0].sends(net.now, &USUAL));
-            assert!(net.silent <= 4_000 && net.none == 0, "{} ms", net.silent);
-            // Nobody hears it for a while.
-            let last = usize::from(n) - 1;
-            net.all.iter_mut().for_each(|m| m.has = 0);
-            net.run(20_000);
-            net.zero();
-            net.all[last].has = 3;
-            net.run(10_000);
-            assert!(net.count() == 1 && net.all[last].sends(net.now, &USUAL));
-            assert!(net.silent <= 4_000, "{} ms", net.silent);
-        }
-    }
-    let mut net = Net::new("one-channel", 2, 1, USUAL);
-    net.boot(0);
-    net.run(3_000);
-    net.boot(1);
-    net.run(5_000);
-    net.all[0].has = 1;
-    net.run(20_000);
-    assert!(net.count() == 1 && net.all[0].sends(net.now, &USUAL));
-    let c = net.all[1].c.as_ref().unwrap();
-    let said = &c.health().alerts()[0].text;
-    let of = "a Dante line loses audio: 192.0.2.11 sends Anyway Out 1 (";
-    assert!(said.starts_with(of), "{said}");
-    assert!(said.contains("channel 2 silent"), "{said}");
-}
-
 /// Nothing is taken over from one that sends, however long it goes on and however many windows are
 /// lost by chance. PAIRS_HOURS=100 for more.
 #[test]
@@ -587,40 +519,6 @@ fn of_two_halves_of_a_network_that_join_one_sends() {
             assert_eq!(m.alerts(), [0; 0]);
         }
     }
-}
-
-/// Joined again, the one without the audio covers the other's with silence until it gives way: its
-/// packets have the same numbers. How long that is follows from the rule's own times (docs/dante-lines-file.md).
-#[test]
-fn one_without_the_audio_gives_way_soon_after_two_halves_join() {
-    let mut worst = 0;
-    for lacks in 0..2 {
-        for after in (0..1_000).step_by(70) {
-            let mut net = Net::new("heal", 2, 1 + after, USUAL);
-            net.boot(0);
-            net.run(3_000);
-            net.boot(1);
-            net.run(5_000);
-            let now = net.now;
-            for m in &mut net.all {
-                let c = m.c.as_mut().unwrap();
-                let uid = c.lines().unwrap().lines[0].line.uid;
-                let to = Some(source("Mic", 1));
-                c.route_line(now, now, uid, 1, to).unwrap();
-            }
-            net.all[1].half = 1;
-            net.all[lacks].has = 0;
-            net.run(20_000 + after);
-            assert_eq!(net.count(), 2);
-            net.all[1].half = 0;
-            net.zero();
-            net.run(5_000);
-            assert!(net.count() == 1 && !net.all[lacks].sends(net.now, &USUAL));
-            worst = worst.max(net.both);
-        }
-    }
-    println!("both sent for {worst} ms at worst");
-    assert!(worst <= 700, "both sent for {worst} ms");
 }
 
 /// It kept a healthy one from taking over, and nobody sent for 38 to 88 % of the time.

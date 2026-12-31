@@ -2,4 +2,4 @@
 # release whose anyway-card-bridge Cargo.lock pins (scripts/check-stream-pin.sh, run by ci.yml and
 # release.yml, checks that the two agree; release.yml also that
 # the tag still names this commit). Change both together when the bridge moves.
-v0.1.0-beta.17 0f226003fac74e97489c72ab41deaaf1d59362d6
+v0.1.0-beta.18 362d5907ec5a5e8ac0bdda69b148f27f6088b000

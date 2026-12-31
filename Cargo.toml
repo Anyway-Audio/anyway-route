@@ -98,14 +98,14 @@ opt-level = 2
 [profile.dev.package.anyway-stream-audio]
 opt-level = 2
 
-# NOT TO BE MERGED: Anyway Control's branch feat/shapes-1.0, until it is released.
+# NOT TO BE MERGED: Anyway Control's branch feat/shapes-on-beta15, until it is released.
 [patch.crates-io]
-anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
-anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2fc27c54edaf1bdae2c778149e9445e3294bb998" }
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }

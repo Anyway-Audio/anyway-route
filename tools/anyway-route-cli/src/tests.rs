@@ -616,7 +616,7 @@ fn ptp_by_address_is_off_by_default_and_follows_or_serves() {
     let all: Vec<IpAddr> = two
         .ptp_unicast()
         .unwrap()
-        .masters
+        .leaders
         .iter()
         .map(|a| a.ip())
         .collect();

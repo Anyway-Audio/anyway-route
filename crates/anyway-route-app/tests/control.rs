@@ -22,13 +22,13 @@ use anyway_route_app::{
 };
 use anyway_route_core::control::{self, Clock, Listen};
 use anyway_route_core::core::{lock, Core, Identity, NewPatch, NewSend, Shared};
-use anyway_route_core::dante::document::{Id, Receiver};
+use anyway_route_core::dante::document::Id;
 use anyway_route_core::network::{ClockState, FoundEngine, SeenStream, CAP_DANTE_FOUND};
 use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route_core::resolve::Sighting;
 use anyway_route_core::send_state::{Feed, LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route_core::store::{Mode, Store};
-use anyway_route_core::view::lines::output_of;
+use anyway_route_core::view::blocks::output_of;
 use anyway_route_core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
 use anyway_route_core::view::streams::key_of;
 use anyway_route_core::view::Device;
@@ -561,6 +561,7 @@ fn with_dante(face: &Face) {
             heard_from: Some(origin),
             second: None,
             addresses: Vec::new(),
+            keywords: None,
             stream,
         };
         c.found(40_000, 41_000, sighting);
@@ -582,19 +583,15 @@ fn with_dante(face: &Face) {
     c.set_engines(40_000, all);
 }
 
-fn with_line(face: &Face) -> Id {
-    let amp = Receiver {
-        device: Id(AMP),
-        name: "Left amp".into(),
-        model: String::new(),
-        paired_unix_ms: 0,
-    };
+/// A stereo Dante output block of this name, sent by the engine itself.
+fn with_block(face: &Face, name: &str) -> Id {
     let mut c = lock(&face.core);
-    c.add_line(40_000, 41_000, amp, 2).unwrap()
+    let own = c.own_line_id().unwrap();
+    c.add_block(40_000, 41_000, name, 2, own).unwrap()
 }
 
-/// What each channel of the engine's one line has, by its core.
-fn line_plays(face: &Face) -> Vec<(u16, String, u16)> {
+/// What each channel of the engine's first block has, by its core.
+fn block_plays(face: &Face) -> Vec<(u16, String, u16)> {
     let c = lock(&face.core);
     let lines = c.lines().unwrap();
     let routes = &lines.document.unwrap().lines[0].routes;
@@ -602,12 +599,12 @@ fn line_plays(face: &Face) -> Vec<(u16, String, u16)> {
     routes.iter().map(of).collect()
 }
 
-/// A Dante line of an engine is a Receive column of the app, as of the page: routed in Direct and by
-/// TAKE, seen when somebody else routes it, and never said to play. Where one is set up is said.
+/// A Dante output block of an engine is a Receive section of the app, as of the page: routed in Direct
+/// and by TAKE, seen when somebody else routes it, and never said to play. Where it is set up is said.
 #[test]
-fn a_dante_line_is_a_column_that_routes_and_is_never_said_to_play() {
+fn a_dante_output_block_is_a_section_that_routes_and_is_never_said_to_play() {
     let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
-    let dir = Folder::new("dante-line");
+    let dir = Folder::new("dante-block");
     let face = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
     with_dante(&face);
     let core = phone(&dir);
@@ -616,7 +613,6 @@ fn a_dante_line_is_a_column_that_routes_and_is_never_said_to_play() {
         let said = core.route_view().no_page(id.to_string());
         json(said.unwrap())["words"].as_str().unwrap().to_string()
     };
-    let amp = "dante:192.0.2.40";
     until("the Dante devices are read", || {
         core.devices()
             .iter()
@@ -624,37 +620,34 @@ fn a_dante_line_is_a_column_that_routes_and_is_never_said_to_play() {
             .count()
             == 2
     });
-    let add =
-        "To send to Left amp, add a Dante line for it on the routing page, under Dante lines.";
-    assert_eq!(words(amp), add);
+    let amp = "Left amp is a Dante device: it is set up in Dante Controller";
+    assert_eq!(words("dante:192.0.2.40"), amp);
 
     // Made on the page meanwhile: heard of, with nothing asked.
-    with_line(&face);
-    let cell = |stream: u8, channel: u16, of_line: u16| {
+    with_block(&face, "Stage amps");
+    let cell = |stream: u8, channel: u16, of_block: u16| {
         let to = format!("239.69.{}.1:5004", 20 + stream);
         let row = row_key(&format!("Desk : {stream}"), &to, channel);
-        let col = col_key(&face.id(), output_of(1, of_line).unwrap());
+        let col = col_key(&face.id(), output_of(1, of_block).unwrap());
         (row, col)
     };
     let matrix = || json(core.route_view().matrix());
     let status = |(row, col): &(String, String)| matrix()["routes"][row][col].clone();
-    let last = || {
-        matrix()["receives"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()
-            .clone()
+    let section = || {
+        let all = matrix()["receives"].as_array().unwrap().clone();
+        all.last().unwrap().clone()
     };
-    until("the line is a column", || last()["key"] == "lines");
-    let device = last()["devices"][0].clone();
-    assert_eq!(device["name"], "Left amp");
-    assert_eq!(device["blocks"][0]["kind"], "line");
+    until("the block is a section", || {
+        section()["key"] == anyway_route_core::view::blocks::SECTION_KEY
+    });
+    let device = section()["devices"][0].clone();
+    assert_eq!(device["name"], "Stage amps");
+    assert_eq!(device["blocks"][0]["kind"], "danteOut");
     assert_eq!(device["blocks"][0]["channels"].as_array().unwrap().len(), 2);
-    let set_up = "What Left amp is sent is chosen in the matrix. Its Dante line is set up on the routing page, under Dante lines.";
-    assert_eq!(words(device["key"].as_str().unwrap()), set_up);
-    assert_eq!(words(amp), set_up);
-    assert!(words("dante:192.0.2.41").starts_with("To send to Right amp, add"));
+    assert_eq!(
+        words(device["key"].as_str().unwrap()),
+        "Stage amps: Dante output block. Sources: matrix. Settings: routing page, Dante out."
+    );
 
     // Direct: at once, and shown when the act is done.
     let target = |(row, col): &(String, String)| {
@@ -663,7 +656,7 @@ fn a_dante_line_is_a_column_that_routes_and_is_never_said_to_play() {
     let one = cell(1, 2, 1);
     let said = core.act_to("direct".into(), target(&one), true).unwrap();
     assert!(!said.to_lowercase().contains("play"), "{said}");
-    assert_eq!(line_plays(&face), [(1, "Desk : 1".to_string(), 2)]);
+    assert_eq!(block_plays(&face), [(1, "Desk : 1".to_string(), 2)]);
     let shown = status(&one);
     // No runner sends here, and that is what is said.
     assert_eq!(
@@ -673,31 +666,31 @@ fn a_dante_line_is_a_column_that_routes_and_is_never_said_to_play() {
     assert!(lock(&face.core).patch().subscriptions.is_empty());
 
     // Somebody else gives it another source: the app follows.
-    let (two, now) = (cell(2, 1, 1), line_plays(&face));
+    let (two, now) = (cell(2, 1, 1), block_plays(&face));
     let uid = lock(&face.core).lines().unwrap().document.unwrap().lines[0].uid;
     let mut c = lock(&face.core);
     let from = Some(Ipv4Addr::new(192, 0, 2, 22));
     let source = c.line_source("Desk : 2", 1, from, 2).unwrap();
     c.route_line(41_000, 42_000, uid, 1, Some(source)).unwrap();
     drop(c);
-    assert_ne!(line_plays(&face), now);
+    assert_ne!(block_plays(&face), now);
     until("the other source is shown", || {
         status(&two).is_object() && status(&one).is_null()
     });
 
     // Off again, by the same press.
     core.act_to("direct".into(), target(&two), false).unwrap();
-    assert_eq!(line_plays(&face), []);
+    assert_eq!(block_plays(&face), []);
     assert!(status(&two).is_null());
 
     // Edit: planned, and carried out by TAKE.
     into_edit(&core);
     let planned = cell(1, 1, 2);
     press_edit(&core, target(&planned));
-    assert_eq!(line_plays(&face), []);
+    assert_eq!(block_plays(&face), []);
     press_take(&core, "Take 1");
     core.take();
-    assert_eq!(line_plays(&face), [(2, "Desk : 1".to_string(), 1)]);
+    assert_eq!(block_plays(&face), [(2, "Desk : 1".to_string(), 1)]);
     assert!(status(&planned).is_object());
 
     // Not reachable: grey, and still a column.
@@ -3251,7 +3244,7 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
                 match action {
                     SendAction::Open { spec } => {
                         let Feed::Inputs(sources) = &spec.feed else {
-                            panic!("no Dante line is made here");
+                            panic!("no Dante output block is made here");
                         };
                         let sdp = format!(
                             "v=0\r\no=- {sid} 0 IN IP4 198.51.100.1\r\ns={name}\r\nc=IN IP4 {group}\r\n\
@@ -4728,7 +4721,11 @@ fn an_ear_that_waits_for_take_is_there_at_the_next_start() {
     assert_eq!(core.listen_patch().right.map(|s| s.channel), Some(2));
     assert_eq!(played_on(&face, 1), ["Stage"]);
     core.stop();
-    assert!(!press_lock(&core));
+    // The button takes no press for a moment after a take.
+    until("the lock opens", || {
+        assert!(!press_lock(&core));
+        lock_state(&core)["mode"] == "edit"
+    });
     core.act("edit".into(), cell(col_key(LISTEN_DEVICE, 1)))
         .unwrap();
     assert_eq!(core.lock().cancel(), "1 cancelled");

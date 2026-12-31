@@ -470,9 +470,15 @@ fn json_comes_back_from_a_platform() {
     let english = Object::<String>::read(EN, &files[EN]).unwrap();
     let mut out = String::from("\u{feff}{\r\n");
     for (i, (key, text)) in words.iter().rev().enumerate() {
+        // `#` is the count in a plural alone.
+        let count = if text.contains(", plural,") {
+            "# "
+        } else {
+            "{count} "
+        };
         let text = text
             .replace('\'', "''")
-            .replace("{count} ", "# ")
+            .replace("{count} ", count)
             .replace(", plural, one", ", plural,\n one");
         let quoted = serde_json::Value::from(text).to_string();
         let quoted = quoted.replace('’', "\\u2019").replace('/', "\\/");

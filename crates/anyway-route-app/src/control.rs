@@ -39,7 +39,7 @@
 //! Every read of a device's endpoints (the task's, a write's read back, a dropped write's) takes
 //! a ticket when it is asked for, and its endpoints are kept only if no read asked for later has
 //! been kept already and no write began after it was asked for: a slow read never puts older
-//! endpoints over newer ones. The same holds for its Dante lines, which a pick on one of their channels
+//! endpoints over newer ones. The same holds for its Dante output blocks, which a pick on one of their channels
 //! is planned from.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -59,9 +59,9 @@ use anyway_control_client::ocp1::{from_bytes, Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
 use anyway_control_face::numbers::{device as dv, engine as en, objects, roles};
 use anyway_control_face::wire::{
-    AccessEntry, AlertEntry, DanteLinesEntry, DanteSourceEntry, DeviceClockEntry, DeviceInfoEntry,
-    DeviceStateEntry, FoundDeviceEntry, HealthEntry, OutputGroupEntry, SendStateEntry, StateEntry,
-    StreamSeenEntry,
+    AccessEntry, AlertEntry, DanteBlockEntry, DanteBlocksEntry, DanteSourceEntry, DeviceClockEntry,
+    DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, OutputGroupEntry,
+    SendStateEntry, StateEntry, StreamSeenEntry,
 };
 use anyway_control_net::controller::connect_tcp;
 use tokio::runtime::Handle;
@@ -171,8 +171,10 @@ const PAGE_ITEMS: u16 = 64;
 /// as the routing page does.
 pub const CLOCK_POLL: Duration = Duration::from_secs(2);
 const PAGES_MOST: u32 = 32;
-/// The Dante lines asked for: as many as an engine has at most.
-const LINES_MOST: u16 = 16;
+/// The Dante output blocks of one page: an engine gives no more.
+const BLOCKS_PAGE: u16 = 8;
+/// How often they are read from the first again as they changed between two pages.
+const BLOCKS_AGAIN: u32 = 2;
 
 /// The most bytes of UTF-8 a name or a location set from the phone holds.
 const TEXT_MOST: usize = 255;
@@ -2480,20 +2482,20 @@ impl Control {
         kept
     }
 
-    /// Whether engine `id` has Dante lines, as last read.
-    fn has_lines(&self, id: &str) -> bool {
+    /// Whether engine `id` has Dante output blocks, as last read.
+    fn has_blocks(&self, id: &str) -> bool {
         let inner = lock(&self.inner);
         let d = inner.devices.iter().find(|d| d.id == id);
-        let lines = d.and_then(|d| d.dante.as_ref());
-        lines.is_some_and(|l| !l.lines.is_empty())
+        let known = d.and_then(|d| d.dante.as_ref());
+        known.is_some_and(|l| !l.blocks.is_empty())
     }
 
-    /// Reads engine `id`'s endpoints, and its Dante lines where it has any, over `link` before a
+    /// Reads engine `id`'s endpoints, and its Dante output blocks where it has any, over `link` before a
     /// change to them is planned, and keeps what it finds. The endpoints are given back: the mirror is as new as that answer, or newer.
     async fn read_now(&self, id: &str, link: &Link) -> Result<Endpoints, CoreError> {
         let ticket = self.ticket(id);
-        let has_lines = self.has_lines(id);
-        let read = asked(link, answered(link, read_routes(link, has_lines)).await)?;
+        let has_blocks = self.has_blocks(id);
+        let read = asked(link, answered(link, read_routes(link, has_blocks)).await)?;
         let endpoints = read.transport.as_ref().map(|t| t.1.clone());
         let endpoints = endpoints.unwrap_or_default();
         self.apply_read(id, ticket, read, |d| d.endpoints_stale = false);
@@ -2522,7 +2524,7 @@ impl Control {
         });
     }
 
-    /// What a read with `ticket` found: its endpoints and Dante lines are kept only if newer than the mirror's
+    /// What a read with `ticket` found: its endpoints and Dante output blocks are kept only if newer than the mirror's
     /// (see the module); the rest of it, and `then`, always.
     fn apply_read(&self, id: &str, ticket: u64, mut read: Read, then: impl FnOnce(&mut Device)) {
         // Another device than the one this is kept of: nothing of it is, and the connection ends.
@@ -2543,7 +2545,7 @@ impl Control {
         self.update_with_reads(id, |d, reads| {
             // Only one that has endpoints: else an older one that has them were refused for it.
             read.transport = read.transport.take().filter(|_| reads.keep(ticket));
-            read.lines = read.lines.take().filter(|_| reads.keep_lines(ticket));
+            read.blocks = read.blocks.take().filter(|_| reads.keep_blocks(ticket));
             if let Some(t) = &read.transport {
                 reads.order = t.3;
             }
@@ -2733,8 +2735,8 @@ impl Control {
             let _ = late.replace(outcome.clone());
             // What the engine holds now, whatever happened.
             let ticket = this.ticket(&id);
-            let has_lines = this.has_lines(&id);
-            if let Ok(read) = answered(&client, read_routes(&client, has_lines)).await {
+            let has_blocks = this.has_blocks(&id);
+            if let Ok(read) = answered(&client, read_routes(&client, has_blocks)).await {
                 this.apply_read(&id, ticket, read, |d| d.endpoints_stale = false);
                 settle.armed = false;
             }
@@ -3283,9 +3285,9 @@ impl Drop for Settle {
         let (control, id, client) = (self.control.clone(), self.id.clone(), self.client.clone());
         control.update(&id, |d| d.endpoints_stale = false);
         let ticket = control.ticket(&id);
-        let has_lines = control.has_lines(&id);
+        let has_blocks = control.has_blocks(&id);
         self.control.rt.spawn(async move {
-            if let Ok(read) = read_routes(&client, has_lines).await {
+            if let Ok(read) = read_routes(&client, has_blocks).await {
                 control.apply_read(&id, ticket, read, |_| {});
             }
         });
@@ -3735,8 +3737,8 @@ struct Reads {
     given: u64,
     /// The newest ticket whose endpoints were kept.
     kept: u64,
-    /// The same of the Dante lines.
-    kept_lines: u64,
+    /// The same of the Dante output blocks.
+    kept_blocks: u64,
     /// The last ticket given when the latest write began: reads up to it are older than it.
     before_write: u64,
     /// The order the endpoints kept are in ([`Link::order`]).
@@ -3761,9 +3763,9 @@ impl Reads {
         Self::newer(ticket, self.before_write, &mut self.kept)
     }
 
-    /// [`Reads::keep`], of the Dante lines.
-    fn keep_lines(&mut self, ticket: u64) -> bool {
-        Self::newer(ticket, self.before_write, &mut self.kept_lines)
+    /// [`Reads::keep`], of the Dante output blocks.
+    fn keep_blocks(&mut self, ticket: u64) -> bool {
+        Self::newer(ticket, self.before_write, &mut self.kept_blocks)
     }
 
     fn newer(ticket: u64, before_write: u64, kept: &mut u64) -> bool {
@@ -3786,8 +3788,8 @@ struct Read {
     transport: Option<Transport>,
     device: Option<DeviceRead>,
     engine: Option<EngineRead>,
-    /// The Dante lines, when they were asked for: `Some(None)` from an engine that does none.
-    lines: Option<Option<DanteLinesEntry>>,
+    /// The Dante output blocks, when they were asked for: `Some(None)` from an engine that does none.
+    blocks: Option<Option<DanteBlocksEntry>>,
 }
 
 type Transport = (
@@ -3823,7 +3825,6 @@ struct EngineRead {
 
 impl Read {
     fn apply(self, d: &mut Device) {
-        let tells = self.lines.is_some() || self.device.is_some();
         if let Some(n) = self.name {
             d.name = n;
         }
@@ -3838,8 +3839,8 @@ impl Read {
             d.endpoints = Some(endpoints);
             d.statuses = statuses;
         }
-        if let Some(lines) = self.lines {
-            d.dante = lines;
+        if let Some(blocks) = self.blocks {
+            d.dante = blocks;
         }
         if let Some(r) = self.device {
             // Of this connection only: what the one before said is no proof.
@@ -3867,12 +3868,6 @@ impl Read {
             d.health = r.health;
             d.web_url = r.web_url.unwrap_or_default();
             d.metrics_url = r.metrics_url.unwrap_or_default();
-        }
-        if tells {
-            // Kept when the connection, and with it the device's ID, is gone.
-            let first = d.dante.as_ref().and_then(|l| l.chain.first());
-            let own = first.zip(d.info.as_ref());
-            d.carries_lines = Some(own.is_some_and(|(c, i)| c.device_id == i.aid));
         }
     }
 }
@@ -3945,7 +3940,7 @@ async fn read_parts(client: &Link, parts: &[Part], s: &Settings) -> Result<Read,
                         false => None,
                     },
                 });
-                read.lines = Some(read_lines(client).await?);
+                read.blocks = Some(read_blocks(client).await?);
             }
         }
     }
@@ -3981,33 +3976,61 @@ async fn read_transport_at_once(client: &Link) -> Result<Transport, Error> {
     Ok((ports, endpoints, statuses, order))
 }
 
-/// What a pick is planned from: the endpoints and, with `lines`, the Dante lines, asked for
+/// What a pick is planned from: the endpoints and, with `lines`, the Dante output blocks, asked for
 /// together.
-async fn read_routes(client: &Link, lines: bool) -> Result<Read, Error> {
-    let lines = async {
-        match lines {
-            true => read_lines(client).await.map(Some),
+async fn read_routes(client: &Link, blocks: bool) -> Result<Read, Error> {
+    let blocks = async {
+        match blocks {
+            true => read_blocks(client).await.map(Some),
             false => Ok(None),
         }
     };
-    let (transport, lines) = tokio::try_join!(read_transport_at_once(client), lines)?;
+    let (transport, blocks) = tokio::try_join!(read_transport_at_once(client), blocks)?;
     Ok(Read {
         transport: Some(transport),
-        lines,
+        blocks,
         ..Read::default()
     })
 }
 
-/// The Dante lines; None from an engine before class version 5, which does none.
-async fn read_lines(client: &Link) -> Result<Option<DanteLinesEntry>, Error> {
-    let page = (0u32, LINES_MOST);
-    let call = Call::new(objects::ENGINE, en::GET_DANTE_LINES, &page, |n, bytes| {
-        <(DanteLinesEntry,) as Params>::decode_params(n, bytes).map(|(v,)| Some(v))
-    });
-    client.call(call).await.or_else(soft)
+/// The Dante output blocks, all pages of one generation; None from an engine before class version 7,
+/// which has none. Where they change with every read of them, the last whole read is taken.
+async fn read_blocks(client: &Link) -> Result<Option<DanteBlocksEntry>, Error> {
+    let mut all: Option<DanteBlocksEntry> = None;
+    let mut again = 0;
+    for _ in 0..PAGES_MOST {
+        let start = all.as_ref().map_or(0, |a| a.blocks.len() as u32);
+        let page = (start, BLOCKS_PAGE);
+        let call = Call::new(objects::ENGINE, en::GET_DANTE_BLOCKS, &page, |n, bytes| {
+            <(DanteBlocksEntry,) as Params>::decode_params(n, bytes).map(|(v,)| Some(v))
+        });
+        let Some(mut got) = client.call(call).await.or_else(soft)? else {
+            return Ok(None);
+        };
+        let last = got.blocks.is_empty();
+        match all.as_mut() {
+            Some(a) if a.generation != got.generation && again < BLOCKS_AGAIN => {
+                // They changed between two pages: from the first again.
+                again += 1;
+                all = None;
+                continue;
+            }
+            Some(a) => {
+                let new = |b: &DanteBlockEntry| a.blocks.iter().all(|x| x.uid != b.uid);
+                got.blocks.retain(new);
+                a.blocks.append(&mut got.blocks);
+            }
+            None => all = Some(got),
+        }
+        let whole = |a: &DanteBlocksEntry| a.blocks.len() as u32 >= a.total;
+        if last || all.as_ref().is_some_and(whole) {
+            break;
+        }
+    }
+    Ok(all)
 }
 
-/// What channel `channel` of the Dante line `uid` carries from now on.
+/// What channel `channel` of the Dante output block `uid` carries from now on.
 async fn set_dante_route(
     client: &Link,
     uid: [u8; 16],

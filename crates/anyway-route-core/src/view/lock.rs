@@ -201,7 +201,7 @@ pub struct Crossing {
     /// none.
     pub short: String,
     /// The row's engine is the column's: a device's own send on its own receive (drawn shaded,
-    /// still routable: a loopback). Not on a Dante line it carries: that is another device.
+    /// still routable: a loopback). Not on a Dante output block it carries: that is another device.
     pub own: bool,
 }
 
@@ -279,7 +279,7 @@ pub fn crossing(
 
 /// [`Crossing::own`] of a row on `output` of `device`.
 fn is_own(r: &RowAt, device: &str, output: u16) -> bool {
-    r.kind == RowKind::Engine && r.device == device && !super::lines::is_line(output)
+    r.kind == RowKind::Engine && r.device == device && !super::blocks::is_block(output)
 }
 
 /// A receive in words: "{receiver} {output}".
@@ -297,15 +297,15 @@ fn receive_names(devices: &[Device], device: &str, output: u16) -> (String, Stri
     }
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
-    let line = receiver.and_then(|d| super::lines::line_at(d, output));
-    let out_name = receiver
-        .and_then(|d| super::lines::port(d, output).map(|p| p.name))
-        .unwrap_or_else(|| format!("Out {output}"));
-    match line {
-        // The Dante device's own name: the computer that sends to it is not where it is heard.
-        Some((line, channel)) => (display_name(&line.receiver.name), channel.to_string()),
-        None => (name, out_name),
+    if let Some((line, channel)) = receiver.and_then(|d| super::blocks::block_at(d, output)) {
+        // The block's own name: the computer that sends it is not where it is heard.
+        let label = super::blocks::label(line, channel);
+        return (display_name(&line.name), label);
     }
+    let out_name = receiver
+        .and_then(|d| super::blocks::port(d, output).map(|p| p.name))
+        .unwrap_or_else(|| format!("Out {output}"));
+    (name, out_name)
 }
 
 /// v2's cell aria-label: the short words, then on with the route's words (and its reason when
@@ -396,11 +396,11 @@ pub fn owners(m: &Matrix, devices: &[Device]) -> Owners {
             .iter()
             .filter_map(|r| Some((r.key.clone(), owner_of(r)?.to_string())))
             .collect(),
-        // A Dante line is another device than the engine that carries it.
+        // A Dante output block is another device than the engine that sends it.
         cols: cols_of(m, devices)
             .into_iter()
             .map(
-                |(key, device, output)| match super::lines::is_line(output) {
+                |(key, device, output)| match super::blocks::is_block(output) {
                     true => (key.clone(), key),
                     false => (key, device),
                 },

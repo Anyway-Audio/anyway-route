@@ -124,8 +124,6 @@ match 192.168.1.1 tools/anyway-route-cli/src/tests.rs 1 -- a router's address, i
 match 10.0.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
 match 10.0.0.1 page/tests/e2e-lines.mjs 1 -- an invented address (no machine's) for an engine in a network namespace of the test's own: it needs a local one, since documentation addresses are refused
 match 10.0.0.2 page/tests/e2e-lines.mjs 1 -- an invented address (no machine's) for an engine in a network namespace of the test's own: it needs a local one, since documentation addresses are refused
-match 10.0.1.1 page/tests/e2e-lines.mjs 1 -- an invented address (no machine's) for an engine in a network namespace of the test's own: it needs a local one, since documentation addresses are refused
-match 10.0.2.1 page/tests/e2e-lines.mjs 1 -- an invented address (no machine's) for an engine in a network namespace of the test's own: it needs a local one, since documentation addresses are refused
 match 100.64.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
 match 169.254.2.30 tools/anyway-route-cli/src/metrics.rs 5 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
 match 169.254.2.31 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
@@ -199,7 +197,6 @@ match 00-00-5e-ff-fe-00-53-02 fuzz/corpus/guards_file/two 1 -- a clock identity 
 match engine.local fuzz/corpus/*_head/* 2 -- an invented host name: the listeners' Host rule takes .local names, and the fuzz seeds show one
 match fe80::50%7 fuzz/corpus/pairing/zone 1 -- an invented link-local address with a zone: a seed of the pairing fuzz target
 match fe80::50%31 fuzz/corpus/pairing/zone-other 1 -- an invented link-local address with another zone: a seed of the pairing fuzz target
-match o.home crates/anyway-route-core/src/view/matrix.rs 1 -- a field of the matrix options (the device the page is on), not a host name
 match anyway.local crates/anyway-route-app/src/desktop/find.rs 3 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local crates/anyway-route-app/src/desktop.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
 match fe80::5 crates/anyway-route-app/src/desktop/find.rs 1 -- an invented link-local address in the test of which of a computer's addresses an engine may be at
@@ -227,3 +224,38 @@ match /home/somebody crates/anyway-route/src/log/crash.rs 1 -- a made-up home fo
 match /home/anna tools/anyway-route-cli/src/journal.rs 1 -- a made-up home folder, left out of the options kept
 match desk.local tools/anyway-route-cli/src/journal.rs 1 -- a made-up host name, left out of the options kept
 match /home/wanda tools/anyway-route-cli/src/report.rs 1 -- a made-up home folder, which a report must not show
+match l.home crates/anyway-route-core/src/control/dante.rs 2 -- a field of the code: a Dante block's home, no host name
+match made.home crates/anyway-route-core/src/control/tests/dante.rs 1 -- a field of the code: a Dante block's home, no host name
+match line.home crates/anyway-route-core/src/core/lines.rs 1 -- a field of the code: a Dante block's home, no host name
+match line.home crates/anyway-route-core/src/core/lines/place.rs 1 -- a field of the code: a Dante block's home, no host name
+match block.home crates/anyway-route-core/src/core/tests/lines/blocks.rs 1 -- a field of the code: a Dante block's home, no host name
+match l.home crates/anyway-route-core/src/dante/document.rs 10 -- a field of the code: a Dante block's home, no host name
+match line.home crates/anyway-route-core/src/dante/document.rs 2 -- a field of the code: a Dante block's home, no host name
+match b.home crates/anyway-route-core/src/dante/document/tests.rs 1 -- a field of the code: a Dante block's home, no host name
+match block.home crates/anyway-route-core/src/dante/document/tests.rs 3 -- a field of the code: a Dante block's home, no host name
+match l.home crates/anyway-route-core/src/dante/document/tests.rs 1 -- a field of the code: a Dante block's home, no host name
+match b.home crates/anyway-route-core/src/dante/place.rs 1 -- a field of the code: a Dante block's home, no host name
+match block.home crates/anyway-route-core/src/dante/place.rs 1 -- a field of the code: a Dante block's home, no host name
+match b.home crates/anyway-route-core/src/view/blocks.rs 10 -- a field of the code: a Dante block's home, no host name
+match a.home crates/anyway-route-core/src/view/blocks/tests.rs 2 -- a field of the code: a Dante block's home, no host name
+match b.home crates/anyway-route-core/src/view/blocks/tests.rs 1 -- a field of the code: a Dante block's home, no host name
+match v.home crates/anyway-route-core/src/view/blocks/tests.rs 1 -- a field of the code: a Dante block's home, no host name
+match o.home crates/anyway-route-core/src/view/matrix.rs 3 -- a field of the code: a Dante block's home, no host name
+match d.home page/page.mjs 2 -- a field of the code: a Dante block's home, no host name
+match p.add.home page/page.mjs 1 -- a field of the code: a Dante block's home, no host name
+match stage.home page/tests/e2e-lines.mjs 1 -- a field of the code: a Dante block's home, no host name
+match d.home tools/anyway-route-cli/page/page.mjs 2 -- a field of the code: a Dante block's home, no host name
+match p.add.home tools/anyway-route-cli/page/page.mjs 1 -- a field of the code: a Dante block's home, no host name
+match d.home tools/anyway-route-cli/page/page.mjs.gz 2 -- a field of the code: a Dante block's home, no host name
+match p.add.home tools/anyway-route-cli/page/page.mjs.gz 1 -- a field of the code: a Dante block's home, no host name
+
+# The clocks page: identities made from the documentation MAC range (RFC 7042), no device's.
+match 00-00-5e-ff-fe-00-53-01 apps/desktop/tests/clocks.mjs 2 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-01 apps/ios/AnywayAudio/Core/FakeCore.swift 1 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-app/src/words.rs 1 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-app/tests/control.rs 1 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-core/src/view/clock_page/tests.rs 3 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-0a crates/anyway-route-core/src/view/clock_page/tests.rs 5 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-0b crates/anyway-route-core/src/view/clock_page/tests.rs 2 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-core/src/view/sample.rs 1 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-01 words/about.json 1 -- a clock identity made from the documentation MAC range (RFC 7042)

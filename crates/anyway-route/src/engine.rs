@@ -23,6 +23,7 @@ use crate::input_gaps::OutputErrors;
 use crate::line_relays::Relays;
 use crate::outputs::Outputs;
 use anyway_route_core::core::{lock, Core, HeardOn, Shared};
+use anyway_route_core::dante::peers::PeerStep;
 use anyway_route_core::dropouts::Sample;
 use anyway_route_core::entry;
 use anyway_route_core::line::{self, Area, Level, Line};
@@ -32,11 +33,11 @@ use anyway_route_core::network::{
 };
 use anyway_route_core::resolve::{Action, Report, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
-    Announced, ClockChange, Close, LineRoutes, LinkKind, PtpState, SendAction, SendClock,
+    Announced, ClockChange, Close, Feed, LineRoutes, LinkKind, PtpState, SendAction, SendClock,
     SendReport, SendRules, SendSpec,
 };
 use anyway_route_core::store::{LockError, StoreLock};
-use anyway_stream::browse::{Browser, Lookup, StreamEvent};
+use anyway_stream::browse::{Browser, Lookup, SessionKey, StreamEvent};
 use anyway_stream::discovery::DirectoryLimits;
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::Role;
@@ -87,7 +88,7 @@ pub fn send_link(interface: Ipv4Addr, kind: net::LinkKind) -> LinkKind {
 /// has no lock (listening, or following without a lock yet).
 pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
     match role {
-        Role::Master => PtpState::Serving,
+        Role::Leader => PtpState::Serving,
         Role::Follower if locked => PtpState::Following,
         // `Role` is `#[non_exhaustive]`: a role this program does not know is not a lock.
         Role::Follower | Role::Listening => PtpState::Unlocked,
@@ -242,6 +243,37 @@ impl Drop for Alive {
     }
 }
 
+/// The engine's link to the other engines of its chain, made when there is a first call to make.
+#[derive(Default)]
+struct Peers(Option<crate::peers::PeerLink>);
+
+impl Peers {
+    fn step(&mut self, core: &mut Core, now: u64, unix: u64, interface: Ipv4Addr) {
+        let mut events = Vec::new();
+        if let Some(link) = self.0.as_mut() {
+            link.poll(&mut events);
+        }
+        for e in events {
+            core.peer_event(now, unix, e);
+        }
+        let steps = core.peer_steps(now);
+        if steps.is_empty() {
+            return;
+        }
+        let link = self
+            .0
+            .get_or_insert_with(|| crate::peers::PeerLink::new(interface));
+        let pushes = steps.iter().any(|s| matches!(s, PeerStep::Push(..)));
+        if pushes {
+            let doc = core.lines().and_then(|l| l.document);
+            link.hold(doc.and_then(|d| d.to_shared_text().ok()));
+        }
+        for step in steps {
+            link.start(step);
+        }
+    }
+}
+
 pub struct Engine {
     thread: Option<JoinHandle<()>>,
     heartbeat: Heartbeat,
@@ -283,6 +315,22 @@ fn action_id(action: &Action) -> u32 {
 /// clash whichever stream of its announcement it is. Every Lost, a time-out included, is a
 /// withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
+    take_described_events(core, now_ms, unix_ms, events, None);
+}
+
+/// As [`take_events`], with what each announcement's description, as `discovery` holds it, says it
+/// is (`a=keywds`, read once here: [`Sighting::keywords`]).
+pub fn take_described_events(
+    core: &mut Core,
+    now_ms: u64,
+    unix_ms: u64,
+    events: &mut Vec<StreamEvent>,
+    discovery: Option<&dyn Discover>,
+) {
+    let keywords = |key: &SessionKey| {
+        let text = discovery.and_then(|d| d.description_of(key))?;
+        anyway_route_core::dante::document::keywords_of(text)
+    };
     let mut streams: Vec<Announced> = Vec::new();
     let mut seen: Vec<SeenStream> = Vec::new();
     let mut sighting: Option<Sighting> = None;
@@ -310,7 +358,12 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             flush(core, &mut streams, &mut seen, &mut sighting);
         }
         match event {
-            StreamEvent::Found { stream, from, .. } => {
+            StreamEvent::Found {
+                stream,
+                from,
+                key: ref session,
+                ..
+            } => {
                 let from = by_another.unwrap_or(from);
                 seen.push(seen_stream(&stream, from));
                 let at = (stream.destination, stream.port);
@@ -334,6 +387,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
                             },
                             second: None,
                             addresses: vec![at],
+                            keywords: keywords(session),
                         })
                     }
                     Some(first)
@@ -419,17 +473,17 @@ fn counts_of(
         delay_resps: r.delay_resps_heard,
         delay_reqs_sent: s.delay_reqs_sent,
         delay_resps_missing: s.delay_resps_missing,
-        master_syncs: s.master_syncs,
-        master_announces: s.master_announces,
-        master_sync_log_interval: s.master_sync_log_interval,
-        master_announce_log_interval: s.master_announce_log_interval,
+        master_syncs: s.leader_syncs,
+        master_announces: s.leader_announces,
+        master_sync_log_interval: s.leader_sync_log_interval,
+        master_announce_log_interval: s.leader_announce_log_interval,
         management_received: s.management.received,
         management_answered: s.management.answered,
         management_not_supported: s.management.not_supported,
         management_ignored: s.management.ignored,
         management_rate_limited: s.management.rate_limited,
         master: (s.role == anyway_stream::ordinary_clock::Role::Follower)
-            .then_some(s.follower.master)
+            .then_some(s.follower.leader)
             .flatten()
             .map(|m| m.clock.0),
     }
@@ -461,7 +515,7 @@ fn clock_from(
 ) -> ClockState {
     let own = identity.to_string();
     let role = match role {
-        Role::Master => ClockRole::Leading,
+        Role::Leader => ClockRole::Leading,
         Role::Follower => ClockRole::Following,
         // Listening, or a role a later Anyway Stream adds: neither leading nor following.
         _ => ClockRole::Alone,
@@ -577,6 +631,8 @@ type LinkOf = Box<dyn Fn(Ipv4Addr) -> net::LinkKind + Send>;
 /// The engine thread's own state.
 struct Pass {
     core: Shared,
+    /// The calls to the other engines of the chain ([`crate::peers`]).
+    peers: Peers,
     /// The part of the pass it is in, for the watchdog.
     doing: Arc<Doing>,
     runner: Runner,
@@ -655,7 +711,7 @@ struct Pass {
     /// The core's trusted-leader list as last given to the clocks, by its generation; None
     /// before the first pass.
     guards_given: Option<u64>,
-    /// What the open Dante lines carry.
+    /// What the open Dante output blocks carry.
     relays: Relays,
     /// What a line is to carry whose open waits for the clock.
     held_routes: BTreeMap<u32, LineRoutes>,
@@ -1029,6 +1085,24 @@ impl Pass {
                 false => self.relays.routes(r),
             },
             SendAction::Listen { id, at, how } => self.runner.listen_at_line(*id, *at, *how),
+            SendAction::Describe {
+                id,
+                name,
+                channel_names,
+            } => match self.held_opens.get_mut(id) {
+                // Its open waits for the clock: it opens with them.
+                Some(spec) => {
+                    spec.name.clone_from(name);
+                    if let Feed::Line {
+                        channel_names: names,
+                        ..
+                    } = &mut spec.feed
+                    {
+                        names.clone_from(channel_names);
+                    }
+                }
+                None => self.sends.describe(*id, name, channel_names),
+            },
             _ => {}
         }
     }
@@ -1214,9 +1288,9 @@ impl Pass {
     }
 
     /// The clock of the send domain: its service is started, to serve in the patch's clock
-    /// role, once the patch holds an enabled send, there is a Dante line to send, or a role is pinned (tried again every
-    /// RETRY_MS), and what it says goes to the core when it changes. A new grandmaster followed
-    /// is a slew to the sends.
+    /// role, once the patch holds an enabled send, there is a Dante output block to send, or a role
+    /// is pinned (tried again every RETRY_MS), and what it says goes to the core when it changes. A
+    /// new grandmaster followed is a slew to the sends.
     fn check_send_clock(&mut self, due: bool) {
         // The send domain's clock may serve only while a send is enabled or the clock is pinned
         // (primary or backup: it is to lead, sends or not); with the sends on the engine's own
@@ -1228,7 +1302,7 @@ impl Pass {
         let (enabled, pin) = {
             let core = lock(&self.core);
             let patch = core.patch();
-            // A Dante line is timed as a send is, and lets the clock lead as a send does.
+            // A Dante output block is timed as a send is, and lets the clock lead as a send does.
             let sends = patch.sends.iter().any(|s| s.enabled) || core.sends_lines();
             (sends, core.clock_pin())
         };
@@ -1336,7 +1410,7 @@ impl Pass {
             service: self.send_ptp_number,
             counts: service.receive_counts(),
             identity: status.identity,
-            master: status.role == Role::Master,
+            master: status.role == Role::Leader,
         };
         let loopback_judged = cfg!(target_os = "linux");
         let Some(line) = self.guard.judge(
@@ -1398,7 +1472,12 @@ impl Pass {
             return;
         }
         let (now, unix) = (self.now_ms(), unix_ms());
-        let carried = self.relays.carried(self.sends.as_mut());
+        let mut carried = self.relays.carried(self.sends.as_mut());
+        for c in carried.iter_mut().flat_map(|(_, _, all)| all.iter_mut()) {
+            c.late_ms = c
+                .from
+                .and_then(|(id, _)| self.runner.line_source_late_ms(id));
+        }
         let mut core = lock(&self.core);
         for (id, generation, channels) in &carried {
             core.line_carries(now, *id, *generation, channels);
@@ -1438,7 +1517,7 @@ impl Pass {
         }
     }
 
-    /// A Join, Leave or Watch for a source of the Dante lines, which carry `used` of it.
+    /// A Join, Leave or Watch for a source of the Dante output blocks, which carry `used` of it.
     /// `chosen`: a line still carries it.
     fn apply_line_source(&mut self, action: &Action, used: &[u16], chosen: bool) {
         let (id, used) = (action_id(action), channel_set(used));
@@ -1464,10 +1543,11 @@ impl Pass {
         }
     }
 
-    /// The Dante lines' part of a pass: who is heard at their addresses, what their sources bring, and
-    /// what each channel of them carries. Nothing at all while there is no line.
+    /// The Dante output blocks' part of a pass: who is heard at their addresses, what their sources
+    /// bring, and what each channel of them carries. Nothing at all while there is no line.
     fn follow_lines(&mut self) {
         let now_ns = local_now_ns();
+        self.runner.measure_line_lateness(now_ns);
         let windows = self.runner.line_windows(now_ns);
         if !windows.is_empty() {
             let (now, unix) = (self.now_ms(), unix_ms());
@@ -1531,7 +1611,12 @@ impl Pass {
             let mut core = lock(&self.core);
             self.timed_by
                 .note(&self.events, self.options.interface, now);
-            take_events(&mut core, now, unix, &mut self.events);
+            let discovery = self.browser.as_deref();
+            take_described_events(&mut core, now, unix, &mut self.events, discovery);
+            // The other engines of the chain, beside what DNS-SD found of them: what came of the
+            // calls to them, and the calls due now.
+            self.peers
+                .step(&mut core, now, unix, self.options.interface);
             core.tick(now, unix);
             let actions = core
                 .take_actions()
@@ -1706,7 +1791,7 @@ impl Pass {
             for (id, report) in reports {
                 // Its description is not that of what comes: read again, where that can be asked. (Of
                 // each listing: the one it follows may be one the device has given up.)
-                // Nor, for a Dante line, whose clock it follows after a change of leader.
+                // Nor, for a Dante output block, whose clock it follows after a change of leader.
                 let ask = report.misread_ms.is_some() || core.line_source_to_ask(now, id);
                 let keys = if ask {
                     core.described_by(id)
@@ -1799,6 +1884,7 @@ impl Pass {
         let outputs = runner.take_outputs();
         Pass {
             core,
+            peers: Peers::default(),
             doing: Arc::default(),
             runner,
             sends,
@@ -2060,10 +2146,10 @@ mod tests {
         let mut status = clock.status();
         status.delay_reqs_sent = 50;
         status.delay_resps_missing = 3;
-        status.master_syncs = 320;
-        status.master_announces = 40;
-        status.master_sync_log_interval = Some(-3);
-        status.master_announce_log_interval = Some(1);
+        status.leader_syncs = 320;
+        status.leader_announces = 40;
+        status.leader_sync_log_interval = Some(-3);
+        status.leader_announce_log_interval = Some(1);
         status.management.received = 9;
         status.management.answered = 4;
         status.management.not_supported = 2;
@@ -2526,7 +2612,7 @@ mod tests {
         );
         assert_eq!(locking.jitter_ns, None, "no jitter before the lock");
 
-        let leading = clock_from(3, (Role::Master, true, own), None, (0.0, Some(9)));
+        let leading = clock_from(3, (Role::Leader, true, own), None, (0.0, Some(9)));
         assert_eq!((leading.domain, leading.role), (3, ClockRole::Leading));
         assert_eq!(leading.leader, leading.own_identity, "it leads itself");
         assert_eq!(leading.path_delay_ns, None, "no path delay while leading");
@@ -2931,8 +3017,8 @@ mod tests {
         assert_eq!(send_ptp_state(Role::Follower, false), PtpState::Unlocked);
         assert_eq!(send_ptp_state(Role::Listening, false), PtpState::Unlocked);
         // Serving when no other master is heard (the service's role is Master).
-        assert_eq!(send_ptp_state(Role::Master, true), PtpState::Serving);
-        assert_eq!(send_ptp_state(Role::Master, false), PtpState::Serving);
+        assert_eq!(send_ptp_state(Role::Leader, true), PtpState::Serving);
+        assert_eq!(send_ptp_state(Role::Leader, false), PtpState::Serving);
     }
 
     /// The send flags of send 1, as AnywayDevice's SendStates carry them.

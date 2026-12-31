@@ -89,7 +89,7 @@ test("a location's name is cut within its cell, never widening the columns it sp
 });
 
 test("a location's name stands on end where it does not fit over its few columns", () => {
-  assert.ok(nameOnEnd("Dante lines", 2) && nameOnEnd("This device", 2) && nameOnEnd("Stage", 1));
+  assert.ok(nameOnEnd("Dante out", 2) && nameOnEnd("This device", 2) && nameOnEnd("Stage", 1));
   assert.ok(!nameOnEnd("FOH", 2) && !nameOnEnd("This device", 6), "it fits");
   assert.ok(!nameOnEnd("x".repeat(200), 8), "no more room upwards: cut as before");
   const end = rule("body:not(.phone) .matrix .h-loc th.onend > .fold .fold-name");

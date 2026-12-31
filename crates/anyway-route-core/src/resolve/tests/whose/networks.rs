@@ -170,9 +170,9 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
             sdp: None,
         });
     }
-    // In one network of four only a Dante line uses it (rule 27): no output, no sound device.
-    // By the seed itself, so that the networks of the other seeds stay what they were. (Not where a
-    // person changes the outputs.)
+    // In one network of four only a Dante output block uses it (rule 27): no output, no sound
+    // device. By the seed itself, so that the networks of the other seeds stay what they were. (Not
+    // where a person changes the outputs.)
     let line = seed % 4 == 1 && !edits;
     if line {
         patch.map.clear();
@@ -352,6 +352,7 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                     let a = r.found(
                         now,
                         Sighting {
+                            keywords: None,
                             stream: s,
                             key: k,
                             heard_from: Some(host(u.origin)),
