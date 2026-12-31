@@ -142,6 +142,7 @@ export const DEVICE = Object.freeze({
   clock: { name: "GetClock", method: 6, propertyName: "Clock", property: "3.5" },
   history: { name: "GetHistory", method: 8, property: "", params: u16Bytes(HISTORY_SHOWN) },
   access: { name: "GetMyAccess", method: 9, property: "" },
+  latencies: { name: "GetLatencies", method: 10, property: "", onDemand: true },
 });
 export const BLOCKS_PAGE = 8;
 export const ENGINE = Object.freeze({
@@ -1128,7 +1129,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "6f3bdddbc3b06db9";
+export const PAGE_ID = "ba1485b2f05a0587";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -1266,6 +1267,7 @@ export function peerSnapshot(p) {
     hasEngine: p.hasEngine,
     history: p.history,
     clockHistory: p.clockHistory,
+    latencies: p.latencies,
     unsupported: p.unsupported instanceof Set ? [...p.unsupported] : p.unsupported,
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
@@ -1410,6 +1412,7 @@ export class Peer {
     this.history = null;
     this.access = null;
     this.clockHistory = null;
+    this.latencies = null;
     this.operational = null;
     this.wantDetail = false;
     this.webUrl = "";
@@ -1777,6 +1780,7 @@ export class Peer {
     this.wantDetail = on;
     if (!on) return;
     this.readMember("clockHistory");
+    this.readMember("latencies");
     this.readOperational();
   }
   readRole() {
@@ -1835,6 +1839,7 @@ export class Peer {
     if (this.danteBlocks?.wait) this.readMember("danteBlocks");
     if (this.wantDetail) {
       this.readMember("clockHistory");
+      this.readMember("latencies");
       this.readMember("deviceInfo");
     }
     const receiving = Array.isArray(this.states) ? this.states.filter((s) => s.fine === 3).map((s) => s.id) : [];
@@ -2196,6 +2201,7 @@ export class Peer {
       history: this.history,
       access: this.access,
       clockHistory: this.clockHistory,
+      latencies: this.latencies,
       operational: this.operational,
       webUrl: this.webUrl,
       metricsUrl: this.metricsUrl,

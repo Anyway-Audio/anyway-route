@@ -284,6 +284,7 @@ fn an_id_that_changes_in_a_session_is_another_device() {
             }),
             states: Vec::new(),
             send_states: Vec::new(),
+            latencies: Vec::new(),
             device_states: Vec::new(),
             clock: None,
             access: None,

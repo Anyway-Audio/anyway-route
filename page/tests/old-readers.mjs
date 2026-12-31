@@ -367,6 +367,7 @@ export const READERS = {
   states: (r) => r.list(readState),
   sendStates: (r) => r.list(readSendState),
   deviceStates: (r) => r.list(readDeviceState),
+  latencies: (r) => r.list((x) => ({ id: x.u32(), kind: x.u8(), us: x.u32() })),
   clock: readClock,
   history: (r) => r.list(readHistoryLine),
   access: readMyAccess,

@@ -60,9 +60,9 @@ use anyway_control_client::{generic, Call, Caller, Error, Limits};
 use anyway_control_face::numbers::{device as dv, engine as en, objects, roles, routes};
 use anyway_control_face::wire::{
     AccessEntry, AlertEntry, DanteBlockEntry, DanteBlocksEntry, DanteSourceEntry, DeviceClockEntry,
-    DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, OutputGroupEntry,
-    SendStateEntry, SetEntry, SetHeadEntry, StateEntry, StreamSeenEntry, TakeAnswerEntry,
-    TakeEntry,
+    DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, LatencyEntry,
+    OutputGroupEntry, SendStateEntry, SetEntry, SetHeadEntry, StateEntry, StreamSeenEntry,
+    TakeAnswerEntry, TakeEntry,
 };
 use anyway_control_net::controller::connect_tcp;
 use tokio::runtime::Handle;
@@ -4234,6 +4234,7 @@ struct DeviceRead {
     info: Option<DeviceInfoEntry>,
     states: Vec<StateEntry>,
     send_states: Vec<SendStateEntry>,
+    latencies: Vec<LatencyEntry>,
     device_states: Vec<DeviceStateEntry>,
     clock: Option<DeviceClockEntry>,
     access: Option<AccessEntry>,
@@ -4278,6 +4279,7 @@ impl Read {
             }
             d.states = r.states;
             d.send_states = r.send_states;
+            d.latencies = r.latencies;
             d.device_states = r.device_states;
             d.clock = r.clock;
             d.device_states_read = true;
@@ -4337,6 +4339,7 @@ async fn read_parts(client: &Link, parts: &[Part], s: &Settings) -> Result<Read,
                         .or_else(soft)?,
                     states: listed(client.call(get(o, dv::GET_STATES)).await)?,
                     send_states: listed(client.call(get(o, dv::GET_SEND_STATES)).await)?,
+                    latencies: listed(client.call(get(o, dv::GET_LATENCIES)).await)?,
                     device_states: listed(client.call(get(o, dv::GET_DEVICE_STATES)).await)?,
                     clock: client.call(get(o, dv::GET_CLOCK)).await.or_else(soft)?,
                     access: match s.facts {
@@ -6227,6 +6230,7 @@ mod tests {
                 info: None,
                 states: Vec::new(),
                 send_states: Vec::new(),
+                latencies: Vec::new(),
                 device_states: Vec::new(),
                 clock: None,
                 access: None,

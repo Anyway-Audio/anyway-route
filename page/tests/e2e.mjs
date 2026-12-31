@@ -1391,6 +1391,9 @@ async function main() {
   ok(rests === 1, `the module's second part was fetched once (${rests})`);
   const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
   ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
+  // Read when the page opens, so a moment after the rest.
+  const delay = await until("the input's delay", () => browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].find((x) => x.textContent === 'Input delay')?.nextElementSibling?.textContent ?? ''`));
+  ok(/^(12|25) ms$/.test(delay), `the device view says how long the input's audio waits (${delay})`);
   ok(same(facts.slice(0, 4), ["Name", "Location", "Model", "Card"]), `Location is the fact after Name, Card after Model (${facts.slice(0, 4).join(", ")})`);
   const splits = await browser.evaluate(`[...document.querySelectorAll('#device section.block')].filter((b) => ['Inputs', 'Outputs'].includes(b.querySelector('h2').textContent)).map((b) => [b.querySelector('h2').textContent, [...b.querySelectorAll('.split > div > h3')].map((h) => h.textContent)])`);
   ok(same(splits, [["Inputs", ["Jack"]], ["Outputs", ["Jack"]]]), `Inputs and Outputs are drawn by kind, one column for a device of one kind (${JSON.stringify(splits)})`);

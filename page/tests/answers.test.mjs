@@ -52,6 +52,7 @@ const SHAPE = {
   states: "[wbhssqf]",
   sendStates: "[wbhsssq]",
   deviceStates: "[hs]",
+  latencies: "[wbw]",
   clock: "bbbhsbbbhsbbbbhqqhbbbb",
   history: "[qtwsbssbs]",
   access: "bbsb",

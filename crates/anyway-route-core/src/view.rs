@@ -26,7 +26,7 @@ use anyway_control_face::numbers::{caps, clock_role, st};
 use anyway_control_face::transport::no_stream_mode;
 use anyway_control_face::wire::{
     AlertEntry, ClockPointEntry, DanteBlocksEntry, DanteSourceEntry, DeviceClockEntry,
-    DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry,
+    DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry, LatencyEntry,
     OutputGroupEntry, SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
@@ -261,6 +261,8 @@ pub struct Device {
     pub statuses: Vec<(u32, OcaMediaStreamEndpointStatus)>,
     pub states: Vec<StateEntry>,
     pub send_states: Vec<SendStateEntry>,
+    /// How long after its capture each send's audio leaves (AnywayDevice GetLatencies), as read.
+    pub latencies: Vec<LatencyEntry>,
     pub streams_seen: Vec<StreamSeenEntry>,
     pub devices_found: Vec<FoundDeviceEntry>,
     /// The Dante output blocks (AnywayEngine class version 7, GetDanteBlocks, all pages of it). `None`:

@@ -17,6 +17,7 @@ use super::alerts::{alert_list, time_ms, AlertItem};
 use super::clocks::{page_clock, PageClock};
 use super::location::Location;
 use super::lock::{Target, ValueOf};
+use anyway_control_face::numbers::latency_kind;
 use anyway_control_face::wire::OutputGroupEntry;
 
 use super::matrix::{channel_kind, normal_url, ChannelKind, Matrix};
@@ -733,6 +734,13 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
     };
     // The card, right after the model (the approved mockup's facts).
     facts.insert(1, fact("Card", card.clone()));
+    // Only where it is told: an engine with no input open, or an older one, says none.
+    if let Some(l) = d.latencies.iter().find(|l| l.kind == latency_kind::INPUT) {
+        facts.insert(
+            2,
+            fact("Input delay", format!("{} ms", f64::from(l.us) / 1000.0)),
+        );
+    }
     let about = |id: u32| {
         receives
             .iter()

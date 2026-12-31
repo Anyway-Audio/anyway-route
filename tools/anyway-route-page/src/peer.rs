@@ -22,7 +22,7 @@ use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{
     AlertEntry, ClockEntry, ClockPointEntry, DanteBlockChannelEntry, DanteBlockEntry,
     DanteBlocksEntry, DanteEngineEntry, DanteSourceEntry, DeviceClockEntry, DeviceInfoEntry,
-    DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry,
+    DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry, LatencyEntry, LinkHealthEntry,
     OutputGroupEntry, SendStateEntry, SourceEntry, StateEntry, StreamSeenEntry, WireTime,
 };
 use anyway_route_core::view::status::{CounterEntry, CounterRead};
@@ -448,6 +448,7 @@ struct Snapshot {
     device_info: Option<DeviceInfoEntry>,
     states: Vec<StateEntry>,
     send_states: Vec<SendStateEntry>,
+    latencies: Vec<LatencyEntry>,
     streams_seen: Vec<StreamSeenEntry>,
     devices_found: Vec<FoundDeviceEntry>,
     dante: Option<DanteBlocksEntry>,
@@ -539,6 +540,11 @@ members!(lenient SendStateEntry {
     "uid" => uid: text,
     "destination" => destination: text,
     "sent" => sent: num,
+});
+members!(lenient LatencyEntry {
+    "id" => endpoint: num,
+    "kind" => kind: num,
+    "us" => us: num,
 });
 members!(lenient StreamSeenEntry {
     "name" => name: text,
@@ -718,6 +724,7 @@ members!(lenient Snapshot {
     "deviceInfo" => device_info: |v| opt(v, record::<DeviceInfoEntry>),
     "states" => states: |v| list(v, record::<StateEntry>),
     "sendStates" => send_states: |v| list(v, record::<SendStateEntry>),
+    "latencies" => latencies: |v| list(v, record::<LatencyEntry>),
     "streamsSeen" => streams_seen: |v| list(v, record::<StreamSeenEntry>),
     "devicesFound" => devices_found: |v| list(v, record::<FoundDeviceEntry>),
     "danteBlocks" => dante: |v| opt(v, record::<DanteBlocksEntry>),
@@ -768,6 +775,7 @@ impl Snapshot {
             statuses: self.statuses,
             states: self.states,
             send_states: self.send_states,
+            latencies: self.latencies,
             streams_seen: self.streams_seen,
             devices_found: self.devices_found,
             dante: self.dante,

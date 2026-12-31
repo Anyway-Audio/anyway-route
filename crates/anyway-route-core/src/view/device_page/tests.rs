@@ -1187,3 +1187,28 @@ fn the_clock_is_said_in_a_few_words() {
     assert_eq!(said(Some(clock(role::FOLLOWING, true)), false), of("", ""));
     assert_eq!(said(None, true), of("", ""));
 }
+
+/// The input's delay is a fact after the card; a device that does not say it has no such line.
+#[test]
+fn a_devices_page_says_its_inputs_delay() {
+    use anyway_control_face::wire::LatencyEntry;
+    let with = |kind, us| {
+        let mut d = desk();
+        d.latencies = vec![LatencyEntry {
+            endpoint: 1,
+            kind,
+            us,
+        }];
+        page(d)
+    };
+    let d = with(latency_kind::INPUT, 12_000);
+    assert_eq!(value(&d, "Input delay"), "12 ms");
+    assert_eq!(d.facts[1].label, "Card");
+    assert_eq!(d.facts[2].label, "Input delay");
+    let d = with(latency_kind::INPUT, 12_500);
+    assert_eq!(value(&d, "Input delay"), "12.5 ms");
+    // A receiver's is no input's.
+    let d = with(latency_kind::LINK_OFFSET, 12_000);
+    assert!(fact(&d, "Input delay").is_none());
+    assert!(fact(&page(desk()), "Input delay").is_none());
+}

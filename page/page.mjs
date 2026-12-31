@@ -276,6 +276,8 @@ export const DEVICE = Object.freeze({
   history: { name: "GetHistory", method: 8, property: "", params: u16Bytes(HISTORY_SHOWN) },
   // Not raised: read at each connection.
   access: { name: "GetMyAccess", method: 9, property: "" },
+  // Not raised: read while a device view shows the engine, as clockHistory.
+  latencies: { name: "GetLatencies", method: 10, property: "", onDemand: true },
 });
 
 /** The Dante output blocks of one answer (GetDanteBlocks gives no more). */
@@ -1950,6 +1952,7 @@ export function peerSnapshot(p) {
     hasEngine: p.hasEngine,
     history: p.history,
     clockHistory: p.clockHistory,
+    latencies: p.latencies,
     // A Peer keeps them as a Set, its snapshot as an array (unsupportedOf).
     unsupported: p.unsupported instanceof Set ? [...p.unsupported] : p.unsupported,
   };
@@ -2164,6 +2167,7 @@ export class Peer {
     this.history = null;
     this.access = null;
     this.clockHistory = null;
+    this.latencies = null;
     this.operational = null;
     // Whether a device view shows this engine: its clock's last points and its operational state
     // are read only then (showDetail).
@@ -2607,6 +2611,7 @@ export class Peer {
     this.wantDetail = on;
     if (!on) return;
     this.readMember("clockHistory");
+    this.readMember("latencies");
     this.readOperational();
   }
 
@@ -2681,6 +2686,7 @@ export class Peer {
     if (this.danteBlocks?.wait) this.readMember("danteBlocks");
     if (this.wantDetail) {
       this.readMember("clockHistory");
+      this.readMember("latencies");
       // Its uptime is never raised: read while a view shows it.
       this.readMember("deviceInfo");
     }
@@ -3131,6 +3137,7 @@ export class Peer {
       history: this.history,
       access: this.access,
       clockHistory: this.clockHistory,
+      latencies: this.latencies,
       operational: this.operational,
       webUrl: this.webUrl,
       metricsUrl: this.metricsUrl,
