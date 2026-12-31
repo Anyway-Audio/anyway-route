@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use anyway_stream::browse::{Browser, StreamEvent};
+use anyway_stream::browse::{Browser, SessionKey, StreamEvent};
 use anyway_stream::discovery::Directory;
 use anyway_stream::link::Membership;
 use anyway_stream::net::{self, local_now_ns};
@@ -34,6 +34,11 @@ pub trait Discover: Send {
     /// Where the announcement under `key` (as [`StreamEvent::key`] writes it) can be read again when
     /// asked: a session a RAVENNA device lists. A SAP one comes again by itself.
     fn read_again_at(&self, _key: &str) -> Option<String> {
+        None
+    }
+
+    /// The description of the announcement under `key`, as it was sent.
+    fn description_of(&self, _key: &SessionKey) -> Option<&str> {
         None
     }
 
@@ -70,6 +75,10 @@ impl Discover for Browser {
             DescriptionSource::Rtsp { url } => Some(url),
             _ => None,
         }
+    }
+
+    fn description_of(&self, key: &SessionKey) -> Option<&str> {
+        Browser::description_of(self, key)
     }
 
     fn sap_dropped(&self) -> u64 {
@@ -153,6 +162,12 @@ impl Discover for SapOnly {
 
     fn ravenna_unavailable(&self) -> Option<String> {
         Some("SAP only".to_string())
+    }
+
+    fn description_of(&self, key: &SessionKey) -> Option<&str> {
+        let sessions = self.directory.sessions();
+        let its = sessions.iter().find(|s| SessionKey::of_sap(s) == *key);
+        its.map(|s| s.sdp.as_str())
     }
 
     fn sap_dropped(&self) -> u64 {

@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! How things stand, as entries of the log: the clock, what is wrong with the engine, and each
-//! route that is not wholly well, and each Dante line. A report made after a crash, or with no engine running, has nothing else to tell it by.
+//! route that is not wholly well, and each Dante output block. A report made after a crash, or with
+//! no engine running, has nothing else to tell it by.
 
 use anyway_route::core::core::{Core, LineNow};
 use anyway_route::core::dante::line::SourceState;
@@ -135,13 +136,12 @@ pub fn lines(core: &Core) -> Vec<(u32, Line)> {
     whole.collect()
 }
 
-/// Each Dante line, well or not, and before them how many are. Nothing where there is none.
+/// Each Dante output block, well or not, and before them how many are. Nothing where there is none.
 fn dante_lines(core: &Core) -> Vec<(u32, Line)> {
     let Some(now) = core.lines().filter(|n| !n.lines.is_empty()) else {
         return Vec::new();
     };
     let why_not = now.why_not.map(|why| entry!(Info, Stream, "; {}", why));
-    let delay_ms = now.document.map_or(0, |d| d.chain.delay_ms);
     let (mut well, all) = (0, now.lines.len());
     let mut each = Vec::new();
     for l in &now.lines {
@@ -150,23 +150,20 @@ fn dante_lines(core: &Core) -> Vec<(u32, Line)> {
         if each.len() == MOST {
             continue;
         }
-        let (name, to) = (line::name(l.line.name()), &l.line.receiver.name);
+        let name = line::name(l.name);
         let how = match (wrong.is_empty(), l.send.is_some()) {
             (true, true) => "well".into(),
-            (true, false) => "another computer sends it".into(),
+            (true, false) => "another engine sends it".into(),
             (false, _) => entry!(Info, Stream, "{}", line::joined(&wrong, "; ")),
         };
-        let seen = l.receiver.words(to);
-        let seen = seen.map(|w| entry!(Info, Stream, "; its receiver: {}", w));
         let line = entry!(
             Info,
             Stream,
-            "{}Dante line {} for {}: {}{}",
+            "{}Dante output block {}, {} ms: {}",
             SUMMARY,
             name,
-            line::name(to),
-            how,
-            seen
+            l.delay_ms,
+            how
         );
         let level = match wrong.is_empty() {
             true => line::Level::Info,
@@ -177,19 +174,18 @@ fn dante_lines(core: &Core) -> Vec<(u32, Line)> {
     let head = entry!(
         Info,
         Stream,
-        "{}Dante lines: {} of {} are well, {} ms{}",
+        "{}Dante output blocks: {} of {} are well{}",
         SUMMARY,
         well,
         all,
-        delay_ms,
         why_not
     );
     each.insert(0, (0, head));
     each
 }
 
-/// Why a Dante line is not well: nothing of it is sent, a channel is silent or in doubt, or an
-/// alert of its own stands. What holds for all of them is the engine's alert too.
+/// Why a Dante output block is not well: nothing of it is sent, a channel is silent or in doubt, or
+/// an alert of its own stands. What holds for all of them is the engine's alert too.
 fn wrong_with_line(core: &Core, l: &LineNow) -> Vec<Line> {
     let all = core.health().alerts().iter();
     let its = all.filter(|a| a.endpoint != 0 && Some(a.endpoint) == l.alerts_at);
@@ -345,7 +341,6 @@ mod tests {
     #[test]
     fn each_dante_line_is_named_with_how_it_stands() {
         use anyway_route::core::core::Identity;
-        use anyway_route::core::dante::document::{Id, Receiver};
         use anyway_route::core::dante::line::LOOK_FIRST_MS;
         let d = std::env::temp_dir().join(format!("anyway-sum-dante-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -360,19 +355,15 @@ mod tests {
         core.carry_lines(0, 1_000, identity, own);
         let of_lines = |core: &Core| {
             let all = lines(core).into_iter().map(|(_, l)| l);
-            let all = all.filter(|l| l.contains("Dante line") && !l.contains("alert: "));
+            let all = all.filter(|l| l.contains("Dante output block") && !l.contains("alert: "));
             all.collect::<Vec<_>>()
         };
         assert!(of_lines(&core).is_empty(), "an engine without says nothing");
         let mut now = LOOK_FIRST_MS;
         for n in 1..=16u8 {
-            let receiver = Receiver {
-                device: Id([n; 16]),
-                name: format!("Amp {n}"),
-                model: String::new(),
-                paired_unix_ms: 0,
-            };
-            core.add_line(now, now, receiver, 2).unwrap();
+            let own = core.own_line_id().unwrap();
+            core.add_block(now, now, &format!("Amp {n}"), 2, own)
+                .unwrap();
         }
         for _ in 0..10 {
             now += 1_000;
@@ -380,9 +371,12 @@ mod tests {
         }
         let all = of_lines(&core);
         assert_eq!(all.len(), 17, "{all:#?}");
-        assert_eq!(all[0], "the state now: Dante lines: 0 of 16 are well, 5 ms");
+        assert_eq!(
+            all[0],
+            "the state now: Dante output blocks: 0 of 16 are well"
+        );
         for (n, l) in (1..).zip(&all[1..]) {
-            let of = format!("{SUMMARY}Dante line Anyway Out {n} for Amp {n}: ");
+            let of = format!("{SUMMARY}Dante output block Amp {n}, 5 ms: ");
             assert!(l.starts_with(&of) && l.len() > of.len() + 5, "{l}");
             assert_eq!((l.level, l.area), (line::Level::Warn, line::Area::Stream));
             assert!(l.is_of_work());

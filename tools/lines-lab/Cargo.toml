@@ -1,6 +1,6 @@
 [package]
 name = "lines-lab"
-description = "Sources, a clock and a strict receiver for Dante lines, for scripts/test-dante-lines.py"
+description = "Sources, a clock and a strict receiver for Dante output blocks, for scripts/test-dante-lines.py"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,4 +10,10 @@ publish = false
 
 [dependencies]
 anyway-route-core = { path = "../../crates/anyway-route-core" }
-anyway-stream = "=0.1.0-beta.17"
+anyway-stream = "=0.1.0-beta.18"
+# `press`: a controller's calls, as the routing page makes them.
+anyway-control-client = "=0.1.0-beta.15"
+anyway-control-device = "=0.1.0-beta.15"
+anyway-control-face = { version = "=0.1.0-beta.15", features = ["std", "engine"] }
+anyway-control-net = { version = "=0.1.0-beta.15", features = ["controller"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }

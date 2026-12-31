@@ -76,7 +76,7 @@ pub enum Refused {
         free: u64,
         most: u64,
     },
-    /// A change to the Dante lines; nothing was changed.
+    /// A change to the Dante output blocks; nothing was changed.
     Line(crate::dante::document::LineError),
 }
 
@@ -173,7 +173,7 @@ pub enum Notice {
     Event(u64),
     /// The names of the outputs or the inputs changed.
     Ports,
-    /// The Dante lines, or the state of one, changed (see `Core::lines`).
+    /// The Dante output blocks, or the state of one, changed (see `Core::lines`).
     Lines,
 }
 
@@ -277,6 +277,8 @@ pub struct Core {
 
     /// The other AES70 devices found by DNS-SD, as the browser last said.
     engines: Vec<FoundEngine>,
+    /// What kind of engine this one is, as the program said ([`Core::set_engine_kind`]).
+    engine_kind: crate::dante::document::Kind,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
     metrics_url: String,
@@ -339,7 +341,7 @@ pub struct Core {
     found_generation: u32,
     /// The SAP directory as last told (`sap_directory`).
     sap: SapDirectory,
-    /// The Dante lines; None until the program carries them (`carry_lines`).
+    /// The Dante output blocks; None until the program carries them (`carry_lines`).
     lines: Option<Box<lines::Lines>>,
     /// The lines sent, by their sends' IDs.
     line_names: BTreeMap<u32, String>,
@@ -916,6 +918,7 @@ impl Core {
             audio: BTreeMap::new(),
             held_said: BTreeMap::new(),
             engines: Vec::new(),
+            engine_kind: crate::dante::document::Kind::Node,
             web_url: String::new(),
             metrics_url: String::new(),
             card: Default::default(),
@@ -1401,8 +1404,8 @@ impl Core {
             .unwrap_or(&self.resolver)
     }
 
-    /// The same for the resolver of the Dante lines' sources, where there is one. What it says of the
-    /// engine as a whole, the other has said.
+    /// The same for the resolver of the Dante output blocks' sources, where there is one. What it
+    /// says of the engine as a whole, the other has said.
     fn on_lines(
         &mut self,
         now_ms: u64,
@@ -1963,8 +1966,8 @@ impl Core {
         Ok(id)
     }
 
-    /// The groups a new send must not take: those announced, and those of the Dante lines, announced
-    /// or not.
+    /// The groups a new send must not take: those announced, and those of the Dante output blocks,
+    /// announced or not.
     fn taken_groups(&self) -> BTreeSet<Ipv4Addr> {
         let mut all = self.sends.announced_groups();
         all.extend(self.line_groups());
@@ -3320,8 +3323,8 @@ impl Core {
     }
 
     /// What a subscription's session and player count now (give it before the pass's report):
-    /// a dropout that ended is said. Of a Dante line's source too, which has no player: what is
-    /// played of it is what the lines put on the network.
+    /// a dropout that ended is said. Of a Dante output block's source too, which has no player:
+    /// what is played of it is what the lines put on the network.
     pub fn sample(&mut self, now_ms: u64, unix_ms: u64, id: u32, sample: &Sample) {
         if self.line_sources.contains_key(&id) {
             for line in self.dropouts.sample(now_ms, unix_ms, id, sample) {
@@ -3630,12 +3633,13 @@ impl Core {
         self.say(unix_ms, 0, line);
     }
 
-    /// A history line; 0 is the engine. One of a Dante line, or of a line's source, whose IDs are the
-    /// runner's and this core's alone, is the engine's and begins with the name.
+    /// A history line; 0 is the engine. One of a Dante output block, or of a line's source, whose
+    /// IDs are the runner's and this core's alone, is the engine's and begins with the name.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<Line>) {
         let line: Line = line.into();
         let of = self.line_names.get(&id).map(|n| ("", n));
-        let of = of.or_else(|| Some(("for the Dante lines, ", self.line_sources.get(&id)?)));
+        let of =
+            of.or_else(|| Some(("for the Dante output blocks, ", self.line_sources.get(&id)?)));
         if let Some((what, name)) = of {
             let line = entry!(Info, Stream, "{}{}: ", what, line::name(name)).then(line);
             let line = match line.area {
@@ -4120,7 +4124,8 @@ impl Core {
         self.audio_held = bytes;
     }
 
-    /// The most it may take: the patch's streams, and those of the Dante lines this engine sends.
+    /// The most it may take: the patch's streams, and those of the Dante output blocks this engine
+    /// sends.
     pub fn audio_limit(&self) -> u64 {
         let profile = self.patch.profile;
         let lines = self.sends_lines().then(|| profile.line_audio_bytes());

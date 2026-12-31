@@ -415,6 +415,7 @@ impl W {
                 m,
                 x,
                 Sighting {
+                    keywords: None,
                     addresses: vec![(s.destination, s.port)],
                     stream: s,
                     key: u.key(),
@@ -1869,6 +1870,7 @@ fn an_engine_started_again_is_as_silent_as_it_was() {
                 m,
                 x,
                 Sighting {
+                    keywords: None,
                     addresses: vec![(s.destination, s.port)],
                     stream: s,
                     key: u.key(),
@@ -1888,6 +1890,7 @@ fn an_engine_started_again_is_as_silent_as_it_was() {
                 m,
                 x,
                 Sighting {
+                    keywords: None,
                     addresses: vec![(s.destination, s.port)],
                     stream: s,
                     key: u.key(),

@@ -149,10 +149,10 @@ fn kind_word(k: Option<ChannelKind>) -> &'static str {
     k.unwrap_or(ChannelKind::Jack).word()
 }
 
-/// An output's kind and its name on its device. A Dante line's is the Dante device's, not the
-/// computer's that sends to it: "1" alone would read as an output of that computer.
+/// An output's kind and its name on its device. A Dante output block's stands under the
+/// block's name: "1" alone would read as an output of the engine that shows it.
 pub(super) fn output_words(s: &Step) -> (&'static str, String) {
-    match super::lines::is_line(s.index) {
+    match super::blocks::is_block(s.index) {
         true => ("Dante", format!("{} {}", s.device_name, s.label)),
         false => (kind_word(s.channel_kind), s.label.clone()),
     }
@@ -487,7 +487,7 @@ impl View<'_> {
         let (kind, name) = output_words(s);
         StepView {
             kind: kind.into(),
-            what: vec![plain(match super::lines::is_line(s.index) {
+            what: vec![plain(match super::blocks::is_block(s.index) {
                 true => name,
                 false => format!("{} {}", s.device_name, channel_of(s, "out")),
             })],

@@ -168,7 +168,7 @@ pub struct Crossing {
     /// none.
     pub short: String,
     /// The row's engine is the column's: a device's own send on its own receive (drawn shaded,
-    /// still routable: a loopback). Not on a Dante line it carries: that is another device.
+    /// still routable: a loopback). Not on a Dante output block it carries: that is another device.
     pub own: bool,
 }
 
@@ -222,19 +222,19 @@ pub fn crossing(
 
 /// [`Crossing::own`] of a row on `output` of `device`.
 fn is_own(r: &RowAt, device: &str, output: u16) -> bool {
-    r.kind == RowKind::Engine && r.device == device && !super::lines::is_line(output)
+    r.kind == RowKind::Engine && r.device == device && !super::blocks::is_block(output)
 }
 
 /// A receive in words: "{receiver} {output}".
 pub(super) fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
-    if let Some((line, channel)) = receiver.and_then(|d| super::lines::line_at(d, output)) {
+    if let Some((line, channel)) = receiver.and_then(|d| super::blocks::block_at(d, output)) {
         // The Dante device's own name: the computer that sends to it is not where it is heard.
-        return super::lines::output_name(line, channel);
+        return super::blocks::output_name(line, channel);
     }
     let out_name = receiver
-        .and_then(|d| super::lines::port(d, output).map(|p| p.name))
+        .and_then(|d| super::blocks::port(d, output).map(|p| p.name))
         .unwrap_or_else(|| format!("Out {output}"));
     [&name, " ", &out_name].concat()
 }

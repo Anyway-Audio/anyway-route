@@ -229,7 +229,7 @@ impl Network {
                 service: s.service,
                 counts: s.counts,
                 identity: gm(n + 1),
-                master: status.role == Role::Master,
+                master: status.role == Role::Leader,
             };
             let linux = s.firewall != Firewall::DropsOthers;
             if let Some(line) = s
@@ -257,7 +257,7 @@ impl Network {
     }
 
     fn leading(&self) -> Vec<usize> {
-        let leads = |s: &Station| s.alive && s.cable && s.clock.status().role == Role::Master;
+        let leads = |s: &Station| s.alive && s.cable && s.clock.status().role == Role::Leader;
         (1..=self.stations.len())
             .filter(|n| leads(&self.stations[n - 1]))
             .collect()

@@ -886,9 +886,9 @@ impl Control {
                         .await
                         .map(|_| ()),
                     model::Call::Delete { id } => app.delete_endpoint(id).await,
-                    // The phone reads no Dante lines yet, so it draws none.
+                    // The phone reads no Dante output blocks yet, so it draws none.
                     model::Call::DanteRoute { .. } => {
-                        let reason = "a Dante line is changed on the page".to_string();
+                        let reason = "a Dante output block is changed on the page".to_string();
                         outcome = Err(CoreError::Refused { reason });
                         break;
                     }

@@ -233,8 +233,8 @@ pub enum BlockKind {
     Jack,
     /// A virtual card's ("Apps").
     App,
-    /// A Dante line's channels ([`super::lines`]).
-    Line,
+    /// A Dante output block's channels ([`super::blocks`]).
+    DanteOut,
 }
 
 /// What a column is.
@@ -589,7 +589,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         *named.or_default(s.name.as_str()) += 1;
     }
     for s in &r.streams {
-        if super::lines::is_a_line(&list, &s.destination) {
+        if super::blocks::is_a_block(&list, &s.destination) {
             continue;
         }
         let at = if s.missing {
@@ -844,11 +844,11 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             }
         }
         for ((_, output), (key, ch)) in r.routes.iter().filter(|(at, _)| at.0 == i) {
-            let line = super::lines::line_at(p, *output);
-            let Some((s, (line, channel))) = stream_of.get(key.as_str()).zip(line) else {
+            let block = super::blocks::block_at(p, *output);
+            let Some((s, (block, channel))) = stream_of.get(key.as_str()).zip(block) else {
                 continue;
             };
-            if super::lines::is_elsewhere(&list, p, line) {
+            if !super::blocks::is_shown(&list, p, o.home.as_deref()) {
                 continue;
             }
             routes
@@ -856,7 +856,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 .or_default()
                 .insert(
                     col_key(&p.id, *output),
-                    super::lines::status(p, line, channel),
+                    super::blocks::status(&list, p, block, channel),
                 );
         }
         let orphans = orphan_ids(p);
@@ -889,9 +889,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         ));
     }
 
-    let lines: Vec<ReceiveDevice> = list
+    let blocks: Vec<ReceiveDevice> = list
         .iter()
-        .flat_map(|p| super::lines::devices(&list, p, o.by_location))
+        .flat_map(|p| super::blocks::devices(&list, p, o.home.as_deref()))
         .collect();
     let mut sends: Vec<SendLocation> = by_location(
         built.into_iter().map(|b| (b.location, b.device)).collect(),
@@ -913,9 +913,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         last.filter(|l| o.by_location && l.key != THIS_DEVICE_KEY && l.location.is_none())
     {
         let nothing = |d: &mut SendDevice| d.kind == RowKind::Host && d.groups.is_empty();
-        let mut devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
-        // The Dante devices are listed under Dante, whichever engine finds them (lines::panel).
-        devices.retain(|d| !d.dante || list.iter().all(|x| x.dante.is_none()));
+        let devices: Vec<SendDevice> = l.devices.extract_if(.., nothing).collect();
         let silent = SendLocation {
             key: NOT_SENDING_KEY.to_string(),
             location: Location::default(),
@@ -939,15 +937,15 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             devices,
         })
         .collect();
-    // The Dante lines come after every device, in a section of their own.
-    if !lines.is_empty() {
+    // The Dante output blocks come after every device, in a section of their own.
+    if !blocks.is_empty() {
         match receives.last_mut().filter(|_| !o.by_location) {
-            Some(all) => all.devices.extend(lines),
+            Some(all) => all.devices.extend(blocks),
             None => receives.push(ReceiveLocation {
-                key: super::lines::SECTION_KEY.to_string(),
+                key: super::blocks::SECTION_KEY.to_string(),
                 location: Location::default(),
-                name: super::lines::SECTION.to_string(),
-                devices: lines,
+                name: super::blocks::SECTION.to_string(),
+                devices: blocks,
             }),
         }
     }
