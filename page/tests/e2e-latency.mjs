@@ -14,8 +14,8 @@ import { spawnSync } from "node:child_process";
 import { cable } from "./e2e-lines.mjs";
 import { newSendPlan, portsOf, routePlan } from "../page.mjs";
 
-const TO = "10.77.0.1";
-const FROM = "10.77.0.2";
+const TO = "192.0.2.1";
+const FROM = "192.0.2.2";
 
 export async function latency({ startEngine, checker, until, ok, pipewire, sleep, temp }) {
   if (!process.env.ANYWAY_ROUTE_PRIVATE_PIPEWIRE) throw new Error("run by scripts/test-pipewire-card.sh --run, on a private PipeWire");
