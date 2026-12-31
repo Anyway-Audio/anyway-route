@@ -1059,3 +1059,131 @@ fn a_fact_not_known_is_left_out() {
     assert!(facts.iter().all(|f| f.value != NONE), "{facts:?}");
     assert!(facts.iter().any(|f| f.label == "Address"));
 }
+
+/// Channel by channel, for the phone: a channel says every output that plays it, an output what
+/// it plays, and one with nothing says so; each has the matrix's key, by which its level comes.
+#[cfg(feature = "phone")]
+#[test]
+fn each_channel_says_where_it_goes_and_each_output_what_it_plays() {
+    let mut amp = with(
+        with_ports(engine("ws://192.0.2.11:65001/", "Amp"), ports3()),
+        vec![sub(3, "Desk", vec![to_output(1, 2)])],
+    );
+    amp.states = vec![state(3, 3, "Desk")];
+    let ds = [desk(), amp];
+    let m = matrix(&ds, &MatrixOptions::default());
+    let said = |l: &[channels::PageChannel]| -> Vec<(u16, String, String)> {
+        let one = |c: &channels::PageChannel| (c.n, c.name.clone(), c.words.clone());
+        l.iter().map(one).collect()
+    };
+    let of = |n: u16, name: &str, words: &str| (n, name.to_string(), words.to_string());
+    let p = device_page(&m, &ds, KEY).unwrap();
+    assert_eq!(
+        said(&p.sent),
+        [
+            of(1, "Mic", "→ Amp Speakers R"),
+            of(2, "In 2", "Not routed")
+        ]
+    );
+    assert_eq!((p.sent[0].mark.is_some(), p.sent[1].mark), (true, None));
+    let a = device_page(&m, &ds, "ws://192.0.2.11:65001/").unwrap();
+    assert_eq!(a.sent, []);
+    assert_eq!(
+        said(&a.played),
+        [
+            of(1, "Speakers L", "No source"),
+            of(2, "Speakers R", "Desk · Mic")
+        ]
+    );
+    // The keys are the matrix's: the route is found by them.
+    assert!(m.route(&p.sent[0].key, &a.played[1].key).is_some());
+    assert_eq!(
+        (&a.played[0].opens, a.played[1].opens.is_some()),
+        (&None, true)
+    );
+}
+
+/// Two receivers are named and the others counted; the worst of the routes is said.
+#[cfg(feature = "phone")]
+#[test]
+fn a_channel_with_many_receivers_names_two_and_says_the_worst() {
+    let amp = |n: u8, fine: u8| {
+        let id = format!("ws://192.0.2.{n}:65001/");
+        let mut d = with(
+            with_ports(engine(&id, &format!("Amp {n}")), ports3()),
+            vec![sub(3, "Desk", vec![to_output(1, 1)])],
+        );
+        d.states = vec![state(3, fine, "Desk")];
+        d
+    };
+    let ds = [desk(), amp(11, 3), amp(12, 3), amp(13, 3), amp(14, 3)];
+    let m = matrix(&ds, &MatrixOptions::default());
+    let p = device_page(&m, &ds, KEY).unwrap();
+    let words = &p.sent[0].words;
+    assert!(
+        words.starts_with("→ Amp 11 Speakers L, Amp 12 Speakers L and 2 more"),
+        "{words}"
+    );
+    let routes = p.sent[0].mark.unwrap().severity();
+    let col = |d: &DevicePage| d.played[0].mark.unwrap().severity();
+    let worst = ds[1..]
+        .iter()
+        .map(|d| col(&device_page(&m, &ds, &d.id).unwrap()));
+    assert_eq!(Some(routes), worst.max());
+}
+
+/// The clock in a few words, for the phone; with the leader's name while it follows one, and
+/// nothing of a device that does not answer.
+#[cfg(feature = "phone")]
+#[test]
+fn the_clock_is_said_in_a_few_words() {
+    use anyway_control_face::numbers::{clock_known as known, clock_role as role};
+    use anyway_control_face::wire::{ClockEntry, DeviceClockEntry};
+    let leading = "00-00-5E-FF-FE-00-53-01";
+    let clock = |role: u8, locked: bool| DeviceClockEntry {
+        clock: ClockEntry {
+            role,
+            locked,
+            known: known::OWN_IDENTITY | known::LEADER_IDENTITY,
+            leader_identity: leading.into(),
+            own_identity: "00-00-5E-FF-FE-00-53-02".into(),
+            ..ClockEntry::default()
+        },
+        ..DeviceClockEntry::default()
+    };
+    let said_with = |c: Option<DeviceClockEntry>, reachable: bool, known_there: u16| {
+        let mut d = desk();
+        (d.clock, d.reachable) = (c, reachable);
+        let mut lead = engine("ws://192.0.2.11:65001/", "Satellite clock");
+        let mut its = clock(role::LEADING, true);
+        its.clock.own_identity = leading.into();
+        its.clock.known |= known_there;
+        lead.clock = Some(its);
+        let ds = [d, lead];
+        let m = matrix(&ds, &MatrixOptions::default());
+        let p = device_page(&m, &ds, KEY).unwrap();
+        (p.clock_short, p.clock_line)
+    };
+    let said = |c, reachable| said_with(c, reachable, known::OWN_DATASET);
+    let of = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // A leader of no known name is not said by its number.
+    assert_eq!(
+        said_with(Some(clock(role::FOLLOWING, true)), true, 0),
+        of("PTP locked", "PTP locked")
+    );
+    assert_eq!(
+        said(Some(clock(role::FOLLOWING, true)), true),
+        of("PTP locked", "PTP locked · Satellite clock")
+    );
+    assert_eq!(
+        said(Some(clock(role::FOLLOWING, false)), true).0,
+        "PTP not locked"
+    );
+    assert_eq!(
+        said(Some(clock(role::LEADING, true)), true),
+        of("PTP leader", "PTP leader")
+    );
+    assert_eq!(said(Some(clock(role::NONE, false)), true).0, "No PTP");
+    assert_eq!(said(Some(clock(role::FOLLOWING, true)), false), of("", ""));
+    assert_eq!(said(None, true), of("", ""));
+}

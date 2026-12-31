@@ -142,7 +142,7 @@ fn source(c: &RowChannel) -> ListenSource {
 }
 
 /// What a channel is called: its input's name; else the stream's, with the channel where it has more.
-fn channel_name(g: &SendGroup, c: &RowChannel) -> String {
+pub(super) fn channel_name(g: &SendGroup, c: &RowChannel) -> String {
     let input = display_name(c.input.trim());
     match input.is_empty() {
         false => input,

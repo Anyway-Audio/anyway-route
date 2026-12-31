@@ -6,6 +6,9 @@
 //! one-line form.
 //! Its clock is [`super::clocks`]'s.
 
+#[cfg(feature = "phone")]
+pub mod channels;
+
 use serde::Serialize;
 
 use anyway_control_face::wire::SourceEntry;
@@ -192,6 +195,17 @@ pub struct DevicePage {
     /// Its history, newest first.
     pub history: Vec<HistoryItem>,
     pub clock: PageClock,
+    /// Channel by channel, for the phone: what it sends and where that is played, and what each
+    /// of its outputs plays.
+    #[cfg(feature = "phone")]
+    pub sent: Vec<channels::PageChannel>,
+    #[cfg(feature = "phone")]
+    pub played: Vec<channels::PageChannel>,
+    /// "PTP locked", and "PTP locked · Satellite clock".
+    #[cfg(feature = "phone")]
+    pub clock_short: String,
+    #[cfg(feature = "phone")]
+    pub clock_line: String,
 }
 
 /// One line of the device's history (page.mjs `engineDetail`'s `history`): its number, its
@@ -742,7 +756,20 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
             who: source_text(&h.source),
         })
         .collect();
+    #[cfg(feature = "phone")]
+    let (clock_short, clock_line) = {
+        let engines: Vec<&Device> = devices.iter().filter(|x| x.is_engine()).collect();
+        channels::clock(d, &super::clocks::clock_ranking(&engines))
+    };
     Some(DevicePage {
+        #[cfg(feature = "phone")]
+        sent: channels::sent(m, devices, d),
+        #[cfg(feature = "phone")]
+        played: channels::played(m, d),
+        #[cfg(feature = "phone")]
+        clock_short,
+        #[cfg(feature = "phone")]
+        clock_line,
         clock: page_clock(d, devices, can_administer),
         history,
         id: d.id.clone(),
