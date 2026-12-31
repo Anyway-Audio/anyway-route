@@ -1210,7 +1210,9 @@ mod tests {
         for kept in [
             "== Dante output blocks\nversion 2, rules 1, carried by name-",
             "name-1 (number 1), 2 channels, 10 ms, to 239.69.",
-            ", from addr-5; labels: 1 name-7; channel 1: name-",
+            // (Which number an address has depends on how many this computer has.)
+            ", from addr-",
+            "; labels: 1 name-7; channel 1: name-",
             "Dante output blocks: 0 of 3 are well",
             "Dante output block name-",
             "already sends to name-6's address",

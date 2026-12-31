@@ -1089,20 +1089,27 @@ fn an_output_given_to_a_stream_that_is_not_there_plays_on_and_that_is_said() {
     assert_eq!(fine(&core), Some(Fine::Receiving));
     assert_eq!(lock(&core).state(2).map(|s| s.fine), Some(Fine::Missing));
 
-    // Switched off, it is silent at once, though nothing of that subscription was joined.
+    // Switched off, it is silent at once, though nothing of that subscription was joined: 55 ms after
+    // the engine's next pass, which a busy computer can hold up (150 ms were enough to fail at 200). What
+    // it must not do is play on, so the limit is 1 s.
     lock(&core)
         .set_enabled(engine.now_ms(), unix_ms(), 2, false)
         .unwrap();
     let off = card.out.len();
     card.until(DEADLINE, "taken back", || told().is_empty());
-    while card.out.len() < off + 60 * BLOCK * OUTPUTS {
+    while card.out.len() < off + 140 * BLOCK * OUTPUTS {
         card.run();
     }
-    let after = &card.out[off + 20 * BLOCK * OUTPUTS..];
+    let since = output(&card.out[off..], 3);
+    let sounded = since.iter().rposition(|s| *s != 0.0);
+    let sounded = sounded.map_or(0, |n| n + 1);
     assert!(
-        output(after, 3).iter().all(|s| *s == 0.0),
-        "output 3 sounds"
+        sounded <= 100 * BLOCK,
+        "output 3 sounds for {} ms after it was switched off (the card was up to {} ms late)",
+        sounded / 48,
+        card.latest_ms
     );
+    let after = &card.out[off + 100 * BLOCK * OUTPUTS..];
     let peak = output(after, 2).iter().fold(0.0f32, |p, s| p.max(s.abs()));
     let level = 20.0 * f64::from(peak).log10();
     assert!(
