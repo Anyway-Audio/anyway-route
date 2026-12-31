@@ -234,7 +234,9 @@ impl Core {
     /// The file of the Dante output blocks can no longer be saved, or (`mended`) can again.
     pub(crate) fn break_dante_file(&mut self, mended: Option<DanteStore>) -> Option<DanteStore> {
         let l = self.lines.as_mut()?;
-        let broken = DanteStore::beside(Path::new("/dev/null/patch.toml"), Mode::Normal);
+        // Beneath a file, where no system makes a folder (Windows makes one named /dev/null).
+        let program = std::env::current_exe().unwrap();
+        let broken = DanteStore::beside(&program.join("patch.toml"), Mode::Normal);
         let was = std::mem::replace(&mut l.store, mended.unwrap_or(broken));
         Some(was)
     }
