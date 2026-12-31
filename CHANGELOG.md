@@ -9,10 +9,11 @@ listed at its end.
 
 ## Unreleased
 
-### Changed: a card's inputs are sent sooner on Linux
+### Changed: a USB card's inputs are sent sooner on Linux
 
-- **Changed:** the inputs of a sound card that is opened directly (`--card device --input-device hw:...`) are sent 12 ms
+- **Changed:** the inputs of a USB sound card that is opened directly (`--card device --input-device hw:...`) are sent 12 ms
   after their capture; it was 25. Every other input is sent after 25 ms as before: through PipeWire, on a Mac, on Windows.
+  A USB card that does not keep up at that is opened again and sent after 25.
   So two microphones on two computers, one of each kind, are 13 ms apart. `--inputs-in-step` sends the card's after 25
   as well.
 

@@ -221,7 +221,7 @@ pub(super) struct Run {
     #[arg(long)]
     pub(super) send_own_clock: bool,
     /// Send a sound card's inputs no sooner than any other input: 25 ms after their capture. Without
-    /// it a card opened directly on Linux (an ALSA `hw:` device) is sent after 12 ms, so that two
+    /// it a USB card opened directly on Linux (an ALSA `hw:` device) is sent after 12 ms, so that two
     /// microphones, one on such a card and one on another computer, are 13 ms apart. Not saved: only
     /// for this run
     #[arg(long)]

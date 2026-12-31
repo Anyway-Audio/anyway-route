@@ -44,38 +44,32 @@ pub trait SoundSource: Send {
 pub type SourceOpener = Box<dyn FnMut() -> Result<Box<dyn SoundSource>, String> + Send>;
 
 /// A sound device's input, through Anyway Stream's [`Input`]; each feed is a [`CaptureSource`] at
-/// the delay the device needs ([`Input::capture_delay_ms`]), or, held `in_step`, at the default
-/// one, which every other input has.
+/// the delay the device needs ([`Input::capture_delay_ms`]).
 pub struct DeviceSource {
     input: Input,
-    in_step: bool,
 }
 
 impl DeviceSource {
-    /// Opens the default input device, or the one `device_name_part` names.
+    /// Opens the default input device, or the one `device_name_part` names. A USB card's own
+    /// hardware on Linux is sent sooner than any other input ([`Input::open_short`]).
     pub fn open(device_name_part: Option<&str>) -> Result<DeviceSource, String> {
         crate::alsa_quiet::quiet_this_thread();
-        Input::open(device_name_part)
-            .map(|input| DeviceSource {
-                input,
-                in_step: false,
-            })
+        Input::open_short(device_name_part, |_| {})
+            .map(|input| DeviceSource { input })
             .map_err(|e| e.to_string())
     }
 
-    /// With `on`, sent at the delay of every other input, in step with them; else as soon as the
-    /// device allows.
-    pub fn in_step(mut self, on: bool) -> DeviceSource {
-        self.in_step = on;
-        self
+    /// [`DeviceSource::open`], but read and sent as every other input is, in step with them.
+    pub fn open_in_step(device_name_part: Option<&str>) -> Result<DeviceSource, String> {
+        crate::alsa_quiet::quiet_this_thread();
+        Input::open(device_name_part)
+            .map(|input| DeviceSource { input })
+            .map_err(|e| e.to_string())
     }
 
     /// How long after its capture its audio is sent, in ms.
     pub fn delay_ms(&self) -> f64 {
-        match self.in_step {
-            true => DEFAULT_CAPTURE_DELAY_MS,
-            false => self.input.capture_delay_ms(),
-        }
+        self.input.capture_delay_ms()
     }
 
     /// Reads the input device's inputs (the default device, or the one `device_name_part`
@@ -103,8 +97,8 @@ impl DeviceSource {
 /// mode has 2 ms) has nowhere to play it, and one of ours raises its own delay to reach it. So
 /// the frame asked for is given back: the stream says when a sound was sent, not when it was
 /// captured. Sounds captured together keep one timestamp, on one engine or several, where their
-/// feeds are late by the same delay: all but a card's own hardware on Linux, which is sent 13 ms
-/// sooner unless it is held in step ([`DeviceSource::in_step`]).
+/// feeds are late by the same delay: all but a USB card's own hardware on Linux, which is sent
+/// 13 ms sooner unless it is opened in step ([`DeviceSource::open_in_step`]).
 struct Captured {
     source: CaptureSource,
     gaps: u64,
