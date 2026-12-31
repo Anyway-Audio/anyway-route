@@ -1128,7 +1128,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "386567e29ddf9221";
+export const PAGE_ID = "167677a304106428";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -4421,6 +4421,7 @@ function start() {
   }
   function setsNodes(at, d, off, kept) {
     const out = [];
+    const small = screen === "phone";
     const steps = (heading, rows) => {
       if (heading) out.push(el("h3", "", heading));
       const ol = el("ol", "steps");
@@ -4486,8 +4487,8 @@ function start() {
       tools(
         button("Save set", () => show({ at: "save", first, scope: lockIs.planned ? "planned" : "" }), "box", none),
         d.undo ? button(`Undo: ${d.undo}`, () => changeSets("undo", {})) : null,
-        d.rows.length ? button("Download", downloadSets, "text", "") : null,
-        button("Load", openSets, "text", none),
+        d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
+        small ? null : button("Load", openSets, "text", none),
       );
     } else if (at === "save") {
       const named = s.name ?? d.name;
@@ -4534,7 +4535,7 @@ function start() {
       if (d.differs.length) steps(`Differs ${d.differs.length}`, d.differs.map(([output, to, was, note]) => [output, to, `now ${was}`, note]));
       tools(
         button("Save over", () => show({ ...setsAt, ask: "over" })),
-        button(d.protected ? "Unprotect" : "Protect", () => changeSets("protect", { id: s.id }, here)),
+        small ? null : button(d.protected ? "Unprotect" : "Protect", () => changeSets("protect", { id: s.id }, here)),
         button("Delete", () => show({ ...setsAt, ask: "delete" })),
       );
     }

@@ -1317,6 +1317,7 @@ export async function savedSets(browser, t) {
   await browser.viewport(true, 390, 844);
   await until("the sheet", () => browser.evaluate(`!document.getElementById('sheet').hidden && /^Sets/.test(document.getElementById('sheet').innerText)`)).catch(() => {});
   ok(await browser.evaluate(`!document.getElementById('sheet').hidden`), "sets: on a phone it is the sheet");
+  ok(await browser.evaluate(`!/Download|Load|Protect/i.test([...document.querySelectorAll('#sheet button')].map((b) => b.textContent).join())`), "sets: with no files and no protecting there");
   if (SHOTS) await screenshot(browser, `${SHOTS}/sets-phone.png`);
   await browser.evaluate(`document.getElementById('sheet-close').click()`);
   await sleep(300);
