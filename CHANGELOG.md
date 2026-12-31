@@ -28,8 +28,7 @@ listed at its end.
 - **Start screen** while no device is known: what to install and where, this phone's network, when it last searched, and
   the ways to add a device. When the system refuses the local network, a screen says so and opens Settings.
 - What waits for **Take** is one line at the bottom, with **Cancel** and **List**.
-- **Device page:** each channel with where it is played and each output with its source (in the apps' core; the app does
-  not show it yet). Its sends and receives come first; name and location, clock and details below, closed until pressed.
+- **Device page:** each channel with where it is played and each output with its source, with their levels; name and location, clock and details below, closed until pressed.
 - **Alerts** say the fault, the device and output, since when, and the source, each with one button. After a take that
   failed in part, the list says first what failed and why, with **Plan again** under it.
 

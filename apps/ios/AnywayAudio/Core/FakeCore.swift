@@ -283,6 +283,40 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         ]
     }
 
+    /// A stage box's page with a long list and every kind of row in the sample's place: for
+    /// pictures and tests.
+    var longPage: Bool {
+        get { lock.withLock { long } }
+        set { lock.withLock { long = newValue } }
+    }
+    private var long = false
+
+    func shownPage(_ page: DevicePage?) -> DevicePage? {
+        guard longPage, var page else { return page }
+        let names = ["Vocal", "Guitar", "Bass", "Keys L", "Keys R", "Kick", "Snare", "Hat", "Tom 1", "Tom 2",
+                     "Overhead L", "Overhead R"]
+        func row(_ key: String, _ n: Int, _ name: String, _ group: String, _ words: String,
+                 _ mark: StatusKind?) -> PageChannel {
+            PageChannel(key: key, n: n, name: name, group: group, words: words, mark: mark,
+                        problem: mark == .noSound || mark == .dropouts,
+                        opens: mark == nil ? nil : page.sent.first?.opens)
+        }
+        page.sent = names.enumerated().map { i, name in
+            let (words, mark): (String, StatusKind?) = switch i {
+            case 0...2: ("Not routed", nil)
+            case 8: ("→ Wedges 1 · No sound arriving", .noSound)
+            case 9: ("→ Front of house 9, Amp rack Fill L and 2 more", .playing)
+            default: ("→ Front of house \(i - 2)", .playing)
+            }
+            return row("fake-sent-\(i + 1)", i + 1, name, i < 8 ? "Stage 1-8" : "Stage 9-12", words, mark)
+        }
+        page.played = [
+            row("fake-out-1", 1, "Out 1", "", "Console · Wedge 1", .playing),
+            row("fake-out-2", 2, "Out 2", "", "No source", nil),
+        ]
+        return page
+    }
+
     // MARK: Saved sets and Undo
 
     /// The last take can be undone: for tests.

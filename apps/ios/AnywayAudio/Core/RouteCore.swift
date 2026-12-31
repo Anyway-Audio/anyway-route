@@ -216,6 +216,8 @@ protocol RouteCore: AnyObject, Sendable {
     func shownList(_ list: LockList?) -> LockList?
     /// The alerts as they are shown.
     func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem]
+    /// A device's page as it is shown.
+    func shownPage(_ page: DevicePage?) -> DevicePage?
     /// Undo can be asked for.
     func undoOffered(_ lock: LockState) -> Bool
     /// The phone's link in a word.
@@ -319,6 +321,7 @@ extension RouteCore {
     func undo() -> String { "" }
     func shownList(_ list: LockList?) -> LockList? { list }
     func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem] { alerts }
+    func shownPage(_ page: DevicePage?) -> DevicePage? { page }
     func undoOffered(_ lock: LockState) -> Bool { lock.undo }
     func listenPage(_ screen: ScreenData) -> ListenPage { screen.listenPage() }
     /// A core with no levels (the tests' stand-ins).

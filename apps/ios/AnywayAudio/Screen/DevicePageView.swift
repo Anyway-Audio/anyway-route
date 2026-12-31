@@ -161,12 +161,12 @@ struct DevicePageView: View {
     @ViewBuilder
     private func content(_ page: DevicePage) -> some View {
         head(page)
-        section("Sends") { lines(page.sendLines) }
-        section("Receives") { lines(page.receiveLines) }
+        section("Sends") { channels(page.sent) }
+        section("Receives") { channels(page.played) }
         VStack(alignment: .leading, spacing: 0) {
             hairline
             fold(.name, [page.name, page.location]) { naming(page) }
-            fold(.clock, [clockWords(page)]) { clock(page.clock) }.id("clock")
+            fold(.clock, [page.clockLine]) { clock(page.clock) }.id("clock")
             fold(.details, [fact(page, "Version"), fact(page, "Model")]) { details(page) }
         }
         .padding(.top, Style.unit * 4)
@@ -176,15 +176,11 @@ struct DevicePageView: View {
         page.facts.first { $0.label == label && $0.value != "—" }?.value ?? ""
     }
 
-    private func clockWords(_ page: DevicePage) -> String {
-        page.clock.rows.first { $0.label == "Clock" }?.value ?? ""
-    }
-
     /// The name, then where it is, its state and its clock: the core's words.
     private func head(_ page: DevicePage) -> some View {
         VStack(alignment: .leading, spacing: Style.unit / 2) {
             Text(verbatim: page.name).font(.title.bold()).accessibilityAddTraits(.isHeader)
-            let under = [page.location, fact(page, "State"), clockWords(page)].filter { !$0.isEmpty }
+            let under = [page.location, fact(page, "State"), page.clockShort].filter { !$0.isEmpty }
             if !under.isEmpty {
                 Text(verbatim: under.joined(separator: " · ")).pageText().foregroundStyle(Style.mute)
             }
@@ -453,34 +449,53 @@ struct DevicePageView: View {
         Text("—").pageText().foregroundStyle(Style.mute).frame(minHeight: Style.cell)
     }
 
-    /// One line a send or a receive: its name, then its mark and words; one that opens
-    /// something is a button.
+    /// One row a channel: its number, its name over where it goes or what it plays, and its
+    /// level; one that opens something is a button.
     @ViewBuilder
-    private func lines(_ lines: [PageLine]) -> some View {
-        if lines.isEmpty { none }
-        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-            if let target = line.opens {
+    private func channels(_ channels: [PageChannel]) -> some View {
+        if channels.isEmpty { none }
+        ForEach(Array(channels.enumerated()), id: \.element.key) { n, channel in
+            if !channel.group.isEmpty, n == 0 || channels[n - 1].group != channel.group {
+                Text(verbatim: channel.group).smallCaps().foregroundStyle(Style.mute)
+                    .frame(minHeight: Style.cell, alignment: .bottomLeading)
+                    .padding(.top, Style.unit)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            if let target = channel.opens {
                 Button {
                     focus = nil
                     model.open(target)
-                } label: { row(line).frame(minHeight: Style.target).contentShape(Rectangle()) }
+                } label: { row(channel).frame(minHeight: Style.target).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
             } else {
-                row(line).accessibilityElement(children: .combine)
+                row(channel).accessibilityElement(children: .combine)
             }
             hairline
         }
     }
 
-    private func row(_ line: PageLine) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(line.name).pageText()
-            HStack(alignment: .firstTextBaseline, spacing: Style.unit) {
-                if let mark = line.mark { TraceMark(kind: mark) }
-                Text(line.words).pageText().foregroundStyle(Style.mute)
+    private func row(_ channel: PageChannel) -> some View {
+        let cell = model.levels.cell(channel.key)
+        return HStack(alignment: .firstTextBaseline, spacing: Style.unit) {
+            Text(verbatim: "\(channel.n)").pageText().foregroundStyle(Style.mute)
+                .fixedSize()
+                .frame(minWidth: indexWidth + Style.unit, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: channel.name).pageText()
+                HStack(alignment: .firstTextBaseline, spacing: Style.unit) {
+                    // A route that plays is said by its words alone.
+                    if let mark = channel.mark, mark != .playing { TraceMark(kind: mark) }
+                    Text(verbatim: channel.words).pageText()
+                        .foregroundStyle(channel.problem ? Style.attention : Style.mute)
+                }
             }
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            LevelMarkView(cell: cell, length: 60, words: model.levelWords)
+                .opacity(cell.mark.state == .notMeasured ? 0 : 1)
+                .accessibilityHidden(cell.mark.state == .notMeasured)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
         }
-        .multilineTextAlignment(.leading)
         .padding(.vertical, Style.unit)
         .frame(maxWidth: .infinity, minHeight: Style.cell, alignment: .leading)
     }

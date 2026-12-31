@@ -49,7 +49,7 @@ final class DevicePageState {
     var page: DevicePage? {
         let generation = model.generation
         if let kept, kept.generation == generation { return kept.page }
-        let page = model.whole.devicePage(id)
+        let page = model.shownPage(id)
         kept = (generation, page)
         return page
     }

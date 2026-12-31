@@ -99,4 +99,11 @@ final class ScreensUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["1 of 4 changes failed"].exists)
         }
     }
+
+    func testALongDevicePage() {
+        looks("device-long", ["-fake-long-page", "YES", "-open-device", "s", "-open-lock", "edit"]) { app in
+            XCTAssertTrue(app.staticTexts["Name and location"].waitForExistence(timeout: 10)
+                || app.buttons["Name and location"].exists)
+        }
+    }
 }

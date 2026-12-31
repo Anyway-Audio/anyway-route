@@ -859,6 +859,9 @@ final class ScreenModel {
         return listen.lastProblem.map { ListenBar(lines: [], second: $0, stop: false) }
     }
 
+    /// A device's page, as shown.
+    func shownPage(_ id: String) -> DevicePage? { core.shownPage(whole.devicePage(id)) }
+
     /// A level mark in words, for VoiceOver.
     func levelWords(_ key: String) -> String { core.levelWords(key) }
 
@@ -872,8 +875,8 @@ final class ScreenModel {
     /// Tells the core what of the levels and the clocks is looked at: an engine measures only
     /// while somebody does.
     private func sendShown() {
-        let seen = front && !covered && devicePath.isEmpty
-        let clock = seen && pane == .clock
+        let seen = front && !covered
+        let clock = seen && devicePath.isEmpty && pane == .clock
         if clock != clocksAsked {
             clocksAsked = clock
             core.showClocks(clock)
@@ -888,7 +891,11 @@ final class ScreenModel {
 
     /// The rows and columns whose levels the screen shows now.
     private var keysShown: [String] {
-        switch pane {
+        if let id = devicePath.last {
+            let page = shownPage(id)
+            return page.map { ($0.sent + $0.played).map(\.key) } ?? []
+        }
+        return switch pane {
         case .matrix: drawnKeys
         case .listen: listenPage.devices.flatMap(\.groups).flatMap(\.rows).flatMap(\.levels)
         case .tree, .clock: []
