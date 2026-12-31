@@ -167,6 +167,8 @@ protocol ScreenData: Sendable {
     func alerts() -> [AlertItem]
     /// The clock page; nil: not the core's.
     func clocks() -> ClockPage?
+    /// The Listen page: what can be heard on this phone, and what plays now.
+    func listenPage() -> ListenPage
     func devicePage(_ id: String) -> DevicePage?
     /// What to offer while a location is typed for device `except`.
     func suggest(except: String, typed: String) -> [Suggestion]
@@ -185,11 +187,14 @@ protocol ScreenData: Sendable {
 extension ScreenData {
     var routeView: RouteView? { nil }
     func clocks() -> ClockPage? { nil }
+    func listenPage() -> ListenPage { ListenPage() }
 }
 
 protocol RouteCore: AnyObject, Sendable {
     /// The view of the devices now.
     func screen() -> ScreenData
+    /// The Listen page of `screen`.
+    func listenPage(_ screen: ScreenData) -> ListenPage
     /// Does what a tap on `target` means in `mode`. Waits for an engine: not on the main thread.
     func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted
     /// As `act`, with the state the person wants the crossing in, as they saw it: planned to
@@ -295,6 +300,7 @@ protocol RouteCore: AnyObject, Sendable {
 }
 
 extension RouteCore {
+    func listenPage(_ screen: ScreenData) -> ListenPage { screen.listenPage() }
     /// A core with no levels (the tests' stand-ins).
     func setLevelObserver(_ observer: LevelObserver?) {}
     func showLevels(_ keys: [String]) {}

@@ -16,7 +16,8 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     private var data: ScreenData
     private var patch = ListenPatch()
     private var ticks: UInt64 = 0
-    private weak var observer: CoreObserver?
+    /// Held, as the real core holds it.
+    private var observer: CoreObserver?
     /// Every call that changes something, as text, for tests.
     private(set) var calls: [String] = []
     /// What the core was told of the phone's audio session, in order, for tests.
@@ -100,6 +101,48 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     }
 
     func screen() -> ScreenData { screenData }
+
+    // The Listen page of the approved pictures, with what the patch set here plays: the sample's
+    // own matrix keeps the ears it was made with.
+
+    private static let pageChannels: [String: UInt16] = ["p-stage": 5, "p-programme": 2, "p-cues": 2, "p-foh": 3]
+
+    private static let pageDevices: [(name: String, groups: [(name: String, stream: String, rows: [(name: String, first: UInt16, last: UInt16)])])] = [
+        ("Stage box", [("", "p-stage", [("Vocal", 1, 1), ("Guitar", 2, 2), ("Bass", 3, 3), ("Keys", 4, 5)])]),
+        ("Playback Mac", [("Programme", "p-programme", [("Music", 1, 2)]), ("Cues", "p-cues", [("Talk", 1, 1)])]),
+        ("Front of house", [("", "p-foh", [("Main", 1, 2), ("Talkback", 3, 3)])]),
+    ]
+
+    func listenPage(_ screen: ScreenData) -> ListenPage {
+        let patch = listenPatch()
+        let playing = Status(kind: .playing, words: "Playing", reason: "", heardMs: nil)
+        var now: ListenNow?
+        var ears: (left: String?, right: String?) = (nil, nil)
+        let devices = Self.pageDevices.map { device in
+            ListenDevice(key: device.name, name: device.name, groups: device.groups.map { group in
+                ListenGroup(name: group.name, rows: group.rows.map { r in
+                    let left = ListenSource(stream: group.stream, channel: r.first)
+                    let right = ListenSource(stream: group.stream, channel: r.last)
+                    let channels = r.first == r.last ? "\(r.first)" : "\(r.first)–\(r.last)"
+                    let whole = patch.left == left && patch.right == right
+                    if whole { now = ListenNow(what: ["\(device.name) · \(r.name) \(channels)"], status: playing) }
+                    for (source, channel) in [(left, r.first), (right, r.last)] {
+                        let said = "\(device.name) · \(r.name) \(channel)"
+                        if patch.left == source { ears.left = said }
+                        if patch.right == source { ears.right = said }
+                    }
+                    let keys = (r.first...r.last).map { "\(group.stream):\($0)" }
+                    return ListenRow(key: keys[0], channels: channels, name: r.name, levels: keys,
+                                     left: left, right: right, playing: whole ? playing : nil)
+                })
+            })
+        }
+        if now == nil {
+            let what = [ears.left.map { "Left: \($0)" }, ears.right.map { "Right: \($0)" }].compactMap { $0 }
+            if !what.isEmpty { now = ListenNow(what: what, status: playing) }
+        }
+        return ListenPage(devices: devices, now: now)
+    }
 
     /// What the sample's `tap` says, with no engine called: an ear is toggled through
     /// `setListen`. Recorded once done, so it is the last call.
@@ -406,7 +449,8 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     func setListen(_ wanted: ListenPatch) throws(CoreError) {
         for (name, source) in [("L", wanted.left), ("R", wanted.right)] {
             guard let source else { continue }
-            let found = streamRows.first(where: { $0.id == source.stream })?.channels ?? sampleChannels[source.stream]
+            let found = streamRows.first(where: { $0.id == source.stream })?.channels
+                ?? sampleChannels[source.stream] ?? Self.pageChannels[source.stream]
             guard let channels = found else {
                 throw .refused("Listen \(name): the stream is not on the network")
             }

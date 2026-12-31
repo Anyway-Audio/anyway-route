@@ -7,7 +7,7 @@ import SwiftUI
 import UIKit
 
 /// Which of the screen's two drawings shows.
-enum Pane: Sendable { case matrix, tree, clock }
+enum Pane: Sendable { case listen, matrix, tree, clock }
 
 /// The one screen's state: the lock, what is folded and focused, what is traced, the callout
 /// under a finger. What is drawn and what a tap means are the core's.
@@ -44,6 +44,8 @@ final class ScreenModel {
     }
     /// The clock page as the core has it, read at each refresh.
     private(set) var clockPage: ClockPage?
+    /// The Listen page as the core has it, read at each refresh.
+    private(set) var listenPage = ListenPage()
     /// A sheet or a question lies over the screen (the view's).
     var covered = false {
         didSet { sendShown() }
@@ -268,6 +270,7 @@ final class ScreenModel {
         openLock = fake ? defaults.string(forKey: "open-lock").flatMap(Mode.init(rawValue:)) : nil
         if let asked = openLock { Self.reach(asked, lock) }
         lockState = LockState(mode: .locked)
+        if fake, defaults.string(forKey: "open-view") == "listen" { pane = .listen }
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         if fake, defaults.string(forKey: "open-view") == "clock" { pane = .clock }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
@@ -286,6 +289,8 @@ final class ScreenModel {
     private func refresh() {
         whole = core.screen()
         clockPage = whole.clocks()
+        listenPage = core.listenPage(whole)
+        if pane == .listen { sendShown() }
         wholeMatrix = whole.matrix()
         generation += 1
         narrow()
@@ -766,6 +771,38 @@ final class ScreenModel {
         }
     }
 
+    // MARK: The Listen page
+
+    /// A press on LISTEN: it plays at once whatever the lock says, and leaves what is planned
+    /// alone.
+    func play(_ row: ListenRow) {
+        lastProblem = nil
+        listen.play(left: row.left, right: row.right)
+    }
+
+    func stopListening() {
+        listen.stop(reason: nil)
+    }
+
+    /// The row that says STOP: the one being started, else the one the core says plays.
+    func listenPressed(_ row: ListenRow) -> Bool {
+        guard let current = listen.current else { return false }
+        guard current.starting else { return row.playing != nil }
+        return current.patch == ListenPatch(left: row.left, right: row.right)
+    }
+
+    /// The bar at the bottom; nil: nothing plays and nothing went wrong.
+    var listenBar: ListenBar? {
+        if let current = listen.current, current.starting {
+            let pressed = listenPage.devices.lazy.flatMap { device in
+                device.groups.flatMap(\.rows).filter(self.listenPressed).map { "\(device.name) · \($0.name) \($0.channels)" }
+            }.first
+            return ListenBar(lines: pressed.map { [$0] } ?? listenPage.now?.what ?? [], second: "Starting", stop: true)
+        }
+        if listen.current != nil, let now = listenPage.now { return ListenBar(now: now) }
+        return listen.lastProblem.map { ListenBar(lines: [], second: $0, stop: false) }
+    }
+
     /// A level mark in words, for VoiceOver.
     func levelWords(_ key: String) -> String { core.levelWords(key) }
 
@@ -785,11 +822,20 @@ final class ScreenModel {
             clocksAsked = clock
             core.showClocks(clock)
         }
-        let keys = seen && pane == .matrix ? drawnKeys : []
+        let keys = seen ? keysShown : []
         if keys != levelsAsked {
             levelsAsked = keys
             core.showLevels(keys)
             levels.set(core.levelMarks())
+        }
+    }
+
+    /// The rows and columns whose levels the screen shows now.
+    private var keysShown: [String] {
+        switch pane {
+        case .matrix: drawnKeys
+        case .listen: listenPage.devices.flatMap(\.groups).flatMap(\.rows).flatMap(\.levels)
+        case .tree, .clock: []
         }
     }
 
