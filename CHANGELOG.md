@@ -9,6 +9,11 @@ listed at its end.
 
 ## Unreleased
 
+- **The matrix shows what each output receives:** a level over its number, as the iPhone app does.
+- **A stream a phone listens to is listed once,** not a second time as "(phone 50004)".
+- **Scrolled down, the matrix keeps a short header** on every screen, not only on a phone: each device's
+  name over its outputs' levels and numbers. The grid's lines no longer show through beside it.
+
 ## 0.1.0-beta.9
 
 What a user notices first:
