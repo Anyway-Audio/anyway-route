@@ -116,8 +116,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "anyway-card"
 version = "0.1.0-alpha.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dd353638a9a8a56734cb2855400ab3ebee203e29f01c1fc8e8876b1aaa8b493"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=6360a834fdea44228b9441d23ab5a0598c0e3490#6360a834fdea44228b9441d23ab5a0598c0e3490"
 dependencies = [
  "anyway-card-layout",
  "libc",
@@ -126,8 +125,7 @@ dependencies = [
 [[package]]
 name = "anyway-card-bridge"
 version = "0.1.0-beta.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1529e74305a3daae3dcf393547b8a6294ac9da9479f3f0c3c5d4f4531e605a82"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=6360a834fdea44228b9441d23ab5a0598c0e3490#6360a834fdea44228b9441d23ab5a0598c0e3490"
 dependencies = [
  "anyway-card",
  "anyway-card-layout",
@@ -138,8 +136,7 @@ dependencies = [
 [[package]]
 name = "anyway-card-layout"
 version = "0.1.0-alpha.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "294c388ba22cb0bce0b232a5059b62f792a9a326084b4f668ab38ae29843eb4b"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=6360a834fdea44228b9441d23ab5a0598c0e3490#6360a834fdea44228b9441d23ab5a0598c0e3490"
 
 [[package]]
 name = "anyway-conformance"
@@ -383,8 +380,7 @@ dependencies = [
 [[package]]
 name = "anyway-stream"
 version = "0.1.0-beta.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "198633e338d4cca9ad7ce360dd5672910cec32ec02cd15eefdeb4c352df780be"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=6360a834fdea44228b9441d23ab5a0598c0e3490#6360a834fdea44228b9441d23ab5a0598c0e3490"
 dependencies = [
  "anyway-conformance",
  "anyway-dns",
@@ -401,8 +397,7 @@ dependencies = [
 [[package]]
 name = "anyway-stream-audio"
 version = "0.1.0-beta.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4754249f06a59d81caea3fb7bedf27f938e912f4f14ac7bfce5e19656db82012"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=6360a834fdea44228b9441d23ab5a0598c0e3490#6360a834fdea44228b9441d23ab5a0598c0e3490"
 dependencies = [
  "anyway-stream",
  "cpal",

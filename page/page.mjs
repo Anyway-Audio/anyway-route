@@ -5735,8 +5735,8 @@ function start() {
     const sections = [];
     steps.forEach(([heading, kind, what, mark, red, after, cancel, also], n) => {
       if (sections.at(-1)?.heading !== heading) sections.push({ heading, steps: [] });
-      const parts = [red, red.endsWith(".") ? after.replace(/^\./, "") : after].filter(Boolean).map((words) => ({ words }));
-      const lines = [{ mark, problem: red !== "", parts }];
+      const lines = [{ mark, problem: red !== "", parts: [{ words: red || after }] }];
+      if (red && after) lines.push({ parts: [{ words: after }] });
       if (also) lines.push({ parts: [{ words: also }] });
       sections.at(-1).steps.push({ kind, what: [{ words: what }], lines, cancel, n });
     });

@@ -37,10 +37,15 @@ pub(super) fn probe_input(device: Option<&str>) -> Result<InputProbe, String> {
     DeviceSource::probe(device)
 }
 
-/// The sends' way of opening the input device: a fresh open each time a send needs it.
-pub(super) fn source_opener(device: Option<String>) -> SourceOpener {
+/// The sends' way of opening the input device: a fresh open each time a send needs it. `in_step`:
+/// sent at the delay of every other input (`--inputs-in-step`).
+pub(super) fn source_opener(device: Option<String>, in_step: bool) -> SourceOpener {
     Box::new(move || {
-        DeviceSource::open(device.as_deref()).map(|s| Box::new(s) as Box<dyn SoundSource>)
+        let open = match in_step {
+            true => DeviceSource::open_in_step,
+            false => DeviceSource::open,
+        };
+        open(device.as_deref()).map(|s| Box::new(s) as Box<dyn SoundSource>)
     })
 }
 

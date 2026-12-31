@@ -364,7 +364,7 @@ pub(super) fn session(
         let (sink_open, source_open) = match card {
             None => (
                 opener(first, device.clone()),
-                source_opener(input_device),
+                source_opener(input_device, run.inputs_in_step),
             ),
             Some(kind) => card_openers(&core, kind),
         };

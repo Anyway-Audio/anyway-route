@@ -437,7 +437,7 @@ impl AlertKind {
     }
 
     /// Words for people.
-    pub(super) fn words(self) -> &'static str {
+    pub(crate) fn words(self) -> &'static str {
         match self {
             AlertKind::ClockUnlocked => "the PTP clock is not locked",
             AlertKind::LeaderChanged => "the PTP leader changed",

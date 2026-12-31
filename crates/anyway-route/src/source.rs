@@ -43,17 +43,33 @@ pub trait SoundSource: Send {
 /// Opens the input device; called at start and again while it is missing.
 pub type SourceOpener = Box<dyn FnMut() -> Result<Box<dyn SoundSource>, String> + Send>;
 
-/// A sound device's input, through Paradiso's [`Input`]; each feed is a [`CaptureSource`] at
-/// the default capture delay.
-pub struct DeviceSource(pub Input);
+/// A sound device's input, through Anyway Stream's [`Input`]; each feed is a [`CaptureSource`] at
+/// the delay the device needs ([`Input::capture_delay_ms`]).
+pub struct DeviceSource {
+    input: Input,
+}
 
 impl DeviceSource {
-    /// Opens the default input device, or the one `device_name_part` names.
+    /// Opens the default input device, or the one `device_name_part` names. A USB card's own
+    /// hardware on Linux is sent sooner than any other input ([`Input::open_short`]).
     pub fn open(device_name_part: Option<&str>) -> Result<DeviceSource, String> {
         crate::alsa_quiet::quiet_this_thread();
-        Input::open(device_name_part)
-            .map(DeviceSource)
+        Input::open_short(device_name_part, |_| {})
+            .map(|input| DeviceSource { input })
             .map_err(|e| e.to_string())
+    }
+
+    /// [`DeviceSource::open`], but read and sent as every other input is, in step with them.
+    pub fn open_in_step(device_name_part: Option<&str>) -> Result<DeviceSource, String> {
+        crate::alsa_quiet::quiet_this_thread();
+        Input::open(device_name_part)
+            .map(|input| DeviceSource { input })
+            .map_err(|e| e.to_string())
+    }
+
+    /// How long after its capture its audio is sent, in ms.
+    pub fn delay_ms(&self) -> f64 {
+        self.input.capture_delay_ms()
     }
 
     /// Reads the input device's inputs (the default device, or the one `device_name_part`
@@ -68,7 +84,7 @@ impl DeviceSource {
     }
 
     pub fn description(&self) -> &str {
-        &self.0.description
+        &self.input.description
     }
 }
 
@@ -76,12 +92,13 @@ impl DeviceSource {
 /// that were asked for at a length other than the pick's.
 ///
 /// Its packets are stamped as sent, not as captured. [`CaptureSource`] gives the frame its audio
-/// was captured at, [`DEFAULT_CAPTURE_DELAY_MS`] before the packet leaves, and a packet stamped
-/// so arrives 26 ms after its timestamp: a receiver with a short fixed delay (Dante's in AES67
+/// was captured at, its delay (12 or 25 ms) before the packet leaves, and a packet stamped
+/// so arrives that much and 1 ms after its timestamp: a receiver with a short fixed delay (Dante's in AES67
 /// mode has 2 ms) has nowhere to play it, and one of ours raises its own delay to reach it. So
 /// the frame asked for is given back: the stream says when a sound was sent, not when it was
-/// captured. Every feed made here is late by the same delay, so sounds captured together, on one
-/// engine or several, keep one timestamp.
+/// captured. Sounds captured together keep one timestamp, on one engine or several, where their
+/// feeds are late by the same delay: all but a USB card's own hardware on Linux, which is sent
+/// 13 ms sooner unless it is opened in step ([`DeviceSource::open_in_step`]).
 struct Captured {
     source: CaptureSource,
     gaps: u64,
@@ -114,15 +131,16 @@ impl SendFeed for Captured {
 
 impl SoundSource for DeviceSource {
     fn channels(&self) -> usize {
-        self.0.channels()
+        self.input.channels()
     }
 
     fn failed(&self) -> Option<String> {
-        self.0.failed()
+        self.input.failed()
     }
 
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
-        captured(self.0.reader(), self.0.channels(), self.0.rate(), pick)
+        let i = &self.input;
+        captured_at(i.reader(), i.channels(), i.rate(), pick, self.delay_ms())
     }
 
     fn never_rests(&self) -> bool {
@@ -131,9 +149,9 @@ impl SoundSource for DeviceSource {
 
     fn input_point(&self) -> Option<InputPoint> {
         Some(InputPoint {
-            reader: self.0.reader(),
-            channels: self.0.channels(),
-            rate: self.0.rate(),
+            reader: self.input.reader(),
+            channels: self.input.channels(),
+            rate: self.input.rate(),
         })
     }
 }
@@ -147,8 +165,19 @@ pub fn captured(
     rate: u32,
     pick: &[u16],
 ) -> Result<Box<dyn SendFeed>, String> {
-    let source = CaptureSource::new(reader, channels, rate, pick, DEFAULT_CAPTURE_DELAY_MS)
-        .map_err(|e| e.to_string())?;
+    captured_at(reader, channels, rate, pick, DEFAULT_CAPTURE_DELAY_MS)
+}
+
+/// [`captured`] at a delay of its own.
+fn captured_at(
+    reader: CaptureReader,
+    channels: usize,
+    rate: u32,
+    pick: &[u16],
+    delay_ms: f64,
+) -> Result<Box<dyn SendFeed>, String> {
+    let source =
+        CaptureSource::new(reader, channels, rate, pick, delay_ms).map_err(|e| e.to_string())?;
     Ok(Box::new(Captured { source, gaps: 0 }))
 }
 
@@ -454,7 +483,7 @@ pub(crate) mod tests {
                 }
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
-                if text.contains("captured(self.0.reader()") || text.contains("::captured(reader") {
+                if text.contains("captured_at(i.reader()") || text.contains("::captured(reader") {
                     through.push(name.clone());
                 }
                 let own = ["new(", "for_stream("].map(|f| format!("CaptureSource::{f}"));

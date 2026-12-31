@@ -294,7 +294,7 @@ fn what_somebody_else_changed_leaves_the_count_and_says_so() {
     assert_eq!(t.state(&m, 9100, true).bad, "1 of 2 taken 14:32");
     let l = t.list();
     assert_eq!(l.steps[0].red, "Console In 1 changed since");
-    assert_eq!(l.steps[0].after, ". Now on Laptop play · 1 Play L");
+    assert_eq!(l.steps[0].after, "Current: Laptop play · 1 Play L");
     assert_eq!(
         now(&ds, "c", 1),
         [("Laptop play".to_string(), 1)],
@@ -506,7 +506,10 @@ fn another_device_at_the_address_is_not_the_planned_one() {
     let l = t.list();
     assert_eq!(l.title, "1 of 2 taken");
     assert_eq!(l.steps[0].red, "Console is another device now");
-    assert_eq!(l.steps[0].after, "", "what the other plays is not said");
+    assert_eq!(
+        l.steps[0].after, "Current route not confirmed.",
+        "what the other plays is not said"
+    );
     // Not known yet which it is: neither planned on nor taken.
     at(&mut ds, "c").info = None;
     let mut t = edit();
@@ -640,8 +643,8 @@ fn the_lists_names_are_those_of_now() {
     assert_eq!(
         said(&t),
         [
-            "Console Rec 1 Stage 1-8 · 2 Kick was Console mix · 1 Main L",
-            "Laptop Aux Stage 1-8 · 1 Snare was Stage 1-8 · 2 Kick",
+            "Console Rec 1 Stage 1-8 · 2 Kick Previous: Console mix · 1 Main L",
+            "Laptop Aux Stage 1-8 · 1 Snare Previous: Stage 1-8 · 2 Kick",
         ]
     );
     assert!(!t.press("Take 2", 1000 + REST_MS - 1, 1800, true));
@@ -861,7 +864,7 @@ fn a_failure_nobody_has_seen_outlives_the_next_take() {
     };
     let kept = (
         "2 taken, 1 not before".to_string(),
-        "Plan 1 again".to_string(),
+        "Plan again".to_string(),
         3,
         true,
     );
@@ -883,7 +886,7 @@ fn planned_again_on_another_device_it_says_so() {
     t.edit(&m, &ds, &snare, &col_key("l", 1));
     let mut anew = t.clone();
     is_device(&mut ds, "c", 8);
-    let was = "was Stage 1-8 · 1 Kick · another device than before";
+    let was = "Previous: Stage 1-8 · 1 Kick · another device than before";
     anew.check(&m, &ds, 100, true);
     let said = "Snare → Console In 1 · another device than before";
     assert_eq!(anew.edit(&m, &ds, &snare, &c1), said);
@@ -907,7 +910,7 @@ fn planned_again_on_another_device_it_says_so() {
     let m = redraw(&ds);
     t.check(&m, &ds, 100, true);
     t.edit(&m, &ds, &snare, &c1);
-    assert_eq!(t.list().steps[0].after, "was Laptop play · 1 Play L");
+    assert_eq!(t.list().steps[0].after, "Previous: Laptop play · 1 Play L");
 }
 
 /// Unlocked with nothing planned, it locks after a sleep, whichever clock stood still, and after
@@ -986,31 +989,32 @@ fn a_part_that_fails_is_named_with_what_plays_now() {
     let l = t.list();
     assert_eq!(
         (l.title.as_str(), l.again.as_str()),
-        ("2 of 3 taken", "Plan 1 again")
+        ("2 of 3 taken", "Plan again")
     );
     let not = &l.steps[0];
     assert_eq!((not.heading.as_str(), not.mark), ("Not taken", "refused"));
     assert_eq!(not.what, "Laptop ← Stage 1-8 · 2 Snare");
     assert_eq!(not.red, "the device did not answer");
-    assert_eq!(not.after, ". Stays on Console mix · 1 Main L");
+    assert_eq!(not.after, "Current: Console mix · 1 Main L");
     assert_eq!(l.steps[1].heading, "Taken 2");
     assert_eq!(
         (l.steps[1].what.as_str(), l.steps[1].mark),
         ("Amp rack · off", "none")
     );
+    const UNSURE: &str = "Current route not confirmed.";
     // It gave no answer: what it plays is said only once it was read again.
     let mut silent = t.clone();
     silent.last[2].silent = true;
     silent.check(&m, &ds, 25, true);
-    assert_eq!(silent.list().steps[0].after, "");
+    assert_eq!(silent.list().steps[0].after, UNSURE);
     silent.check(&m, &[], 26, true);
     silent.check(&m, &ds, 27, true);
-    assert_ne!(silent.list().steps[0].after, "");
+    assert_ne!(silent.list().steps[0].after, UNSURE);
     // While it cannot be asked, nothing is said of what it plays.
     at(&mut ds, "l").reachable = false;
     let mut u = t.clone();
     u.check(&m, &ds, 30, true);
-    assert_eq!(u.list().steps[0].after, "");
+    assert_eq!(u.list().steps[0].after, UNSURE);
     at(&mut ds, "l").reachable = true;
     // Planned again, and taken.
     t.again(&m, &ds);
@@ -1853,7 +1857,7 @@ fn a_kept_plan_knows_which_send_it_is_of() {
         let mut t = Take::restored(&kept, "");
         t.check(&redraw(&ds), &ds, 1000, true);
         assert_eq!(t.list().steps[0].what, "Beta · Stage · 1 In 1");
-        assert_eq!(t.list().steps[0].after, "was Gamma · Stage · 1 In 1");
+        assert_eq!(t.list().steps[0].after, "Previous: Gamma · Stage · 1 In 1");
         assert!(t.press("Take 1", 2000, 2000, true));
         carry(&mut t, &mut ds, &[]);
         assert_eq!(drawn(&ds), [(1, BETA)]);

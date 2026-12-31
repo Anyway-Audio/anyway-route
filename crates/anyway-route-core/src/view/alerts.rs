@@ -328,5 +328,6 @@ pub fn alerts(devices: &[Device], o: &ClockOptions) -> Vec<AlertItem> {
     out
 }
 
+pub mod facts;
 #[cfg(test)]
 mod tests;
