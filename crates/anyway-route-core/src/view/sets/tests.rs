@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
+use super::book::{Book, Put};
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::lock::Mode;
@@ -234,4 +235,121 @@ fn an_edit_names_those_before_it_and_undo_comes_after() {
     );
     assert!(name_problem(&"x".repeat(65)).is_some());
     assert_eq!(name_problem("Doors"), None);
+}
+
+/// Engines that keep sets, as the book's calls find them.
+struct Kept(Vec<(String, Vec<SetEntry>)>);
+
+impl Kept {
+    fn put(&mut self, puts: Vec<Put>) -> usize {
+        let n = puts.len();
+        for p in puts {
+            let (_, sets) = self.0.iter_mut().find(|x| x.0 == p.engine).unwrap();
+            // As an engine does: refused unless it is made from what is held.
+            let held = sets.iter().position(|s| s.id == p.set.id);
+            if let Some(i) = held {
+                assert!(p.set.earlier.contains(&sets[i].edit), "an old edit");
+                sets.remove(i);
+            }
+            sets.push(p.set);
+        }
+        n
+    }
+
+    fn book(&self) -> Book {
+        let mut b = Book::default();
+        for (engine, sets) in &self.0 {
+            b.listed(engine, sets.iter().map(SetEntry::head).collect());
+        }
+        while let Some((engine, id, edit)) = b.wants() {
+            let (_, sets) = self.0.iter().find(|x| x.0 == engine).unwrap();
+            let its = sets.iter().find(|s| s.id == id).cloned();
+            b.read(&engine, edit, its);
+        }
+        b
+    }
+
+    fn names(&self, m: &Matrix, ds: &[Device]) -> Vec<String> {
+        let list = self.book().list(m, ds);
+        list.into_iter().map(|r| r.name).collect()
+    }
+}
+
+fn drawing(from: u8) -> impl FnMut() -> [u8; 16] {
+    let mut n = from;
+    move || {
+        n += 1;
+        [n; 16]
+    }
+}
+
+#[test]
+fn every_engine_gets_every_set_and_nothing_is_written_twice() {
+    let (m, ds) = system();
+    let mut kept = Kept(["a", "b", "c"].map(|k| (k.to_string(), Vec::new())).into());
+    let set = all(&m, &ds);
+    // Saved while c was off.
+    let mut puts = kept.book().everywhere(&set);
+    puts.pop();
+    kept.put(puts);
+    let b = kept.book();
+    let row = &b.list(&m, &ds)[0];
+    assert_eq!(
+        (row.name.as_str(), row.now, row.read),
+        ("Show open", true, true)
+    );
+    assert_eq!(kept.put(b.sync(&mut drawing(50))), 1);
+    assert_eq!(kept.put(kept.book().sync(&mut drawing(60))), 0);
+    // Deleted while c is off again, and not back when it returns.
+    let (mut gone, was) = kept.book().delete(&set.id, &how("", 9)).unwrap();
+    assert_eq!(was, set);
+    gone.pop();
+    kept.put(gone);
+    assert!(kept.names(&m, &ds).is_empty());
+    assert_eq!(kept.put(kept.book().sync(&mut drawing(70))), 1);
+    assert!(kept.0.iter().all(|x| x.1[0].flags == set_flags::DELETED));
+}
+
+#[test]
+fn two_changes_at_once_are_both_kept() {
+    let (m, ds) = system();
+    let first = all(&m, &ds);
+    let mine = renamed(&first, false, &how("Show open", 2));
+    let mut theirs = renamed(&first, false, &how("Show open", 3));
+    theirs.saved_at.seconds += 5;
+    let two = |x: &SetEntry, y: &SetEntry| {
+        Kept(vec![
+            ("a".into(), vec![x.clone()]),
+            ("b".into(), vec![y.clone()]),
+        ])
+    };
+    let mut kept = two(&mine, &theirs);
+    kept.put(kept.book().sync(&mut drawing(50)));
+    assert_eq!(kept.names(&m, &ds), ["Show open", "Show open (2)"]);
+    assert_eq!(kept.put(kept.book().sync(&mut drawing(80))), 0);
+    // A change stands against a deletion.
+    let mut kept = two(&mine, &deleted(&first, &how("", 4)));
+    kept.put(kept.book().sync(&mut drawing(50)));
+    assert_eq!(kept.names(&m, &ds), ["Show open"]);
+    assert_eq!(kept.put(kept.book().sync(&mut drawing(80))), 0);
+}
+
+#[test]
+fn a_set_not_read_is_listed_and_nothing_is_made_of_it() {
+    let (m, ds) = system();
+    let mut b = Book::default();
+    assert!(!b.kept());
+    b.listed("a", vec![all(&m, &ds).head()]);
+    b.listed("b", Vec::new());
+    let row = &b.list(&m, &ds)[0];
+    assert_eq!(
+        (row.read, row.now, row.differs.as_str()),
+        (false, false, "")
+    );
+    let (engine, _, edit) = b.wants().unwrap();
+    b.read(&engine, edit, None);
+    assert_eq!(b.wants(), None, "not asked for again");
+    assert!(b.sync(&mut drawing(50)).is_empty());
+    b.only(&["b".into()]);
+    assert!(b.list(&m, &ds).is_empty() && b.kept());
 }

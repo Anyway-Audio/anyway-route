@@ -11,6 +11,8 @@
 //! found by its device and its own ID, then by its session, then by its name if only one stream
 //! has it, which is said.
 
+pub mod book;
+
 use std::collections::BTreeMap;
 
 use anyway_control_face::numbers::set_flags;
