@@ -220,6 +220,12 @@ pub(super) struct Run {
     /// saved: only for this run
     #[arg(long)]
     pub(super) send_own_clock: bool,
+    /// Send a sound card's inputs no sooner than any other input: 25 ms after their capture. Without
+    /// it a card opened directly on Linux (an ALSA `hw:` device) is sent after 12 ms, so that two
+    /// microphones, one on such a card and one on another computer, are 13 ms apart. Not saved: only
+    /// for this run
+    #[arg(long)]
+    pub(super) inputs_in_step: bool,
     /// PTP domain: the sends are timed in it, and a received stream that names traceable time
     /// and no domain. Not saved: only for this run
     #[arg(long, visible_alias = "ptp-domain", default_value_t = 0)]

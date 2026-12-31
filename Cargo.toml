@@ -100,6 +100,10 @@ opt-level = 2
 
 # NOT TO BE MERGED: Anyway Control's branch feat/shapes-on-beta15, until it is released.
 [patch.crates-io]
+# Until Anyway Stream's next release: inputs of a card's own hardware sent sooner (feat/input-delay).
+anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "0080163cc633fe8983c29a31d1a83a1a3554defa" }
+anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "0080163cc633fe8983c29a31d1a83a1a3554defa" }
+anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "0080163cc633fe8983c29a31d1a83a1a3554defa" }
 anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
 anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
 anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
