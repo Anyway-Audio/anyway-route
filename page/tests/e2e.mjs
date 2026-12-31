@@ -31,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 import { crossings } from "./e2e-crossing.mjs";
+import { latency } from "./e2e-latency.mjs";
 import { hands } from "./e2e-hands.mjs";
 import { clearPictures, danteOut, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes, undoes, savedSets } from "./e2e-take.mjs";
@@ -3772,7 +3773,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);

@@ -96,7 +96,7 @@ function announcement(label, id, address) {
  * A cable of its own in this namespace. An engine sends a block on a wired link alone, and takes a veth for
  * none: it is shown a network card on a bus in the place where it looks (as scripts/test-dante-lines.py does).
  */
-function cable(addresses, temp) {
+export function cable(addresses, temp) {
   const ip = (...a) => execFileSync("ip", a);
   ip("link", "add", "eth0", "type", "veth", "peer", "name", "e2e1");
   for (const a of addresses) ip("addr", "add", `${a}/24`, "dev", "eth0");
