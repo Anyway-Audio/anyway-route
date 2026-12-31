@@ -158,6 +158,15 @@ final class ListenModel {
         apply(patch)
     }
 
+    /// A row of the Listen page: what it names to each ear, replacing what played (no stop
+    /// between).
+    func play(left: ListenSource, right: ListenSource) {
+        var patch = ListenPatch()
+        patch.set(.left, left)
+        patch.set(.right, right)
+        apply(patch)
+    }
+
     /// Listen R to that channel of Listen L's stream; nil: the same as Listen L.
     func setRight(_ channel: UInt16?) {
         guard var patch = current?.patch, let left = patch.left else { return }

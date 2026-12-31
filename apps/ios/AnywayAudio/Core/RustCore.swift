@@ -247,6 +247,8 @@ struct RustScreenData: ScreenData {
 
     func clocks() -> ClockPage? { Self.decode(view.clocks()) }
 
+    func listenPage() -> ListenPage { Self.decode(view.listenPage()) ?? ListenPage() }
+
     func alerts() -> [AlertItem] { Self.decode(view.alerts()) ?? [] }
 
     func devicePage(_ id: String) -> DevicePage? { view.devicePage(id: id).flatMap { Self.decode($0) } }

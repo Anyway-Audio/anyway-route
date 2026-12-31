@@ -54,6 +54,48 @@ struct Status: Decodable, Equatable, Sendable {
     let heardMs: UInt64?
 }
 
+// MARK: The Listen page
+
+/// A channel, in both ears, or a stereo pair: one press plays it on this phone.
+struct ListenRow: Decodable, Equatable, Sendable, Identifiable {
+    /// Its first channel's key in the matrix.
+    let key: String
+    /// "3", or "4–5" for a pair.
+    let channels: String
+    let name: String
+    /// The matrix's keys of its channels, for their levels.
+    let levels: [String]
+    /// What a press plays in each ear.
+    let left, right: ListenSource
+    /// How it plays, while both ears have exactly this.
+    let playing: Status?
+    var id: String { key }
+}
+
+/// The rows of one stream; its name where the device sends several, else empty.
+struct ListenGroup: Decodable, Equatable, Sendable {
+    let name: String
+    let rows: [ListenRow]
+}
+
+struct ListenDevice: Decodable, Equatable, Sendable, Identifiable {
+    let key: String
+    let name: String
+    let groups: [ListenGroup]
+    var id: String { key }
+}
+
+/// What this phone plays: one line, or each ear by itself.
+struct ListenNow: Decodable, Equatable, Sendable {
+    let what: [String]
+    let status: Status
+}
+
+struct ListenPage: Decodable, Equatable, Sendable {
+    var devices: [ListenDevice] = []
+    var now: ListenNow?
+}
+
 // MARK: The matrix as drawn
 
 enum DrawnRow: Decodable, Equatable, Sendable {

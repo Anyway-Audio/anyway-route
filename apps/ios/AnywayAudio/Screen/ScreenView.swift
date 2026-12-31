@@ -36,7 +36,8 @@ struct ScreenView: View {
                 // Over the matrix they lie on the grid and scroll away with its head.
                 if model.pane != .matrix {
                     if heightClass != .compact { switches.padding(.top, Style.unit) }
-                    status
+                    // The Listen page has nothing to say here, unless something waits or failed.
+                    if model.pane != .listen || statusStays { status }
                 }
                 pane.accessibilityHidden(model.linkPanelOpen)
             }
@@ -144,6 +145,12 @@ struct ScreenView: View {
                 Spacer(minLength: 0)
                 endButtons
             }
+            // With Listen and the clock the words are many: closer before a second row.
+            HStack(spacing: Style.unit) {
+                paneButtons
+                Spacer(minLength: 0)
+                endButtons
+            }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Style.unit * 2) { paneButtons }
                 HStack(spacing: Style.unit * 2) { endButtons }
@@ -159,6 +166,7 @@ struct ScreenView: View {
 
     @ViewBuilder
     private var paneButtons: some View {
+        paneButton("Listen", .listen)
         paneButton("Matrix", .matrix)
         paneButton("Tree", .tree)
         if let page = model.clockPage { paneButton(page.headings.page, .clock) }
@@ -291,6 +299,8 @@ struct ScreenView: View {
     @ViewBuilder
     private var pane: some View {
         switch model.pane {
+        case .listen:
+            ListenView(model: model)
         case .matrix:
             // To the screen's right edge, as the mockup's.
             MatrixGrid(model: model,
