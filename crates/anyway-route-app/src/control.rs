@@ -18,7 +18,7 @@
 //! the endpoints again before it ends. So what somebody else has set by then is seen, and is not
 //! undone from an old picture; between that answer and the change there is one way there and back,
 //! in which it still could be. An engine with the object `Anyway Routes` is sent only the entries
-//! that differ ([`single`]), so what somebody else does to another output of the same stream
+//! that differ (`single`), so what somebody else does to another output of the same stream
 //! stands. One without it gets whole maps, as before: where it says in time that somebody was
 //! there, the person is told ([`words::SOMEBODY`]). The wait for the writes before it is [`TURN_WAIT`] at most; from
 //! its turn on, the engine has [`WRITE_WAIT`] for each answer, and longer for a large one that is
@@ -227,7 +227,7 @@ pub const NETWORK_LOOK: Duration = Duration::from_secs(2);
 pub const FOUND_KEEP: Duration = Duration::from_secs(60);
 
 /// How long a device that was only found and never used stays listed, not found, once it is
-/// silent: then it leaves the list by itself ([`Inner::leave`]).
+/// silent: then it leaves the list by itself (`Inner::leave`).
 pub const LEAVE_AFTER: Duration = Duration::from_secs(600);
 
 /// How long after a device went silent another that says its ID, at another address and by another
@@ -725,7 +725,7 @@ fn another_here(shown: &Shown, now: &str) -> CoreError {
 }
 
 /// The address in a device's key, `host:port`: a second device at one address has a key of its
-/// own, made of the address, `#` and which device it is ([`Inner::new_key`]).
+/// own, made of the address, `#` and which device it is (`Inner::new_key`).
 pub fn place_in(key: &str) -> &str {
     key.split_once('#').map_or(key, |(place, _)| place)
 }
@@ -898,7 +898,7 @@ pub struct Watched {
 #[derive(Default)]
 struct Inner {
     /// By key, in the order added: `host:port`, the address each was first at, or one made of
-    /// that and who it is where the address was another's first ([`Inner::new_key`]). **An
+    /// that and who it is where the address was another's first (`Inner::new_key`). **An
     /// address is not a device**: a key is of one device for good, wherever that answers, and
     /// what this holds by device never passes to another.
     devices: Vec<Device>,
@@ -2917,8 +2917,8 @@ impl Control {
     /// Reads engine `id`'s endpoints, plans with `plan` and carries it out (see the module).
     /// `plan` is given the devices as the phone held them before that read, which is what the
     /// person saw, and as they are now. Where the engine has the object `Anyway Routes`, only
-    /// what is to differ is sent ([`single`]), and it is planned again, at most
-    /// [`single::AGAIN_MOST`] times, when somebody removed the subscription in that instant.
+    /// what is to differ is sent (`single`), and it is planned again, at most
+    /// `single::AGAIN_MOST` times, when somebody removed the subscription in that instant.
     pub fn write(
         &self,
         id: &str,

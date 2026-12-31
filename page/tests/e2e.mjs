@@ -33,7 +33,7 @@ import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normal
 import { crossings } from "./e2e-crossing.mjs";
 import { hands } from "./e2e-hands.mjs";
 import { clearPictures, danteOut, onDemand } from "./e2e-lines.mjs";
-import { takePictures, takes } from "./e2e-take.mjs";
+import { takePictures, takes, undoes, savedSets } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -3544,16 +3544,16 @@ async function movedUnderThePointer(browser) {
     for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
     await until("no routes", () => routes().length === 0);
     // To the page's end, as a user would. The row aimed at stands well inside the window there,
-    // whatever is above it: under the page's own head a press would be on no crossing.
+    // whatever is above it: under the page's own head or the short header a press is on no crossing.
     const toTheEnd = async () => {
       for (let tries = 0; ; tries += 1) {
         await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
         await sleep(1200);
         await settled(browser);
         const { y } = await where("Tree desk 2");
-        if (y >= 140) return;
+        if (y >= 240) return;
         if (tries === 3) throw new Error(`the row aimed at stands at ${y} px at the page's end`);
-        await browser.evaluate(`(() => { const d = document.getElementById('e2e-below'); d.style.height = Math.max(48, parseFloat(d.style.height) - ${Math.ceil(160 - y)}) + 'px'; })()`);
+        await browser.evaluate(`(() => { const d = document.getElementById('e2e-below'); d.style.height = Math.max(48, parseFloat(d.style.height) - ${Math.ceil(260 - y)}) + 'px'; })()`);
       }
     };
     await toTheEnd();
@@ -3772,7 +3772,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3800,6 +3800,12 @@ try {
   await played(asleep, browser);
   await played(replacedUnit, browser);
   await played(take, browser);
+  await played(function sets(b) {
+    return take(b, savedSets);
+  }, browser);
+  await played(function undo(b) {
+    return take(b, undoes);
+  }, browser);
   await played(function hand(b) {
     return take(b, hands);
   }, browser);

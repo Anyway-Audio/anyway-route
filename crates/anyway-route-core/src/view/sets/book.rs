@@ -232,6 +232,52 @@ impl Book {
         Some((self.everywhere(&deleted(was, how)), was.clone()))
     }
 
+    /// The engines that keep sets.
+    pub fn engines(&self) -> Vec<String> {
+        self.heads.iter().map(|x| x.0.clone()).collect()
+    }
+
+    /// Every set as it is to be shown, for a file.
+    pub fn all(&self) -> Vec<SetEntry> {
+        let ids = self.ids();
+        ids.iter().filter_map(|id| self.set(id)).cloned().collect()
+    }
+
+    /// The sets of a file, written to every engine: one that is here in another edit is put back as
+    /// the file has it, after that one; a new one whose name is taken gets a number. How many are
+    /// new and how many replace one is told by [`Book::loading`].
+    pub fn load(&self, file: &[SetEntry], fresh: &mut dyn FnMut() -> Id) -> Vec<Put> {
+        let mut out = Vec::new();
+        for s in file {
+            let mut set = s.clone();
+            // What an engine holds of it, a mark that it was deleted among them.
+            let here: Vec<Id> = self.copies(&s.id).0.iter().map(|c| c.1).collect();
+            if here.iter().all(|e| *e == s.edit) && !here.is_empty() {
+                continue;
+            }
+            if !here.is_empty() {
+                set.edit = fresh();
+                set.earlier = here;
+                set.earlier.dedup();
+                set.earlier.truncate(super::EARLIER);
+            }
+            if self.named(&s.name).is_some_and(|id| id != s.id) {
+                set.name = self.free_name(&s.name);
+                set.edit = fresh();
+            }
+            out.extend(self.everywhere(&set));
+        }
+        out
+    }
+
+    /// Of the sets of a file: how many are not here, and how many would replace one that is.
+    pub fn loading(&self, file: &[SetEntry]) -> (usize, usize) {
+        let here = |s: &&SetEntry| self.set(&s.id).is_some();
+        let other = |s: &&SetEntry| self.set(&s.id).is_some_and(|x| x.edit != s.edit);
+        let known = file.iter().filter(here).count();
+        (file.len() - known, file.iter().filter(other).count())
+    }
+
     /// What is to be written so that all engines have the same, once all is read. Two edits of one
     /// set that were made at once are both kept: the one saved last stays, and the other becomes a
     /// set of its own, "Show open (2)". `fresh` draws IDs.

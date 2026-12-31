@@ -44,8 +44,9 @@ esac
 podman run -d --name "$name" --systemd=always --privileged -v "$work:/work" "$image" \
   sh -c "{ $prepare; userdel ubuntu; useradd -m -u 1000 tester; touch /work/prepared; } >/work/prepare.txt 2>&1; exec /sbin/init" >/dev/null
 i=0
+# Ten minutes: a distribution's mirror can be slow.
 until [ -e "$work/prepared" ] && in_it 'systemctl is-system-running 2>/dev/null | grep -q "running\|degraded"'; do
-  i=$((i + 1)); [ "$i" -lt 180 ] || { tail -5 "$work/prepare.txt"; fail "systemd did not come up"; }
+  i=$((i + 1)); [ "$i" -lt 600 ] || { tail -5 "$work/prepare.txt"; fail "systemd did not come up"; }
   sleep 1
 done
 

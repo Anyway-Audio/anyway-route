@@ -24,8 +24,7 @@ import {
   ROUTE_MODEL,
   STREAMS_ROLE,
   joinedOps,
-  peerSnapshot,
-} from "../page.mjs";
+  peerSnapshot, takeAnswer, takeOfSet, takeUnheard } from "../page.mjs";
 
 // The objects' usual numbers; the page finds them by role (numbers are not contract), so the
 // stand-in gives other ones when asked to.
@@ -1496,4 +1495,52 @@ test("a location over 255 bytes is refused before the engine is asked", async ()
   const before = fake.calls.length;
   await assert.rejects(net.setLocation(peer.key, "é".repeat(128)), /255/);
   assert.equal(fake.calls.length, before, "nothing is asked of the engine");
+});
+
+test("an engine from before the one call for a take gets its plan's calls, and is not asked for it again", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const endpoints = [mapped(2, "Studio desk", [[2, 2]])];
+  servePatch(peer, fake, endpoints);
+  peer.routes = 4100;
+  const raw = fake.callRaw.bind(fake);
+  const asked = [];
+  fake.callRaw = (ono, level, index, count, bytes) => {
+    const id = raw(ono, level, index, count, bytes);
+    if (ono === 4100) {
+      asked.push([level, index, count]);
+      fake.push({ type: "answer", request: id, ok: false, error: "the device answered BadMethod" });
+    }
+    return id;
+  };
+  const plan = () => (peer.unsupported.has("take") ? { ops: [{ method: "StartEndpoint", args: [2] }] } : { ops: [{ method: "Take", args: [Uint8Array.of(1)] }] });
+  await net.edit(peer.key, plan, "take");
+  assert.deepEqual(asked, [[3, 2, 1]]);
+  assert.deepEqual(planCalls(fake).map((c) => c.method), ["StartEndpoint"]);
+  // An Undo has no other calls: it is refused.
+  await assert.rejects(net.edit(peer.key, () => ({ ops: [{ method: "Take", args: [Uint8Array.of(1)] }] }), "undo"), /BadMethod/);
+});
+
+test("a take refused for a stream not heard yet goes by the plan's own calls", async () => {
+  const answer = (...results) => Uint8Array.from([1, 0, ...Array(16).fill(0), 0, results.length, ...results.flatMap((r) => [0, 1, r, 0])]);
+  assert.deepEqual([takeUnheard(answer(4, 0)), takeUnheard(answer(4, 2)), takeUnheard(answer(2, 0))], [true, false, false]);
+  const { net, peer, fake } = liveNetwork();
+  servePatch(peer, fake, [mapped(2, "Studio desk", [[2, 2]])]);
+  peer.routes = 4100;
+  const raw = fake.callRaw.bind(fake);
+  fake.callRaw = (ono, ...rest) => {
+    const id = raw(ono, ...rest);
+    if (ono === 4100) fake.push({ type: "answer", request: id, ok: true, bytes: [...answer(4)] });
+    return id;
+  };
+  let apart = false;
+  const take = { method: "Take", args: [Uint8Array.of(1)], got: () => ((apart = true), "apart") };
+  await net.edit(peer.key, () => ({ ops: [apart ? { method: "StartEndpoint", args: [2] } : take] }), "take");
+  assert.deepEqual(planCalls(fake).map((c) => c.method), ["StartEndpoint"]);
+});
+
+test("a take's answer is read, and an Undo's call is made", () => {
+  const answer = Uint8Array.from([1, 1, ...Array(16).fill(7), 0, 3, 0, 1, 1, 1, 0, 2, 2, 0, 0, 3, 4, 0]);
+  assert.deepEqual(takeAnswer(answer), { applied: true, since: 1, not: 1 });
+  const id = "000102030405060708090a0b0c0d0e0f";
+  assert.deepEqual([...takeOfSet(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8), id)], [1, 1, 2, 3, 4, 5, 6, 7, 8, ...Array.from({ length: 16 }, (_, i) => i), 0, 0, 0, 0]);
 });

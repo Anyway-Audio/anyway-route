@@ -97,7 +97,7 @@ pub struct Compared {
 }
 
 impl Compared {
-    /// "as now", "6 differ", "1 differs, 2 not available".
+    /// "as now", "6 differ", "1 differs, 2 not available", "2 not available".
     pub fn words(&self) -> String {
         let n = self.differs.len();
         let mut out = match n {
@@ -106,7 +106,11 @@ impl Compared {
             _ => format!("{n} differ"),
         };
         if !self.left_out.is_empty() {
-            out.push_str(&format!(", {} not available", self.left_out.len()));
+            let left = format!("{} not available", self.left_out.len());
+            out = match n {
+                0 => left,
+                _ => [&out, ", ", &left].concat(),
+            };
         }
         out
     }
@@ -162,11 +166,21 @@ pub(super) fn send_entry(devices: &[Device], rows: &[RowAt], row: &RowAt) -> Set
         let its = d.send_states.iter().find(|x| x.endpoint == s.id);
         e.uid = its.map_or(String::new(), |x| x.uid.clone());
     }
-    let mut seen = devices.iter().flat_map(|d| &d.streams_seen);
     let its = |s: &&StreamSeenEntry| {
         s.name == row.name && s.destination == row.destination && s.session_id != 0
     };
-    if let Some(s) = seen.find(its) {
+    // Two may send by one name to one address: which session is its own the sender knows. Of the
+    // others' word only what leaves no doubt counts.
+    let sender = send_of(devices, row).map(|(d, _)| d);
+    let own = sender.and_then(|d| d.streams_seen.iter().filter(its).find(|s| s.own));
+    let one = || {
+        let mut all = devices.iter().flat_map(|d| &d.streams_seen).filter(its);
+        let first = all.next()?;
+        let same =
+            |s: &StreamSeenEntry| (&s.origin, s.session_id) == (&first.origin, first.session_id);
+        all.all(same).then_some(first)
+    };
+    if let Some(s) = own.or_else(one) {
         e.origin.clone_from(&s.origin);
         e.session_id = s.session_id;
     }
@@ -527,6 +541,32 @@ pub fn edited(
         }
     }
     making.set
+}
+
+/// Whether a line has its output play something.
+pub fn is_on(line: &SetLineEntry) -> bool {
+    matches!(
+        line.read(),
+        Some(SetLine::Route {
+            source: Some(_),
+            ..
+        })
+    )
+}
+
+/// The devices that receive, in the matrix's order.
+pub fn receiving<'a>(m: &Matrix, devices: &'a [Device]) -> Vec<&'a Device> {
+    receivers(m, devices).into_iter().map(|x| x.0).collect()
+}
+
+/// `set`, new, in the place of `old`, which had its name.
+pub fn instead(old: &SetEntry, set: SetEntry) -> SetEntry {
+    SetEntry {
+        id: old.id,
+        earlier: after(old),
+        flags: old.flags & set_flags::PROTECTED,
+        ..set
+    }
 }
 
 /// What an edit made from `set` names as the edits before it.

@@ -357,7 +357,7 @@ export async function hands(browser, t) {
     const lose = (made, end) => ev(`(() => {
       const real = WebSocket.prototype.send;
       WebSocket.prototype.send = function (d) {
-        if (!this.url.includes(':${C.web}/') || !new TextDecoder('latin1').decode(d).includes('anyway-route-stream')) return real.call(this, d);
+        if (!this.url.includes(':${C.web}/') || !/anyway-route-stream|\\x00\\x05Stage\\x00/.test(new TextDecoder('latin1').decode(d))) return real.call(this, d);
         WebSocket.prototype.send = real;
         if (${made}) real.call(this, d);
         const w = this;

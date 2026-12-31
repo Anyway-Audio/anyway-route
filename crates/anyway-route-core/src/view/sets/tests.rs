@@ -353,3 +353,91 @@ fn a_set_not_read_is_listed_and_nothing_is_made_of_it() {
     b.only(&["b".into()]);
     assert!(b.list(&m, &ds).is_empty() && b.kept());
 }
+
+/// Two senders of one name and one address: a send is written with its own device's session, or
+/// with none.
+#[test]
+fn a_send_has_its_own_session_not_its_twins() {
+    let (_, mut ds) = system();
+    let seen = |id, own, s: &crate::view::Send| StreamSeenEntry {
+        name: s.name.clone(),
+        origin: "192.0.2.7".into(),
+        session_id: id,
+        destination: s.destination.clone(),
+        own,
+        ..StreamSeenEntry::default()
+    };
+    let has = |d: &Device| super::super::sends_of(d).into_iter().next();
+    let i = ds.iter().position(|d| has(d).is_some()).unwrap();
+    let s = has(&ds[i]).unwrap();
+    for d in &mut ds {
+        d.streams_seen.retain(|x| x.name != s.name);
+        d.streams_seen.insert(0, seen(1, false, &s));
+    }
+    ds[i].streams_seen.push(seen(2, true, &s));
+    let entry = |ds: &[Device]| {
+        let (m, ds) = drawn(ds.to_vec());
+        let rows = rows_of(&m);
+        let its = |r: &&RowAt| r.device == ds[i].id && r.name == s.name;
+        send_entry(&ds, &rows, rows.iter().find(its).unwrap()).session_id
+    };
+    assert_eq!(entry(&ds), 2);
+    ds[i].streams_seen.last_mut().unwrap().own = false;
+    assert_eq!(entry(&ds), 0, "either could be it");
+    ds[i].streams_seen.pop();
+    assert_eq!(entry(&ds), 1);
+}
+
+#[test]
+fn a_file_brings_back_what_is_gone_and_replaces_what_differs() {
+    let (m, ds) = system();
+    let one = all(&m, &ds);
+    let mut book = Book::default();
+    let mut held: Vec<SetEntry> = Vec::new();
+    let put = |book: &mut Book, held: &mut Vec<SetEntry>, puts: Vec<Put>| {
+        for p in puts {
+            // As an engine does: only what comes after the edit it holds.
+            let was = held.iter().position(|s| s.id == p.set.id);
+            if let Some(i) = was {
+                assert!(p.set.earlier.contains(&held[i].edit), "refused");
+                held.remove(i);
+            }
+            held.push(p.set);
+        }
+        book.listed("a", held.iter().map(SetEntry::head).collect());
+        while let Some((engine, id, edit)) = book.wants() {
+            let set = held.iter().find(|s| s.id == id).cloned();
+            book.read(&engine, edit, set);
+        }
+    };
+    put(&mut book, &mut held, vec![]);
+    let puts = book.load(std::slice::from_ref(&one), &mut drawing(40));
+    assert_eq!(puts.len(), 1);
+    put(&mut book, &mut held, puts);
+    let file = book.all();
+    assert_eq!(file, std::slice::from_ref(&one));
+    assert_eq!(book.loading(&file), (0, 0));
+    assert!(book.load(&file, &mut drawing(50)).is_empty());
+    // Renamed since: the file's replaces it.
+    let puts = book.everywhere(&renamed(&one, false, &how("Later", 9)));
+    put(&mut book, &mut held, puts);
+    assert_eq!(book.loading(&file), (0, 1));
+    let puts = book.load(&file, &mut drawing(60));
+    put(&mut book, &mut held, puts);
+    assert_eq!(book.all()[0].name, "Show open");
+    // Deleted since: it is back.
+    let (puts, _) = book.delete(&one.id, &how("", 10)).unwrap();
+    put(&mut book, &mut held, puts);
+    assert!(book.all().is_empty());
+    assert_eq!(book.loading(&file), (1, 0));
+    let puts = book.load(&file, &mut drawing(70));
+    put(&mut book, &mut held, puts);
+    assert_eq!(book.all().len(), 1);
+    // Another of the same name gets a number.
+    let mut other = one.clone();
+    (other.id, other.edit) = ([77; 16], [78; 16]);
+    let puts = book.load(&[other], &mut drawing(80));
+    put(&mut book, &mut held, puts);
+    let names: Vec<String> = book.all().into_iter().map(|s| s.name).collect();
+    assert!(names.contains(&"Show open (2)".into()), "{names:?}");
+}

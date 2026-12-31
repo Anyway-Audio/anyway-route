@@ -906,7 +906,8 @@ version = "9.0.0"
         }
         // What the plain copies would add to the program (about 1.4 MB) is not in it.
         let built_in: usize = EMBEDDED.iter().map(|f| f.bytes.len()).sum();
-        assert!(built_in < 500_000, "{built_in} bytes of page built in");
+        // 560,000 since 2026-12-31: the saved sets, and a take as one call (540,576 with them).
+        assert!(built_in < 560_000, "{built_in} bytes of page built in");
     }
 
     #[cfg(not(feature = "page"))]

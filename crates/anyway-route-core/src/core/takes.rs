@@ -8,7 +8,7 @@
 //!   then among those subscribed to. One that is known to be another device's is never taken, and
 //!   a line that names a device is never found by the name alone.
 //! - **What is made** is what the same lines would make one after another
-//!   ([`Patch::routed`], the rules of one click).
+//!   (`Patch::routed`, the rules of one click).
 //! - **Asked twice** (the answer was lost): the same answer, and nothing is done.
 //! - **Undo** is a set that the engine makes of each Take, in memory. Taken, it puts back the
 //!   subscriptions as they were, but only on outputs that still play what the Take made: what
@@ -167,12 +167,18 @@ fn is_still(was: &Subscription, now: &Subscription) -> bool {
     }
 }
 
-/// Whether `s` is to the stream that `key` names, as far as is known of both.
-fn is_to(s: &Subscription, key: &SourceKey) -> bool {
+/// Whether `s`, known to be device `of`'s, is to the stream that `key` names, as far as is known
+/// of both.
+fn is_to(s: &Subscription, of: Option<String>, key: &SourceKey) -> bool {
     let session = session_of(s).filter(|x| x.1 != 0);
     let same_session = session.zip(session_in(key)).map(|(a, b)| a == b);
     let named = !key.name.is_empty() && s.name == key.name;
-    if let (Some(a), Some(b)) = (unit_of(s).device, id_text(&key.device_id)) {
+    // One origin, session and name are one stream. Which device sends it is told by its address,
+    // and that can be the wrong one of two on one computer.
+    if named && same_session == Some(true) {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (of, id_text(&key.device_id)) {
         return a == b && (named || same_session == Some(true));
     }
     same_session.unwrap_or(named)
@@ -183,6 +189,12 @@ impl Heard<'_> {
     fn is_of(&self, id: &str, own: Option<&str>) -> Option<bool> {
         match (self.own, own) {
             (Some(_), Some(own)) => Some(own == id),
+            // Not by this engine, though its address may be this one's.
+            (None, Some(own)) if own == id => Some(false),
+            // From this computer: it runs other engines, and those not found yet are there too.
+            (None, Some(own)) if self.at.is_some_and(|at| at.contains(own)) => {
+                self.at.is_some_and(|at| at.contains(id)).then_some(true)
+            }
             _ => self.at.map(|at| at.contains(id)),
         }
     }
@@ -264,7 +276,7 @@ impl<'a> Streams<'a> {
         // Not announced now, but subscribed to.
         let subs = &self.core.patch.subscriptions;
         for s in subs {
-            let of = unit_of(s).device;
+            let of = self.core.device_of(s);
             let same = session_of(s).is_some() && session_of(s) == asked;
             match (&of, &device) {
                 (Some(a), Some(b)) if a != b => {}
@@ -302,15 +314,22 @@ impl<'a> Streams<'a> {
         if s.name != h.stream.name {
             return false;
         }
-        let known = unit_of(s).device;
+        let known = self.core.device_of(s);
         let its = known.and_then(|d| h.is_of(&d, self.own.as_deref()));
         match its {
             Some(false) => return false,
             Some(true) if h.is_alone() => return true,
             _ => {}
         }
-        // As a click has it: the one there is of the name.
-        if self.named(&s.name).count() == 1 {
+        // As a click has it: the one there is of the name. Of two that one address sends the list
+        // has only the later, as after a restart: one joined to the other, still announced, is not
+        // on this.
+        let resolver = &self.core.resolver;
+        let elsewhere = resolver.joined(s.id).is_some_and(|(j, _)| {
+            (j.destination, j.port) != (h.stream.destination, h.stream.port)
+                && !resolver.described_by(s.id).is_empty()
+        });
+        if self.named(&s.name).count() == 1 && !elsewhere {
             return true;
         }
         let stored = || {
@@ -366,6 +385,21 @@ impl<'a> Streams<'a> {
 }
 
 impl Core {
+    /// The device a subscription's stream is known to be of. This engine's own ID, which is told by
+    /// the address, says so only of what this engine sends: a second engine of the computer has
+    /// that address too.
+    fn device_of(&self, s: &Subscription) -> Option<String> {
+        let unit = unit_of(s);
+        let device = unit.device?;
+        let own = id_text(&self.identity.aid).is_some_and(|own| own == device);
+        let sent = || {
+            let session = session_of(s).or(unit.session).map(|x| x.1);
+            let mut sends = self.patch.sends.iter();
+            sends.any(|x| Some(x.session_id) == session)
+        };
+        (!own || sent()).then_some(device)
+    }
+
     /// Does a Take, or gives the answer it gave it before. All of its lines are made, or none;
     /// those of a set it keeps (a Take with no lines), and of an Undo, as far as they can be:
     /// the others are left as they are, and named.
@@ -514,7 +548,9 @@ impl Core {
         let playing = self.patch.playing(l.output);
         let expected = match playing {
             None => l.expects.is_nothing(),
-            Some((s, channel)) => channel == l.expects.channel && is_to(s, &l.expects),
+            Some((s, channel)) => {
+                channel == l.expects.channel && is_to(s, self.device_of(s), &l.expects)
+            }
         };
         let too_high = l.to.channel > crate::patch::MAX_ROUTE_CHANNEL;
         let result = if !self.patch.has_output(l.output) {

@@ -414,7 +414,9 @@ export class Lock {
      * `hold`, `pressed` (in the matrix, in Direct, or a field), `away`, `cancel`, `opened` (the
      * list), `drop` (`text`: which), `answered` (`text`: the device, `more`: why not), `devices`
      * (one a line; those that send to `text`, when it is one of them), `saved`, `beat`
-     * (`down`: the time on the wall; "locked" when it locked). `down`: when the button went down.
+     * (`down`: the time on the wall; "locked" when it locked), `undo` (what undoes the last take: a
+     * device and an ID, a line each) and `undoing` (the same, and it is offered no more). `down`:
+     * when the button went down.
      * @param {string} what
      * @param {string} text
      * @param {string} more
@@ -451,6 +453,61 @@ export class Lock {
         } finally {
             wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
         }
+    }
+    /**
+     * Engine `id`'s answer to it. Whether anything was changed there.
+     * @param {string} id
+     * @param {Uint8Array | number[]} bytes
+     * @param {string} clock
+     * @returns {boolean}
+     */
+    answer(id, bytes, clock) {
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(clock, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.lock_answer(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        return ret !== 0;
+    }
+    /**
+     * The take's part on engine `id` as AnywayRoutes Take's input, `number` its eight bytes;
+     * nothing when it goes by [`Lock::plan`]'s calls, or not at all (which says why).
+     * @param {RouteView} view
+     * @param {string} peers
+     * @param {string} id
+     * @param {Uint8Array | number[]} number
+     * @returns {Uint8Array}
+     */
+    call(view, peers, id, number) {
+        _assertClass(view, RouteView);
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(peers, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(number, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.lock_call(this.__wbg_ptr, view.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v4;
     }
     /**
      * The list (the module's second part): its title, what stands under it, "Plan n again", and
@@ -556,6 +613,74 @@ export class Lock {
                 throw e;
             }
             const ret = wasm.lock_plan(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * Bytes in and out. `list`: an engine's (`of`) answer to GetSets; `set`: its answer to GetSet
+     * (`of`: the engine and the edit, a line each), none when it gave none; `put`: number `of` of
+     * what is to be written, as PutSet's input; `file`: all sets as a file; `open`: a file.
+     * One byte answers the first two and `open`: whether it could be read.
+     * @param {string} what
+     * @param {string} of
+     * @param {Uint8Array | number[]} bytes
+     * @returns {Uint8Array}
+     */
+    setsBytes(what, of, bytes) {
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(what, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(of, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.lock_setsBytes(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v4;
+    }
+    /**
+     * `only` (`arg`: the engines there, a line each) and `wants` (what to read next: engine, set
+     * and edit, a line each) speak in lines. The rest in JSON: `list`; `one` (`id`, `scope`);
+     * `making` (`name`, `scope`): what a save would hold; `loading`: what the file opened would do;
+     * `recall` (`id`, `scope`). These change
+     * sets, and answer `{engines}`, what is to be written where (`sets_bytes`, `put`), or
+     * `{error}`: `save` (`name`, `scope`, `over`: also in the place of one of that name), `over`,
+     * `rename` (`name`), `protect`, `delete` (each `id`), `undo`, `sync`, `load`. They need
+     * `seed` (a random ID), `by` and `at`.
+     * @param {string} what
+     * @param {RouteView} view
+     * @param {string} arg
+     * @returns {string}
+     */
+    sets(what, view, arg) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            _assertClass(view, RouteView);
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(what, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(arg, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.lock_sets(this.__wbg_ptr, ptr0, len0, view.__wbg_ptr, ptr1, len1);
             deferred3_0 = ret[0];
             deferred3_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
@@ -2200,4 +2325,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "547776040a54d561";
+export const PAGE_ID = "3b3cd68708327c13";

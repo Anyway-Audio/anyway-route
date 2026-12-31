@@ -8,7 +8,9 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
-use anyway_control_face::wire::{FoundDeviceEntry, StreamSeenEntry};
+use anyway_control_device::ocp1::{from_bytes, to_bytes};
+use anyway_control_face::wire::{FoundDeviceEntry, StreamSeenEntry, TakeAnswerEntry};
+use anyway_route_core::ident;
 use anyway_route_core::levels;
 use anyway_route_core::view::clocks::ClockOptions;
 use anyway_route_core::view::matrix::MatrixOptions;
@@ -654,7 +656,8 @@ pub fn short_names(names: &str, chars: &str) -> String {
 /// costs the module some 500 bytes. Times are the page's own clock, in ms.
 #[wasm_bindgen]
 pub struct Lock {
-    take: take::Take,
+    pub(crate) take: take::Take,
+    pub(crate) sets: crate::sets::Held,
 }
 
 #[wasm_bindgen]
@@ -664,6 +667,7 @@ impl Lock {
     pub fn new(saved: &str, clock: &str) -> Lock {
         Lock {
             take: take::Take::restored(saved, clock),
+            sets: Default::default(),
         }
     }
 
@@ -710,7 +714,9 @@ impl Lock {
     /// `hold`, `pressed` (in the matrix, in Direct, or a field), `away`, `cancel`, `opened` (the
     /// list), `drop` (`text`: which), `answered` (`text`: the device, `more`: why not), `devices`
     /// (one a line; those that send to `text`, when it is one of them), `saved`, `beat`
-    /// (`down`: the time on the wall; "locked" when it locked). `down`: when the button went down.
+    /// (`down`: the time on the wall; "locked" when it locked), `undo` (what undoes the last take: a
+    /// device and an ID, a line each) and `undoing` (the same, and it is offered no more). `down`:
+    /// when the button went down.
     pub fn act(
         &mut self,
         what: &str,
@@ -735,6 +741,14 @@ impl Lock {
             }
             "devices" => return t.devices(text).join("\n"),
             "beat" if t.beat(now, down) => return "locked".into(),
+            "undo" | "undoing" => {
+                let all = match what {
+                    "undo" => t.undo().to_vec(),
+                    _ => t.undoing(),
+                };
+                let line = |(k, id): &(String, [u8; 16])| [k, "\n", &ident::hex(id)].concat();
+                return all.iter().map(line).collect::<Vec<_>>().join("\n");
+            }
             "saved" => return t.saved(),
             _ => {}
         }
@@ -745,6 +759,33 @@ impl Lock {
     /// gives one route's.
     pub fn plan(&mut self, peers: &str, id: &str) -> String {
         plan_value(&peer::devices(peers).and_then(|d| self.take.plan(&d, id))).to_string()
+    }
+
+    /// The take's part on engine `id` as AnywayRoutes Take's input, `number` its eight bytes;
+    /// nothing when it goes by [`Lock::plan`]'s calls, or not at all (which says why).
+    pub fn call(&mut self, view: &RouteView, peers: &str, id: &str, number: &[u8]) -> Vec<u8> {
+        let made = (|| {
+            let m = view.matrix.as_ref().ok()?;
+            let d = peer::devices(peers).ok()?;
+            let call = self.take.one_call(m, &d, id, number.try_into().ok()?);
+            to_bytes(&call.ok()??).ok()
+        })();
+        made.unwrap_or_default()
+    }
+
+    /// Engine `id`'s answer to it. Whether anything was changed there.
+    pub fn answer(&mut self, id: &str, bytes: &[u8], clock: &str) -> bool {
+        match from_bytes::<TakeAnswerEntry>(bytes) {
+            Ok(a) => {
+                self.take.answered_all(id, &a, clock);
+                a.applied && a.undo != [0; 16]
+            }
+            Err(_) => {
+                let why = "the device's answer could not be read";
+                self.take.answered(id, why, clock);
+                true
+            }
+        }
     }
 
     /// The list (the module's second part): its title, what stands under it, "Plan n again", and
@@ -780,8 +821,8 @@ fn texts(t: &[String]) -> Value {
 #[wasm_bindgen]
 pub struct RouteView {
     /// Shared by a view and the views focused from it.
-    devices: Rc<Vec<Device>>,
-    matrix: Result<matrix::Matrix, String>,
+    pub(crate) devices: Rc<Vec<Device>>,
+    pub(crate) matrix: Result<matrix::Matrix, String>,
 }
 
 /// The long lists every engine gives (the streams and the devices it sees), read once and kept

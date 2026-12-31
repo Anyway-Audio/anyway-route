@@ -79,7 +79,7 @@ struct First {
 }
 
 /// The devices for which another may answer by now, one with the same ID at another address
-/// ([`crate::control::Control::moves`]): what was planned on one before is not carried out until it
+/// (`crate::control::Control::moves`): what was planned on one before is not carried out until it
 /// is planned again.
 #[derive(Default)]
 struct Moves {
@@ -670,7 +670,7 @@ impl Lock {
     }
 
     /// The calls of the take under way on engine `id`, as `devices` are at this moment, and
-    /// `moves` ([`crate::control::Control::moves`]): none for a device that another may answer for
+    /// `moves` (`crate::control::Control::moves`): none for a device that another may answer for
     /// since TAKE was pressed.
     pub fn plan(&self, devices: &[Device], moves: &BTreeMap<String, u64>, id: &str) -> Plan {
         let mut take = self.take();

@@ -15,11 +15,25 @@ listed at its end.
   device that sends it, and what plays now. One press plays it, in every state of the lock. Two channels are a pair by
   their names ("Keys L", "Keys R"), or as the only two of a stream that nobody named. (The app does not show it yet.)
 
-### Added: the core of saved sets
+### Added: Undo after a take, and a take that is whole on each device
 
-- What plays now is saved as a **set**: of all devices, one location, one device, or only what is planned. A set is
-  compared with what plays, and recalled into the plan of **Edit**, so that nothing changes before **Take**. A device,
-  output or source that is not there is left out and named. (The page and the apps do not show it yet.)
+- **Undo**, beside the line that says how a take went: one press puts back what the take changed, on every device.
+  An output that somebody changed since is left as it is, and counted ("Undone · 1 changed since").
+- **Changed:** each engine is given its part of a take in one call (AnywayRoutes Take): all of it is made there, or
+  none. An engine from before this release gets the separate calls as until now, and so do outputs on Dante output
+  blocks; those have no Undo.
+- Two engines on one computer have one address. A take no longer reads one's sends as the other's.
+
+### Added: saved sets
+
+- **Sets**, beside the matrix: what plays now saved under a name, for all devices, one location, one device, or only
+  what is planned. The list says which set is what plays now, and how many outputs the others would change; a set
+  names each of them. **Recall** plans the set in **Edit**: nothing changes before **Take**. A device, output or
+  source that is not there is left out and named.
+- Every engine that keeps sets keeps all of them (at most 64). One that was off is given what it missed when a page
+  with Sets open and unlocked sees it again. A set changed on two screens at once is kept twice: "Show open (2)".
+- A set can be replaced, renamed, protected (it asks once more) and deleted; replacing and deleting can be undone.
+  All sets can be downloaded as one file, and loaded from it. (The apps do not have sets yet.)
 
 ### Added: the clocks in the apps
 

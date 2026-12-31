@@ -764,6 +764,51 @@ button.mk {
   margin: calc(2 * var(--u)) 0 0;
 }
 
+/* The saved sets: fields and names in the panel's list. */
+ol.steps input,
+ol.steps select {
+  font: inherit;
+  color: var(--fg);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  width: 100%;
+}
+
+ol.steps input:disabled {
+  opacity: 1;
+  border-color: transparent;
+}
+
+button.name.set {
+  font-weight: 700;
+}
+
+.tools button.box {
+  font: inherit;
+  color: var(--fg);
+  background: none;
+  border: 1px solid var(--fg);
+  padding: 3px var(--u);
+  margin-right: calc(2 * var(--u));
+  cursor: pointer;
+}
+
+.tools button.box:disabled {
+  color: var(--mute);
+  border-color: var(--line);
+  cursor: default;
+}
+
+.trace p.problem,
+.sheet p.problem {
+  margin: var(--u) 0 0;
+  color: var(--red);
+  font-weight: 700;
+}
+
 .trace p.quiet,
 .sheet p.quiet {
   margin: var(--u) 0 0;
@@ -2372,9 +2417,10 @@ body .matrix.matrix thead th.corner {
   border-bottom: 2px solid var(--rule);
 }
 
+/* The line where a device begins takes no width: the columns under it have none for it. */
 .strip .d {
   border-bottom: 2px solid var(--rule);
-  border-left: 1px solid var(--rule);
+  box-shadow: inset 1px 0 0 var(--rule);
 }
 
 .strip .nm {

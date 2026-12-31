@@ -375,6 +375,23 @@ export function inputBytes(...parts) {
   return out;
 }
 
+/** The Take (AnywayRoutes 3.2) that carries out the set `id` an engine keeps, an Undo's among them: no lines of its own. */
+export const takeOfSet = (number, id) => Uint8Array.from([...inputBytes(["b", 1]), ...number, ...inputBytes(["a", id], ["s", ""], ["h", 0])]);
+
+/** Nothing was made of a Take, and it goes by the plan's own calls instead. */
+const APART = "in calls of its own";
+
+/** Whether a Take was refused for nothing but a stream that the engine has not heard yet: the plan's own calls bring its description. */
+export const takeUnheard = (bytes) => bytes[1] === 0 && takeResults(bytes).includes(4) && takeResults(bytes).every((r) => r === 0 || r === 1 || r === 4);
+
+const takeResults = (bytes) => Array.from({ length: (bytes[18] << 8) | bytes[19] }, (_, i) => bytes[20 + 4 * i + 2]);
+
+/** What a Take's answer says of its outputs: whether anything was changed, how many were left as somebody changed them since, and how many could not be put back. */
+export function takeAnswer(bytes) {
+  const results = takeResults(bytes);
+  return { applied: bytes[1] !== 0, since: results.filter((r) => r === 2).length, not: results.filter((r) => r > 2).length };
+}
+
 /** AcknowledgeAlert's inputs: the alert's number (a u64) and its text. */
 export function acknowledgeParams(seq, text) {
   const n = new Uint8Array(8);
@@ -1153,6 +1170,8 @@ export function planShown(endpoints, ops, before) {
       }
       case "SetEndpointUserLabel":
         return byId.has(id) && (byId.get(id).UserLabel ?? "") === value;
+      case "Take":
+        return op.nothing === true; // else a list that came after it shows it
       default:
         return true; // a Start changes the statuses only
     }
@@ -1691,7 +1710,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["lock_list", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -1853,7 +1872,7 @@ export function restWords(what) {
 
 /** The trace's view while the rest is not loaded: `words` (restWords) and nothing else. */
 export function waitingTrace(words) {
-  return { what: words, sub: "", sections: [], tools: [], note: "", rows: [], cols: [] };
+  return { what: words, sub: "", sections: [], tools: [], note: "", rows: [], cols: [], nodes: null };
 }
 
 /**
@@ -2340,6 +2359,11 @@ export class Peer {
           return false;
         }
         if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
+        if (this.routes !== null && c.ono === this.routes) {
+          // AnywayRoutes' Sets went up: its list of sets is read again when it is needed.
+          this.setsStale = true;
+          return true;
+        }
         let table = null;
         if (this.device !== null && c.ono === this.device) table = DEVICE;
         else if (this.engineObject !== null && c.ono === this.engineObject) table = ENGINE;
@@ -2431,6 +2455,7 @@ export class Peer {
     this.halfReads = 0;
     // A new connection may be to a newer device: each member is asked again.
     this.unsupported.clear();
+    this.setsStale = true;
     this.generations.clear();
     this.paging.clear();
     this.readBytes.clear();
@@ -2457,6 +2482,7 @@ export class Peer {
     for (const [ono, event] of [
       [this.device, "1.1"],
       [this.engineObject, "1.1"],
+      [this.routes, "1.1"],
       [this.device, "3.1"],
       [DEVICE_MANAGER, "1.1"],
     ]) {
@@ -2992,9 +3018,22 @@ export class Peer {
   /** AnywayRoutes ChangeEndpointChannelMap (method 3.1): the entries to put in endpoint `id`'s map, and those to take out. */
   changeMap(id, set, clear) {
     const entries = (l) => [["h", l.length], ...l.flatMap(([ch, p]) => [["h", ch], ["b", p.Direction], ["h", p.Index]])];
-    const bytes = inputBytes(["h", id >>> 16], ["h", id & 0xffff], ...entries(set), ...entries(clear));
+    return this.onRoutes(1, 3, inputBytes(["h", id >>> 16], ["h", id & 0xffff], ...entries(set), ...entries(clear)));
+  }
+
+  /** AnywayRoutes' method `method` with `count` inputs in `bytes`, which changes no route: the answer's bytes. */
+  askRoutes(method, count = 0, bytes = new Uint8Array(0)) {
     return new Promise((resolve, reject) => {
-      const r = this.engine.callRaw(this.routes, 3, 1, 3, bytes, this.now());
+      const r = this.engine.callRaw(this.routes, 3, method, count, bytes, this.now());
+      this.answers.set(r, { resolve: (c) => resolve(Uint8Array.from(c.bytes ?? [])), reject });
+      this.kick();
+    });
+  }
+
+  /** AnywayRoutes' method `method`, which changes routes, with `count` inputs in `bytes`. */
+  onRoutes(method, count, bytes) {
+    return new Promise((resolve, reject) => {
+      const r = this.engine.callRaw(this.routes, 3, method, count, bytes, this.now());
       this.answers.set(r, {
         resolve: (c) => {
           // Every list of the endpoints that comes from here on was made after this change.
@@ -3010,6 +3049,7 @@ export class Peer {
   /** One call of a plan: the transport object's, but for a Dante output block's channel. */
   callOp({ method, args }) {
     if (method === "ChangeEndpointChannelMap") return this.changeMap(...args);
+    if (method === "Take") return this.onRoutes(2, 1, args[0]).then((c) => Uint8Array.from(c.bytes));
     if (method !== "SetDanteRoute") return this.call(method, args);
     const [uid, channel, s] = args;
     return this.changeBlocks("setDanteRoute", ["a", uid], ["h", channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.channel]);
@@ -3402,7 +3442,8 @@ export class Network {
             const what = now.method === "SetDanteRoute" && JSON.stringify(now.args);
             if (given.has(what)) continue;
             sent = true;
-            await peer.callOp(now);
+            const answer = await peer.callOp(now);
+            if (now.got?.(answer) === "apart") throw new Error(APART);
             if (what) given.add(what);
           }
           break;
@@ -3410,6 +3451,12 @@ export class Network {
           // Somebody removed the subscription in the same instant: planned again without it, as the
           // engine shows it now.
           const id = now.args[0];
+          // An engine from before the one call: planned again as the calls it has.
+          if (now.method === "Take" && memberMissing(err?.message) && !peer.unsupported.has("take")) {
+            peer.unsupported.add("take");
+            continue;
+          }
+          if (err?.message === APART) continue;
           const gone = (eps) => Array.isArray(eps) && !eps.some((e) => e.IDInternal === id);
           if (again === 3 || peer.routes === null || !before.has(id) || LOST.test(err?.message)) throw err;
           if (!(await peer.untilEndpoints(gone, this.settleMs)) || !peer.reachable) throw err;
@@ -3420,7 +3467,7 @@ export class Network {
       if (ops.length) {
         // A list that came after the last change of a map was answered has them all, whatever
         // somebody changed since.
-        const rest = ops.filter((op) => op.method !== "ChangeEndpointChannelMap");
+        const rest = ops.filter((op) => !["ChangeEndpointChannelMap", "Take"].includes(op.method));
         const newer = (eps) => rest.length < ops.length && eps !== peer.endpointsThen;
         const shown = await peer.untilEndpoints((eps) => planShown(eps, newer(eps) ? rest : ops, before), this.settleMs);
         if (!shown) {
@@ -3810,6 +3857,9 @@ function start() {
     status: $("status"),
     cancel: $("cancel"),
     more: $("more"),
+    undo: $("undo"),
+    setsGo: $("sets-go"),
+    setsLine: $("sets-line"),
     direct: $("direct"),
     beside: $("lock-bad"),
     matrix: $("matrix"),
@@ -4076,9 +4126,25 @@ function start() {
       const all = [key, ...lockDo("devices", key).split("\n")].map((k) => network.peer(k)?.snapshot()).filter(Boolean);
       return JSON.parse(lock.plan(JSON.stringify(all.map(peerSnapshot)), key));
     };
+    const number = crypto.getRandomValues(new Uint8Array(8));
+    const apart = new Set();
+    /** Its part in one call, all of it or nothing, where the engine has that. */
+    const asOneCall = (key, number) => {
+      const peer = network.peer(key);
+      if (!peer || peer.routes === null || apart.has(key) || peer.unsupported.has("take") || !view || !needRest()) return null;
+      const all = [key, ...lockDo("devices", key).split("\n")].map((k) => network.peer(k)?.snapshot()).filter(Boolean);
+      const bytes = lock.call(view.core, JSON.stringify(all.map(peerSnapshot)), key, number);
+      if (!bytes.length) return null;
+      const op = { method: "Take", args: [bytes] };
+      op.got = (answer) => {
+        if (takeUnheard(answer)) return apart.add(key) && "apart";
+        op.nothing = !lock.answer(key, answer, clockNow());
+      };
+      return { ops: [op] };
+    };
     for (const key of lockDo("devices").split("\n")) {
       network
-        .edit(key, () => asTheyAre(key), "take")
+        .edit(key, () => asOneCall(key, number) ?? asTheyAre(key), "take")
         .then(
           () => "",
           (e) => refusalText(e && e.message),
@@ -4174,6 +4240,31 @@ function start() {
     toLock();
   };
   ui.cancel.addEventListener("click", cancelEdits);
+  /** What the last take changed is put back, on each engine that made its part: only where nobody changed it since. */
+  function undoTake() {
+    const all = lockDo("undoing").split("\n");
+    const number = crypto.getRandomValues(new Uint8Array(8));
+    const parts = [];
+    for (let i = 0; i + 1 < all.length; i += 2) {
+      const [key, id] = [all[i], all[i + 1]];
+      let is = { applied: false, since: 0, not: 0 };
+      const op = { method: "Take", args: [takeOfSet(number, id)], got: (answer) => (op.nothing = !(is = takeAnswer(answer)).applied) };
+      const name = network.peer(key)?.identity?.name ?? key;
+      parts.push(network.edit(key, () => ({ ops: [op] }), "undo").then(() => ({ ...is, why: "" }), (e) => ({ ...is, why: `${name}: ${refusalText(e?.message)}` })));
+    }
+    listOpen = false;
+    say("Undo …");
+    draw();
+    Promise.all(parts).then((done) => {
+      const sum = (k) => done.reduce((n, d) => n + d[k], 0);
+      const words = [done.some((d) => d.applied) ? "Undone" : "Not undone"];
+      if (sum("since")) words.push(`${sum("since")} changed since`);
+      if (sum("not")) words.push(`${sum("not")} not available`);
+      say([...words, ...done.map((d) => d.why).filter(Boolean)].join(" · "));
+      draw();
+    });
+  }
+  ui.undo.addEventListener("click", undoTake);
   ui.more.addEventListener("click", () => {
     listOpen = true;
     lockDo("opened");
@@ -4189,7 +4280,7 @@ function start() {
     drawLock();
     toLock();
   });
-  $("trace-close").addEventListener("click", () => (traced === null && lockIs.planned ? cancelEdits() : closeTrace()));
+  $("trace-close").addEventListener("click", () => (traced === null && setsAt === null && lockIs.planned ? cancelEdits() : closeTrace()));
   // The lock is pressed without leaving a field first (leaving it would write what was typed).
   ui.lock.addEventListener("mousedown", (ev) => ev.preventDefault());
   const screenChanged = () => {
@@ -4235,6 +4326,12 @@ function start() {
     const list = lockIs.planned || lockIs.failed;
     ui.more.hidden = listIn === "panel" || !list;
     ui.direct.hidden = list || mode !== "edit";
+    ui.setsGo.hidden = !lock || !(network.peers.size && [...network.peers.values()].some((p) => p.routes != null));
+    ui.undo.hidden = lockIs.planned || lockDo("undo") === "";
+    // On a phone there is no side to hold it.
+    ui.setsLine.hidden = ui.setsGo.hidden || screen !== "phone" || list || !onMatrix();
+    // What is said goes first: a long one has the whole line.
+    if (!ui.setsLine.hidden && ui.status.scrollWidth > ui.status.clientWidth) ui.setsLine.hidden = true;
   }
   const text = (el, t) => {
     const v = t ?? "";
@@ -5434,6 +5531,8 @@ function start() {
     if (!n) n = ui.matrix.querySelector("button, a[href]") ?? (traceEl.hidden ? null : $("trace-close"));
     if (n) n.focus();
   }
+  /** What takes the focus in the panel's body. */
+  const PANEL_KEYS = "a, button, input, select";
   const traceEl = $("trace");
   const sheetEl = $("sheet");
   const scrimEl = $("scrim");
@@ -5450,6 +5549,12 @@ function start() {
     else drawTraceBlock();
   }
   function closeTrace() {
+    if (traced === null && setsAt !== null) {
+      setsAt = setsAt.at === "list" ? null : { at: "list" };
+      drawTrace();
+      if (setsAt === null) ([ui.setsGo, ui.setsLine].find((b) => b.getClientRects().length > 0) ?? ui.lock).focus({ preventScroll: true });
+      return;
+    }
     // The list closed is the list seen.
     const list = traced === null;
     if (list) {
@@ -5639,13 +5744,282 @@ function start() {
     const why = screen === "desktop" && lockIs.off && !steps.some((x) => x[4] === lockIs.bad) ? lockIs.bad : sub;
     return { ...waitingTrace(""), title, sub: why, sections, tools: again ? [{ words: again, again: true }] : [] };
   }
+  // The saved sets: what of them the panel shows, or null. `at`: "list", "one" (with its `id`), "save" or
+  // "file"; `scope` and `name` as chosen; `ask`: what is to be confirmed.
+  let setsAt = null;
+  let setsReading = false;
+  let setsRetryAt = 0;
+  const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const setsCall = (what, arg = {}) => {
+    const home = network.peer(network.homeKey);
+    const how = { seed: hex(crypto.getRandomValues(new Uint8Array(16))), at: Date.now(), by: `Page of ${home?.identity?.name || "an engine"}` };
+    return JSON.parse(lock.sets(what, view.core, JSON.stringify({ ...how, ...arg })));
+  };
+  /** The engines that can keep sets, as far as they answer. */
+  const setsPeers = () => [...network.peers.values()].filter((p) => p.reachable && p.routes != null && !p.unsupported.has("sets"));
+
+  /** Reads each engine's list of sets that changed, then the sets nobody's copy of which is read; and, unlocked, has every engine keep them all. */
+  async function readSets() {
+    if (setsReading) return;
+    setsReading = true;
+    try {
+      for (let round = 0; setsAt !== null && round < 4; round++) {
+        const peers = setsPeers();
+        lock.sets("only", view.core, peers.map((p) => p.key).join("\n"));
+        await Promise.all(
+          peers
+            .filter((p) => p.setsStale !== false)
+            .map(async (p) => {
+              p.setsStale = false;
+              try {
+                if (lock.setsBytes("list", p.key, await p.askRoutes(3))[0] !== 1) p.unsupported.add("sets");
+              } catch (e) {
+                if (memberMissing(e?.message)) p.unsupported.add("sets");
+                else p.setsStale = true;
+              }
+            }),
+        );
+        queueDraw();
+        for (let next; setsAt !== null && (next = lock.sets("wants", view.core, "")); ) {
+          const [key, id, edit] = next.split("\n");
+          const bytes = await Promise.resolve(network.peer(key)?.askRoutes(4, 1, inputBytes(["a", id]))).catch(() => null);
+          lock.setsBytes("set", `${key}\n${edit}`, bytes ?? new Uint8Array(0));
+          queueDraw();
+        }
+        if (setsAt === null || mode === "locked" || peers.some((p) => p.setsStale !== false)) break;
+        const alike = setsCall("sync");
+        if (!alike.engines?.length || (await putSets(alike.engines))) break;
+      }
+    } finally {
+      setsReading = false;
+      setsRetryAt = now() + 2000;
+      queueDraw();
+    }
+  }
+  /** Writes what the core has made ready to `engines`, in its order. Why not, where one refused; "" when all have it. */
+  async function putSets(engines) {
+    const all = engines.map((key, i) => [key, lock.setsBytes("put", String(i), new Uint8Array(0))]);
+    const why = await Promise.all(
+      all.map(async ([key, bytes]) => {
+        const peer = network.peer(key);
+        try {
+          if (!peer?.reachable) throw new Error("not reachable");
+          await peer.askRoutes(5, 1, bytes);
+          peer.setsStale = true;
+          return "";
+        } catch (e) {
+          if (peer) peer.setsStale = true;
+          return `${peer?.identity?.name ?? key}: ${refusalText(e?.message)}`;
+        }
+      }),
+    );
+    return [...new Set(why.filter(Boolean))].join(" · ");
+  }
+  /** A change of the sets: `what` with `arg`, written to every engine; then `done` is said and `to` shown. */
+  async function changeSets(what, arg, done, to = { at: "list" }) {
+    const r = setsCall(what, arg);
+    if (r.ask) setsAt = { ...setsAt, ask: "replace", words: r.ask };
+    if (r.error) setsAt = { ...setsAt, error: r.error };
+    lockDo("pressed");
+    drawTrace();
+    if (!r.engines) return;
+    const why = await putSets(r.engines);
+    say(why ? `${done} · ${why}` : done);
+    if (setsAt) setsAt = to.at === "one" && r.id ? { ...to, id: r.id } : to;
+    await readSets();
+    queueDraw();
+  }
+  /** What the panel shows of the sets, and how it is drawn (`nodes`). */
+  function setsView() {
+    if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
+    // One that went away keeps none for now; back again, its list is read anew.
+    const there = setsPeers();
+    lock.sets("only", view.core, there.map((p) => p.key).join("\n"));
+    const s = setsAt;
+    const off = mode === "locked" ? "Locked: unlock to edit" : "";
+    let d;
+    if (s.at === "one") d = setsCall("one", { id: s.id, scope: s.scope ?? "" });
+    else if (s.at === "save") d = setsCall("making", { name: s.first, scope: s.scope ?? "" });
+    else if (s.at === "file") d = setsCall("loading");
+    else d = setsCall("list");
+    if (d.error) d = { ...setsCall("list"), gone: d.error };
+    const at = d.gone ? "list" : s.at;
+    const title = { one: d.name, save: "Save set", file: "Load sets" }[at] ?? "Sets";
+    const kept = there.length > 0;
+    return { ...waitingTrace(""), title, d, s, off, mode, kept, reading: setsReading, sections: [], tools: [], nodes: () => setsNodes(at, d, off, kept) };
+  }
+  function setsNodes(at, d, off, kept) {
+    const out = [];
+    const steps = (heading, rows) => {
+      if (heading) out.push(el("h3", "", heading));
+      const ol = el("ol", "steps");
+      for (const [kind, what, ...lines] of rows) {
+        const li = el("li");
+        const w = el("span", "");
+        w.append(what);
+        li.append(el("span", "k", kind), w, ...lines.filter(Boolean).map((t) => el("span", "s", t)));
+        ol.append(li);
+      }
+      out.push(ol);
+    };
+    const button = (words, press, cls = "text", why = off) => {
+      const b = el("button", cls, words);
+      b.type = "button";
+      b.disabled = why !== "";
+      if (why) b.title = why;
+      b.addEventListener("click", press);
+      return b;
+    };
+    const tools = (...all) => {
+      const p = el("p", "tools");
+      p.append(...all.filter(Boolean));
+      out.push(p);
+    };
+    const show = (to) => {
+      setsAt = to;
+      drawTrace();
+    };
+    const name = (value, change, input) => {
+      const i = el("input");
+      i.type = "text";
+      i.maxLength = 64;
+      i.value = value;
+      i.disabled = off !== "";
+      i.setAttribute("aria-label", "Name");
+      if (input) i.addEventListener("input", () => input(i.value));
+      if (change) i.addEventListener("change", () => change(i.value));
+      return i;
+    };
+    const scope = (label) => {
+      const sel = el("select");
+      sel.setAttribute("aria-label", label);
+      for (const [value, words] of d.scopes) {
+        const o = el("option", "", words);
+        o.value = value;
+        sel.append(o);
+      }
+      sel.value = setsAt.scope ?? "";
+      sel.addEventListener("change", () => show({ ...setsAt, scope: sel.value, ask: "", error: "" }));
+      return sel;
+    };
+    const s = setsAt;
+    if (s.error) out.push(el("p", "problem", s.error));
+    if (at === "list") {
+      const listed = d.kept.length ? `Kept on ${d.kept.join(", ")}` : setsReading ? "Loading …" : "No device here can keep sets.";
+      out.unshift(el("p", "sub", listed));
+      if (d.gone) out.push(el("p", "quiet", d.gone));
+      steps("", d.rows.map(([id, words, info, state, plays]) => [plays ? "Now" : "", button(words, () => show({ at: "one", id }), "name set", ""), info, state]));
+      if (d.kept.length && !d.rows.length && !setsReading) out.push(el("p", "quiet", "No sets saved."));
+      const first = new Date().toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+      const none = kept ? off : "No device here can keep sets.";
+      tools(
+        button("Save set", () => show({ at: "save", first, scope: lockIs.planned ? "planned" : "" }), "box", none),
+        d.undo ? button(`Undo: ${d.undo}`, () => changeSets("undo", {}, `${d.undo} restored`)) : null,
+        d.rows.length ? button("Download", downloadSets, "text", "") : null,
+        button("Load", openSets, "text", none),
+      );
+    } else if (at === "save") {
+      const named = s.name ?? d.name;
+      steps("", [
+        ["Name", name(named, null, (v) => (setsAt = { ...setsAt, name: v }))],
+        ["What", scope("What")],
+      ]);
+      steps("Contents", [
+        ["On", String(d.on)],
+        ["Off", String(d.off)],
+      ]);
+      if (d.left.length) steps(`Left out ${d.left.length}`, d.left.map((w) => ["", w]));
+      const save = (over) => changeSets("save", { name: setsAt.name ?? d.name, scope: setsAt.scope ?? "", over }, `${(setsAt.name ?? d.name).trim()} saved`);
+      if (s.ask === "replace") {
+        out.push(el("p", "what", s.words));
+        tools(button("Replace", () => save(true), "box"), button("Cancel", () => show({ ...setsAt, ask: "" })));
+      } else tools(button("Save", () => save(false), "box"));
+      out.push(el("p", "quiet", "Routes only: no names, clocks or send settings."));
+    } else if (at === "file") {
+      steps("", [
+        ["New", String(d.new)],
+        ["Replaced", String(d.replaced)],
+      ]);
+      tools(button("Load", () => changeSets("load", {}, "Sets loaded"), "box"));
+    } else {
+      const saved = new Date(d.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+      const here = { at: "one", id: s.id, scope: s.scope };
+      out.unshift(el("p", "sub", d.sub));
+      steps("", [
+        ["Name", name(d.name, (v) => changeSets("rename", { id: s.id, name: v }, "Renamed", here))],
+        ["Recall", scope("Recall")],
+        ["Saved", `${saved} · ${d.by}`],
+      ]);
+      const why = off || (mode === "direct" ? "Recall is planned in Edit, not in Direct" : d.differs.length ? "" : "Nothing differs");
+      const ask = { over: `Replace ${d.name} with what plays now${lockIs.planned ? " and what is planned" : ""}?`, delete: `Delete ${d.name}?`, protect: "" }[s.ask];
+      if (ask) {
+        out.push(el("p", "what", ask));
+        if (d.protected) out.push(el("p", "quiet", "This set is protected."));
+        const go = () => changeSets(s.ask, { id: s.id }, s.ask === "over" ? `${d.name} replaced` : `${d.name} deleted`, s.ask === "over" ? here : { at: "list" });
+        tools(button(s.ask === "over" ? "Replace" : "Delete", go, "box"), button("Cancel", () => show({ ...setsAt, ask: "" })));
+      } else tools(button("Recall", () => recallSet(s, d), "box", why));
+      if (why && !ask) out.push(el("p", "quiet", why));
+      if (d.left.length) steps(`Not available ${d.left.length}`, d.left.map((w) => ["", w]));
+      if (d.differs.length) steps(`Differs ${d.differs.length}`, d.differs.map(([output, to, was, note]) => [output, to, `now ${was}`, note]));
+      tools(
+        button("Save over", () => show({ ...setsAt, ask: "over" })),
+        button(d.protected ? "Unprotect" : "Protect", () => changeSets("protect", { id: s.id }, d.protected ? "Not protected" : "Protected", here)),
+        button("Delete", () => show({ ...setsAt, ask: "delete" })),
+      );
+    }
+    return out;
+  }
+  /** A set is planned in Edit, for TAKE; the list of what waits takes the panel. */
+  function recallSet(s, d) {
+    const r = setsCall("recall", { id: s.id, scope: s.scope ?? "" });
+    lockDo("pressed");
+    if (r.error || !r.planned) {
+      setsAt = { ...s, error: r.error ?? "Nothing planned" };
+      return drawTrace();
+    }
+    setsAt = null;
+    listOpen = true;
+    say(` · ${r.planned} planned${r.left.length ? ` · ${r.left.length} not available` : ""}`, d.name);
+    draw();
+  }
+  function downloadSets() {
+    const a = el("a");
+    a.href = URL.createObjectURL(new Blob([lock.setsBytes("file", "", new Uint8Array(0))], { type: "application/octet-stream" }));
+    a.download = `anyway-sets-${new Date().toISOString().slice(0, 10)}.sets`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  function openSets() {
+    const i = el("input");
+    i.type = "file";
+    i.accept = ".sets";
+    i.addEventListener("change", async () => {
+      const file = i.files[0];
+      if (!file) return;
+      // Sixty-four sets of the largest size there is.
+      const ok = file.size <= 16 * 1024 * 1024 && lock.setsBytes("open", "", new Uint8Array(await file.arrayBuffer()))[0] === 1;
+      setsAt = ok ? { at: "file" } : { at: "list", error: `${file.name}: not a file of sets` };
+      drawTrace();
+    });
+    i.click();
+  }
+  for (const b of [ui.setsGo, ui.setsLine]) {
+    b.addEventListener("click", () => {
+      traced = null;
+      setsAt = { at: "list" };
+      drawTrace();
+      if (needRest(() => setsAt && readSets())) readSets();
+    });
+  }
   function drawTrace() {
     let tv = null;
     // The panel sits beside the matrix: on any other view the trace is the sheet, and the list is
     // there when it is asked for.
     const beside = screen === "desktop" && onMatrix();
-    const list = traced === null && lock !== null && (lockIs.planned ? listOpen || beside : listOpen && lockIs.failed);
+    const sets = traced === null && setsAt !== null && lock !== null && Boolean(view && view.core);
+    const list = !sets && traced === null && lock !== null && (lockIs.planned ? listOpen || beside : listOpen && lockIs.failed);
     if (list) tv = needRest(queueDraw) ? listView() : { ...waitingTrace(restWords("list")), title: "List" };
+    if (sets) tv = needRest(queueDraw) ? setsView() : { ...waitingTrace(restWords("sets")), title: "Sets" };
     // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
     if (traced !== null && view && view.core && !needRest(queueDraw)) {
       // Said where the trace will be: "Loading", or why it is not.
@@ -5662,7 +6036,9 @@ function start() {
     const where = !on ? null : beside ? "panel" : "sheet";
     listIn = list ? where : null;
     for (const h of document.querySelectorAll(".trace-title")) text(h, tv?.title ?? "Trace");
-    text($("trace-close"), list && lockIs.planned ? "Cancel" : "Close");
+    const close = sets && setsAt.at !== "list" ? "All sets" : "Close";
+    text($("trace-close"), list && lockIs.planned ? "Cancel" : close);
+    text($("sheet-close"), close);
     const sig = `${where}|${JSON.stringify(tv)}`;
     const wasIn = tracedIn;
     const focused = traceEl.contains(document.activeElement) || sheetEl.contains(document.activeElement);
@@ -5672,13 +6048,16 @@ function start() {
       // Focus inside the body goes to the same control (by index) in the new one.
       const at = document.activeElement;
       let idx = -1;
-      for (const b of [$("trace-body"), $("sheet-body")]) if (at && b.contains(at)) idx = [...b.querySelectorAll("a, button")].indexOf(at);
+      for (const b of [$("trace-body"), $("sheet-body")]) if (at && b.contains(at)) idx = [...b.querySelectorAll(PANEL_KEYS)].indexOf(at);
+      const caret = idx >= 0 && at.type === "text" ? [at.selectionStart, at.selectionEnd] : null;
       $("trace-body").replaceChildren();
       $("sheet-body").replaceChildren();
-      if (tv) body.replaceChildren(...traceNodes(tv));
+      if (tv) body.replaceChildren(...(tv.nodes ? tv.nodes() : traceNodes(tv)));
       if (idx >= 0 && where !== null && wasIn === where) {
-        const all = [...body.querySelectorAll("a, button")];
-        (all[Math.min(idx, all.length - 1)] ?? $(where === "sheet" ? "sheet-close" : "trace-close")).focus();
+        const all = [...body.querySelectorAll(PANEL_KEYS)];
+        const n = all[Math.min(idx, all.length - 1)] ?? $(where === "sheet" ? "sheet-close" : "trace-close");
+        n.focus();
+        if (caret && n.type === "text") n.setSelectionRange(...caret);
       }
     }
     litOf = { rows: new Set(tv ? tv.rows : []), cols: new Set(tv ? tv.cols : []) };
@@ -5704,7 +6083,7 @@ function start() {
   scrimEl.addEventListener("click", () => closeTrace());
   sheetEl.addEventListener("keydown", (ev) => {
     if (ev.key !== "Tab") return;
-    const f = [...sheetEl.querySelectorAll("button, a[href]")];
+    const f = [...sheetEl.querySelectorAll("button, a[href], input, select")];
     if (!f.length) return;
     const first = f[0];
     const last = f[f.length - 1];

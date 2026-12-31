@@ -792,7 +792,7 @@ export async function takes(browser, t) {
     await until("the take over", async () => /taken \d\d:\d\d$/.test((await page.lock()).line), 30000);
     await sleep(1500);
     const [is, seen, res, list] = [every(), await shown(page), await page.lock(), await page.list()];
-    ok(held > 0 && same(is, seen) && same(is.slice(4), alone ? ["Mix 1", "off"] : ["Mix 2", "Mix 2"]) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
+    ok(held > 0 && same(is, seen) && same(is.slice(4), alone ? ["Vox 2", "off"] : ["Mix 2", "Mix 2"]) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
     await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
   }
 
@@ -995,8 +995,8 @@ async function phone(browser, t, { page, clear, col, all, every, said }) {
   const first = await read(0);
   const seen = [];
   for (let y = 0; y <= Math.min(first.far, 260); y += 13) seen.push(await read(y));
-  const good = seen.every((x) => x.on === x.left <= 48 && Math.abs(x.y - first.y) < 1 && x.off <= 0.5);
-  ok(good && seen.some((x) => x.on) && !first.on && first.height === 48, `take: phone: the short header stands once 48 px of the tall one are left, over its columns, and no crosspoint moves (${JSON.stringify([first, seen.find((x) => x.on)])})`);
+  const good = seen.every((x) => x.on === x.left <= first.height && Math.abs(x.y - first.y) < 1 && x.off <= 0.5);
+  ok(good && seen.some((x) => x.on) && !first.on && first.height > 0, `take: phone: the short header stands once its own height of the tall one are left, over its columns, and no crosspoint moves (${JSON.stringify([first, seen.find((x) => x.on)])})`);
   await read(first.far);
   const before = every();
   await browser.evaluate(`[...document.querySelectorAll('.strip [data-col]')].find((x) => x.dataset.col === ${JSON.stringify(col(B, 2))}).click()`);
@@ -1129,4 +1129,198 @@ export async function takePictures(browser, t) {
     }
     await t.lockTo(browser, "locked");
   }
+}
+
+/**
+ * Undo of a take on two engines: what it changed is put back, its first route too; and what
+ * somebody changed since stays, and is counted.
+ */
+export async function undoes(browser, t) {
+  const { ok, until, startEngine, checker, freePort, PAGE } = t;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const web = await freePort();
+  const A = await startEngine("UA", ["--page", PAGE, "--allow-page", `http://127.0.0.1:${web}`], web, { name: "Console" });
+  const B = await startEngine("UB", ["--allow-page", `http://127.0.0.1:${web}`], null, { name: "Stagebox A" });
+  const [ca, cb] = [await checker(A), await checker(B)];
+  for (const name of ["Stage", "Vox"]) {
+    for (const op of newSendPlan(cb, name, [1, 2]).ops) await cb.call(op.method, op.args);
+    await until(`the send ${name}`, () => sendsOf(cb.snapshot()).some((x) => x.name === name));
+  }
+  const set = (peer, out) => subscriptionsOf(peer.snapshot()).flatMap((s) => s.map.filter(([, p]) => p.Index === out).map(([ch]) => `${s.name} ${ch}`)).join(" + ") || "off";
+  const every = () => [ca, cb].flatMap((p) => [set(p, 1), set(p, 2)]);
+  const other = async (peer, name, channel, output) => {
+    await until(`${name} known`, () => !routePlan(peer.snapshot(), { name, channel, output }, true).error);
+    for (const op of routePlan(peer.snapshot(), { name, channel, output }, true).ops) await peer.call(op.method, op.args);
+    await until("their change", () => set(peer, output) === `${name} ${channel}`);
+  };
+  const said = async (w, what) => ok(await until(what, () => same(every(), w)).catch(() => false), `undo: ${what} (${JSON.stringify(every())})`);
+  const col = (e, out) => outputColKey(normalUrl(e.ws), out);
+  const page = pageOf(browser, t, `http://127.0.0.1:${web}/?engine=${encodeURIComponent(B.ws)}`);
+  const button = () => browser.evaluate(`!document.getElementById('undo').hidden`);
+  await other(ca, "Stage", 1, 1);
+  await page.open(2);
+  const take = async () => {
+    await sleep(900);
+    await page.press();
+    await page.says("Edit");
+    ok(!(await button()), "undo: not offered while in Edit");
+    await page.cell("Vox 1", col(A, 1));
+    await page.cell("Stage 2", col(A, 2));
+    await page.cell("Vox 2", col(B, 1));
+    await page.says("Take 3");
+    await page.press();
+    await said(["Vox 1", "Stage 2", "Vox 2", "off"], "three changes on two engines are taken");
+    await until("Undo offered", button);
+  };
+  await take();
+  await t.pressOn(browser, "#undo");
+  await said(["Stage 1", "off", "off", "off"], "and all put back by one press");
+  await until("the word", async () => (await page.lock()).line === "Undone").catch(() => {});
+  ok((await page.lock()).line === "Undone" && !(await button()), `undo: said, and offered no more (${JSON.stringify(await page.lock())})`);
+  await take();
+  await other(ca, "Stage", 1, 2);
+  await sleep(900);
+  await t.pressOn(browser, "#undo");
+  await said(["Stage 1", "Stage 1", "off", "off"], "what somebody changed since stays");
+  await until("the word", async () => /^Undone · 1 changed since$/.test((await page.lock()).line)).catch(() => {});
+  ok((await page.lock()).line === "Undone · 1 changed since", `undo: and is counted (${JSON.stringify(await page.lock())})`);
+}
+
+/**
+ * Saved sets on two engines: saved on both, compared with what plays, recalled into Edit and taken,
+ * replaced, deleted, and both undone; Locked, nothing of it can be changed.
+ */
+export async function savedSets(browser, t) {
+  const { ok, until, startEngine, checker, freePort, PAGE, screenshot, SHOTS, settled } = t;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const web = await freePort();
+  const A = await startEngine("SA", ["--page", PAGE, "--allow-page", `http://127.0.0.1:${web}`], web, { name: "Console" });
+  const bWeb = await freePort();
+  const allowB = ["--page", PAGE, "--allow-page", `http://127.0.0.1:${web}`];
+  const B = await startEngine("SB", allowB, bWeb, { name: "Stagebox A" });
+  const [ca, cb] = [await checker(A), await checker(B)];
+  for (const op of newSendPlan(cb, "Stage", [1, 2]).ops) await cb.call(op.method, op.args);
+  await until("the send", () => sendsOf(cb.snapshot()).length === 1);
+  const set = (peer, out) => subscriptionsOf(peer.snapshot()).flatMap((s) => s.map.filter(([, p]) => p.Index === out).map(([ch]) => `${s.name} ${ch}`)).join(" + ") || "off";
+  const every = () => [ca, cb].flatMap((p) => [set(p, 1), set(p, 2)]);
+  const other = async (peer, channel, output, on = true) => {
+    const route = { name: "Stage", channel, output };
+    await until("Stage known", () => !routePlan(peer.snapshot(), route, on).error);
+    for (const op of routePlan(peer.snapshot(), route, on).ops) await peer.call(op.method, op.args);
+    await until("their change", () => (set(peer, output) === `Stage ${channel}`) === on);
+  };
+  /** The names each engine keeps, deleted ones left out. */
+  const kept = async (peer) => {
+    const b = await peer.askRoutes(3);
+    return new TextDecoder().decode(b);
+  };
+  const page = pageOf(browser, t, `http://127.0.0.1:${web}/?engine=${encodeURIComponent(B.ws)}`);
+  const panel = () => browser.evaluate(`(() => { const n = document.getElementById('trace'); return n.hidden ? '' : n.innerText.replace(/\\s+/g, ' '); })()`);
+  const shows = async (re, what) => ok(await until(what, async () => re.test(await panel())).catch(() => false), `sets: ${what} (${JSON.stringify(await panel())})`);
+  /** A press on the panel's button of these words. */
+  const press = async (words) => {
+    await settled(browser);
+    ok(
+      await until(`the button ${words}`, () =>
+        browser.evaluate(`(() => { const b = [...document.querySelectorAll('#trace button')].find((b) => b.textContent === ${JSON.stringify(words)} && !b.disabled); if (b) b.click(); return Boolean(b); })()`),
+      ).catch(() => false),
+      `sets: ${words} is pressed (${JSON.stringify(await panel())})`,
+    );
+  };
+  const type = (value) =>
+    browser.evaluate(`(() => { const i = document.querySelector('#trace input'); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input')); i.dispatchEvent(new Event('change')); })()`);
+  await other(ca, 1, 1);
+  await other(cb, 2, 2);
+  await page.open(2);
+  await t.pressOn(browser, "#sets-go");
+  await shows(/^Sets CLOSE Kept on Console, Stagebox A No sets saved\./, "both engines keep sets, and there is none");
+  ok(await browser.evaluate(`[...document.querySelectorAll('#trace button')].find((b) => b.textContent === 'Save set').disabled`), "sets: Locked, none is saved");
+  await page.press();
+  await page.says("Edit");
+  await press("Save set");
+  await shows(/^Save set ALL SETS NAME WHAT .*CONTENTS ON 2 OFF 2/, "what is saved is counted");
+  await type("Show open");
+  if (SHOTS) await screenshot(browser, `${SHOTS}/sets-save.png`);
+  await press("Save");
+  await shows(/NOW Show open 4 receives as now/, "it is listed, as what plays now");
+  for (const [n, p] of [["Console", ca], ["Stagebox A", cb]]) ok((await kept(p)).includes("Show open"), `sets: ${n} keeps it`);
+  if (SHOTS) await screenshot(browser, `${SHOTS}/sets-list.png`);
+  // Something else plays; the set says what differs, and a recall waits for TAKE.
+  await other(ca, 1, 1, false);
+  await other(ca, 2, 2);
+  await shows(/Show open 4 receives 2 differ/, "two differ");
+  await press("Show open");
+  await shows(/DIFFERS 2 OUT 1 Console ← Stage · 1 In 1 now off OUT 2 Console ← off now Stage · 2 In 2/, "and are named");
+  if (SHOTS) await screenshot(browser, `${SHOTS}/sets-one.png`);
+  await press("Recall");
+  await page.says("Take 2");
+  ok(same(every(), ["off", "Stage 2", "off", "Stage 2"]), `sets: nothing changes before TAKE (${JSON.stringify(every())})`);
+  await sleep(900);
+  await page.press();
+  ok(await until("the set plays", () => same(every(), ["Stage 1", "off", "off", "Stage 2"])).catch(() => false), `sets: TAKE plays the set (${JSON.stringify(every())})`);
+  // Replaced by what plays now, and undone; deleted, and undone.
+  await other(ca, 1, 1, false);
+  await sleep(900);
+  await page.press();
+  await page.says("Edit");
+  await t.pressOn(browser, "#sets-go");
+  await shows(/Show open 4 receives 1 differs/, "one differs");
+  await press("Save set");
+  await type("Show open");
+  await press("Save");
+  await shows(/Replace Show open\?/, "a name in use asks first");
+  await press("Replace");
+  await shows(/NOW Show open 4 receives as now/, "replaced, there is one of it");
+  await press("Undo: Show open");
+  await shows(/ Show open 4 receives 1 differs/, "and undone");
+  await press("Show open");
+  await press("Protect");
+  await shows(/UNPROTECT/, "protected");
+  await type("Doors");
+  await shows(/^Doors ALL SETS/, "renamed");
+  await press("Delete");
+  await shows(/Delete Doors\?.*protected/, "a protected one says so");
+  await press("Delete");
+  await shows(/No sets saved\./, "deleted");
+  await press("Undo: Doors");
+  await shows(/Doors 4 receives · protected 1 differs/, "and back");
+  // As a file, and back from it.
+  await browser.evaluate(`(() => {
+    URL.createObjectURL = (b) => ((window.__file = b), 'blob:none');
+    HTMLInputElement.prototype.click = function () { const t = new DataTransfer(); t.items.add(new File([window.__file], 'x.sets')); this.files = t.files; this.dispatchEvent(new Event('change')); };
+    HTMLAnchorElement.prototype.click = () => {};
+  })()`);
+  await press("Download");
+  await press("Doors");
+  await press("Delete");
+  await press("Delete");
+  await shows(/No sets saved\./, "deleted again");
+  await press("Load");
+  await shows(/^Load sets ALL SETS NEW 1 REPLACED 0/, "the file has one that is not here");
+  await press("Load");
+  await shows(/Doors 4 receives · protected 1 differs/, "and it is back from the file");
+  await browser.evaluate(`window.__file = new Blob(['no sets'])`);
+  await press("Load");
+  await shows(/x\.sets: not a file of sets/, "another file is refused");
+  // An engine that is off as a set is saved is given it when it is back.
+  B.child.stoppedByTest = true;
+  B.child.kill("SIGINT");
+  await shows(/Kept on Console(?!,)/, "one engine is away");
+  await press("Save set");
+  await type("Interval");
+  await press("Save");
+  await shows(/Interval 2 receives/, "saved on the other");
+  B.child = (await startEngine("SB", allowB, bWeb, { name: "Stagebox A" })).child;
+  await shows(/Kept on Console, Stagebox A/, "it is back");
+  ok(await until("its copy", async () => cb.reachable && (await kept(cb).catch(() => "")).includes("Interval"), 30000).catch(() => false), "sets: and has the set too");
+  // On a phone it is a sheet, reached from the line.
+  await browser.viewport(true, 390, 844);
+  await until("the sheet", () => browser.evaluate(`!document.getElementById('sheet').hidden && /^Sets/.test(document.getElementById('sheet').innerText)`)).catch(() => {});
+  ok(await browser.evaluate(`!document.getElementById('sheet').hidden`), "sets: on a phone it is the sheet");
+  if (SHOTS) await screenshot(browser, `${SHOTS}/sets-phone.png`);
+  await browser.evaluate(`document.getElementById('sheet-close').click()`);
+  await sleep(300);
+  ok(await browser.evaluate(`document.getElementById('sheet').hidden && document.getElementById('sets-line').getClientRects().length > 0`), "sets: closed, the button is in reach");
+  if (SHOTS) await screenshot(browser, `${SHOTS}/sets-phone-closed.png`);
+  await browser.viewport(false, 1280, 1024);
 }

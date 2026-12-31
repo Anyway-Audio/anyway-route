@@ -324,6 +324,78 @@ fn a_wrong_device_never_plays() {
     assert_eq!(c.patch().subscriptions, before.subscriptions);
 }
 
+/// Two engines of one computer have one address, by which a stream's device is told: this one's own
+/// ID says nothing of what the other sends.
+#[test]
+fn a_second_engine_of_this_computer_is_not_taken_for_this_one() {
+    let d = Dir::new("takes-neighbour");
+    let mut c = show(&d);
+    c.set_identity(crate::core::Identity {
+        aid: dev(1),
+        ..c.identity()
+    });
+    c.set_own_address(Ipv4Addr::new(192, 0, 2, 13));
+    let theirs = |channel| of(at(key("New", channel), 13, 1), 2);
+    let a = ask(&mut c, 1, vec![to(4, theirs(1))]);
+    assert_eq!(results(&a), [(4, DONE, SESSION)]);
+    // Once it plays, its address has told this engine's ID: it is no other stream for that.
+    let told = crate::unit::Unit {
+        device: Some(crate::network::device_id(&dev(1))),
+        session: Some((Ipv4Addr::new(192, 0, 2, 13), 1)),
+        ..Default::default()
+    };
+    let new = c.patch.subscriptions.iter_mut().find(|s| s.name == "New");
+    new.unwrap().identity = Some(told.to_text());
+    let next = expects(to(4, theirs(2)), theirs(1));
+    assert_eq!(results(&ask(&mut c, 2, vec![next])), [(4, DONE, SESSION)]);
+    let subs = c.patch().subscriptions.iter();
+    assert_eq!(subs.filter(|s| s.name == "New").count(), 1);
+    // A line made while this engine's ID was taken for the sender's: by its session it is the one
+    // that plays.
+    let own = of(at(key("New", 3), 13, 1), 1);
+    let a = ask(&mut c, 3, vec![to(3, own)]);
+    assert_eq!(results(&a), [(3, DONE, SESSION)]);
+    // A third one is found and theirs is not: nobody's stream is refused for that.
+    found_at(&mut c, &[(3, 13)]);
+    let a = ask(&mut c, 5, vec![to(2, theirs(2))]);
+    assert_eq!(results(&a), [(2, DONE, SESSION)]);
+    // Found by DNS-SD, it is known by its device.
+    found_at(&mut c, &[(2, 13)]);
+    let a = ask(&mut c, 4, vec![to(3, theirs(4))]);
+    assert_eq!(results(&a), [(3, DONE, DEVICE)]);
+}
+
+/// Two engines of one computer send by one name: the list has only the later, as after a restart. An
+/// output on the earlier one is not on the later for that.
+#[test]
+fn of_two_of_one_name_and_address_the_picked_one_plays() {
+    let d = Dir::new("takes-one-address");
+    let mut c = show(&d);
+    announce(&mut c, "New", 13, 9);
+    // The earlier one is not in the list: a click routes it by its description.
+    let mut earlier = stream("New");
+    earlier.origin = Ipv4Addr::new(192, 0, 2, 13);
+    earlier.session_id = 1;
+    earlier.destination = Ipv4Addr::new(239, 69, 13, 1);
+    earlier.channels = 8;
+    let mut new = sub(90, "New", &[(1, 1)], Some(&earlier));
+    new.follow = Some(c.follow_of("New", Some(&earlier.to_sdp())));
+    let out = c.patch().playing(1).map(|p| p.0.id);
+    out.into_iter()
+        .for_each(|id| c.remove(1, 1_000, id).unwrap());
+    c.add(1, 1_000, new).unwrap();
+    let group = |c: &Core| {
+        let id = c.patch().playing(1).unwrap().0.id;
+        c.resolver.joined(id).unwrap().0.destination
+    };
+    let before = group(&c);
+    let line = expects(to(1, at(key("New", 1), 13, 9)), at(key("New", 1), 13, 1));
+    let a = ask(&mut c, 2, vec![line]);
+    assert_eq!(results(&a), [(1, DONE, SESSION)]);
+    assert_ne!(a.undo, [0; 16], "nothing was changed");
+    assert_ne!(group(&c), before);
+}
+
 #[test]
 fn of_two_senders_of_one_name_each_output_gets_its_own() {
     let d = Dir::new("takes-twins");
