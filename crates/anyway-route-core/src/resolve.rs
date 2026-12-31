@@ -193,7 +193,8 @@
 //!   alone if it has no device ID. So nothing is left for an address where nobody sends, nor for a
 //!   format that its map cannot play. After that, or once the device has been heard, the ordinary
 //!   rule holds: who plays, plays on until a person picks again.
-//! - **Rule 27, received for a Dante line.** A subscription the core holds for the Dante lines
+//! - **Rule 27, received for a Dante output block.** A subscription the core holds for the Dante
+//!   output blocks
 //!   (in a resolver of their own, `Resolver::for_lines`) is received though no output uses it and with
 //!   no sound device: an empty map and an absent device do not stop its join. A line needs its source
 //!   timed by PTP, so one that names a PTP clock and is timed by its own is joined again for it: after
@@ -202,6 +203,11 @@
 //!   to the clock it names. Every other rule holds as it is: what may be played may be sent on, and
 //!   nothing else. "Receiving" then says that its audio came to a line. Rule 26 counts from when a
 //!   source is first held for a line, as a start of the engine adds them all.
+//! - **Rule 28, two unicast paths.** They take any sender (rule 21), and whoever brings the stream first
+//!   is the one. While that one is silent, another that sends there is not played, also when the
+//!   subscription is joined again: it is said who sends ([`Stranger::NotIts`]), and a person who routes
+//!   it again plays that one. If it is the device itself, at another address, its own announcements give that
+//!   address, and once no older one gives another it is joined again at once. On one path of two it is said to be there ([`PathState::Another`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -209,6 +215,7 @@ use std::sync::Arc;
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
+use crate::dante::document::{is_block, name_key};
 use crate::entry;
 use crate::line::{self, Area, Level, Line};
 use crate::network::Devices;
@@ -221,7 +228,7 @@ pub(crate) use who::{
     LINE_SETTLE_MS,
 };
 use who::{Group, Other, Who};
-pub use who::{Heard, LineHeard, LISTEN_MS, NEWCOMER_MS};
+pub use who::{Heard, LineHeard, LINE_WATCH_MS, LISTEN_MS, NEWCOMER_MS};
 
 /// Rules 1 and 9: what a subscription with no description says while no stream of its name is
 /// announced. It is missing, and keeps looking for as long as it is enabled: every sighting is
@@ -262,8 +269,10 @@ pub const RESYNCING_WINDOW_MS: u64 = 10_000;
 /// Rule 20: how long after its announcement the sender of a name that took another's place at one
 /// announcer's address must be there to be told from the older one's, which may send again.
 pub const RENAMED_MS: u64 = 3_000;
-/// Rule 16: the most sources held; a new one past this is not looked at.
-pub const MAX_SOURCES: usize = 1024;
+/// Rule 16: the most sources held; a new one past this is not looked at. Discovery tells each
+/// announcement once: one left out here would be missing for as long as it is announced. So there is
+/// room for all it can hold ([`crate::profile::Profile::heard`]).
+pub const MAX_SOURCES: usize = crate::profile::Profile::Ordinary.heard();
 /// Rule 14: how long one path of two brings nothing while the other brings the stream before
 /// it is said to be down.
 pub const PATH_DOWN_MS: u64 = 1_000;
@@ -449,6 +458,9 @@ pub enum Stranger {
     /// It sends from the address that the subscription's device had, and DNS-SD finds only another
     /// device there (rule 22).
     Another(Ipv4Addr),
+    /// It sends to the two unicast addresses of the subscription, and is not the one that played from
+    /// there (rule 28).
+    NotIts(Ipv4Addr),
     /// Both its name and this one are announced there, and neither tells whose the sender is.
     Contested(String),
     /// Its announcer gave the address this name before, and nothing tells whose the sender is: a
@@ -475,6 +487,8 @@ pub struct Sighting {
     pub second: Option<StreamInfo>,
     /// Every address (group and port) the announcement's streams are sent to.
     pub addresses: Vec<(Ipv4Addr, u16)>,
+    /// What its description says it is (`a=keywds`, [`crate::dante::document::keywords_of`]).
+    pub keywords: Option<String>,
 }
 
 /// Why a session is timed by the stream's own clock.
@@ -530,6 +544,9 @@ pub struct Report {
     pub look: Look,
     /// Rule 26: the newest window at the address asked for with [`Action::Beside`].
     pub beside: Option<Window>,
+    /// Rule 28: on two unicast paths, nobody brings the stream but another sender than the one that
+    /// has: this one, which is not played.
+    pub not_its_sender: Option<Ipv4Addr>,
 }
 
 /// Rule 26: who sent to one address in a window of [`LISTEN_MS`].
@@ -571,6 +588,8 @@ pub enum PathState {
     /// It brings packets the merge leaves out: another stream, or copies whose bytes disagree
     /// with the other path's.
     Disagrees,
+    /// Rule 28: another sender is on it, and not played.
+    Another(Ipv4Addr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -666,6 +685,8 @@ struct Announced {
     named: u64,
     /// Rule 20: since which sighting it has had its name at its address.
     placed: u64,
+    /// What its description says it is (`a=keywds`).
+    keywords: Option<String>,
 }
 
 impl Announced {
@@ -1523,6 +1544,13 @@ impl Sub {
                                 path + 1,
                                 2 - path
                             ),
+                            PathState::Another(a) => entry!(
+                                Warn,
+                                Stream,
+                                "path {} down: another sender, {}, is on it",
+                                path + 1,
+                                a
+                            ),
                             _ => entry!(Warn, Stream, "path {} down", path + 1),
                         };
                         self.set_flag(pick, true, line);
@@ -1807,6 +1835,14 @@ impl Sub {
             }
             self.set_fine(Fine::Missing, "missing");
         }
+    }
+
+    /// Rule 28: whether every announcement of its name where it is joined gives `a` as the sender.
+    fn is_announced_from(&self, sources: &[Source], a: Ipv4Addr) -> bool {
+        let at = self.joined.as_ref().map(|j| address(&j.stream));
+        let own = sources.iter().filter(|s| s.stream.name == self.name);
+        let mut there = own.filter(|s| at.is_some_and(|at| is_at(s, at))).peekable();
+        there.peek().is_some() && there.all(|s| sender(&s.stream) == a)
     }
 
     /// Rule 11 (retry) and rule 12 (holdover running out, "clock changed" ending), from time alone.
@@ -4191,7 +4227,7 @@ pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
     /// Those that are on and do not run.
     not_run: BTreeSet<u32>,
-    /// Rule 27: its subscriptions are the Dante lines'.
+    /// Rule 27: its subscriptions are the Dante output blocks'.
     for_lines: bool,
     /// Those in front (rules 17 and 20), drawn from `held` at every change of it.
     sources: Vec<Source>,
@@ -4262,10 +4298,10 @@ impl Resolver {
         self.not_run = held;
     }
 
-    /// Rule 27: one for the subscriptions held for the Dante lines, with all that is announced and
-    /// found now and none of these subscriptions. What an old announcement counts for depends on who
-    /// still holds to it (rule 17): in one resolver a line would change what a person's own
-    /// subscription follows, and that what the line carries.
+    /// Rule 27: one for the subscriptions held for the Dante output blocks, with all that is
+    /// announced and found now and none of these subscriptions. What an old announcement counts for
+    /// depends on who still holds to it (rule 17): in one resolver a line would change what a
+    /// person's own subscription follows, and that what the line carries.
     pub fn for_lines(&self) -> Resolver {
         let mut r = Resolver {
             subs: BTreeMap::new(),
@@ -4279,15 +4315,14 @@ impl Resolver {
             devices: self.devices.clone(),
             devices_new: false,
             sightings: self.sightings,
-            // Said by the other one.
-            full_said: true,
+            full_said: self.full_said,
             most: self.most,
         };
         r.derive();
         r
     }
 
-    /// Its subscriptions are the Dante lines' from here on, or no more.
+    /// Its subscriptions are the Dante output blocks' from here on, or no more.
     #[cfg(test)]
     pub(crate) fn set_for_lines(&mut self, now_ms: u64, on: bool) -> Vec<Action> {
         self.for_lines = on;
@@ -4345,6 +4380,7 @@ impl Resolver {
             heard_from,
             second,
             addresses,
+            keywords,
         } = sighting;
         self.sightings += 1;
         let seen = self.sightings;
@@ -4355,7 +4391,7 @@ impl Resolver {
             i = self.held.iter().position(by_another);
         }
         if i.is_none() && self.held.len() >= self.most {
-            if self.full_said {
+            if self.full_said || self.for_lines {
                 return Vec::new();
             }
             self.full_said = true;
@@ -4383,6 +4419,7 @@ impl Resolver {
             heard_from,
             second,
             addresses,
+            keywords,
             seen,
             at_ms: now_ms,
         });
@@ -4647,6 +4684,8 @@ impl Resolver {
         if self.held.len() == before {
             return Vec::new();
         }
+        // Full again after a tenth has gone, it is said again; not at each one that comes and goes.
+        self.full_said &= self.held.len() >= self.most - self.most / 10;
         self.derive();
         self.evaluate_all(now_ms, Vec::new())
     }
@@ -4669,7 +4708,12 @@ impl Resolver {
             (sub.renewed_ms, sub.elsewhere) = (None, None);
             (sub.silence, sub.begun, sub.another) = (None, None, false);
             sub.before = None;
-            sub.not_rival = sub.rival;
+            // What was answered before of another one stands while the same sender plays, also where
+            // that other one is off now.
+            let plays = sub.joined.as_ref().and_then(|j| j.from[0]);
+            let person = sub.unit.as_ref().is_some_and(|u| u.by == Some(By::Person));
+            let same = person && plays.is_some() && plays == sub.known_unit();
+            sub.not_rival = sub.rival.or(sub.not_rival.filter(|_| same));
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
@@ -4679,6 +4723,10 @@ impl Resolver {
                     Some(Stranger::Moved(a)) => Some(a),
                     _ => None,
                 };
+                if let Some(Stranger::NotIts(_)) = sub.state.stranger {
+                    // Rule 28: whoever sends there now is the right one, in a session that knows nobody.
+                    sub.leave(&mut acts);
+                }
                 sub.forget_unit();
                 sub.person_moved = shown;
                 // Rule 25: whoever announces it now, for whomever.
@@ -4922,6 +4970,37 @@ impl Resolver {
             );
         }
         sub.check_missing(now_ms);
+        // Rule 28.
+        let moved = report.not_its_sender.is_some_and(|a| {
+            let sources = view(&self.views, &self.sources, sub.id);
+            sub.is_announced_from(sources, a)
+        });
+        if moved {
+            // It is the device, at another address: joined at once, in a session that knows nobody.
+            if matches!(sub.state.stranger, Some(Stranger::NotIts(_))) {
+                sub.state.stranger = None;
+            }
+            let since = sub.joined.as_ref().map(|j| now_ms.saturating_sub(j.at_ms));
+            if sub.state.fine == Fine::Missing && since.is_some_and(|ms| ms >= RETRY_MS) {
+                sub.say("its device is announced from another address: joining it again");
+                sub.restart(&mut acts, now_ms, false);
+            }
+        }
+        let not_its = report.not_its_sender.filter(|_| !moved);
+        let not_its = not_its.map(Stranger::NotIts);
+        if not_its.is_some() && sub.state.fine == Fine::Missing && sub.state.stranger != not_its {
+            sub.state.stranger = not_its;
+            if let Some(a) = report.not_its_sender {
+                let name = line::name(&sub.name);
+                sub.say(entry!(
+                    Warn,
+                    Stream,
+                    "not played: {} sends to its addresses, and is not the one that sent {}",
+                    a,
+                    name
+                ));
+            }
+        }
         // Rule 7: fallen silent, it may follow a stream that moved while it played.
         let went_missing = !was_missing && sub.state.fine == Fine::Missing;
         if went_missing {
@@ -5170,6 +5249,49 @@ impl Resolver {
         self.held.iter().filter(named).map(|a| &a.stream)
     }
 
+    /// The Dante output blocks announced under a name like `key` ([`name_key`]), whoever sends
+    /// them: by their own description's words ([`is_block`]), not by the name alone.
+    pub(crate) fn blocks_named<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a StreamInfo> {
+        let named = move |a: &&Arc<Announced>| {
+            name_key(&a.stream.name) == key && is_block(&a.stream.name, a.keywords.as_deref())
+        };
+        self.held.iter().filter(named).map(|a| &a.stream)
+    }
+
+    /// The names announced now, each under its [`name_key`], but for those of these sessions (a
+    /// system's own blocks): what a new name must not be like.
+    pub(crate) fn names_but(
+        &self,
+        sessions: &BTreeSet<crate::dante::document::Session>,
+    ) -> BTreeMap<String, String> {
+        let theirs = self
+            .held
+            .iter()
+            .filter(|a| !sessions.contains(&(a.stream.origin, a.stream.session_id)));
+        let all = theirs.map(|a| (name_key(&a.stream.name), a.stream.name.clone()));
+        all.collect()
+    }
+
+    /// Whether another name than the stream's is announced at one of its addresses, and was told since
+    /// `since_ms`: who sends there now may be another device. (By its own host: rule 25.)
+    pub fn is_another_there(
+        &self,
+        of: &StreamInfo,
+        second: Option<&StreamInfo>,
+        since_ms: u64,
+    ) -> bool {
+        let at = |a: &Announced| {
+            [Some(of), second]
+                .into_iter()
+                .flatten()
+                .any(|s| is_at(a, address(s)))
+        };
+        self.held.iter().any(|a| {
+            let new = a.at_ms >= since_ms && a.stream.name != of.name;
+            new && announced_by_another(&a.key).is_none() && at(a)
+        })
+    }
+
     /// The stream of this name that is announced now by this unit: the device that DNS-SD finds at
     /// its sender's address decides, else its session.
     pub(crate) fn announced_by_unit<'a>(
@@ -5191,22 +5313,23 @@ impl Resolver {
         by_device.next().or_else(|| by_session.next()).copied()
     }
 
-    /// The sessions of every stream announced as a Dante line, whoever's: one of them is a line under
-    /// whatever other name it is announced again. Not by the word of another host (over SAP, or in a
-    /// listing of its own) on a session that is announced under a name of no line's too: one packet of
-    /// anybody's would make a source a line. Nor on one of `known`, the sources' own.
+    /// The sessions of every stream announced as a Dante output block, whoever's: one of them is a
+    /// line under whatever other name it is announced again. Not by the word of another host (over
+    /// SAP, or in a listing of its own) on a session that is announced under a name of no line's
+    /// too: one packet of anybody's would make a source a line. Nor on one of `known`, the sources'
+    /// own.
     pub(crate) fn line_sessions(
         &self,
         known: &[crate::dante::document::Session],
     ) -> BTreeSet<crate::dante::document::Session> {
-        use crate::dante::document::is_line_name;
+        let block = |a: &Announced| is_block(&a.stream.name, a.keywords.as_deref());
         let of = |a: &Announced| (a.stream.origin, a.stream.session_id);
         let by_itself = |a: &Announced| {
             let its = |h: Ipv4Addr| h == a.stream.origin || h == sender(&a.stream);
             announced_by_another(&a.key).is_none() && a.heard_from.is_none_or(its)
         };
         let (mut lines, mut told) = (BTreeSet::new(), BTreeSet::new());
-        for a in self.held.iter().filter(|a| is_line_name(&a.stream.name)) {
+        for a in self.held.iter().filter(|a| block(a)) {
             match by_itself(a) {
                 true => lines.insert(of(a)),
                 false => told.insert(of(a)),
@@ -5216,7 +5339,7 @@ impl Resolver {
             told.remove(s);
         });
         if !told.is_empty() {
-            let others = self.held.iter().filter(|a| !is_line_name(&a.stream.name));
+            let others = self.held.iter().filter(|a| !block(a));
             others.for_each(|a| {
                 told.remove(&of(a));
             });
@@ -5225,13 +5348,35 @@ impl Resolver {
         lines
     }
 
-    /// The Dante lines that another computer than the one at `own` announces: from where, and the name.
+    /// What the source of this name, known by this session, says it is (`a=keywds`) in its own
+    /// announcements, of those that say: of its host, announced by that host itself. Never by the
+    /// word of another host: one packet of anybody's under a source's name would make it a block, and
+    /// silence it.
+    pub(crate) fn keywords_announced<'a>(
+        &'a self,
+        name: &'a str,
+        session: crate::dante::document::Session,
+    ) -> impl Iterator<Item = &'a str> {
+        let host = session.0;
+        let its = move |a: &&Arc<Announced>| {
+            let by_its_host =
+                announced_by_another(&a.key).is_none() && a.heard_from.is_none_or(|h| h == host);
+            a.stream.name == name && a.stream.origin == host && by_its_host
+        };
+        self.held
+            .iter()
+            .filter(its)
+            .filter_map(|a| a.keywords.as_deref())
+    }
+
+    /// The Dante output blocks that another computer than the one at `own` announces: from where,
+    /// and the name.
     pub(crate) fn lines_elsewhere(
         &self,
         own: Option<Ipv4Addr>,
     ) -> impl Iterator<Item = (Ipv4Addr, &str)> {
         let lines = self.held.iter();
-        let lines = lines.filter(|a| crate::dante::document::is_line_name(&a.stream.name));
+        let lines = lines.filter(|a| is_block(&a.stream.name, a.keywords.as_deref()));
         let from = |a: &Arc<Announced>| a.heard_from.unwrap_or_else(|| sender(&a.stream));
         let all = lines.map(move |a| (from(a), a.stream.name.as_str()));
         all.filter(move |(at, _)| Some(*at) != own)

@@ -25,16 +25,16 @@ use anyway_control_face::adaptation::{self, Adaptation};
 use anyway_control_face::numbers::{caps, clock_role, st};
 use anyway_control_face::transport::no_stream_mode;
 use anyway_control_face::wire::{
-    AlertEntry, ClockPointEntry, DanteLinesEntry, DanteSourceEntry, DeviceClockEntry,
+    AlertEntry, ClockPointEntry, DanteBlocksEntry, DanteSourceEntry, DeviceClockEntry,
     DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, HistoryEntry,
     OutputGroupEntry, SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
 pub mod alerts;
+pub mod blocks;
 pub mod clocks;
 pub mod device_page;
 pub mod fold;
-pub mod lines;
 pub mod link;
 pub mod listen;
 pub mod location;
@@ -187,7 +187,7 @@ pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
     use crate::resolve::Fine;
     match fine {
         Fine::Disabled => "turned off",
-        Fine::Missing => "the stream is not seen on the network",
+        Fine::Missing => crate::words::screen::PAGE_STREAM_NOT_FOUND,
         Fine::Found => "the stream is found, not playing yet",
         Fine::Receiving => "playing",
         Fine::Conflict => "two sources on the network carry its name",
@@ -256,9 +256,9 @@ pub struct Device {
     pub send_states: Vec<SendStateEntry>,
     pub streams_seen: Vec<StreamSeenEntry>,
     pub devices_found: Vec<FoundDeviceEntry>,
-    /// The Dante lines (AnywayEngine class version 5, GetDanteLines, all pages of it). `None`: not
-    /// read, or it does not do them.
-    pub dante: Option<DanteLinesEntry>,
+    /// The Dante output blocks (AnywayEngine class version 7, GetDanteBlocks, all pages of it). `None`:
+    /// not read, or it does not do them.
+    pub dante: Option<DanteBlocksEntry>,
     pub alerts: Vec<AlertEntry>,
     pub health: Option<HealthEntry>,
     pub clock: Option<DeviceClockEntry>,
@@ -297,6 +297,14 @@ pub struct Device {
     /// The members it answered it does not have (the page's `unsupported`: "clock", "health",
     /// ...): what they would show is said to be not reported.
     pub unsupported: Vec<String>,
+}
+
+impl Device {
+    /// Whether it hears a stream of this name announced.
+    #[inline(never)]
+    pub(crate) fn hears(&self, name: &str) -> bool {
+        self.streams_seen.iter().any(|s| s.name == name)
+    }
 }
 
 /// What this controller may do on a device (AnywayDevice GetMyAccess): its role (1 viewer, 2
@@ -356,8 +364,8 @@ pub enum Call {
     Delete { id: u32 },
     /// ApplyEndpointCommand(id, Start).
     Start { id: u32 },
-    /// SetDanteRoute(uid, channel, source): what a channel of a Dante line carries; an empty source is
-    /// silence.
+    /// SetDanteRoute(uid, channel, source): what a channel of a Dante output block carries; an
+    /// empty source is silence.
     DanteRoute {
         uid: [u8; 16],
         channel: u16,
@@ -796,8 +804,8 @@ pub fn route_planned(
         true => Some(take::stream_of(d, name, to, channel, shared)?),
         false => None,
     };
-    if lines::is_line(output) {
-        let call = lines::call(d, output, of.as_ref())?;
+    if blocks::is_block(output) {
+        let call = blocks::call(d, output, of.as_ref())?;
         return Ok((call.into_iter().collect(), String::new()));
     }
     let k = take::Known::new(std::slice::from_ref(d));
@@ -1185,13 +1193,13 @@ pub fn routing(engines: &[&Device]) -> Routing {
                     .or_insert((streams[at].key.clone(), *ch));
             }
         }
-        // What the Dante lines carry: by whose it is, as far as the engine hears that.
-        for line in lines::carried(p) {
+        // What the Dante output blocks carry: by whose it is, as far as the engine hears that.
+        for line in blocks::known(p) {
             for n in 1..=line.channels.len() as u16 {
-                let Some(output) = lines::output_of(line.number, n) else {
+                let Some(output) = blocks::output_of(line.number, n) else {
                     continue;
                 };
-                let Some((name, ch, to)) = lines::plays(p, output) else {
+                let Some((name, ch, to)) = blocks::plays(p, output) else {
                     continue;
                 };
                 let its = |s: &KnownStream| {

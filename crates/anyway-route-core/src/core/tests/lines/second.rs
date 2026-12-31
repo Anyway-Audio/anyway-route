@@ -11,7 +11,11 @@ use crate::profile::Profile;
 
 fn one(id: Id, name: &str) -> Vec<Computer> {
     let name = name.to_string();
-    vec![Computer { id, name }]
+    vec![Computer {
+        id,
+        name,
+        ..Computer::default()
+    }]
 }
 
 /// A line made on computer `by`, which was apart.
@@ -19,11 +23,20 @@ pub(super) fn more(d: &mut Document, by: Id, n: u8, channels: u16, seed: u64) ->
     let avoid = Avoid {
         groups: BTreeSet::new(),
         sessions: Vec::new(),
-        name: &|_| false,
+        name: &|_| None,
     };
     let mut random = numbers(seed + u64::from(n));
-    d.add_line(by, host(10), receiver(n), channels, 99, &avoid, &mut random)
-        .unwrap()
+    add_paired(
+        d,
+        by,
+        host(10),
+        receiver(n),
+        channels,
+        99,
+        &avoid,
+        &mut random,
+    )
+    .unwrap()
 }
 
 pub(super) fn all_alerts(r: &Rig) -> String {
@@ -82,10 +95,11 @@ fn lines_are_not_handed_to_a_computer_that_sends_fewer() {
             assert_eq!(give(&mut r, &d), Ok(Holds::Given), "it sends none of them");
             r.run(2_000);
         }
+        d.home_all_on(computer(1), OWN);
         d.set_chain(computer(1), one(OWN, "Small")).unwrap();
         let refused = give(&mut r, &d).unwrap_err().to_string();
         assert!(
-            refused.contains("10 Dante lines, and this computer sends 4"),
+            refused.contains("10 Dante output blocks, and this engine sends 4"),
             "{refused}"
         );
         r.run(5_000);
@@ -109,7 +123,7 @@ fn sources_that_come_take_no_sources_place() {
         r.c.patch.profile = profile;
         let mut other = None;
         for n in 0..own / 4 {
-            let uid = r.c.add_line(r.now, r.now, receiver(n + 1), 4).unwrap();
+            let uid = r.c.add_amp(r.now, n + 1, 4).unwrap();
             if n == 0 {
                 other = Some(doc_of(&r));
             }
@@ -154,6 +168,7 @@ fn a_document_that_relieves_a_computer_silences_none_of_its_lines() {
         r.add(n);
     });
     r.run(3_000);
+    other.home_all_on(computer(2), computer(2));
     other
         .set_chain(computer(2), one(computer(2), "C2"))
         .unwrap();
@@ -163,7 +178,7 @@ fn a_document_that_relieves_a_computer_silences_none_of_its_lines() {
     let seq = r.c.history().last_seq();
     let refused = give(&mut r, &other).unwrap_err().to_string();
     assert!(
-        refused.contains("18 Dante lines, and this computer sends 16: remove 2"),
+        refused.contains("18 Dante output blocks, and this engine sends 16: remove 2"),
         "{refused}"
     );
     assert!(
@@ -206,7 +221,7 @@ fn a_namesake_of_the_one_picked_is_said() {
         r.run(1_000);
         assert_eq!(r.on(uid), Some((0, 1)), "{cut:?}");
         let said = r.alert(AlertKind::LineSource).unwrap_or_default();
-        assert!(said.contains("on Anyway Out 1, X: "), "{cut:?}: {said}");
+        assert!(said.contains("on Amp 1, X: "), "{cut:?}: {said}");
         assert!(said.contains("press It is the right one"), "{said}");
         assert!(r.word(uid, 1).1.is_some());
         // It is back, and is picked again: that one, and nothing is in doubt.
@@ -229,7 +244,7 @@ fn a_pick_for_one_line_moves_no_other() {
     r.pick(a, 1, 0).unwrap();
     r.run(3_000);
     let refused = r.pick(b, 1, 1).unwrap_err().to_string();
-    assert_eq!(refused, "Anyway Out 1 carries the other X, the one at 192.0.2.1: take that away there first, or give one of the two another name");
+    assert_eq!(refused, "Amp 1 carries the other X, the one at 192.0.2.1: take that away there first, or give one of the two another name");
     assert!(
         r.pick(a, 2, 1).is_err(),
         "nor the other channel of the same line"
@@ -269,7 +284,7 @@ fn a_pick_for_one_line_moves_no_other() {
     r.run(3_000);
     assert_eq!((r.on(a), r.on(b)), (Some((2, 1)), Some((2, 1))));
     let said = since(&r, seq);
-    let of_a = "Anyway Out 1 channel 1: X is the one at 192.0.2.3 now, was the one at 192.0.2.2";
+    let of_a = "Amp 1 channel 1: X is the one at 192.0.2.3 now, was the one at 192.0.2.2";
     assert!(said.contains(of_a), "{said}");
 }
 
@@ -283,6 +298,7 @@ fn lines_that_change_computers_keep_their_unit() {
         a.pick(uid, 1, picked).unwrap();
         a.run(3_000);
         let mut d = doc_of(&a);
+        d.home_all_on(OWN, computer(2));
         d.set_chain(OWN, one(computer(2), "B")).unwrap();
         let mut b = Rig::new(&format!("second-to-{picked}-{late}"), &[]);
         b.c.stopping(b.now, b.now);
@@ -341,14 +357,14 @@ fn one_picked_elsewhere_that_is_not_seen_here_is_said() {
     r.run(3_000);
     assert_eq!(r.on(uid), Some((0, 1)));
     let said = r.alert(AlertKind::LineSource).unwrap_or_default();
-    assert!(said.contains("on Anyway Out 1, X: "), "{said}");
+    assert!(said.contains("on Amp 1, X: "), "{said}");
     // Another change there, which says nothing of the source, is no reason to begin again.
     r.route(uid, 1, Some(("X", 1)));
     r.run(3_000);
     assert_eq!(all_alerts(&r), "");
     let joins = r.joins;
     let mut there = doc_of(&r);
-    there.set_delay(computer(2), 10).unwrap();
+    there.set_block_delay(computer(2), uid, 10).unwrap();
     give(&mut r, &there).unwrap();
     r.run(3_000);
     assert_eq!((r.joins, all_alerts(&r)), (joins, String::new()));
@@ -370,9 +386,10 @@ fn a_carrier_that_has_died_is_said_within_seconds() {
         origin: line.origin,
         session_id: line.session_id,
         destination: line.group,
-        ..super::super::stream(&line.name())
+        ..super::super::stream(&line.name)
     };
     let sighting = Sighting {
+        keywords: None,
         stream,
         key: "rack".into(),
         heard_from: Some(host(9)),
@@ -394,7 +411,7 @@ fn a_carrier_that_has_died_is_said_within_seconds() {
         assert!((10_000..=15_100).contains(&ms), "{ms} ms");
         let said = r.alert(AlertKind::LineSilent).unwrap();
         assert!(
-            said.contains("Rack carries the Dante lines, and it is not heard"),
+            said.contains("Amp 1 is silent: Rack is offline, no other engine can carry it"),
             "{said}"
         );
         r.others.push((9, line.group, line.ssrc()));
@@ -455,8 +472,8 @@ fn what_was_taken_away_stays_said_and_can_be_had_back() {
     let both = |r: &Rig| {
         let said = r.alert(AlertKind::LinesTakenAway).unwrap_or_default();
         for part in [
-            "Anyway Out 1 (Amp 1) removed",
-            "Anyway Out 2 (Amp 2) removed",
+            "Amp 1 removed",
+            "Amp 2 removed",
             "stop Anyway Route here and copy dante.toml.before over dante.toml",
         ] {
             assert!(said.contains(part), "{said}");
@@ -498,7 +515,7 @@ fn a_document_that_is_not_saved_leaves_no_copy() {
     fs::create_dir(r.d.0.join("dante.toml.tmp")).unwrap();
     let why = give(&mut r, &d).unwrap_err().to_string();
     assert!(
-        why.starts_with("the Dante lines could not be saved: "),
+        why.starts_with("the Dante output blocks could not be saved: "),
         "{why}"
     );
     assert!(!r.d.0.join("dante.toml.before").exists());
@@ -513,9 +530,9 @@ fn two_versions_that_say_the_same_are_not_said() {
     let mut there = doc_of(&r);
     let same = Some(source("Ours", 1));
     there.set_route(computer(2), uid, 1, same, 32).unwrap();
-    there.set_delay(computer(2), 10).unwrap();
+    there.set_block_delay(computer(2), uid, 10).unwrap();
     r.route(uid, 1, Some(("Ours", 1)));
-    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
     assert_eq!(give(&mut r, &there), Ok(Holds::Joined));
     r.run(1_000);
     assert_eq!(r.alert(AlertKind::LineVersions), None);
@@ -552,8 +569,8 @@ fn a_line_under_another_name_is_no_source() {
 #[test]
 fn a_damaged_file_is_said_in_plain_words() {
     let mut r = Rig::new("second-damaged", &[]);
-    r.add(1);
-    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    let uid = r.add(1);
+    r.c.set_block_delay(r.now, r.now, uid, 10).unwrap();
     fs::write(r.d.0.join(DANTE_FILE), "x").unwrap();
     r.restart_as_killed();
     r.run(1_000);

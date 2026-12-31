@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::matrix::{Matrix, RowKind};
 use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
-use super::trace::{cols_of, input_step, rows_of, TraceFrom};
+use super::trace::{cols_of, input_step, rows_of, RowAt, TraceFrom};
 use super::{
     display_name, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
@@ -167,8 +167,8 @@ pub struct Crossing {
     /// "{channel} → {receiver} {output}": the channel's input by its name, "{send} {n}" when it has
     /// none.
     pub short: String,
-    /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
-    /// still routable: a loopback).
+    /// The row's engine is the column's: a device's own send on its own receive (drawn shaded,
+    /// still routable: a loopback). Not on a Dante output block it carries: that is another device.
     pub own: bool,
 }
 
@@ -197,51 +197,61 @@ pub fn crossing(
     let then = match tap(m, devices, mode, &target) {
         // The route's state first, when there is one: "playing · let go to trace".
         Tap::Open { .. } => match route {
-            Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
+            Some(s) => [&s.words.to_lowercase(), " · let go to trace"].concat(),
             None => "let go to trace".to_string(),
         },
         Tap::Edit => "Edits wait for TAKE".to_string(),
         Tap::Plan { plan: Ok(_), .. } if route.is_some() => "let go to disconnect".to_string(),
         Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
-        Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
+        Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => {
+            ["cannot route: ", &why].concat()
+        }
     };
     let label = label_words(&format!("{send} {n} → {to}"), route);
-    let short = format!("{} → {to}", super::take::row_words(devices, &r).1);
+    let short = [&super::take::row_words(devices, &r).1, " → ", &to].concat();
     Some(Crossing {
-        from: format!("{} · {send} · {channel}", r.device_name),
-        to: format!("→ {to}"),
+        from: [&r.device_name, " · ", &send, " · ", &channel].concat(),
+        to: ["→ ", &to].concat(),
         state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
         then,
         label,
         short,
-        own: r.kind == RowKind::Engine && r.device == device,
+        own: is_own(&r, &device, output),
     })
+}
+
+/// [`Crossing::own`] of a row on `output` of `device`.
+fn is_own(r: &RowAt, device: &str, output: u16) -> bool {
+    r.kind == RowKind::Engine && r.device == device && !super::blocks::is_block(output)
 }
 
 /// A receive in words: "{receiver} {output}".
 pub(super) fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
+    if let Some((line, channel)) = receiver.and_then(|d| super::blocks::block_at(d, output)) {
+        // The Dante device's own name: the computer that sends to it is not where it is heard.
+        return super::blocks::output_name(line, channel);
+    }
     let out_name = receiver
-        .and_then(|d| super::lines::port(d, output).map(|p| p.name))
+        .and_then(|d| super::blocks::port(d, output).map(|p| p.name))
         .unwrap_or_else(|| format!("Out {output}"));
-    format!("{name} {out_name}")
+    [&name, " ", &out_name].concat()
 }
 
 /// v2's cell aria-label: the short words, then on with the route's words (and its reason when
 /// it is not playing), or off.
 fn label_words(short: &str, route: Option<&Status>) -> String {
     match route {
-        Some(s) => format!(
-            "{short}: on, {}{}",
-            s.words.to_lowercase(),
-            if s.reason.is_empty() || s.kind == StatusKind::Playing {
-                String::new()
-            } else {
-                format!(" ({})", s.reason)
-            }
-        ),
-        None => format!("{short}: off"),
+        Some(s) => {
+            let quiet = s.reason.is_empty() || s.kind == StatusKind::Playing;
+            let why = match quiet {
+                true => [""; 3],
+                false => [" (", &s.reason, ")"],
+            };
+            [short, ": on, ", &s.words.to_lowercase(), &why.concat()].concat()
+        }
+        None => [short, ": off"].concat(),
     }
 }
 
@@ -265,11 +275,12 @@ pub fn labels(
     for (i, (key, _, _)) in all_cols.iter().enumerate() {
         col_at.or_insert(key.as_str(), i);
     }
-    let to: Vec<Option<(&str, String)>> = cols
+    let to: Vec<Option<(&str, u16, String)>> = cols
         .iter()
         .map(|c| {
             let (_, device, output) = &all_cols[*col_at.get(c.as_str())?];
-            Some((device.as_str(), receive_words(devices, device, *output)))
+            let to = receive_words(devices, device, *output);
+            Some((device.as_str(), *output, to))
         })
         .collect();
     rows.iter()
@@ -280,10 +291,10 @@ pub fn labels(
             cols.iter()
                 .zip(&to)
                 .map(|(col, to)| {
-                    let (r, from, (device, to)) = (r?, from.as_ref()?, to.as_ref()?);
+                    let (r, from, (device, output, to)) = (r?, from.as_ref()?, to.as_ref()?);
                     let route = routes.and_then(|cs| cs.get(col));
-                    let own = r.kind == RowKind::Engine && r.device == *device;
-                    Some((label_words(&format!("{from} → {to}"), route), own))
+                    let label = label_words(&[from, " → ", to].concat(), route);
+                    Some((label, is_own(r, device, *output)))
                 })
                 .collect()
         })
@@ -328,7 +339,7 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             let gone = |x: &&Device| x.id == c.from && !x.reachable;
             if let Some(x) = devices.iter().find(gone).filter(|_| c.shared && !c.on) {
                 return Tap::Plan {
-                    plan: Err(format!("{} is not reachable", x.name)),
+                    plan: Err([&x.name, " is not reachable"].concat()),
                     also: String::new(),
                     device: c.device,
                 };

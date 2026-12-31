@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What each channel of an open Dante line carries: the taps of its relay, kept as the core said
-//! ([`LineRoutes`]) once a pass, and what comes of it told back ([`Carried`]).
+//! What each channel of an open Dante output block carries: the taps of its relay, kept as the core
+//! said ([`LineRoutes`]) once a pass, and what comes of it told back ([`Carried`]).
 //!
 //! A tap is taken a shift and a packet before it is given to the relay, since a channel that nobody
 //! used has nothing from before: the source before plays on until then, so that a change of route, or
-//! a session that takes the place of another, has no hole. (With Anyway Stream before 0.1.0-beta.17 it
-//! has one of about 2 ms: its relay takes a source just set for one that has stopped, until the next
-//! packet.) But no longer than [`CHANGE_NS`]: a person chose another source, and the old one is not to
-//! stay on the air for that.
+//! a session that takes the place of another, has no hole. One that nobody received yet has to bring
+//! as much first, and the session of the source before is kept for as long
+//! ([`Runner::end_line_source`]). But no longer than [`CHANGE_NS`]: a person chose another source, and
+//! the old one is not to stay on the air for that.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +25,9 @@ use crate::send_runner::SendPath;
 const CHANGE_NS: i64 = 2_000_000_000;
 /// A packet of a line, and of most sources: 1 ms.
 const PACKET_NS: i64 = 1_000_000;
+/// A tap set later than this after it was taken is taken anew: a relay takes one that was taken less than
+/// a second ago, and whose source has brought something since, for one that runs.
+const TAP_NS: i64 = 500_000_000;
 
 /// A channel of a source: its subscription's ID, and the channel, from 1.
 type From = (u32, u16);
@@ -130,6 +133,8 @@ impl Relays {
                 late: n.late,
                 lost: n.lost,
                 not_held: n.not_held,
+                // The runner's to say (Engine::read_send_reports).
+                late_ms: None,
             });
             out.push((id, generation, all.collect()));
         }
@@ -155,7 +160,11 @@ impl Channel {
         let since = *self.changing_ns.get_or_insert(now_ns);
         match want {
             None => (self.next, self.no_tap) = (None, Some("it has no session yet".into())),
-            Some(key) if self.next.as_ref().is_some_and(|(k, ..)| *k == key) => {}
+            Some(key)
+                if self
+                    .next
+                    .as_ref()
+                    .is_some_and(|(k, _, at)| *k == key && now_ns < at + TAP_NS) => {}
             Some(key) => match runner.line_tap(from.0, key.1, from.1) {
                 Ok(tap) => {
                     // In place of silence there is nothing to wait for.
@@ -166,7 +175,9 @@ impl Channel {
                 Err(why) => (self.next, self.no_tap) = (None, Some(why)),
             },
         }
-        if self.next.as_ref().is_some_and(|(.., at)| now_ns >= *at) {
+        // The one before is still on the air until the new one has what a relay needs of it.
+        let ready = has.is_none() || runner.line_is_ready(from.0, ready_ns, now_ns);
+        if ready && self.next.as_ref().is_some_and(|(.., at)| now_ns >= *at) {
             self.on = self.next.take().map(|(key, tap, _)| (key, tap));
             (self.changing_ns, self.no_tap) = (None, None);
             return true;

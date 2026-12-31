@@ -103,7 +103,9 @@ fn choose(kind: &str, name: &str) {
 
 /// The `node.description` of the node named `name`, if there is one.
 fn description(name: &str) -> Option<String> {
-    let out = tool("pw-cli", &["info", name]);
+    // Not `tool`: asked for until it is there, and pw-cli says "Error" of a node it doesn't know yet.
+    let out = Command::new("pw-cli").args(["info", name]).output().ok()?;
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
     let line = out.lines().find(|l| l.contains("node.description = "))?;
     Some(line.split('"').nth(1)?.to_string())
 }
@@ -803,7 +805,17 @@ fn each_stream_plays_to_its_own_output_and_nowhere_else() {
     let usb_node = format!("anyway_route.out.{block}");
     let stays = |what: &str, speakers: &[&str], usb: &[&str]| {
         let now = || (plays_to(SPEAKERS_NODE), plays_to(&usb_node));
-        until(what, || now().0 == speakers && now().1 == usb);
+        let start = Instant::now();
+        while now().0 != speakers || now().1 != usb {
+            // What is heard where, and what the system uses: without them a failure tells nothing.
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "not within five seconds: {what}: it is {:?}, the system uses {:?}",
+                now(),
+                default("audio.sink")
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(now().0, speakers, "{what}, a second later");
         assert_eq!(now().1, usb, "{what}, a second later");

@@ -273,7 +273,7 @@ Times are TAI read from the system clock.
   address given. One held back is answered 200 all the same (the parameters are the active ones),
   and the first of a run is said in the history. It is an activation all the same: IS-04's
   `version` rises and `activation_time` is its time, whether or not the stream was joined again.
-  How long the break is, measured between two engines on loopback, on the stream's own clock, ten
+  How long the break is, measured in 0.1.0-beta.8 between two engines on loopback, on the stream's own clock, ten
   times each: 180 to 190 ms of silence for a Receiver, 71 to 81 ms for a Sender.
   A Sender's is the same: its send is opened again on the same session and group. **The bound is
   for repeats only.** A request that changes something is always carried out, so a peer that may
@@ -441,7 +441,7 @@ With `--no-announce` or `--discovery sap` none is looked for.
 
 ## Not done (plainly)
 
-- **Dante lines** are no NMOS Senders.
+- **Dante output blocks** are no NMOS Senders.
 - **No TLS** (BCP-003-01) and **no authorization** (IS-10, BCP-003-02): anyone who can reach the
   port from an allowed network can read the node and patch the engine over IS-05, as with AES70
   today. Registries that ask for HTTPS or authorization are skipped.

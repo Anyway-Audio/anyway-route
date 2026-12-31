@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The system's Dante lines as one document (docs/dante-lines-file.md): the computers that carry
-//! them, the delay, each line with its receiver and what its channels carry. Every computer of a
-//! system keeps a copy, so what is written here means the same on each: a line is known by its
-//! `uid`, a source by its stream's name.
+//! The system's Dante output blocks as one document (docs/dante-lines-file.md): the computers that
+//! carry them, each block with its name, labels, delay, home and what its channels carry, and the
+//! blocks' order, which is their priority. Every computer of a system keeps a copy, so what is
+//! written here means the same on each: a block is known by its `uid`, a source by its stream's name.
+//! In Rust a block keeps the name of what it was before version 2, [`Line`]; version 1, beta.8's
+//! lines for one receiver each, is read by [`v1`].
 //!
-//! **Which copy is newer** is counted, not timed. The chain, and each line, hold a count of
+//! **Names** are compared by [`name_key`], as Dante Controller lists transmitters by name: "Stage
+//! Amps" is the name of "Stage amps".
+//!
+//! **Which copy is newer** is counted, not timed. The chain, the order and each line hold a count of
 //! persons' changes for each computer that made some, and the marks of the versions they came from
 //! ([`Past`]). A version is newer than another when it came from it: none of its counts is lower, and
 //! it names the other's mark. (Counts alone do not tell a computer that was put back to an old copy,
@@ -34,11 +39,29 @@ use crate::entry;
 use crate::ident::session_id_from;
 use crate::line::{self, Level};
 use crate::patch::{check_sdp, check_text, MAX_ROUTE_CHANNEL, SEND_PORT};
-use crate::profile::{audio_bytes, in_mb};
+use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::unit::{By, Likeness, Unit};
 
-/// The version of the document's form this program writes, and the newest it reads.
-pub const DOCUMENT_VERSION: u32 = 1;
+/// The version of the document's form this program writes, and the newest it reads. 1 is beta.8's
+/// lines, read as blocks ([`v1`]).
+pub const DOCUMENT_VERSION: u32 = 2;
+/// The sizes a new block may have, in channels (Task 0, MEASURED 12-29: a Dante receiver took any
+/// channel of an 8-channel flow). A block read from version 1 keeps the size its line had, 1 to 8.
+pub const BLOCK_SIZES: [u16; 4] = [1, 2, 4, 8];
+/// What a block read from a version 1 line is called (Task 0, MEASURED 12-29: Dante Controller kept
+/// a subscription when the session's name changed).
+pub const MIGRATED_NAME: MigratedName = MigratedName::Receiver;
+/// What a block's description says it is (`a=keywds`), in Anyway Stream's words too. Never with the word
+/// "Dante": Dante Controller takes such a session for one of a Dante device's own and does not list it
+/// (measured 2026-12-30: "Anyway Dante out" is not listed, "Anyway out" is).
+pub const BLOCK_KEYWORDS: &str = "Anyway out";
+/// Whether a block's labels are written in its description (`i=`), as a Dante device writes its own
+/// (firmware 4.3.0). Dante Controller lists the session and shows the channels' numbers all the same.
+pub const LABELS_IN_SDP: bool = true;
+/// The bytes of a block's name at most.
+pub const MAX_NAME_BYTES: usize = 63;
+/// The bytes of a channel's label at most.
+pub const MAX_LABEL_BYTES: usize = 40;
 /// The rules by which packets are made that this program knows. 1: L24 at 48 kHz, 48 frames a
 /// packet; a packet's sequence number is its first media frame divided by 48, by the full count;
 /// the SSRC is the first four bytes of the line's `uid` (1 when they are zero).
@@ -48,7 +71,7 @@ pub const MAX_LINE_CHANNELS: u16 = 8;
 /// The computers in a chain at most.
 pub const MAX_CHAIN: usize = 16;
 /// The lines a document holds at most, run or not: two systems' halves may join to more than one
-/// computer carries ([`crate::profile::Profile::lines`]).
+/// computer carries ([`crate::profile::Profile::blocks`]).
 pub const MAX_LINES_HELD: usize = 256;
 /// The removed lines remembered at most; past it the smallest `uid` goes.
 pub const MAX_GONE: usize = 1024;
@@ -72,6 +95,45 @@ pub const DANTE_AES67_LATENCY_MS: u16 = 2;
 pub const MOST_NUMBER: u16 = 3_190;
 /// A line's name, before its number.
 pub const LINE_NAME: &str = "Anyway Out";
+
+/// How a block read from a version 1 line is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigratedName {
+    /// "Anyway Out 3", the session's name as it was.
+    LineName,
+    /// After its receiver; of two receivers of one name, the second's gets " 2".
+    Receiver,
+}
+
+/// What kind of engine a computer of the chain is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// On a Pi or a small device.
+    #[default]
+    Node,
+    /// On a PC.
+    Conductor,
+}
+
+/// Which of two conductors takes over first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rank {
+    #[default]
+    None,
+    Primary,
+    Secondary,
+}
+
+pub mod v1;
+
+/// What tells two names apart for a person reading a list: not case, not spaces around them, not
+/// how many between their words. One function for every check of a name.
+pub fn name_key(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
 
 /// An identity of 16 bytes, written as 32 lower-case hexadecimal digits: a computer's or a
 /// receiver's device ID, a line's `uid`, a system's number.
@@ -236,6 +298,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "is_no_number")]
     pub last_number: u16,
     pub chain: Chain,
+    /// The blocks' priority, top first.
+    pub order: Order,
     /// By number, then `uid`.
     #[serde(default, rename = "line", skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Line>,
@@ -246,6 +310,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_chains: Vec<Chain>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_orders: Vec<Order>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_lines: Vec<Line>,
 }
 
@@ -254,7 +320,11 @@ pub struct Document {
 pub struct Chain {
     /// By which rules packets are made ([`RULES`]): all the computers that send must know them.
     pub rules: u32,
-    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`].
+    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`]. Version 1's: each
+    /// block sends by its own [`Line::delay_ms`], and nothing sends by this or changes it any more;
+    /// written only where it is not the first of them (expand, then contract: it goes with its last
+    /// reader).
+    #[serde(default = "first_delay", skip_serializing_if = "is_first_delay")]
     pub delay_ms: u16,
     /// The computers that carry the lines, first to last. The first version knows one.
     pub computers: Vec<Computer>,
@@ -264,10 +334,65 @@ pub struct Chain {
     pub past: Past,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+fn first_delay() -> u16 {
+    DELAYS_MS[0]
+}
+
+fn is_first_delay(ms: &u16) -> bool {
+    *ms == DELAYS_MS[0]
+}
+
+/// An engine of the chain, as it wrote itself in when it joined.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Computer {
     pub id: Id,
     pub name: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: Kind,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rank: Rank,
+    /// The blocks it sends at most; 0: the ordinary profile's ([`Computer::limits`]).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub max_blocks: u16,
+    /// Their channels at most; 0: the ordinary profile's.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub max_channels: u16,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+impl Computer {
+    /// The blocks, and their channels, it sends at most.
+    pub fn limits(&self) -> (usize, usize) {
+        let ordinary = Profile::Ordinary;
+        let or = |n: u16, of: usize| if n == 0 { of } else { usize::from(n) };
+        (
+            or(self.max_blocks, ordinary.blocks()),
+            or(self.max_channels, ordinary.block_channels()),
+        )
+    }
+}
+
+/// The blocks' priority, top first: which are kept first when engines go offline. One setting of
+/// the system, a version as the chain is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Order {
+    /// Blocks by `uid`, top first; one removed since is passed over, and one it does not name comes
+    /// after those it does ([`Document::block_order`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<Id>,
+    /// How often a person pressed Rebalance.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rebalance: u64,
+    /// The one block the last of those was for: dragged above one that plays, it takes over, and no
+    /// other block moves for it but what it displaces. None: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Id>,
+    pub changes: Changes,
+    pub by: Id,
+    pub past: Past,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -288,6 +413,21 @@ pub struct Line {
     /// changed elsewhere (the chain): the higher one holds, whoever stands first by then.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub confirmed: u64,
+    /// What Dante Controller lists it by, its session's name ([`name_key`]).
+    pub name: String,
+    /// One for each channel; "" where there is none.
+    pub labels: Vec<String>,
+    /// From a source's timestamp to the receiver's output: one of [`DELAYS_MS`].
+    pub delay_ms: u16,
+    /// The engine that sends it, where that is heard.
+    pub home: Id,
+    /// A person's word that its receiver is set up in Dante Controller ([`Line::is_set_up`]), or that it
+    /// is to be; nobody checked it. None in a file before 0.1.0-beta.9, and an older program passes over
+    /// it; a block has no receiver, and none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_up: Option<bool>,
+    /// A beta.8 line's, read from its file (version 1) alone: a block has none, and none is written.
+    #[serde(default, skip_serializing_if = "Receiver::is_none")]
     pub receiver: Receiver,
     /// By channel.
     #[serde(default, rename = "route", skip_serializing_if = "Vec::is_empty")]
@@ -295,7 +435,7 @@ pub struct Line {
 }
 
 /// The Dante device a line is for.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Receiver {
     /// As [`crate::unit::Unit::device`] has it: Dante's 8 bytes, then 8 zero bytes.
     pub device: Id,
@@ -358,10 +498,10 @@ pub enum LineError {
         needs: u64,
         most: u64,
     },
-    /// Of two devices of this name, a line carries the other one already: that line, the name, and
-    /// where that device is.
+    /// Of two devices of this name, a block carries the other one already: that block's name, the
+    /// name, and where that device is.
     Namesake {
-        line: u16,
+        line: String,
         stream: String,
         at: Ipv4Addr,
     },
@@ -377,7 +517,7 @@ pub enum LineError {
     /// It announces no device ID, so it could not be told from another of its name.
     NoIdentity,
     BadText(&'static str),
-    /// The source is a Dante line, of this system or another.
+    /// The source is a Dante output block, of this system or another.
     Loop,
     /// The source is not announced, and not known as one of the lines'.
     NoSource(String),
@@ -418,8 +558,40 @@ pub enum LineError {
     Unreadable(String),
     /// The engine has no network address, which a line's session names.
     NoAddress,
-    /// The engine does not carry Dante lines.
+    /// The engine does not carry Dante output blocks.
     NotHere,
+    /// A new block has 1, 2, 4 or 8 channels ([`BLOCK_SIZES`]).
+    BadSize(u16),
+    /// A block's name is empty, past [`MAX_NAME_BYTES`] or not text.
+    BadName,
+    /// A channel's label is past [`MAX_LABEL_BYTES`], not text, or has a comma, CR or LF.
+    BadLabel,
+    /// Another block, or a stream announced, has a name like the one given ([`name_key`]); this is
+    /// the other's own name.
+    NameTaken(String),
+    /// The engine of this name sends `of` blocks already, the most.
+    TooManyBlocks {
+        on: String,
+        of: usize,
+    },
+    /// The same for their channels.
+    TooManyChannels {
+        on: String,
+        of: usize,
+    },
+    /// The engine is the home of these blocks.
+    HomeOfBlocks(Vec<String>),
+    /// The engine is the only one of the chain that can carry these blocks.
+    OnlyCarrier(Vec<String>),
+    /// An order names a block twice, or one that is not there.
+    BadOrder,
+    /// The engine of this name could send nothing now ([`Presence::cannot_send`]).
+    ///
+    /// [`Presence::cannot_send`]: super::peers::Presence::cannot_send
+    CannotSend(String),
+    /// This block was dragged over one that plays, and no engine could send it with its sources, though
+    /// every block below it went silent.
+    NoPlaceFor(String),
 }
 
 /// The words of a refusal.
@@ -438,56 +610,56 @@ impl LineError {
     pub fn line(&self) -> line::Line {
         let numbered = |n: &u16| line::name(line_name(*n));
         match self {
-            LineError::TooManyLines { of } => refusal!("{} of {} Dante lines in use", of, of),
+            LineError::TooManyLines { of } => refusal!("{} of {} Dante output blocks in use", of, of),
             LineError::TooManySources { of } => refusal!(
-                "the Dante lines carry {} different sources already, the most",
+                "the Dante output blocks carry {} different sources already, the most",
                 of
             ),
             LineError::LinesPast { lines, of } => refusal!(
-                "there would be {} Dante lines, and this computer sends {}: remove {} first, or let another computer carry them",
+                "there would be {} Dante output blocks, and this engine sends {}: remove {} first, or let another engine send them",
                 lines,
                 of,
                 lines.saturating_sub(*of)
             ),
             LineError::SourcesPast { sources, of } => refusal!(
-                "the Dante lines would carry {} different sources, and this computer receives {} for them: take {} away first, or let another computer carry them",
+                "the Dante output blocks would carry {} different sources, and this engine receives {} for them: take {} away first, or let another engine send them",
                 sources,
                 of,
                 sources.saturating_sub(*of)
             ),
             LineError::NoRoom { needs, most } => refusal!(
-                "the audio of the Dante lines' sources would take {} MB, and this computer has {} MB for it: use fewer of their channels, or let another computer carry the lines",
+                "the audio of the Dante output blocks' sources would take {} MB, and this engine has {} MB for it: use fewer of their channels, or let another engine send the blocks",
                 line::Built(in_mb(*needs)),
                 line::Built(in_mb(*most))
             ),
             LineError::Namesake { line, stream, at } => refusal!(
                 "{} carries the other {}, the one at {}: take that away there first, or give one of the two another name",
-                numbered(line),
+                line::name(line),
                 line::name(stream),
                 at
             ),
             LineError::NotSaved(why) => {
-                refusal!("the Dante lines could not be saved: {}", line::other(why)).at(Level::Error)
+                refusal!("the Dante output blocks could not be saved: {}", line::other(why)).at(Level::Error)
             }
-            LineError::UnknownLine => refusal!("there is no such Dante line"),
-            LineError::UnknownChannel(c) => refusal!("the Dante line has no channel {}", c),
+            LineError::UnknownLine => refusal!("there is no such Dante output block"),
+            LineError::UnknownChannel(c) => refusal!("the Dante output block has no channel {}", c),
             LineError::BadChannels(n) => refusal!(
-                "a Dante line has 1 to {} channels, not {}",
+                "a Dante output block has 1 to {} channels, not {}",
                 MAX_LINE_CHANNELS,
                 n
             ),
             LineError::BadDelay(ms) => refusal!("the delay is 5 or 10 ms, not {}", ms),
-            LineError::BadChain => refusal!("one computer carries the Dante lines"),
-            LineError::Paired(n) => refusal!("it has a line already: {}", numbered(n)),
+            LineError::BadChain => refusal!("the chain is not one that can be: 1 to {} engines, each once, one primary at most", MAX_CHAIN),
+            LineError::Paired(n) => refusal!("it has a block already: {}", numbered(n)),
             LineError::NoIdentity => {
                 refusal!("it announces no device ID, so it could not be told from another of its name")
             }
             LineError::BadText(what) => refusal!("the {} is empty, too long or not text", what),
-            LineError::Loop => refusal!("a Dante line cannot carry a Dante line"),
+            LineError::Loop => refusal!("a Dante output block cannot carry a Dante output block"),
             LineError::NotThatOne => refusal!("another device has that name by now"),
-            LineError::Looking(s) => refusal!("Looking for other lines first ({} s)", s),
+            LineError::Looking(s) => refusal!("Looking for other blocks first ({} s)", s),
             LineError::OtherSystem(id) => refusal!(
-                "these are another system's lines ({}): to take them, remove the lines here first",
+                "these are another system's blocks ({}): to take them, remove the blocks here first",
                 line::id(id)
             ),
             LineError::NoSource(name) => {
@@ -498,36 +670,83 @@ impl LineError {
                 numbered(n)
             ),
             LineError::Ahead => refusal!("its counts of changes are out of range"),
-            LineError::Empty => refusal!("it has no lines"),
+            LineError::Empty => refusal!("it has no blocks"),
             LineError::TooLong { most } => refusal!("it is longer than {} bytes", most),
             LineError::SameAddress(n) => refusal!(
-                "another line has the address of {} too: remove one of the two first",
+                "another block has the address of {} too: remove one of the two first",
                 numbered(n)
             ),
             LineError::NotCarrier(who) => {
-                refusal!("{} carries the Dante lines: add it there", line::name(who))
+                refusal!("{} carries the Dante output blocks: add it there", line::name(who))
             }
             LineError::Elsewhere { at, line } => refusal!(
-                "{} carries the Dante lines ({}): add it there. When that computer is off for good, its lines are forgotten here within five minutes",
+                "{} carries the Dante output blocks ({}): add it there. When that engine is off for good, its blocks are forgotten here within five minutes",
                 at,
                 line::name(line)
             ),
             LineError::StillSent(at) => refusal!(
-                "{} sends them, and one computer does: stop it there first, or switch that computer off",
+                "{} sends them, and one engine does: stop it there first, or switch it off",
                 at
             ),
-            LineError::NobodyHere => refusal!("no computer found here has that ID"),
+            LineError::NobodyHere => refusal!("no engine found here has that ID"),
             LineError::NoDocument(Some(who)) => refusal!(
-                "one computer carries the Dante lines, {}, and no document changes that",
+                "one engine carries the Dante output blocks, {}, and no document changes that",
                 line::name(who)
             ),
             LineError::NoDocument(None) => {
-                refusal!("one computer carries the Dante lines: add them on the one that is to")
+                refusal!("one engine carries the Dante output blocks: add them on the one that is to")
             }
             LineError::Newer(why) => refusal!("{}", why),
             LineError::Unreadable(why) => refusal!("{}", line::other(why)),
-            LineError::NoAddress => refusal!("this computer has no network address"),
-            LineError::NotHere => refusal!("this engine carries no Dante lines"),
+            LineError::NoAddress => refusal!("this engine has no network address"),
+            LineError::NotHere => refusal!("this engine carries no Dante output blocks"),
+            LineError::BadSize(n) => refusal!(
+                "a Dante output block has 1, 2, 4 or 8 channels, not {}",
+                n
+            ),
+            LineError::BadName => refusal!(
+                "a block's name is 1 to {} bytes of text",
+                MAX_NAME_BYTES
+            ),
+            LineError::BadLabel => refusal!(
+                "a channel's label is up to {} bytes of text, without a comma or a line break",
+                MAX_LABEL_BYTES
+            ),
+            LineError::NameTaken(name) => refusal!(
+                "a name like {} is taken: Dante Controller would list the two alike. Give the block another name",
+                line::name(name)
+            ),
+            LineError::TooManyBlocks { on, of } => refusal!(
+                "{} of {} Dante output blocks on {}. Add a conductor, or put the block on another engine",
+                of,
+                of,
+                line::name(on)
+            ),
+            LineError::TooManyChannels { on, of } => refusal!(
+                "{} of {} Dante output channels on {}. Add a conductor, or put the block on another engine",
+                of,
+                of,
+                line::name(on)
+            ),
+            LineError::HomeOfBlocks(names) => refusal!(
+                "it is the home of {}: give them another home first",
+                line::name(names.join(", "))
+            ),
+            LineError::OnlyCarrier(names) => refusal!(
+                "it is the only engine that can carry {}: add another first",
+                line::name(names.join(", "))
+            ),
+            LineError::BadOrder => {
+                refusal!("the order names a block twice, or one that is not there")
+            }
+            LineError::CannotSend(name) => refusal!(
+                "{} cannot send now: it has no PTP clock, or no wired network",
+                line::name(name)
+            ),
+            LineError::NoPlaceFor(name) => refusal!(
+                "no engine has room for {} and its sources, though those below it went silent",
+                line::name(name)
+            ),
         }
     }
 }
@@ -549,8 +768,8 @@ pub enum ReadError {
 pub struct Avoid<'a> {
     pub groups: BTreeSet<Ipv4Addr>,
     pub sessions: Vec<u64>,
-    /// Whether a stream of this name is announced.
-    pub name: &'a dyn Fn(&str) -> bool,
+    /// Asked with a [`name_key`]: the exact name of the stream announced under it, if any.
+    pub name: &'a dyn Fn(&str) -> Option<String>,
 }
 
 /// Whose version holds after [`Document::merge`].
@@ -567,14 +786,18 @@ pub enum Holds {
 /// What this computer takes at most of a document it is given.
 #[derive(Clone, Copy, Debug)]
 pub struct Most {
-    /// Bytes that the received audio of its sources takes, where it carries the lines.
+    /// Bytes that the received audio of its sources takes, where it alone carries the lines.
     pub audio: u64,
-    /// Different sources, where it carries the lines.
+    /// Different sources, where it alone carries the lines.
     pub sources: usize,
-    /// Lines, where it carries them.
+    /// Lines, where it alone carries them.
     pub lines: usize,
     /// Bytes of the text it passes on.
     pub bytes: usize,
+    /// Blocks it sends, where it is their home.
+    pub blocks: usize,
+    /// Their channels.
+    pub channels: usize,
 }
 
 /// A part of the document that is changed as a whole.
@@ -600,6 +823,22 @@ impl Version for Chain {
         self.clone()
     }
     fn learn(&mut self, _: &Chain) {}
+    fn of(&self) -> Id {
+        Id::default()
+    }
+}
+
+impl Version for Order {
+    fn changes(&self) -> &Changes {
+        &self.changes
+    }
+    fn past(&self) -> &Past {
+        &self.past
+    }
+    fn chosen(&self) -> Order {
+        self.clone()
+    }
+    fn learn(&mut self, _: &Order) {}
     fn of(&self) -> Id {
         Id::default()
     }
@@ -701,7 +940,14 @@ impl Line {
         self.routes.iter().find(|r| r.channel == channel)
     }
 
-    /// Whether a person chose the same in both: the receiver, and what each channel carries.
+    /// Whether a person said that its receiver is set up in Dante Controller. A route says nothing of
+    /// it, but for a line made before the word was kept: one that is in use is not asked for.
+    pub fn is_set_up(&self) -> bool {
+        self.set_up.unwrap_or(!self.routes.is_empty())
+    }
+
+    /// Whether a person chose the same in both: the name, labels, delay, home, receiver, and what
+    /// each channel carries.
     pub fn says_the_same(&self, other: &Line) -> bool {
         let of = |l: &Line| -> Vec<(u16, String, u16)> {
             let routes = l.routes.iter();
@@ -709,7 +955,11 @@ impl Line {
                 .map(|r| (r.channel, r.stream.clone(), r.from))
                 .collect()
         };
-        self.receiver.device == other.receiver.device && of(self) == of(other)
+        let set = |l: &Line| {
+            let named = (l.name.clone(), l.labels.clone());
+            (named, l.delay_ms, l.home, l.receiver.device)
+        };
+        set(self) == set(other) && of(self) == of(other)
     }
 
     /// The SSRC of its packets (rules 1).
@@ -763,8 +1013,24 @@ impl Line {
                 self.channels
             ));
         }
-        if self.receiver.device.is_none() {
-            return fail("its receiver has no device ID".into());
+        if check_name(&self.name).is_err() || self.name.trim() != self.name {
+            return fail("its name is empty, too long or not text".into());
+        }
+        if self.labels.len() != usize::from(self.channels) {
+            return fail(format!(
+                "{} labels for {} channels",
+                self.labels.len(),
+                self.channels
+            ));
+        }
+        if self.labels.iter().any(|l| check_label(l).is_err()) {
+            return fail("a label is too long or not text".into());
+        }
+        if !DELAYS_MS.contains(&self.delay_ms) {
+            return fail(format!("delay_ms {} is not 5 or 10", self.delay_ms));
+        }
+        if self.home.is_none() {
+            return fail("it has no home".into());
         }
         let text = |what, t: &str| check_text(what, t).map_err(|e| format!("line {n}: {e}"));
         text("receiver's name", &self.receiver.name)?;
@@ -802,6 +1068,28 @@ pub fn line_name(number: u16) -> String {
     format!("{LINE_NAME} {number}")
 }
 
+/// A block's name as a person may give it, without the spaces around it.
+fn check_name(name: &str) -> Result<&str, LineError> {
+    let name = name.trim();
+    let ok = !name.is_empty() && name.len() <= MAX_NAME_BYTES && check_text("name", name).is_ok();
+    ok.then_some(name).ok_or(LineError::BadName)
+}
+
+/// A channel's label: also no comma, which Anyway Stream's list of them would split at.
+fn check_label(label: &str) -> Result<(), LineError> {
+    let ok = label.len() <= MAX_LABEL_BYTES
+        && !label.contains([',', '\r', '\n'])
+        && check_text("label", label).is_ok();
+    ok.then_some(()).ok_or(LineError::BadLabel)
+}
+
+impl Receiver {
+    /// None: a block's.
+    pub fn is_none(&self) -> bool {
+        self.device.is_none()
+    }
+}
+
 /// Whether two units, as [`crate::unit::Unit::to_text`] writes them, are told apart. False where one
 /// is not known.
 pub fn is_another_unit(a: Option<&str>, b: Option<&str>) -> bool {
@@ -831,17 +1119,38 @@ fn unit_picked(session: Session) -> String {
     unit.to_text()
 }
 
-/// Whether a stream of this name is a Dante line, of whatever system: no other is named so.
-pub fn is_line_name(name: &str) -> bool {
+/// Whether a name is one that beta.8 gave its lines, "Anyway Out 3": none other is named so by us.
+pub fn is_legacy_name(name: &str) -> bool {
     let number = name.strip_prefix(LINE_NAME).map(str::trim_start);
     let number = number.and_then(|n| n.parse::<u16>().ok());
     number.is_some_and(|n| line_name(n) == name)
 }
 
+/// What a description says it is (`a=keywds`): the one place that reads it. None where it does not
+/// parse, or says nothing.
+pub fn keywords_of(sdp: &str) -> Option<String> {
+    Sdp::parse(sdp).ok()?.keywords().map(str::to_string)
+}
+
+/// Whether a stream is a Dante output block, of whatever system: its description says so
+/// ([`BLOCK_KEYWORDS`]), whatever its name. One whose description says nothing is a block by its
+/// name alone, as beta.8's lines were ("Anyway Out 3"; until the release after the next, F9).
+pub fn is_block(name: &str, keywords: Option<&str>) -> bool {
+    match keywords {
+        Some(words) => words == BLOCK_KEYWORDS,
+        None => is_legacy_name(name),
+    }
+}
+
 impl Chain {
     /// Whether a person chose the same in both.
     pub fn says_the_same(&self, other: &Chain) -> bool {
-        let ids = |c: &Chain| c.computers.iter().map(|c| c.id).collect::<Vec<_>>();
+        let ids = |c: &Chain| {
+            c.computers
+                .iter()
+                .map(|c| (c.id, c.rank))
+                .collect::<Vec<_>>()
+        };
         self.delay_ms == other.delay_ms && ids(self) == ids(other)
     }
 
@@ -850,6 +1159,36 @@ impl Chain {
             return Err(format!("delay_ms {} is not 5 or 10", self.delay_ms));
         }
         check_computers(&self.computers).map_err(|e| format!("chain: {e}"))?;
+        check_changes(&self.changes, self.by)?;
+        self.past.check(&self.changes)
+    }
+
+    /// The mark of the version it has become.
+    fn mark(&mut self) {
+        self.past.mark = Mark {
+            count: changes_in(&self.changes),
+            id: 0,
+        };
+        self.past.mark.id = hash(&tie(self));
+    }
+}
+
+impl Order {
+    fn check(&self) -> Result<(), String> {
+        let fail = |why: &str| Err(format!("the order: {why}"));
+        if self.blocks.len() > MAX_LINES_HELD {
+            return fail("more blocks than a document holds");
+        }
+        let mut seen = BTreeSet::new();
+        if self.blocks.iter().any(|b| b.is_none() || !seen.insert(*b)) {
+            return fail("a block is there twice, or has no uid");
+        }
+        if self.rebalance > MAX_COUNT {
+            return fail("its count of Rebalance is out of range");
+        }
+        if self.scope.is_some_and(|b| b.is_none()) {
+            return fail("the block that takes over has no uid");
+        }
         check_changes(&self.changes, self.by)?;
         self.past.check(&self.changes)
     }
@@ -894,7 +1233,16 @@ impl Document {
                 computers: vec![Computer {
                     id: own,
                     name: crate::patch::cut_text(name).to_string(),
+                    ..Computer::default()
                 }],
+                changes: Changes::from([(own, 1)]),
+                by: own,
+                past: Past::default(),
+            },
+            order: Order {
+                blocks: Vec::new(),
+                rebalance: 0,
+                scope: None,
                 changes: Changes::from([(own, 1)]),
                 by: own,
                 past: Past::default(),
@@ -902,9 +1250,11 @@ impl Document {
             lines: Vec::new(),
             gone: Vec::new(),
             kept_chains: Vec::new(),
+            kept_orders: Vec::new(),
             kept_lines: Vec::new(),
         };
         doc.chain.mark();
+        doc.order.mark();
         doc
     }
 
@@ -920,7 +1270,10 @@ impl Document {
         if v.version > DOCUMENT_VERSION {
             return Err(ReadError::Newer(v.version));
         }
-        let mut doc: Document = toml::from_str(text).map_err(syntax)?;
+        let mut doc: Document = match v.version {
+            1 => v1::read(text, MIGRATED_NAME)?,
+            _ => toml::from_str(text).map_err(syntax)?,
+        };
         doc.check().map_err(ReadError::Contradicts)?;
         doc.settle();
         Ok(doc)
@@ -951,8 +1304,11 @@ impl Document {
         }
         self.chain.check()?;
         self.kept_chains.iter().try_for_each(Chain::check)?;
+        self.order.check()?;
+        self.kept_orders.iter().try_for_each(Order::check)?;
         if self.lines.len() > MAX_LINES_HELD
             || self.kept_chains.len() > MAX_KEPT
+            || self.kept_orders.len() > MAX_KEPT
             || self.gone.len() > MAX_GONE
         {
             return Err("more lines than a document holds".into());
@@ -989,6 +1345,10 @@ impl Document {
         if joined(chains.chain([&self.chain.changes])).len() >= MAX_CHANGERS {
             return Err("the chain: changed on too many computers".into());
         }
+        let orders = self.kept_orders.iter().map(|o| &o.changes);
+        if joined(orders.chain([&self.order.changes])).len() >= MAX_CHANGERS {
+            return Err("the order: changed on too many computers".into());
+        }
         if self.gone.iter().any(|g| uids.contains(g)) {
             return Err("a line is there and removed".into());
         }
@@ -1004,6 +1364,15 @@ impl Document {
         chains.sort_by_cached_key(|c| (place(&c.computers, c.by), c.by, tie(c)));
         self.chain = chains.remove(0);
         self.kept_chains = chains;
+
+        let mut orders = vec![self.order.clone()];
+        orders.append(&mut self.kept_orders);
+        let mut orders = newest(orders);
+        // By the chain that holds, as a line's versions are.
+        let computers = &self.chain.computers;
+        orders.sort_by_cached_key(|o| (place(computers, o.by), o.by, tie(o)));
+        self.order = orders.remove(0);
+        self.kept_orders = orders;
 
         let mut by_line: BTreeMap<Id, Vec<Line>> = BTreeMap::new();
         for line in self.lines.drain(..).chain(self.kept_lines.drain(..)) {
@@ -1049,7 +1418,9 @@ impl Document {
     fn top(&self) -> u64 {
         let lines = self.lines.iter().chain(&self.kept_lines);
         let chains = self.kept_chains.iter().chain([&self.chain]);
+        let orders = self.kept_orders.iter().chain([&self.order]);
         let all = lines.map(|l| &l.changes).chain(chains.map(|c| &c.changes));
+        let all = all.chain(orders.map(|o| &o.changes));
         all.flat_map(BTreeMap::values).copied().max().unwrap_or(0)
     }
 
@@ -1073,7 +1444,7 @@ impl Document {
         }
         let mut given = Document::parse(text).map_err(|e| match e {
             ReadError::Newer(v) => LineError::Newer(refusal!(
-                "version {} of the Dante lines is not known here",
+                "version {} of the Dante output blocks is not known here",
                 v
             )),
             ReadError::Syntax(why) | ReadError::Contradicts(why) => LineError::Unreadable(why),
@@ -1083,7 +1454,10 @@ impl Document {
         let rules = given.kept_chains.iter().map(|c| c.rules);
         let odd = rules.chain([given.chain.rules]).find(|r| *r != RULES);
         if let Some(r) = odd {
-            let why = refusal!("the rules {} of the Dante lines are not known here", r);
+            let why = refusal!(
+                "the rules {} of the Dante output blocks are not known here",
+                r
+            );
             return Err(LineError::Newer(why));
         }
         let on_air = here.filter(|d| d.is_carried_by(own));
@@ -1112,7 +1486,10 @@ impl Document {
                 (given, Holds::Given)
             }
         };
-        if on_air.is_some() || doc.is_carried_by(own) {
+        // In a chain of several each sends what the placement gives it, within its own limits; and
+        // each holds the whole document, the smallest too, or it could back nobody up.
+        let alone = doc.chain.computers.len() <= 1;
+        if alone && (on_air.is_some() || doc.is_carried_by(own)) {
             let (lines, sources) = (doc.lines.len(), doc.streams().len());
             if lines > most.lines.max(had.0) {
                 let of = most.lines;
@@ -1155,6 +1532,8 @@ impl Document {
         let mut both = self.clone();
         both.kept_chains.push(other.chain.clone());
         both.kept_chains.extend(other.kept_chains.iter().cloned());
+        both.kept_orders.push(other.order.clone());
+        both.kept_orders.extend(other.kept_orders.iter().cloned());
         both.kept_lines.extend(other.lines.iter().cloned());
         both.kept_lines.extend(other.kept_lines.iter().cloned());
         both.gone.extend(&other.gone);
@@ -1187,6 +1566,45 @@ impl Document {
         let chain = !self.chain.says_the_same(&merged.chain)
             && lost(&self.chain, own, self.chain.by, chains);
         (lines.map(|l| l.uid).collect(), chain)
+    }
+
+    /// What tells copies apart: the same on every engine that holds the same, whatever each has
+    /// learned for itself. FNV-1a of [`Document::chosen`]'s shared text.
+    pub fn digest(&self) -> u64 {
+        let text = self.chosen().to_shared_text().unwrap_or_default();
+        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// Every version's changes, summed: of the blocks, kept ones included, the chain and the order.
+    pub fn change_total(&self) -> u64 {
+        let lines = self
+            .lines
+            .iter()
+            .chain(&self.kept_lines)
+            .map(|l| &l.changes);
+        let chains = self
+            .kept_chains
+            .iter()
+            .chain([&self.chain])
+            .map(|c| &c.changes);
+        let orders = self
+            .kept_orders
+            .iter()
+            .chain([&self.order])
+            .map(|o| &o.changes);
+        let all = lines.chain(chains).chain(orders);
+        all.fold(0, |a, c| a.saturating_add(changes_in(c)))
+    }
+
+    /// Whether the order of blocks was changed last on computer `own` and is in `merged` neither as
+    /// a version nor named as one that led there, as [`Document::overtaken`] tells it of the chain.
+    pub fn order_overtaken(&self, own: Id, merged: &Document) -> bool {
+        let mark = self.order.past.mark;
+        let mut then = std::iter::once(&merged.order).chain(&merged.kept_orders);
+        let lost = !then.any(|t| t.past.mark == mark || t.past.before.contains(&mark));
+        self.order.by == own && self.order.blocks != merged.order.blocks && lost
     }
 
     /// Without what is learned and what is this copy's own, to compare copies by.
@@ -1253,7 +1671,12 @@ impl Document {
     fn is_a_line(&self, sdp: Option<&str>) -> bool {
         let at = sdp.and_then(|t| Sdp::parse(t).ok());
         let at = at.and_then(|s| s.streams().into_iter().next());
-        at.is_some_and(|s| self.lines.iter().any(|l| l.group == s.destination))
+        at.is_some_and(|s| self.is_ours(s.destination))
+    }
+
+    /// Whether `group` is the address of one of this system's blocks.
+    pub fn is_ours(&self, group: Ipv4Addr) -> bool {
+        self.lines.iter().any(|l| l.group == group)
     }
 
     /// One change by a person on computer `own`: the newest of all, whatever was kept beside it.
@@ -1272,17 +1695,34 @@ impl Document {
     }
 
     /// The version of a line that holds goes on, by what a person changed elsewhere on computer
-    /// `own`; what is kept beside it stays kept.
+    /// `own`; what is kept beside it and says something else stays kept. Kept versions that say
+    /// the same as the one that holds (each engine carried it on apart) become part of it, as
+    /// nothing a person chose is lost by that: else every change of the chain made apart would add
+    /// one more, until the document holds no more of them.
     fn go_on(&mut self, own: Id, uid: Id) {
-        let kept = self.kept_lines.iter().filter(|l| l.uid == uid);
-        let over = kept.map(|l| l.confirmed).max();
-        if let Some(l) = self.lines.iter_mut().find(|l| l.uid == uid) {
-            l.past = Past::after(std::iter::once(&l.past));
-            count(&mut l.changes, own);
-            l.by = own;
-            l.confirmed = over.map_or(l.confirmed, |o| o.max(l.confirmed).saturating_add(1));
-            l.mark();
+        let Some(i) = self.lines.iter().position(|l| l.uid == uid) else {
+            return;
+        };
+        let holds = self.lines[i].clone();
+        let same = |l: &Line| l.uid == uid && l.says_the_same(&holds);
+        let (alike, kept): (Vec<Line>, Vec<Line>) = self.kept_lines.drain(..).partition(same);
+        self.kept_lines = kept;
+        let over = self.kept_lines.iter().filter(|l| l.uid == uid);
+        let over = over.map(|l| l.confirmed).max();
+        let l = &mut self.lines[i];
+        for a in &alike {
+            l.learn(a);
         }
+        l.past = Past::after(std::iter::once(&holds.past).chain(alike.iter().map(|a| &a.past)));
+        l.changes = joined(std::iter::once(&holds.changes).chain(alike.iter().map(|a| &a.changes)));
+        count(&mut l.changes, own);
+        l.by = own;
+        let confirmed = alike
+            .iter()
+            .map(|a| a.confirmed)
+            .fold(l.confirmed, u64::max);
+        l.confirmed = over.map_or(confirmed, |o| o.max(confirmed).saturating_add(1));
+        l.mark();
     }
 
     fn count_chain(&mut self, own: Id) {
@@ -1301,49 +1741,28 @@ impl Document {
         self.settle();
     }
 
-    /// A line for `receiver`, silent, made on computer `own` at address `origin`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_line(
-        &mut self,
+    /// A new line or block, not yet marked: a number, session, group and `uid` that nobody has. Its
+    /// name is its number's, its home the computer it is made on. None when every number is taken.
+    fn made(
+        &self,
         own: Id,
         origin: Ipv4Addr,
-        receiver: Receiver,
         channels: u16,
-        most: usize,
         avoid: &Avoid<'_>,
         random: &mut dyn FnMut() -> u64,
-    ) -> Result<Id, LineError> {
-        if !(1..=MAX_LINE_CHANNELS).contains(&channels) {
-            return Err(LineError::BadChannels(channels));
-        }
-        if receiver.device.is_none() {
-            return Err(LineError::NoIdentity);
-        }
-        if receiver.name.is_empty() || check_text("name", &receiver.name).is_err() {
-            return Err(LineError::BadText("receiver's name"));
-        }
-        if check_text("model", &receiver.model).is_err() {
-            return Err(LineError::BadText("receiver's model"));
-        }
-        let has = |l: &&Line| l.receiver.device == receiver.device;
-        if let Some(l) = self.lines.iter().find(has) {
-            return Err(LineError::Paired(l.number));
-        }
-        if self.lines.len() >= most {
-            return Err(LineError::TooManyLines { of: most });
-        }
-        let free =
-            |n: &u16| !self.lines.iter().any(|l| l.number == *n) && !(avoid.name)(&line_name(*n));
+    ) -> Option<Line> {
+        let free = |n: &u16| {
+            !self.lines.iter().any(|l| l.number == *n)
+                && (avoid.name)(&name_key(&line_name(*n))).is_none()
+        };
         let new = self.last_number.saturating_add(1)..=MOST_NUMBER;
-        let number = new.chain(1..=MOST_NUMBER).find(free);
-        let number = number.ok_or(LineError::TooManyLines { of: most })?;
+        let number = new.chain(1..=MOST_NUMBER).find(free)?;
         let mut taken = avoid.sessions.clone();
         taken.extend(self.lines.iter().map(|l| l.session_id));
         let mut groups = avoid.groups.clone();
         groups.extend(self.lines.iter().map(|l| l.group));
-        let uid = Id::random(random);
-        let mut line = Line {
-            uid,
+        Some(Line {
+            uid: Id::random(random),
             number,
             session_id: session_id_from(&mut || random() as u32, &taken),
             origin,
@@ -1354,13 +1773,327 @@ impl Document {
             by: own,
             past: Past::default(),
             confirmed: 0,
-            receiver,
+            name: line_name(number),
+            labels: vec![String::new(); usize::from(channels)],
+            delay_ms: DELAYS_MS[0],
+            home: own,
+            set_up: None,
+            receiver: Receiver::default(),
             routes: Vec::new(),
+        })
+    }
+
+    /// A Dante output block of `channels` named `name`, silent, made on computer `own` at address
+    /// `origin`, to be sent by `home`: one of the chain, or put at its end with its name and limits.
+    /// It comes last in the order. Refused before anything changes where `home` has no room: the
+    /// blocks it sends first, then their channels; `most` is this computer's own.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_block(
+        &mut self,
+        own: Id,
+        origin: Ipv4Addr,
+        name: &str,
+        channels: u16,
+        home: &Computer,
+        most: Most,
+        avoid: &Avoid<'_>,
+        random: &mut dyn FnMut() -> u64,
+    ) -> Result<Id, LineError> {
+        if !BLOCK_SIZES.contains(&channels) {
+            return Err(LineError::BadSize(channels));
+        }
+        let name = self.free_name(None, name, avoid)?;
+        let known = self.chain.computers.iter().find(|c| c.id == home.id);
+        if known.is_none() && check_computers(std::slice::from_ref(home)).is_err() {
+            return Err(LineError::BadChain);
+        }
+        if known.is_none() && self.chain.computers.len() >= MAX_CHAIN {
+            return Err(LineError::BadChain);
+        }
+        // (By its own word, where it was read: `home`, not what the chain has.)
+        let limits = match home.id == own {
+            true => (most.blocks, most.channels),
+            false => home.limits(),
         };
+        self.room_on(home, limits, channels)?;
+        if self.lines.len() >= MAX_LINES_HELD {
+            return Err(LineError::TooManyLines { of: MAX_LINES_HELD });
+        }
+        let line = self.made(own, origin, channels, avoid, random);
+        let mut line = line.ok_or(LineError::TooManyLines { of: MAX_LINES_HELD })?;
+        (line.name, line.home) = (name, home.id);
         line.mark();
+        let uid = line.uid;
         self.lines.push(line);
-        self.settle();
+        match known {
+            Some(_) => self.settle(),
+            None => {
+                self.chain.computers.push(home.clone());
+                self.count_chain(own);
+            }
+        }
         Ok(uid)
+    }
+
+    /// Where `on`, which sends `limits` at most, has room for one more block of `channels`.
+    fn room_on(
+        &self,
+        on: &Computer,
+        limits: (usize, usize),
+        channels: u16,
+    ) -> Result<(), LineError> {
+        let (blocks, used) = self.blocks_on(on.id);
+        let name = || on.name.clone();
+        if blocks >= limits.0 {
+            return Err(LineError::TooManyBlocks {
+                on: name(),
+                of: limits.0,
+            });
+        }
+        if used + usize::from(channels) > limits.1 {
+            return Err(LineError::TooManyChannels {
+                on: name(),
+                of: limits.1,
+            });
+        }
+        Ok(())
+    }
+
+    /// The blocks whose home `home` is, and their channels.
+    pub fn blocks_on(&self, home: Id) -> (usize, usize) {
+        let on = self.lines.iter().filter(|l| l.home == home);
+        on.fold((0, 0), |(n, c), l| (n + 1, c + usize::from(l.channels)))
+    }
+
+    /// `name` as block `except` (None: a new one) may have it: no other block's, and no stream's
+    /// announced, by [`name_key`]. Its own in other letters is its own.
+    fn free_name(
+        &self,
+        except: Option<Id>,
+        name: &str,
+        avoid: &Avoid<'_>,
+    ) -> Result<String, LineError> {
+        let name = check_name(name)?;
+        let key = name_key(name);
+        let other = |l: &&Line| Some(l.uid) != except && name_key(&l.name) == key;
+        if let Some(l) = self.lines.iter().find(other) {
+            return Err(LineError::NameTaken(l.name.clone()));
+        }
+        let its = except.and_then(|uid| self.line(uid));
+        if !its.is_some_and(|l| name_key(&l.name) == key) {
+            if let Some(other) = (avoid.name)(&key) {
+                return Err(LineError::NameTaken(other));
+            }
+        }
+        Ok(name.to_string())
+    }
+
+    /// Whether another computer's version of block `uid` is kept beside the one that holds.
+    fn has_kept(&self, uid: Id) -> bool {
+        self.kept_lines.iter().any(|l| l.uid == uid)
+    }
+
+    /// Changes block `uid` by `change`, one change of a person's on `own`; false where it was so
+    /// already and no other version is kept beside it (chosen again, that one settles it).
+    fn change_block(
+        &mut self,
+        own: Id,
+        uid: Id,
+        change: impl FnOnce(&mut Line) -> bool,
+    ) -> Result<bool, LineError> {
+        let kept = self.has_kept(uid);
+        let line = self.lines.iter_mut().find(|l| l.uid == uid);
+        let changed = change(line.ok_or(LineError::UnknownLine)?);
+        if !changed && !kept {
+            return Ok(false);
+        }
+        self.count_line(own, uid);
+        self.settle();
+        Ok(true)
+    }
+
+    /// What Dante Controller lists the block by from now on. Asks nothing: a Dante receiver keeps
+    /// its subscription when the session's name changes (Task 0, T-B2).
+    pub fn rename_block(
+        &mut self,
+        own: Id,
+        uid: Id,
+        name: &str,
+        avoid: &Avoid<'_>,
+    ) -> Result<bool, LineError> {
+        self.line(uid).ok_or(LineError::UnknownLine)?;
+        let name = self.free_name(Some(uid), name, avoid)?;
+        self.change_block(own, uid, |l| {
+            l.name != name && {
+                l.name = name;
+                true
+            }
+        })
+    }
+
+    /// The label of channel `channel` (from 1) of a block; "" takes it away.
+    pub fn set_label(
+        &mut self,
+        own: Id,
+        uid: Id,
+        channel: u16,
+        label: &str,
+    ) -> Result<bool, LineError> {
+        let line = self.line(uid).ok_or(LineError::UnknownLine)?;
+        if channel == 0 || channel > line.channels {
+            return Err(LineError::UnknownChannel(channel));
+        }
+        check_label(label)?;
+        let i = usize::from(channel - 1);
+        self.change_block(own, uid, |l| {
+            l.labels[i] != label && {
+                l.labels[i] = label.to_string();
+                true
+            }
+        })
+    }
+
+    /// From a source's timestamp to the block's receivers' output: one of [`DELAYS_MS`].
+    pub fn set_block_delay(&mut self, own: Id, uid: Id, ms: u16) -> Result<bool, LineError> {
+        if !DELAYS_MS.contains(&ms) {
+            return Err(LineError::BadDelay(ms));
+        }
+        self.change_block(own, uid, |l| {
+            l.delay_ms != ms && {
+                l.delay_ms = ms;
+                true
+            }
+        })
+    }
+
+    /// The engine of the chain that sends the block where it is heard, if it has room: by `limits`,
+    /// its own word, else by what the chain has of it.
+    pub fn set_home(
+        &mut self,
+        own: Id,
+        uid: Id,
+        home: Id,
+        limits: Option<(usize, usize)>,
+    ) -> Result<bool, LineError> {
+        let line = self.line(uid).ok_or(LineError::UnknownLine)?;
+        let known = self.chain.computers.iter().find(|c| c.id == home);
+        let at = known.ok_or(LineError::NobodyHere)?;
+        if line.home != home {
+            self.room_on(at, limits.unwrap_or(at.limits()), line.channels)?;
+        }
+        self.change_block(own, uid, |l| {
+            l.home != home && {
+                l.home = home;
+                true
+            }
+        })
+    }
+
+    /// The blocks' priority from now on, top first. Those it does not name follow, by number.
+    pub fn set_order(&mut self, own: Id, blocks: &[Id]) -> Result<bool, LineError> {
+        let mut seen = BTreeSet::new();
+        if blocks
+            .iter()
+            .any(|b| self.line(*b).is_none() || !seen.insert(*b))
+        {
+            return Err(LineError::BadOrder);
+        }
+        if self.order.blocks == blocks && self.kept_orders.is_empty() {
+            return Ok(false);
+        }
+        self.order.blocks = blocks.to_vec();
+        self.count_order(own);
+        Ok(true)
+    }
+
+    /// A person pressed Rebalance: one change of the order.
+    pub fn rebalance(&mut self, own: Id) -> bool {
+        self.count_rebalance(own, None);
+        true
+    }
+
+    /// As [`Document::set_order`], and `block` takes over at once from what it needs the place of:
+    /// one change.
+    pub fn set_order_over(&mut self, own: Id, blocks: &[Id], block: Id) -> Result<(), LineError> {
+        if self.line(block).is_none() {
+            return Err(LineError::BadOrder);
+        }
+        let mut new = self.clone();
+        new.set_order(own, blocks)?;
+        // One change, not two: counted from what was.
+        self.order.blocks = new.order.blocks;
+        self.count_rebalance(own, Some(block));
+        Ok(())
+    }
+
+    fn count_rebalance(&mut self, own: Id, scope: Option<Id>) {
+        self.order.rebalance = (self.order.rebalance + 1).min(MAX_COUNT);
+        self.order.scope = scope;
+        self.count_order(own);
+    }
+
+    /// `to` is the home of every block it can carry from now on, those it is the home of already
+    /// first, then the others, top first, as long as it has room (and `can` says so); and the blocks
+    /// are rebalanced. It comes last into the chain where it is not in it. The blocks that changed
+    /// their home.
+    pub fn take_over(
+        &mut self,
+        own: Id,
+        to: &Computer,
+        can: &dyn Fn(&Line) -> bool,
+    ) -> Result<Vec<Id>, LineError> {
+        if !self.is_carried_by(to.id) {
+            let mut chain = self.chain.computers.clone();
+            chain.push(to.clone());
+            self.set_chain(own, chain)?;
+        }
+        let (blocks, channels) = to.limits();
+        let mut has = self.blocks_on(to.id);
+        let mut moved = Vec::new();
+        for uid in self.block_order() {
+            let Some(l) = self.lines.iter_mut().find(|l| l.uid == uid) else {
+                continue;
+            };
+            let wide = usize::from(l.channels);
+            let room = has.0 < blocks && has.1 + wide <= channels;
+            if l.home == to.id || !room || !can(l) {
+                continue;
+            }
+            has = (has.0 + 1, has.1 + wide);
+            l.home = to.id;
+            moved.push(uid);
+        }
+        for uid in &moved {
+            self.count_line(own, *uid);
+        }
+        self.count_rebalance(own, None);
+        Ok(moved)
+    }
+
+    /// Every block once, top first: those the order names that are here, then the others by
+    /// number and `uid`.
+    pub fn block_order(&self) -> Vec<Id> {
+        let mut out: Vec<Id> = Vec::with_capacity(self.lines.len());
+        for uid in &self.order.blocks {
+            if self.line(*uid).is_some() && !out.contains(uid) {
+                out.push(*uid);
+            }
+        }
+        let named: BTreeSet<Id> = out.iter().copied().collect();
+        let rest = self.lines.iter().filter(|l| !named.contains(&l.uid));
+        out.extend(rest.map(|l| l.uid));
+        out
+    }
+
+    fn count_order(&mut self, own: Id) {
+        let versions = || std::iter::once(&self.order).chain(&self.kept_orders);
+        let mut changes = joined(versions().map(|o| &o.changes));
+        count(&mut changes, own);
+        let past = Past::after(versions().map(|o| &o.past));
+        self.kept_orders.clear();
+        (self.order.changes, self.order.by, self.order.past) = (changes, own, past);
+        self.order.mark();
+        self.settle();
     }
 
     pub fn remove_line(&mut self, uid: Id) -> Result<Line, LineError> {
@@ -1404,7 +2137,8 @@ impl Document {
             if check_sdp(s.sdp.as_deref()).is_err() {
                 return Err(LineError::BadText("stream's description"));
             }
-            if is_line_name(&s.stream) || self.is_a_line(s.sdp.as_deref()) {
+            let keywords = s.sdp.as_deref().and_then(keywords_of);
+            if is_block(&s.stream, keywords.as_deref()) || self.is_a_line(s.sdp.as_deref()) {
                 return Err(LineError::Loop);
             }
             // The place the old source leaves is free.
@@ -1453,6 +2187,11 @@ impl Document {
         }
         let i = self.lines.iter().position(|l| l.uid == uid);
         let line = &mut self.lines[i.ok_or(LineError::UnknownLine)?];
+        // One of before the word was kept: it stays as it was, whatever is routed from here on. A
+        // block has no receiver to set up.
+        if !line.receiver.is_none() {
+            line.set_up = Some(line.is_set_up());
+        }
         line.routes.retain(|r| r.channel != channel);
         line.routes.extend(route);
         line.routes.sort_by_key(|r| r.channel);
@@ -1466,7 +2205,22 @@ impl Document {
         Ok(true)
     }
 
-    /// A person says that `device` is the line's receiver from here on.
+    /// A person says that the line's receiver is set up in Dante Controller, or that it is not. False
+    /// when that was said already.
+    pub fn say_set_up(&mut self, own: Id, uid: Id, set_up: bool) -> Result<bool, LineError> {
+        let line = self.lines.iter_mut().find(|l| l.uid == uid);
+        let line = line.ok_or(LineError::UnknownLine)?;
+        if line.set_up == Some(set_up) {
+            return Ok(false);
+        }
+        line.set_up = Some(set_up);
+        self.count_line(own, uid);
+        self.settle();
+        Ok(true)
+    }
+
+    /// A person says that `device` is the line's receiver from here on. It has none of the settings of
+    /// the one before.
     pub fn accept_receiver(
         &mut self,
         own: Id,
@@ -1483,7 +2237,9 @@ impl Document {
             return Err(LineError::Paired(l.number));
         }
         let line = self.lines.iter_mut().find(|l| l.uid == uid);
-        let r = &mut line.ok_or(LineError::UnknownLine)?.receiver;
+        let line = line.ok_or(LineError::UnknownLine)?;
+        line.set_up = Some(false);
+        let r = &mut line.receiver;
         (r.device, r.paired_unix_ms) = (device, unix_ms);
         r.model = crate::patch::cut_text(model).to_string();
         if check_text("model", &r.model).is_err() {
@@ -1493,24 +2249,55 @@ impl Document {
         Ok(())
     }
 
-    /// False when it was so already.
-    pub fn set_delay(&mut self, own: Id, ms: u16) -> Result<bool, LineError> {
-        if !DELAYS_MS.contains(&ms) {
-            return Err(LineError::BadDelay(ms));
+    /// Every block's home is `to` from now on, each one change of a person's on `own`: the one
+    /// engine that carries them (a chain of one, as beta.8's was). Answers the blocks moved.
+    pub fn home_all_on(&mut self, own: Id, to: Id) -> Vec<Id> {
+        let away: Vec<Id> = self
+            .lines
+            .iter()
+            .filter(|l| l.home != to)
+            .map(|l| l.uid)
+            .collect();
+        for uid in &away {
+            if let Some(l) = self.lines.iter_mut().find(|l| l.uid == *uid) {
+                l.home = to;
+            }
+            self.count_line(own, *uid);
         }
-        // Of two versions, the one that holds, chosen again, settles it.
-        if self.chain.delay_ms == ms && self.kept_chains.is_empty() {
-            return Ok(false);
+        if !away.is_empty() {
+            self.settle();
         }
-        self.chain.delay_ms = ms;
-        self.count_chain(own);
-        Ok(true)
+        away
     }
 
-    /// The computers that carry the lines, first to last. The first version knows one.
+    /// The engines of the chain, first to last, up to [`MAX_CHAIN`], each with its rank. Refused,
+    /// before anything changes, where it leaves out the home of a block, or the only engine that can
+    /// carry one (by its limits), naming the blocks.
     pub fn set_chain(&mut self, own: Id, computers: Vec<Computer>) -> Result<bool, LineError> {
-        if check_computers(&computers).is_err() || computers.len() > 1 {
+        if check_computers(&computers).is_err() {
             return Err(LineError::BadChain);
+        }
+        let stays = |id: Id| computers.iter().any(|c| c.id == id);
+        let names = |of: &dyn Fn(&Line) -> bool| -> Vec<String> {
+            let all = self.block_order().into_iter().filter_map(|b| self.line(b));
+            all.filter(|l| of(l)).map(|l| l.name.clone()).collect()
+        };
+        let was_home = |l: &Line| self.is_carried_by(l.home) && !stays(l.home);
+        let homes = names(&was_home);
+        if !homes.is_empty() {
+            return Err(LineError::HomeOfBlocks(homes));
+        }
+        let carries = |c: &Computer, l: &Line| {
+            let (blocks, channels) = c.limits();
+            blocks >= 1 && channels >= usize::from(l.channels)
+        };
+        let only = |l: &Line| {
+            let now = self.chain.computers.iter().any(|c| carries(c, l));
+            now && !computers.iter().any(|c| carries(c, l))
+        };
+        let only = names(&only);
+        if !only.is_empty() {
+            return Err(LineError::OnlyCarrier(only));
         }
         if self.chain.computers == computers && self.kept_chains.is_empty() {
             return Ok(false);

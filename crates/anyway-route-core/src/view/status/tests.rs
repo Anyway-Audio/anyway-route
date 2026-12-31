@@ -199,7 +199,15 @@ fn playing_only_while_the_engine_says_it_receives() {
     }
     assert!(status_of_sub(&playing("Stage", 1))
         .reason
-        .contains("not seen on the network"));
+        .contains("not found on the network"));
+    // Announced, and nothing comes: a cable, a switch. The matrix shows the stream as found.
+    let announced = seeing(playing("Stage", 1), "Stage", "192.0.2.20");
+    assert_eq!(
+        status_of_sub(&announced).reason,
+        "the stream is found, not playing yet"
+    );
+    let other = seeing(playing("Stage", 1), "Stage 2", "192.0.2.20");
+    assert!(status_of_sub(&other).reason.contains("not found"));
     let mut heard = playing("Stage", 1);
     heard.states[0].last_heard_unix_ms = 1_797_625_169_000;
     // The time it was last heard is its own field: each screen says it in its own local time.

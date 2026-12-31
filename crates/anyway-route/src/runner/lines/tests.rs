@@ -11,8 +11,11 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Instant;
 
-use anyway_route_core::send_state::{Close, Feed, LineRoutes, SendClock, SendSpec};
+use anyway_route_core::send_state::{
+    line_shift_frames, Close, Feed, LineRoutes, SendClock, SendSpec,
+};
 use anyway_stream::clock::{ClockModel, MediaClock};
+use anyway_stream::proto::sdp::Sdp;
 use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
 
@@ -25,6 +28,8 @@ use crate::sink::TestSink;
 const DOMAIN: u8 = 116;
 const SHIFT: u32 = 144;
 const LINE: u32 = 900;
+/// A packet of a line: number, timestamp, samples of two channels.
+type Packet = (u16, u32, Vec<[i32; 2]>);
 
 fn sample(stream: u8, channel: u16, at: u32) -> i32 {
     let mut x = (u64::from(stream) << 48) ^ (u64::from(channel) << 32) ^ u64::from(at);
@@ -111,8 +116,10 @@ struct Lab {
     interface: Ipv4Addr,
     stop: Arc<AtomicBool>,
     socket: UdpSocket,
-    /// The packets of the line, as they came: number, timestamp, samples of two channels.
-    heard: Vec<(u16, u32, Vec<[i32; 2]>)>,
+    /// The packets of the line, as they came.
+    heard: Vec<Packet>,
+    /// Another line beside it, if one was opened: its ID, SSRC, socket and packets.
+    beside: Option<(u32, u32, UdpSocket, Vec<Packet>)>,
     _gm: Arc<PtpService>,
 }
 
@@ -145,7 +152,7 @@ impl Lab {
             }
         };
         wait("it never served", &mut || {
-            gm.clock().is_some() && gm.status().role == Role::Master
+            gm.clock().is_some() && gm.status().role == Role::Leader
         });
         let stop = Arc::new(AtomicBool::new(false));
         let mut streams = Vec::new();
@@ -157,7 +164,8 @@ impl Lab {
             let mut s = SendSession::open(interface, config, Some(gm.clone()), model).unwrap();
             streams.push(s.stream().clone());
             let (stop, late) = (stop.clone(), LATE.with_borrow(Arc::clone));
-            std::thread::spawn(move || {
+            let source = std::thread::Builder::new().name(format!("source {n}"));
+            let source = source.spawn(move || {
                 // In real time where the system lets it, as the line's own thread: a Mac wakes any other late.
                 promote_current_thread(1_000_000, 100_000);
                 let mut pattern = Pattern(n);
@@ -165,6 +173,7 @@ impl Lab {
                     late.packet(s.send_next(&mut pattern).late_ns);
                 }
             });
+            source.unwrap();
         }
         let sink = TestSink::new(2, 48_000);
         let mut runner = Runner::new(interface, Box::new(move || Ok(Box::new(sink.clone()))));
@@ -187,6 +196,7 @@ impl Lab {
             stop,
             socket,
             heard: Vec::new(),
+            beside: None,
             _gm: gm,
         };
         let spec = lab.spec();
@@ -204,6 +214,7 @@ impl Lab {
             group: self.group,
             port: 5004,
             feed: Feed::Line {
+                channel_names: Vec::new(),
                 channels: 2,
                 shift_frames: SHIFT,
                 ssrc: 0x0123_4567,
@@ -245,16 +256,46 @@ impl Lab {
             let now = local_now_ns();
             self.runner.line_reports(now);
             self.relays.step(&mut self.runner, &mut self.sends, now);
-            let mut buffer = [0u8; 2048];
-            while let Ok((length, _)) = self.socket.recv_from(&mut buffer) {
-                let word = |at: usize| u32::from_be_bytes(buffer[at..at + 4].try_into().unwrap());
-                assert_eq!((length, word(8)), (12 + 288, 0x0123_4567));
-                let value = |b: &[u8]| i32::from_be_bytes([b[0], b[1], b[2], 0]) >> 8;
-                let frames = buffer[12..length].chunks(6);
-                let frames = frames.map(|f| [value(&f[..3]), value(&f[3..])]);
-                let packet = (word(0) as u16, word(4), frames.collect());
-                self.heard.push(packet);
+            read(&self.socket, 0x0123_4567, &mut self.heard);
+            if let Some((_, ssrc, socket, heard)) = &mut self.beside {
+                read(socket, *ssrc, heard);
             }
+        }
+    }
+
+    /// Opens another line of two channels beside the first, `last` its group's last byte, sending a
+    /// frame `shift_frames` after its timestamp; heard as a plain receiver hears it.
+    fn open_beside(&mut self, id: u32, last: u8, shift_frames: u32) {
+        let group = Ipv4Addr::new(239, 69, 249, last);
+        let ssrc = 0x0123_4568;
+        let first = self.spec();
+        let spec = SendSpec {
+            id,
+            name: format!("Anyway Out {last}"),
+            session_id: 78,
+            group,
+            feed: Feed::Line {
+                channel_names: Vec::new(),
+                channels: 2,
+                shift_frames,
+                ssrc,
+                origin: self.interface,
+            },
+            ..first
+        };
+        let socket = net::open_receiver(group, 5004, self.interface, true).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let clock = self.runner.ptp_service(DOMAIN).unwrap();
+        self.sends.open(&spec, Some(clock)).unwrap();
+        self.relays.opened(&spec);
+        self.beside = Some((id, ssrc, socket, Vec::new()));
+    }
+
+    /// Passes until `ms` have gone by, on a machine whose pauses last longer too: for what the lines do by time.
+    fn run_for(&mut self, ms: u64) {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(ms) {
+            self.run(10);
         }
     }
 
@@ -270,20 +311,39 @@ impl Lab {
     /// How many of the packets heard have channel `c` (0 or 1) whole from `from`, are silent there,
     /// and are neither.
     fn count(&self, c: usize, from: (u8, u16)) -> (usize, usize, usize) {
-        let mut out = (0, 0, 0);
-        for (_, at, frames) in &self.heard {
-            let of = |n: usize| at.wrapping_add(n as u32).wrapping_sub(SHIFT);
-            let right = |(n, f): (usize, &[i32; 2])| f[c] == sample(from.0, from.1, of(n));
-            if frames.iter().enumerate().all(right) {
-                out.0 += 1;
-            } else if frames.iter().all(|f| f[c] == 0) {
-                out.1 += 1;
-            } else {
-                out.2 += 1;
-            }
-        }
-        out
+        count(&self.heard, SHIFT, c, from)
     }
+}
+
+/// The packets that came at `socket` from SSRC `ssrc`, each of two channels of 48 frames.
+fn read(socket: &UdpSocket, ssrc: u32, heard: &mut Vec<Packet>) {
+    let mut buffer = [0u8; 2048];
+    while let Ok((length, _)) = socket.recv_from(&mut buffer) {
+        let word = |at: usize| u32::from_be_bytes(buffer[at..at + 4].try_into().unwrap());
+        assert_eq!((length, word(8)), (12 + 288, ssrc));
+        let value = |b: &[u8]| i32::from_be_bytes([b[0], b[1], b[2], 0]) >> 8;
+        let frames = buffer[12..length].chunks(6);
+        let frames = frames.map(|f| [value(&f[..3]), value(&f[3..])]);
+        heard.push((word(0) as u16, word(4), frames.collect()));
+    }
+}
+
+/// Of `heard`, sent `shift` frames after the source's timestamps: how many packets have channel `c`
+/// whole from `from`, are silent there, and are neither.
+fn count(heard: &[Packet], shift: u32, c: usize, from: (u8, u16)) -> (usize, usize, usize) {
+    let mut out = (0, 0, 0);
+    for (_, at, frames) in heard {
+        let of = |n: usize| at.wrapping_add(n as u32).wrapping_sub(shift);
+        let right = |(n, f): (usize, &[i32; 2])| f[c] == sample(from.0, from.1, of(n));
+        if frames.iter().enumerate().all(right) {
+            out.0 += 1;
+        } else if frames.iter().all(|f| f[c] == 0) {
+            out.1 += 1;
+        } else {
+            out.2 += 1;
+        }
+    }
+    out
 }
 
 /// What a channel of a source has leaves on the channel of the line it is routed to, to the bit and
@@ -333,9 +393,10 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
         let of = |s, c| lab.count(0, (s, c)).0;
         let whole = of(1, 1) + of(1, 2) + of(2, 1) + of(2, 2);
         let silent = lab.count(0, (1, 1)).1;
-        // A change is a fade over one packet.
-        assert!(whole + 101 + all / 10 >= all, "{whole} of {all} whole");
-        assert!(silent <= all / 10, "{silent} of {all} silent");
+        // A change is a fade over one packet, and no more: the next tap was taken a shift before.
+        println!("measured: {whole} of {all} whole, {silent} silent, 100 changes");
+        assert!(whole + 101 + all / 50 >= all, "{whole} of {all} whole");
+        assert!(silent <= all / 50, "{silent} of {all} silent");
         assert!(
             lab.count(1, (2, 1)).0 > all * 9 / 10,
             "the other is untouched"
@@ -346,6 +407,53 @@ fn a_line_carries_what_it_is_told_to_and_a_change_of_route_leaves_no_hole() {
         lab.heard.clear();
         lab.run(300);
         assert_eq!(lab.count(0, (1, 1)).1, lab.heard.len());
+    });
+}
+
+/// Another source is chosen, which nobody receives yet, and no line needs the one before any more: that
+/// one is sent on until the new one can be, however the join goes, but not for ever.
+#[test]
+fn a_change_to_a_source_not_received_yet_leaves_no_hole() {
+    judged(|| {
+        let Some(mut lab) = Lab::new(42_374, 90) else {
+            return;
+        };
+        let mut now = 1;
+        lab.join(now, false);
+        lab.route(Some((1, 1)), None);
+        lab.run(700);
+        for listens_ms in [0, 100, 400, 1_500] {
+            let next = 3 - now;
+            lab.heard.clear();
+            lab.runner.end_line_source(u32::from(now));
+            assert!(!lab.runner.has_line_source(u32::from(now)));
+            lab.route(Some((u32::from(next), 1)), None);
+            // Until it is known who sends it: for less than the 2 s for which the one before is kept.
+            lab.run_for(listens_ms);
+            lab.join(next, false);
+            lab.run(700);
+            lab.no_packet_is_lost();
+            let all = lab.heard.len();
+            let (old, silent, _) = lab.count(0, (now, 1));
+            let new = lab.count(0, (next, 1)).0;
+            println!("measured: joined after {listens_ms} ms: {silent} ms silent, {old} old, {new} new of {all}");
+            assert!(silent <= all / 100, "{silent} of {all} silent");
+            assert!(
+                old + new + 1 + all / 50 >= all && new > 500,
+                "{old} {new} of {all}"
+            );
+            now = next;
+        }
+        // Nobody sends the next: the one before goes after 2 s, and with it what was held for it.
+        lab.runner.end_line_source(u32::from(now));
+        lab.route(Some((77, 1)), None);
+        lab.run_for(1_000);
+        assert_eq!(lab.runner.lines.going.len(), 1);
+        lab.run_for(1_300);
+        assert_eq!(lab.runner.lines.going.len(), 0);
+        lab.heard.clear();
+        lab.run(200);
+        assert_eq!(lab.count(0, (now, 1)).1, lab.heard.len());
     });
 }
 
@@ -632,5 +740,216 @@ fn an_ear_tells_what_a_lines_packets_carry_and_how_old_they_are() {
         let age = one.age.unwrap();
         assert!((40..48 * 20).contains(&age), "{age} frames");
         lab.runner.listen_at_line(LINE, None, Listening::Closely);
+    });
+}
+
+/// The source is joined anew over its running session, and before the lines play from the new one, another
+/// source is chosen: what is sent of the first goes on until the second is there.
+#[test]
+fn a_change_of_source_just_after_its_session_was_replaced_has_no_hole() {
+    judged(|| {
+        let Some(mut lab) = Lab::new(43_374, 96) else {
+            return;
+        };
+        let mut now = 1u8;
+        lab.join(now, false);
+        lab.route(Some((1, 1)), None);
+        lab.run(700);
+        for after in [0, 10, 20] {
+            let next = 3 - now;
+            lab.heard.clear();
+            lab.join(now, true);
+            lab.run(after);
+            lab.runner.end_line_source(u32::from(now));
+            lab.route(Some((u32::from(next), 1)), None);
+            // By the clock: what was left is sent on for 2 s at most.
+            lab.run_for(400);
+            lab.join(next, false);
+            lab.run(700);
+            let (_, silent, _) = lab.count(0, (now, 1));
+            let all = lab.heard.len();
+            assert!(silent <= all / 100, "{after} ms after: {silent} of {all}");
+            now = next;
+        }
+    });
+}
+
+/// Two unicast sources at one address and port of this computer: the system hands the packets of both to
+/// either session, so the one that is left ends at once, also where the patch had it or is to have it.
+#[test]
+fn a_unicast_source_ends_before_another_is_received_at_its_port() {
+    let of = |name: &str, session_id| StreamInfo {
+        name: name.into(),
+        origin: Ipv4Addr::LOCALHOST,
+        session_id,
+        session_version: 1,
+        destination: Ipv4Addr::LOCALHOST,
+        port: 5201,
+        ttl: 32,
+        payload_type: 97,
+        encoding: anyway_stream::proto::pcm::Encoding::L24,
+        sample_rate: 48_000,
+        channels: 2,
+        frames_per_packet: 48,
+        ref_clock: anyway_stream::proto::sdp::RefClock::Local,
+        media_clock_offset: Some(0),
+        source: None,
+    };
+    let join = |id: u32, over_running| Action::Join {
+        id,
+        stream: of("anyway-route port of a line", u64::from(id)),
+        second: None,
+        wait_for_ptp_ms: 0,
+        stream_clock: true,
+        listen: false,
+        watch: false,
+        from: [None; 2],
+        over_running,
+    };
+    let used = channel_set(&[1, 2]);
+    let none = Box::new(|| Err("no sound device".into()));
+    let mut runner = Runner::new(Ipv4Addr::LOCALHOST, none);
+    // Left first, then the other joined.
+    runner.apply_line(&join(1, false), used).unwrap();
+    runner.end_line_source(1);
+    assert_eq!(
+        runner.lines.going.len(),
+        1,
+        "for as long as nobody needs its port"
+    );
+    runner.apply_line(&join(2, false), used).unwrap();
+    assert_eq!(runner.lines.going.len(), 0);
+    // The other joined first.
+    runner.apply_line(&join(1, false), used).unwrap();
+    runner.end_line_source(2);
+    assert_eq!(runner.lines.going.len(), 0);
+    // Joined again over itself.
+    runner.apply_line(&join(1, true), used).unwrap();
+    assert!(runner.lines.sources[&1].held.replaced.is_empty());
+    assert!(runner.lines.sources[&1].held.session.is_some());
+    runner.stop_all();
+}
+
+/// Two blocks of one source, one of 5 ms and one of 10 ms, with the shifts the core gives their
+/// sends: a plain receiver of each hears the source whole, and the same samples come 5 ms (240
+/// frames) later by the timestamps of the second.
+#[test]
+fn two_blocks_on_one_source_at_5_and_10_ms_are_5_ms_apart() {
+    judged(|| {
+        let Some(mut lab) = Lab::new(42_384, 100) else {
+            return;
+        };
+        let (five, ten) = (line_shift_frames(5), line_shift_frames(10));
+        assert_eq!((five, ten), (SHIFT, SHIFT + 240));
+        lab.open_beside(LINE + 1, 103, ten);
+        lab.join(1, false);
+        lab.route(Some((1, 1)), None);
+        lab.relays.routes(&LineRoutes {
+            line: LINE + 1,
+            channels: vec![Some((1, 1)), None],
+        });
+        lab.run(700);
+        lab.heard.clear();
+        lab.beside.as_mut().unwrap().3.clear();
+        lab.run(1_000);
+        let (heard, at_ten) = (&lab.heard, &lab.beside.as_ref().unwrap().3);
+        // (A busy computer may be late with a packet of a source now and then.)
+        let whole = count(heard, five, 0, (1, 1)).0;
+        assert!(
+            whole > heard.len() * 9 / 10,
+            "5 ms: {whole} of {}",
+            heard.len()
+        );
+        let whole = count(at_ten, ten, 0, (1, 1)).0;
+        assert!(
+            whole > at_ten.len() * 9 / 10,
+            "10 ms: {whole} of {}",
+            at_ten.len()
+        );
+        // The same samples, 240 frames apart.
+        let by_time: BTreeMap<u32, &Vec<[i32; 2]>> =
+            at_ten.iter().map(|(_, at, f)| (*at, f)).collect();
+        let pairs = heard.iter().filter_map(|(_, at, frames)| {
+            let later = by_time.get(&at.wrapping_add(240))?;
+            Some(
+                frames
+                    .iter()
+                    .zip(later.iter())
+                    .all(|(a, b)| a[0] == b[0] && a[0] != 0),
+            )
+        });
+        let (alike, all) = pairs.fold((0, 0), |(n, all), same| (n + usize::from(same), all + 1));
+        assert!(all > 500 && alike > all * 9 / 10, "{alike} of {all} alike");
+    });
+}
+
+/// A block renamed and labelled while it plays (`SendAction::Describe`): its session is described
+/// anew, at a higher version announced over SAP and reported, under the same session; its packets
+/// run on, none lost, and it carries what it carried throughout: the relay is the same one.
+#[test]
+fn a_block_described_anew_while_it_plays_runs_on_with_no_hole() {
+    judged(|| {
+        let Some(mut lab) = Lab::new(42_394, 110) else {
+            return;
+        };
+        let sap_in = net::open_receiver(
+            anyway_stream::proto::sap::MULTICAST,
+            anyway_stream::proto::sap::PORT,
+            lab.interface,
+            true,
+        )
+        .unwrap();
+        sap_in.set_nonblocking(true).unwrap();
+        lab.join(1, false);
+        lab.route(Some((1, 1)), None);
+        lab.run(700);
+        let before = lab.sends.reports();
+        let [(LINE, report)] = &before[..] else {
+            panic!("{before:?}");
+        };
+        let was = Sdp::parse(report.sdp.as_ref().unwrap()).unwrap().streams()[0].clone();
+        lab.heard.clear();
+        let names = vec!["Amp L".to_string(), "Amp R".to_string()];
+        lab.sends.describe(LINE, "Foyer", &names);
+        lab.run(700);
+        lab.no_packet_is_lost();
+        let (right, _, other) = lab.count(0, (1, 1));
+        let all = lab.heard.len();
+        assert!(all > 500, "{all} heard");
+        assert!(
+            right > all * 9 / 10 && other <= all / 20,
+            "{right} {other} of {all}"
+        );
+        // Reported and announced anew, the same session at a higher version.
+        let after = lab.sends.reports();
+        let [(LINE, report)] = &after[..] else {
+            panic!("{after:?}");
+        };
+        assert!(report.open && report.died.is_none(), "{report:?}");
+        assert_eq!(report.generation, 1, "not opened again");
+        let now = Sdp::parse(report.sdp.as_ref().unwrap()).unwrap().streams()[0].clone();
+        assert_eq!(now.name, "Foyer");
+        assert!(now.session_version > was.session_version);
+        assert_eq!((now.session_id, now.origin), (was.session_id, was.origin));
+        let at = format!("c=IN IP4 {}/", lab.group);
+        let mut announced = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while let Ok(n) = sap_in.recv(&mut buffer) {
+            let Ok(packet) = anyway_stream::proto::sap::SapPacket::parse(&buffer[..n]) else {
+                continue;
+            };
+            if packet.payload.contains(&at) {
+                announced.push((packet.deletion, packet.payload.to_string()));
+            }
+        }
+        assert!(
+            announced.iter().all(|(deletion, _)| !deletion),
+            "never withdrawn"
+        );
+        let last = &announced.last().expect("announced").1;
+        assert!(last.contains("s=Foyer\r\n"), "{last}");
+        assert!(last.contains("i=2 channels: Amp L, Amp R\r\n"), "{last}");
+        let version = Sdp::parse(last).unwrap().streams()[0].session_version;
+        assert_eq!(version, now.session_version);
     });
 }

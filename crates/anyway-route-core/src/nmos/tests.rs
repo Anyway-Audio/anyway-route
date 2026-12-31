@@ -1740,6 +1740,7 @@ mod is05 {
                 player: 1,
                 look: Default::default(),
                 beside: None,
+                not_its_sender: None,
             }
         }
         fn report(&self, ms: u64, report: crate::resolve::Report) {
@@ -1984,6 +1985,7 @@ mod is05 {
             s
         });
         crate::resolve::Sighting {
+            keywords: None,
             stream,
             key: format!("sap 192.0.2.2{n} 7{n}"),
             heard_from: None,
@@ -2839,6 +2841,7 @@ mod is05 {
             s
         });
         crate::resolve::Sighting {
+            keywords: None,
             stream,
             key: format!("sap {n}"),
             heard_from: None,
@@ -3236,6 +3239,7 @@ mod is05 {
             0,
             1_500,
             crate::resolve::Sighting {
+                keywords: None,
                 stream,
                 key: key.into(),
                 heard_from: None,
@@ -3842,6 +3846,7 @@ mod is08 {
             let old = b.stream(name);
             let found = |b: &Bench, sdp: &str, key: &str| {
                 let seen = Sighting {
+                    keywords: None,
                     stream: stream(sdp),
                     key: key.into(),
                     heard_from: None,
@@ -4012,6 +4017,7 @@ mod is08 {
             let id = b.patch().subscriptions[0].id;
             let found = |b: &Bench, sdp: &str, ms: u64| {
                 let seen = Sighting {
+                    keywords: None,
                     stream: stream(sdp),
                     key: "sap 1".into(),
                     heard_from: None,
@@ -4695,6 +4701,7 @@ mod monitors {
                 second_path: SecondPath::None,
                 look: Default::default(),
                 beside: None,
+                not_its_sender: None,
             };
             let (ms, unix_ms) = (self.ms, 1_000 + self.ms);
             self.core.sample(ms, unix_ms, self.id, &sample);

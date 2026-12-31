@@ -10,7 +10,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [service.md](service.md): running it as a service (systemd, launchd, read-only and pinned, small devices).
 - [virtual-card.md](virtual-card.md): the engine's own sound card (`--card virtual`): PipeWire on Linux, what macOS needs, Windows.
 - [patch-file.md](patch-file.md): the patch file.
-- [dante-lines-file.md](dante-lines-file.md): the file of the Dante lines.
+- [dante-lines-file.md](dante-lines-file.md): the file of the Dante output blocks.
 - [aes70.md](aes70.md): the AES70 face, its connections, health and alerts, and the provisional rules.
 - [metrics.md](metrics.md): the Prometheus endpoint (`--metrics`), every metric, who may read it, and [example alert rules](prometheus-alerts.yml).
 - [aes70-numbers.md](aes70-numbers.md): the numbers of the AES70 objects and where each member went.
@@ -18,6 +18,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [conformance/](conformance/README.md): what is claimed for each standard, with every departure known; the AMWA NMOS statement is [conformance/nmos.md](conformance/nmos.md).
 - [hardware-test-results.md](hardware-test-results.md): what has been run against hardware.
 - [help-wanted.md](help-wanted.md): what could not be tried.
+- [../words/](../words/README.md): the sentences people see and their languages, and how to add or change one.
 - [design/](design): the designs the project is built from.
 - [engine-receive-open-items.md](engine-receive-open-items.md): what the first build decided and left open.
 - [RELEASING.md](RELEASING.md): how a release is made.

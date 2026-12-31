@@ -115,6 +115,17 @@ impl MixerFront {
         self.collect();
     }
 
+    /// Asks the mixer to take a feed back if nobody has heard it yet (see
+    /// [`crate::sink::Sink::remove_unheard`]). It is held, and watched, until the mixer lets go of it.
+    pub fn remove_unheard(&mut self, id: FeedId) -> bool {
+        self.collect();
+        // In the order they were called, or not at all.
+        let command = MixerCommand::RemoveUnheard(id);
+        self.removals.is_empty()
+            && self.held.contains(&id)
+            && self.commands.try_send(command).is_ok()
+    }
+
     /// Drops the feeds the mixer is done with and sends the removals that did not fit before;
     /// never blocks.
     pub fn collect(&mut self) {
@@ -125,6 +136,9 @@ impl MixerFront {
             if let Some(id) = feed.id() {
                 self.held.retain(|h| *h != id);
                 self.removals.retain(|r| *r != id);
+                if let Some(guard) = self.guard.as_mut() {
+                    guard.unwatch(id);
+                }
             }
         }
         while let Some(&id) = self.removals.first() {

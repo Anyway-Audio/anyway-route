@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use anyway_route_core::dante::document::is_line_name;
+use anyway_route_core::dante::document::is_legacy_name;
 use anyway_route_core::line::{Kind, Line};
 
 use super::entry::Read;
@@ -236,9 +236,10 @@ fn is_part(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | ':' | '-' | '_')
 }
 
-/// A name nobody gave: "Out 3", and a Dante line's.
+/// A name nobody gave: "Out 3", and beta.8's "Anyway Out 3". A block's own name is a given one,
+/// blanked as any other, whatever its description says.
 fn is_default(name: &str) -> bool {
-    if is_line_name(name) {
+    if is_legacy_name(name) {
         return true;
     }
     let (word, n) = name.rsplit_once(' ').unwrap_or((name, ""));
@@ -377,6 +378,25 @@ mod tests {
         );
         let clock = entry!(Info, Clock, "{}", id("00-1D-C1-FF-FE-12-34-56"));
         assert_eq!(b.line(&clock), "00-1D-C1-id-1");
+    }
+
+    /// F10: a block's name is one a person gave, blanked as any other, whatever its description
+    /// says; only beta.8's "Anyway Out 3", which nobody gave, is shown.
+    #[test]
+    fn the_log_blanks_a_blocks_name_and_keeps_only_the_legacy_anyway_out_n() {
+        let mut b = Blank::new(false, None);
+        let l = entry!(Info, Stream, "{} goes on", name("Stage amps"));
+        assert_eq!(b.line(&l), "name-1 goes on");
+        let l = entry!(Info, Stream, "{} goes on", name("Anyway Out 3"));
+        assert_eq!(b.line(&l), "Anyway Out 3 goes on");
+        for given in [
+            "Anyway Out",
+            "Anyway Out 3 ",
+            "Anyway Out three",
+            "Anyway out",
+        ] {
+            assert!(!is_default(given), "{given}");
+        }
     }
 
     #[test]

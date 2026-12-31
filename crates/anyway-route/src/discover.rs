@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use anyway_stream::browse::{Browser, StreamEvent};
+use anyway_stream::browse::{Browser, SessionKey, StreamEvent};
 use anyway_stream::discovery::Directory;
 use anyway_stream::link::Membership;
 use anyway_stream::net::{self, local_now_ns};
@@ -34,6 +34,11 @@ pub trait Discover: Send {
     /// Where the announcement under `key` (as [`StreamEvent::key`] writes it) can be read again when
     /// asked: a session a RAVENNA device lists. A SAP one comes again by itself.
     fn read_again_at(&self, _key: &str) -> Option<String> {
+        None
+    }
+
+    /// The description of the announcement under `key`, as it was sent.
+    fn description_of(&self, _key: &SessionKey) -> Option<&str> {
         None
     }
 
@@ -70,6 +75,10 @@ impl Discover for Browser {
             DescriptionSource::Rtsp { url } => Some(url),
             _ => None,
         }
+    }
+
+    fn description_of(&self, key: &SessionKey) -> Option<&str> {
+        Browser::description_of(self, key)
     }
 
     fn sap_dropped(&self) -> u64 {
@@ -153,6 +162,12 @@ impl Discover for SapOnly {
 
     fn ravenna_unavailable(&self) -> Option<String> {
         Some("SAP only".to_string())
+    }
+
+    fn description_of(&self, key: &SessionKey) -> Option<&str> {
+        let sessions = self.directory.sessions();
+        let its = sessions.iter().find(|s| SessionKey::of_sap(s) == *key);
+        its.map(|s| s.sdp.as_str())
     }
 
     fn sap_dropped(&self) -> u64 {
@@ -316,6 +331,15 @@ mod tests {
         use anyway_stream::discovery::{EXPIRY_NS, MAX_SESSIONS};
         assert_eq!(SAP_MAX_SESSIONS, MAX_SESSIONS);
         assert_eq!(SAP_DROPS_OUTSTANDING_MS as i64 * 1_000_000, EXPIRY_NS);
+        // What the core has room for is all that can be held here, by either profile.
+        use anyway_route_core::profile::{Profile, RAVENNA_SESSIONS};
+        for profile in [Profile::Ordinary, Profile::Small] {
+            let mut limits = anyway_stream::discovery::DirectoryLimits::default();
+            limits.max_sessions = profile.announced();
+            let most = limits.most_sessions() + RAVENNA_SESSIONS;
+            assert_eq!(profile.heard(), most);
+        }
+        assert_eq!(RAVENNA_SESSIONS, anyway_stream::ravenna::MAX_ENTRIES);
     }
 
     fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {

@@ -711,7 +711,7 @@ impl SendStream {
     }
 }
 
-/// The groups a send or a Dante line may be given: 239.69.0.1 to 239.69.255.254.
+/// The groups a send or a Dante output block may be given: 239.69.0.1 to 239.69.255.254.
 const GROUPS: u32 = 256 * 254;
 
 fn nth_group(n: u32) -> Ipv4Addr {
@@ -1665,6 +1665,19 @@ impl Patch {
 
     pub fn get_mut(&mut self, id: u32) -> Option<&mut Subscription> {
         self.subscriptions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// By the outputs as [`Patch::feed_map`] has them: the subscription that is on and is to play each.
+    pub fn wanted(&self) -> Vec<Option<u32>> {
+        let mut out = Vec::new();
+        for s in self.subscriptions.iter().filter(|s| s.enabled) {
+            let map = self.feed_map(s.id).unwrap_or_default();
+            out.resize(out.len().max(map.len()), None);
+            for (to, _) in out.iter_mut().zip(map).filter(|(_, c)| c.is_some()) {
+                *to = Some(s.id);
+            }
+        }
+        out
     }
 
     /// map[output index] = Some(stream channel index), both 0-based. Its length is outputs.len(),

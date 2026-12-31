@@ -42,6 +42,9 @@ use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{DeviceSink, Sink};
 use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
 use anyway_stream::browse::Lookup;
+use anyway_stream::ptp_unicast::{
+    UnicastAddressError, UnicastClients, UnicastConfig, UnicastTable,
+};
 use anyway_stream_audio::InputProbe;
 use clap::{Args, Parser, Subcommand};
 
@@ -182,6 +185,35 @@ impl ProfileArg {
     }
 }
 
+/// `--kind`: what kind of engine this is for the Dante output blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum KindArg {
+    /// An engine on a Pi or a small device.
+    Node,
+    /// An engine on a PC.
+    Conductor,
+}
+
+/// The kind of engine: as `--kind` says, else a conductor on macOS and Windows, and on Linux on
+/// x86_64 with the ordinary profile; a node otherwise (CALL).
+fn engine_kind(
+    given: Option<KindArg>,
+    profile: ProfileArg,
+) -> anyway_route::core::dante::document::Kind {
+    use anyway_route::core::dante::document::Kind;
+    match given {
+        Some(KindArg::Node) => Kind::Node,
+        Some(KindArg::Conductor) => Kind::Conductor,
+        None if cfg!(any(target_os = "macos", target_os = "windows")) => Kind::Conductor,
+        None if cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && profile == ProfileArg::Ordinary =>
+        {
+            Kind::Conductor
+        }
+        None => Kind::Node,
+    }
+}
+
 /// `--ptp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum PtpArg {
@@ -290,6 +322,21 @@ struct Run {
     /// 5.12). Not saved: only for this run
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(1..=3_600_000))]
     ptp_max_step: Option<u32>,
+    /// PTP by address, for a network that passes no multicast: follow the clock at this address, in
+    /// the engine's domain (--domain); up to 8 times, for a choice of clocks. It must serve by
+    /// address (IEEE 1588-2019 16.1), and UDP 319 and 320 be open to and from it. The engine then
+    /// neither hears nor sends PTP multicast there and gives no time to others, whatever its clock
+    /// role; no other PTP program may run on this machine. Not saved: only for this run
+    #[arg(long, value_name = "ADDR", conflicts_with = "ptp_unicast_serve")]
+    ptp_unicast_leader: Vec<IpAddr>,
+    /// PTP by address: while the engine's clock leads, machines on its own subnet that ask by address
+    /// get its time (up to 64), beside its multicast. Not saved: only for this run
+    #[arg(long, conflicts_with = "no_serve")]
+    ptp_unicast_serve: bool,
+    /// With --ptp-unicast-serve: serve the machine at this address too, beyond the engine's own
+    /// subnet; up to 32 times
+    #[arg(long, value_name = "ADDR", requires = "ptp_unicast_serve")]
+    ptp_unicast_client: Vec<IpAddr>,
     /// The patch file (the default place for this system when not given)
     #[arg(long, conflicts_with = "state_dir")]
     patch: Option<PathBuf>,
@@ -395,6 +442,11 @@ struct Run {
     /// run, and an alert names the others; the patch file is left as it is
     #[arg(long, value_enum, default_value_t = ProfileArg::Ordinary)]
     profile: ProfileArg,
+    /// What kind of engine this is for the Dante output blocks: `node`, on a Pi or a small device,
+    /// or `conductor`, on a PC [default: conductor on macOS, Windows and Linux on x86_64 with the
+    /// ordinary profile; node otherwise]
+    #[arg(long, value_enum)]
+    kind: Option<KindArg>,
     /// The engine's name, for a new patch [default: the computer's name, as the default send's]
     #[arg(long)]
     name: Option<String>,
@@ -759,7 +811,39 @@ impl Run {
 
     /// Whether a clock may serve: not with --no-serve, nor with --ptp never.
     fn may_serve(&self) -> bool {
-        !self.no_serve && self.ptp == PtpArg::Auto
+        !self.no_serve && self.ptp == PtpArg::Auto && self.ptp_unicast_leader.is_empty()
+    }
+
+    /// PTP by address (--ptp-unicast-leader, --ptp-unicast-serve, --ptp-unicast-client); why not, for
+    /// an address that is not one machine's, or too many.
+    fn ptp_unicast(&self) -> Result<UnicastConfig, String> {
+        let why = |option: &str, e: UnicastAddressError| format!("{option}: {e}");
+        let mut by_address = UnicastConfig::default();
+        by_address.leaders = UnicastTable::new(&self.ptp_unicast_leader)
+            .map_err(|e| why("--ptp-unicast-leader", e))?;
+        by_address.clients = UnicastClients::new(&self.ptp_unicast_client)
+            .map_err(|e| why("--ptp-unicast-client", e))?;
+        by_address.serve = self.ptp_unicast_serve;
+        Ok(by_address)
+    }
+
+    /// The line said at start for it.
+    fn ptp_unicast_note(&self) -> Option<String> {
+        let (leaders, serves) = (&self.ptp_unicast_leader, self.ptp_unicast_serve);
+        if leaders.is_empty() && !serves {
+            return None;
+        }
+        if self.ptp == PtpArg::Never {
+            return Some(
+                "ptp: following and serving by address have no effect with --ptp never".into(),
+            );
+        }
+        let domain = self.domain;
+        let all: Vec<String> = leaders.iter().map(IpAddr::to_string).collect();
+        Some(match serves {
+            true => format!("ptp: while the clock of domain {domain} leads, it serves by address too (--ptp-unicast-serve)"),
+            false => format!("ptp: the clock of domain {domain} follows by address, {}, and gives no time to others (--ptp-unicast-leader)", all.join(", ")),
+        })
     }
 
     /// The send machine's start options.
@@ -2434,6 +2518,8 @@ fn interfaces_listed(from: Option<&Path>) -> Vec<(String, Ipv4Addr)> {
 }
 
 fn run(mut run: Run) -> Result<(), Line> {
+    // Refused before anything is read or locked.
+    run.ptp_unicast()?;
     let storage = run.storage(default_path);
     // The store's lock first, before the patch is read, an old patch file brought forward, a
     // sound device probed or anything saved: a second copy on a store another engine holds
@@ -3030,6 +3116,7 @@ fn session(
     };
     // With no lines beside the patch file (dante.toml) nothing comes of it.
     let (now, unix) = clock.now();
+    lock(&core).set_engine_kind(engine_kind(run.kind, run.profile));
     lock(&core).carry_lines(now, unix, identity, address);
     lock(&core).set_instance(anyway_route::core::ident::instance());
     // What is said at start waits until the AES70 address is known, so that the lines naming
@@ -3319,6 +3406,10 @@ fn session(
         runner.set_ptp_policy(run.ptp_policy());
         runner.set_ptp_max_step(run.ptp_max_step_ns());
         if let Some(note) = run.ptp_max_step_note() {
+            lock(&core).say(clock.now().1, 0, note);
+        }
+        runner.set_ptp_unicast(run.ptp_unicast().unwrap_or_default());
+        if let Some(note) = run.ptp_unicast_note() {
             lock(&core).say(clock.now().1, 0, note);
         }
         if run.ptp == PtpArg::Never {
@@ -4123,6 +4214,59 @@ mod tests {
             "50",
         ]);
         assert!(never.ptp_max_step_note().unwrap().contains("no effect"));
+    }
+
+    #[test]
+    fn ptp_by_address_is_off_by_default_and_follows_or_serves() {
+        let run_of = |more: &[&str]| {
+            let args = [&["run", "--interface", "192.0.2.10"], more].concat();
+            match parse(&args).map(|c| c.command) {
+                Ok(Some(Command::Run(run))) => Some(run),
+                _ => None,
+            }
+        };
+        let off = run_of(&[]).unwrap();
+        assert_eq!(off.ptp_unicast(), Ok(UnicastConfig::default()));
+        assert!(off.may_serve() && off.ptp_unicast_note().is_none());
+        let leader = "--ptp-unicast-leader";
+        let two = run_of(&[leader, "192.0.2.1", leader, "198.51.100.7"]).unwrap();
+        let all: Vec<IpAddr> = two
+            .ptp_unicast()
+            .unwrap()
+            .leaders
+            .iter()
+            .map(|a| a.ip())
+            .collect();
+        assert_eq!(all.len(), 2);
+        assert!(!two.may_serve(), "it follows only");
+        let note = two.ptp_unicast_note().unwrap();
+        assert!(
+            note.contains("follows by address, 192.0.2.1, 198.51.100.7"),
+            "{note}"
+        );
+        let serve = "--ptp-unicast-serve";
+        let serves = run_of(&[serve, "--ptp-unicast-client", "198.51.100.8"]).unwrap();
+        let by_address = serves.ptp_unicast().unwrap();
+        assert!(by_address.serve && serves.may_serve());
+        assert!(by_address.clients.contains("198.51.100.8".parse().unwrap()));
+        for bad in [
+            &[serve, leader, "192.0.2.1"][..],
+            &[serve, "--no-serve"],
+            &["--ptp-unicast-client", "192.0.2.1"],
+            &[leader, "clock.example"],
+        ] {
+            assert!(run_of(bad).is_none(), "{bad:?}");
+        }
+        // Not one machine's address, and too many.
+        assert!(run_of(&[leader, "224.0.1.129"])
+            .unwrap()
+            .ptp_unicast()
+            .is_err());
+        let nine: Vec<String> = (1..=9).map(|n| format!("192.0.2.{n}")).collect();
+        let nine: Vec<&str> = nine.iter().flat_map(|a| [leader, a]).collect();
+        assert!(run_of(&nine).unwrap().ptp_unicast().is_err());
+        let never = run_of(&[serve, "--ptp", "never"]).unwrap();
+        assert!(never.ptp_unicast_note().unwrap().contains("no effect"));
     }
 
     #[test]

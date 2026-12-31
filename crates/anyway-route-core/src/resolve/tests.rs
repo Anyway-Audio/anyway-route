@@ -99,6 +99,7 @@ fn playing() -> Report {
         second_path: SecondPath::None,
         look: Default::default(),
         beside: None,
+        not_its_sender: None,
     }
 }
 
@@ -191,6 +192,7 @@ impl Sim {
     }
     fn found_as(&mut self, s: &StreamInfo, key: &str) -> Vec<Action> {
         let sighting = Sighting {
+            keywords: None,
             stream: s.clone(),
             key: key.to_string(),
             heard_from: None,
@@ -2001,11 +2003,43 @@ fn sources_past_the_most_held_are_not_looked_at_and_said_once() {
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let acts = sim.found(&s, 10);
     assert!(joins(&acts).is_empty(), "{acts:?}");
-    assert!(matches!(&acts[..], [Action::Say { id: 0, line }] if line.contains("1024")));
+    assert!(matches!(&acts[..], [Action::Say { id: 0, line }] if line.contains("2304")));
     assert!(sim.found(&s, 11).is_empty(), "said once");
     // A source already held is still taken; one that goes makes room.
     sim.lost_as("flood 3");
     assert_eq!(joins(&sim.found(&s, 10)), vec![&s]);
+    // One that goes and comes at the edge is not said each time; full again after many went, it is.
+    let says = |acts: &[Action]| acts.iter().any(|a| matches!(a, Action::Say { id: 0, .. }));
+    sim.lost_as("flood 4");
+    let (a, b) = (
+        stream("A", "239.10.0.6", 5004),
+        stream("B", "239.10.0.7", 5004),
+    );
+    assert!(!says(&sim.found_as(&a, "a")) && !says(&sim.found_as(&b, "b")));
+    for n in 10..10 + MAX_SOURCES / 10 + 1 {
+        sim.lost_as(&format!("flood {n}"));
+    }
+    for n in 0..MAX_SOURCES / 10 + 1 {
+        assert!(!says(&sim.found_as(&a, &format!("again {n}"))));
+    }
+    assert!(says(&sim.found_as(&b, "b")));
+}
+
+/// As many as discovery tells of have room here, on every device: one turned away would not be told
+/// again. (The two constants of discovery are held against its own in the engine's tests.)
+#[test]
+fn whoever_discovery_holds_is_looked_at() {
+    use crate::profile::{Profile, RAVENNA_SESSIONS};
+    for profile in [Profile::Ordinary, Profile::Small] {
+        let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+        sim.r.set_most(profile.heard());
+        for n in 0..profile.announced() * 5 / 4 + RAVENNA_SESSIONS - 1 {
+            let other = stream(&format!("Flood {n}"), "239.10.0.5", 5004);
+            sim.found_as(&other, &format!("flood {n}"));
+        }
+        let s = stream("Desk Mix", "239.10.0.1", 5004);
+        assert_eq!(joins(&sim.found(&s, 10)), vec![&s], "{profile:?}");
+    }
 }
 
 // Rule 8
@@ -2618,6 +2652,7 @@ impl Sim {
     /// An `a=group:DUP` announcement by host 10 of `first` and `second`.
     fn found_dup(&mut self, first: &StreamInfo, second: &StreamInfo) -> Vec<Action> {
         let sighting = Sighting {
+            keywords: None,
             stream: first.clone(),
             key: key(10, first.session_id),
             heard_from: None,
@@ -3038,6 +3073,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         second_path: SecondPath::None,
         look: Default::default(),
         beside: None,
+        not_its_sender: None,
     };
     for ms in (0..=PTP_WAIT_MS).step_by(500) {
         sim.now = ms;
@@ -3490,12 +3526,13 @@ fn a_report_with_no_player_between_two_of_the_same_brings_no_new_resyncs() {
 }
 
 mod parts;
+#[cfg(feature = "engine")]
 mod whose;
 
 // Rule 26
 
-/// A Dante line's source is received with no output and no sound device; everything else of it is
-/// as for any subscription: it becomes Receiving, its unit is weighed, a spare is flagged.
+/// A Dante output block's source is received with no output and no sound device; everything else of
+/// it is as for any subscription: it becomes Receiving, its unit is weighed, a spare is flagged.
 #[test]
 fn a_subscription_only_a_line_uses_is_received_with_no_output_and_no_sound_device() {
     let st = stream("Stage box : 1", "239.10.0.1", 5004);
@@ -3527,4 +3564,91 @@ fn a_subscription_only_a_line_uses_is_received_with_no_output_and_no_sound_devic
     two.enabled = false;
     r.upsert(600, &two);
     assert_eq!(r.state(2).unwrap().fine, Fine::Disabled);
+}
+
+// Rule 28
+
+/// Another sender on the two unicast paths of a stream that fell silent is said, once; a person who
+/// routes the subscription again means that one, and it is joined anew.
+#[test]
+fn another_sender_on_two_unicast_paths_is_said_until_a_person_takes_it() {
+    let s = stream("Desk Mix", "192.0.2.77", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.report(1, playing());
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    let other = Ipv4Addr::new(192, 0, 2, 99);
+    let silent = |ms| Report {
+        not_its_sender: Some(other),
+        ..silent_for(ms)
+    };
+    sim.now += 2_500;
+    let acts = sim.report(1, silent(2_500));
+    assert_eq!(sim.fine(1), Fine::Missing);
+    let line = said(&acts, 1).expect("said").to_string();
+    assert!(line.contains("192.0.2.99 sends to its addresses"), "{line}");
+    let stranger = |sim: &Sim| sim.r.state(1).unwrap().stranger.clone();
+    assert_eq!(stranger(&sim), Some(Stranger::NotIts(other)));
+    sim.now += 100;
+    assert_eq!(said(&sim.report(1, silent(2_600)), 1), None);
+    let acts = sim.r.accept(sim.now, 1);
+    assert_eq!((leaves(&acts), joins(&acts).len()), (1, 1), "{acts:?}");
+    sim.report(1, playing());
+    assert_eq!(stranger(&sim), None);
+}
+
+/// The device of two unicast paths gets another address: silent while its old announcement stands, as
+/// anybody can announce its name; then it is joined again at once, by the new one, and never called a stranger.
+#[test]
+fn a_device_of_two_unicast_paths_is_joined_again_once_only_its_new_address_is_announced() {
+    let mut s = stream("Desk Mix", "192.0.2.77", 5004);
+    s.origin = Ipv4Addr::new(192, 0, 2, 10);
+    let mut two = sub(1, "Desk Mix", Some(&s));
+    let mut second = s.clone();
+    second.port = 5006;
+    two.paths.push(PathEntry {
+        endpoint: 11,
+        sdp: Some(second.to_sdp()),
+    });
+    let mut sim = sim(&[two]);
+    sim.found(&s, 10);
+    for _ in 0..80 {
+        sim.now += 100;
+        sim.report(1, playing());
+    }
+    let other = Ipv4Addr::new(192, 0, 2, 99);
+    let mut moved = s.clone();
+    (moved.origin, moved.session_version) = (other, 2);
+    let t0 = sim.now;
+    let look = |sim: &mut Sim| {
+        sim.now += 100;
+        let silent = sim.now - t0;
+        let report = Report {
+            not_its_sender: (silent > 1_000).then_some(other),
+            ..silent_for(silent)
+        };
+        let mut acts = sim.report(1, report);
+        acts.extend(sim.r.tick(sim.now));
+        acts
+    };
+    let stranger = |sim: &Sim| sim.r.state(1).unwrap().stranger.clone();
+    for _ in 0..30 {
+        look(&mut sim);
+    }
+    assert_eq!(stranger(&sim), Some(Stranger::NotIts(other)));
+    sim.found(&moved, 99);
+    // Rule 9 joins it again meanwhile, by the description that the first sender gave.
+    let origins =
+        |acts: &[Action]| -> Vec<Ipv4Addr> { joins(acts).iter().map(|s| s.origin).collect() };
+    let mut again = Vec::new();
+    for _ in 0..350 {
+        again.extend(origins(&look(&mut sim)));
+    }
+    assert_eq!(again, [s.origin], "both are announced");
+    assert_eq!(stranger(&sim), Some(Stranger::NotIts(other)));
+    sim.lost(10);
+    let acts = look(&mut sim);
+    assert_eq!(origins(&acts), [other], "{acts:?}");
+    assert_eq!(stranger(&sim), None);
+    look(&mut sim);
+    assert_eq!(stranger(&sim), None);
 }

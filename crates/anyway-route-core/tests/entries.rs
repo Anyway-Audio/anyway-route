@@ -415,6 +415,7 @@ impl W {
                 m,
                 x,
                 Sighting {
+                    keywords: None,
                     addresses: vec![(s.destination, s.port)],
                     stream: s,
                     key: u.key(),
@@ -662,6 +663,7 @@ impl W {
         }
         let r = Report {
             beside: None,
+            not_its_sender: None,
             joined: true,
             packet_age_ms: age,
             playing: self.plays.is_some(),
@@ -1868,6 +1870,7 @@ fn an_engine_started_again_is_as_silent_as_it_was() {
                 m,
                 x,
                 Sighting {
+                    keywords: None,
                     addresses: vec![(s.destination, s.port)],
                     stream: s,
                     key: u.key(),
@@ -1887,6 +1890,7 @@ fn an_engine_started_again_is_as_silent_as_it_was() {
                 m,
                 x,
                 Sighting {
+                    keywords: None,
                     addresses: vec![(s.destination, s.port)],
                     stream: s,
                     key: u.key(),

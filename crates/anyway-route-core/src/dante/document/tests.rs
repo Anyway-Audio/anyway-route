@@ -39,14 +39,54 @@ fn nothing_there() -> Avoid<'static> {
     Avoid {
         groups: BTreeSet::new(),
         sessions: Vec::new(),
-        name: &|_| false,
+        name: &|_| None,
     }
 }
 
 const HERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 
+/// A block named as receiver `r`, of `channels`, sent by the chain's first computer and made on
+/// `by`, where that has room for `most` blocks; with `r` as its receiver, as a line of beta.8 had
+/// one, for what is left of the receivers until the view of blocks (Task 9) takes them away.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_paired(
+    d: &mut Document,
+    by: Id,
+    origin: Ipv4Addr,
+    r: Receiver,
+    channels: u16,
+    most: usize,
+    avoid: &Avoid<'_>,
+    random: &mut dyn FnMut() -> u64,
+) -> Result<Id, LineError> {
+    let room = Most {
+        audio: 0,
+        sources: 0,
+        lines: most,
+        bytes: 0,
+        blocks: most,
+        channels: most * 8,
+    };
+    let first = d.chain.computers[0].clone();
+    // Its limits as this test has them, for the one call.
+    let limits = |n: usize| u16::try_from(n).unwrap_or(u16::MAX).max(1);
+    let lifted = Computer {
+        max_blocks: limits(most),
+        max_channels: limits(most * 8),
+        ..first.clone()
+    };
+    d.chain.computers[0] = lifted.clone();
+    let made = d.add_block(by, origin, &r.name, channels, &lifted, room, avoid, random);
+    d.chain.computers[0] = first;
+    let uid = made?;
+    let line = d.lines.iter_mut().find(|l| l.uid == uid).unwrap();
+    line.receiver = r;
+    line.mark();
+    Ok(uid)
+}
+
 fn add(d: &mut Document, by: Id, n: u8, random: &mut dyn FnMut() -> u64) -> Result<Id, LineError> {
-    d.add_line(by, HERE, receiver(n), 2, 16, &nothing_there(), random)
+    add_paired(d, by, HERE, receiver(n), 2, 16, &nothing_there(), random)
 }
 
 /// A document of `lines` stereo lines, for receivers 1 and up.
@@ -95,14 +135,17 @@ fn a_new_line_takes_what_nobody_has() {
     let mut d = Document::new(own(), "Studio A", &mut random);
     let taken = ["Anyway Out 1", "Anyway Out 3"];
     let avoid = Avoid {
-        name: &|n| taken.contains(&n),
+        name: &|key| {
+            taken
+                .iter()
+                .find(|n| name_key(n) == key)
+                .map(|n| n.to_string())
+        },
         ..nothing_there()
     };
     // The next number skips what is announced.
     for (n, number) in [(1, 2), (2, 4), (3, 5)] {
-        let uid = d
-            .add_line(own(), HERE, receiver(n), 2, 16, &avoid, &mut random)
-            .unwrap();
+        let uid = add_paired(&mut d, own(), HERE, receiver(n), 2, 16, &avoid, &mut random).unwrap();
         assert_eq!(d.line(uid).unwrap().number, number);
     }
     // Nothing of a removed line is given again, its number not until all have been.
@@ -124,9 +167,7 @@ fn a_new_line_takes_what_nobody_has() {
         groups: all.filter(|g| *g != free).collect(),
         ..nothing_there()
     };
-    let uid = d
-        .add_line(own(), HERE, receiver(5), 8, 16, &avoid, &mut random)
-        .unwrap();
+    let uid = add_paired(&mut d, own(), HERE, receiver(5), 8, 16, &avoid, &mut random).unwrap();
     assert_eq!(d.line(uid).unwrap().group, free);
 }
 
@@ -136,7 +177,8 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
     let mut d = doc(2);
     let before = d.clone();
     let mut add = |d: &mut Document, r: Receiver, channels, most| {
-        let made = d.add_line(
+        let made = add_paired(
+            d,
             own(),
             HERE,
             r,
@@ -147,21 +189,18 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
         );
         made.unwrap_err()
     };
-    assert_eq!(add(&mut d, receiver(3), 0, 16), LineError::BadChannels(0));
-    assert_eq!(add(&mut d, receiver(3), 9, 16), LineError::BadChannels(9));
-    assert_eq!(add(&mut d, receiver(2), 2, 16), LineError::Paired(2));
+    assert_eq!(add(&mut d, receiver(3), 0, 16), LineError::BadSize(0));
+    assert_eq!(add(&mut d, receiver(3), 9, 16), LineError::BadSize(9));
     let full = add(&mut d, receiver(3), 2, 2);
-    assert_eq!(full.to_string(), "2 of 2 Dante lines in use");
-    let nobody = Receiver {
-        device: Id::default(),
-        ..receiver(3)
-    };
-    assert_eq!(add(&mut d, nobody, 2, 16), LineError::NoIdentity);
+    assert_eq!(
+        full.to_string(),
+        "2 of 2 Dante output blocks on Studio A. Add a conductor, or put the block on another engine"
+    );
     let odd = Receiver {
         name: "a\nb".into(),
         ..receiver(3)
     };
-    assert!(matches!(add(&mut d, odd, 2, 16), LineError::BadText(_)));
+    assert_eq!(add(&mut d, odd, 2, 16), LineError::BadName);
 
     let (uid, line) = (d.lines[0].uid, d.lines[1].clone());
     let mut set = |uid, channel, s: Source, most| {
@@ -198,17 +237,16 @@ fn what_a_line_cannot_be_is_refused_and_changes_nothing() {
     };
     assert_eq!(set(uid, 1, looped, 32), LineError::Loop);
 
-    assert_eq!(d.set_delay(own(), 7), Err(LineError::BadDelay(7)));
+    assert_eq!(
+        d.set_block_delay(own(), uid, 7),
+        Err(LineError::BadDelay(7))
+    );
     let one = |n: u8| Computer {
         id: computer(n),
         name: "x".into(),
+        ..Computer::default()
     };
-    for chain in [
-        vec![],
-        vec![one(1), one(1)],
-        vec![one(1), one(2)],
-        vec![one(0)],
-    ] {
+    for chain in [vec![], vec![one(1), one(1)], vec![one(0)]] {
         assert_eq!(d.set_chain(own(), chain), Err(LineError::BadChain));
     }
     let accept = |d: &mut Document, uid, dev| d.accept_receiver(own(), uid, dev, "", 0);
@@ -263,22 +301,22 @@ fn each_change_is_counted_once_and_learning_is_not() {
     assert_eq!(d.lines[0].routes[0].unit, None);
     // Nothing where there is nothing, and the delay it has, change nothing.
     assert_eq!(d.set_route(own(), uid, 2, None, 32), Ok(false));
-    assert_eq!(d.set_delay(own(), 5), Ok(false));
-    assert_eq!(d.set_delay(own(), 10), Ok(true));
-    assert_eq!(count(&d), (3, 2));
+    assert_eq!(d.set_block_delay(own(), uid, 5), Ok(false));
+    assert_eq!(d.set_block_delay(own(), uid, 10), Ok(true));
+    assert_eq!(count(&d), (4, 1), "a change of the block, not of the chain");
     d.accept_receiver(own(), uid, device(8), "New", 5).unwrap();
-    assert_eq!(count(&d), (4, 2));
+    assert_eq!(count(&d), (5, 1));
     assert_eq!(
         d.lines[0].receiver.name, "Amp left",
         "it answers to that name"
     );
     assert_eq!(d.set_route(own(), uid, 1, None, 32), Ok(true));
-    assert_eq!((count(&d), d.lines[0].routes.len()), ((5, 2), 0));
+    assert_eq!((count(&d), d.lines[0].routes.len()), ((6, 1), 0));
     // On another computer: a count of its own.
     d.set_route(computer(2), uid, 1, Some(source("A", 1)), 32)
         .unwrap();
     let line = &d.lines[0];
-    assert_eq!((line.changes[&own()], line.changes[&computer(2)]), (5, 1));
+    assert_eq!((line.changes[&own()], line.changes[&computer(2)]), (6, 1));
     assert_eq!(line.by, computer(2));
 }
 
@@ -326,6 +364,20 @@ fn text_that_contradicts_itself_is_refused() {
             d.lines[0].routes.push(r);
         }),
         ("there and removed", |d| d.gone.push(d.lines[0].uid)),
+        ("a label with a comma", |d| {
+            d.lines[0].labels[0] = "Amp L, main".into()
+        }),
+        ("a label short", |d| {
+            d.lines[0].labels.pop();
+        }),
+        ("a name past 63 bytes", |d| d.lines[0].name = "n".repeat(64)),
+        ("no name", |d| d.lines[0].name.clear()),
+        ("no such block delay", |d| d.lines[0].delay_ms = 7),
+        ("no home", |d| d.lines[0].home = Id::default()),
+        ("a block twice in the order", |d| {
+            d.order.blocks = vec![d.lines[0].uid, d.lines[0].uid]
+        }),
+        ("an order by nobody", |d| d.order.by = Id([9; 16])),
         ("by nobody", |d| d.lines[0].by = Id([9; 16])),
         ("no changes", |d| d.chain.changes.clear()),
         ("another mark", |d| d.lines[0].past.mark.count += 1),
@@ -359,7 +411,7 @@ fn text_that_contradicts_itself_is_refused() {
         Document::parse("version = 9\nx = 1"),
         Err(ReadError::Newer(9))
     );
-    for syntax in ["", "x", "version = 1", "version = \"1\""] {
+    for syntax in ["", "x", "version = 1", "version = 2", "version = \"1\""] {
         assert!(matches!(Document::parse(syntax), Err(ReadError::Syntax(_))));
     }
 }
@@ -372,6 +424,7 @@ fn copies_that_were_apart_become_one() {
     a.chain.computers.push(Computer {
         id: computer(2),
         name: "Rack".into(),
+        ..Computer::default()
     });
     let mut b = a.clone();
     b.own_id = Some(computer(2));
@@ -460,6 +513,7 @@ fn random_histories_come_to_one_document() {
         let mut removed = BTreeSet::new();
         // Each change to a line: which, by whom, and the count it was.
         let mut made: Vec<(Id, Id, u64)> = Vec::new();
+        let mut made_by: Vec<(Id, Id, u64)> = Vec::new();
         let mut next = 1u8;
         let mut backups: Vec<Vec<Document>> = vec![Vec::new(); usize::from(computers)];
         for _ in 0..steps {
@@ -497,7 +551,8 @@ fn random_histories_come_to_one_document() {
                 2..=4 => {
                     if let Some(uid) = line(&copies[i]) {
                         let s = source(&format!("S{}", random() % 5), 1 + (random() % 4) as u16);
-                        let channel = 1 + (random() % 2) as u16;
+                        let size = copies[i].line(uid).unwrap().channels;
+                        let channel = 1 + (random() % u64::from(size)) as u16;
                         copies[i].set_route(me, uid, channel, Some(s), 32).unwrap();
                         made.push((uid, me, copies[i].line(uid).unwrap().changes[&me]));
                     }
@@ -510,16 +565,79 @@ fn random_histories_come_to_one_document() {
                         removed.insert(uid);
                     }
                 }
-                6 => {
-                    let ms = DELAYS_MS[(random() % 2) as usize];
-                    copies[i].set_delay(me, ms).unwrap();
-                    if random().is_multiple_of(4) {
-                        let to = Computer {
-                            id: computer(1 + (random() % u64::from(computers)) as u8),
-                            name: String::new(),
-                        };
-                        copies[i].set_chain(me, vec![to]).unwrap();
+                6 if random().is_multiple_of(2) => {
+                    let d = &mut copies[i];
+                    let blocks = d.block_order();
+                    match (random() % 6, line(d)) {
+                        // As for lines: in a long history, few, so one is changed far more often.
+                        (0, _) if !long || d.lines.len() < 3 => {
+                            let name = format!("Block {next}");
+                            // Now and then one not in the chain, which joins it.
+                            let home = Computer {
+                                id: computer(1 + (random() % u64::from(computers)) as u8),
+                                name: "Pi".into(),
+                                ..Computer::default()
+                            };
+                            let made = d.add_block(
+                                me,
+                                HERE,
+                                &name,
+                                BLOCK_SIZES[(random() % 4) as usize],
+                                &home,
+                                MOST,
+                                &nothing_there(),
+                                &mut random,
+                            );
+                            if let Ok(uid) = made {
+                                made_by.push((uid, me, 1));
+                            }
+                            next += 1;
+                        }
+                        (1, Some(uid)) => {
+                            let name = format!("Name {}", random() % 7);
+                            if d.rename_block(me, uid, &name, &nothing_there()) == Ok(true) {
+                                made_by.push((uid, me, d.line(uid).unwrap().changes[&me]));
+                            }
+                        }
+                        (2, Some(uid)) => {
+                            let label = format!("L{}", random() % 3);
+                            if d.set_label(me, uid, 1, &label) == Ok(true) {
+                                made_by.push((uid, me, d.line(uid).unwrap().changes[&me]));
+                            }
+                        }
+                        (3, Some(uid)) => {
+                            let ms = DELAYS_MS[(random() % 2) as usize];
+                            if d.set_block_delay(me, uid, ms) == Ok(true) {
+                                made_by.push((uid, me, d.line(uid).unwrap().changes[&me]));
+                            }
+                        }
+                        (4, _) => {
+                            let mut order = blocks;
+                            for k in (1..order.len()).rev() {
+                                order.swap(k, (random() % (k as u64 + 1)) as usize);
+                            }
+                            d.set_order(me, &order).unwrap();
+                        }
+                        _ => {
+                            d.rebalance(me);
+                        }
                     }
+                }
+                6 => {
+                    let to = Computer {
+                        id: computer(1 + (random() % u64::from(computers)) as u8),
+                        name: String::new(),
+                        ..Computer::default()
+                    };
+                    // The home of every block stays.
+                    let c = &copies[i];
+                    let home = |id: Id| c.lines.iter().any(|l| l.home == id);
+                    let homes = c.chain.computers.iter().filter(|k| home(k.id));
+                    let mut chain: Vec<Computer> = homes.cloned().collect();
+                    if !chain.iter().any(|k| k.id == to.id) {
+                        chain.push(to);
+                    }
+                    copies[i].set_chain(me, chain).unwrap();
                 }
                 7 => {
                     let s = format!("S{}", random() % 5);
@@ -531,11 +649,13 @@ fn random_histories_come_to_one_document() {
                     let j = (random() % u64::from(computers)) as usize;
                     let given = copies[j].to_shared_text().unwrap();
                     let given = Document::parse(&given).unwrap();
-                    copies[i] = copies[i].merge(&given).unwrap();
+                    let merged = copies[i].merge(&given);
+                    copies[i] = merged.unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
                     assert_eq!(copies[i].own_id, Some(me));
                 }
             }
         }
+        made.append(&mut made_by);
         // Every version that some computer has now.
         let held: Vec<Line> = copies
             .iter()
@@ -593,6 +713,11 @@ fn random_histories_come_to_one_document() {
             assert!(has, "seed {seed}: change {count} of {by} to {uid} is lost");
         }
         assert!(odd || end.lines.iter().all(|l| !removed.contains(&l.uid)));
+        // One order on every computer, naming each block once.
+        let order = end.block_order();
+        let all: BTreeSet<Id> = end.lines.iter().map(|l| l.uid).collect();
+        assert_eq!(order.len(), all.len(), "seed {seed}");
+        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>(), all);
         assert_eq!(Document::parse(&end.to_text().unwrap()).as_ref(), Ok(end));
     }
     assert!(far > 0, "some versions were older than any named");
@@ -677,6 +802,7 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
     let one = |n: u8| Computer {
         id: computer(n),
         name: format!("C{n}"),
+        ..Computer::default()
     };
     let mut a = doc(1);
     let uid = a.lines[0].uid;
@@ -685,7 +811,7 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
     set(&mut b, computer(2), uid, "B's");
     let mut m = a.merge(&b).unwrap();
     assert_eq!(plays(&m, uid), "A's");
-    m.set_chain(own(), vec![one(2)]).unwrap();
+    m.set_chain(own(), vec![one(1), one(2)]).unwrap();
     assert_eq!((plays(&m, uid), m.kept_lines.len()), ("A's", 1));
     // Also for one that only has the other version, in either order.
     for d in [m.merge(&b).unwrap(), b.merge(&m).unwrap()] {
@@ -698,13 +824,12 @@ fn choosing_who_carries_the_lines_changes_what_none_of_them_plays() {
 
     // Of two chains, the one that holds can be chosen again, which settles it.
     let (mut a, mut b) = (doc(1), doc(1));
-    a.set_delay(own(), 10).unwrap();
-    b.set_chain(computer(2), vec![one(2)]).unwrap();
+    a.set_chain(own(), vec![one(1), one(3)]).unwrap();
+    b.set_chain(computer(2), vec![one(1), one(2)]).unwrap();
     let mut m = a.merge(&b).unwrap();
     assert_eq!(m.kept_chains.len(), 1);
-    let (ms, who) = (m.chain.delay_ms, m.chain.computers.clone());
-    assert_eq!(m.clone().set_chain(own(), who), Ok(true));
-    assert_eq!(m.set_delay(own(), ms), Ok(true));
+    let who = m.chain.computers.clone();
+    assert_eq!(m.set_chain(own(), who), Ok(true));
     assert!(m.kept_chains.is_empty());
 }
 
@@ -713,6 +838,8 @@ pub(crate) const MOST: Most = Most {
     sources: 32,
     lines: 16,
     bytes: 512 * 1024,
+    blocks: 16,
+    channels: 128,
 };
 
 /// The one door for what comes from elsewhere: whatever is wrong with it, nothing here changes.
@@ -742,7 +869,10 @@ fn a_document_given_changes_no_line_but_by_what_a_person_chose() {
         |l| l.session_id += 1,
         |l| l.origin = Ipv4Addr::new(192, 0, 2, 99),
         |l| l.number = 9,
-        |l| l.channels = 8,
+        |l| {
+            l.channels = 8;
+            l.labels.resize(8, String::new());
+        },
     ];
     for f in moves {
         let refused = take(Some(&here), &changed(f)).unwrap_err();
@@ -788,10 +918,12 @@ fn a_document_given_changes_no_line_but_by_what_a_person_chose() {
     let mut more = here.clone();
     for n in 20..34 {
         let of = more.lines.len() + 1;
-        more.add_line(
+        let r = receiver(n);
+        add_paired(
+            &mut more,
             computer(2),
             HERE,
-            receiver(n),
+            r,
             2,
             of,
             &nothing_there(),
@@ -806,9 +938,10 @@ fn a_document_given_changes_no_line_but_by_what_a_person_chose() {
     let carried = Computer {
         id: computer(2),
         name: String::new(),
+        ..Computer::default()
     };
     let mut elsewhere = here.clone();
-    elsewhere.set_chain(own(), vec![carried]).unwrap();
+    elsewhere.chain.computers = vec![carried];
     let mut both = elsewhere.clone();
     both.lines.clone_from(&more.lines);
     assert!(take(Some(&elsewhere), &both).is_ok(), "it sends none");
@@ -919,7 +1052,8 @@ fn a_document_changed_hundreds_of_times_can_be_given_to_a_small_device() {
     let mut d = Document::new(own(), "Studio A", &mut random);
     let who = [computer(1), computer(2)];
     for n in 1..=16 {
-        d.add_line(
+        add_paired(
+            &mut d,
             own(),
             HERE,
             receiver(n),
@@ -939,7 +1073,9 @@ fn a_document_changed_hundreds_of_times_can_be_given_to_a_small_device() {
             let s = source(&format!("Stage box {:02} : 1", (n * 8 + k % 8) % 32), c);
             d.set_route(by, *uid, c, Some(s), 32).unwrap();
         }
-        d.set_delay(by, DELAYS_MS[1 - k % 2]).unwrap();
+        for uid in &uids {
+            d.set_block_delay(by, *uid, DELAYS_MS[1 - k % 2]).unwrap();
+        }
     }
     for n in 0..32 {
         d.learn_source(&format!("Stage box {n:02} : 1"), Some(unit), None);
@@ -947,4 +1083,836 @@ fn a_document_changed_hundreds_of_times_can_be_given_to_a_small_device() {
     let bytes = d.to_shared_text().unwrap().len();
     let most = Profile::Small.document_bytes();
     assert!(bytes < most, "{bytes} of {most}");
+}
+
+/// beta.8's file as the Pi of the 12-28 bench had it, its names and addresses invented.
+pub(crate) const BETA8: &str = include_str!("../store/dante-v1-beta8.toml");
+
+fn pi(n: u8, name: &str) -> Computer {
+    Computer {
+        id: computer(n),
+        name: name.into(),
+        ..Computer::default()
+    }
+}
+
+/// A new system on "Pi 2" (computer 1) with blocks of these sizes, named "B1" and up.
+fn blocks(sizes: &[u16]) -> Document {
+    let mut random = numbers(11);
+    let mut d = Document::new(own(), "Pi 2", &mut random);
+    for (k, size) in sizes.iter().enumerate() {
+        let name = format!("B{}", k + 1);
+        let home = pi(1, "Pi 2");
+        d.add_block(
+            own(),
+            HERE,
+            &name,
+            *size,
+            &home,
+            MOST,
+            &nothing_there(),
+            &mut random,
+        )
+        .unwrap();
+    }
+    d
+}
+
+fn add_block(
+    d: &mut Document,
+    name: &str,
+    channels: u16,
+    home: &Computer,
+    most: Most,
+) -> Result<Id, LineError> {
+    let mut random = numbers(u64::from(channels) + d.lines.len() as u64);
+    d.add_block(
+        own(),
+        HERE,
+        name,
+        channels,
+        home,
+        most,
+        &nothing_there(),
+        &mut random,
+    )
+}
+
+#[test]
+fn a_beta8_file_reads_as_blocks_with_the_same_addresses() {
+    let old = v1::shape(BETA8).unwrap();
+    let d = Document::parse(BETA8).unwrap();
+    assert_eq!(d.version, DOCUMENT_VERSION);
+    assert_eq!(
+        (d.system, d.own_id, d.last_number),
+        (old.system, old.own_id, old.last_number)
+    );
+    assert_eq!(d.lines.len(), old.lines.len());
+    let first = old.chain.computers[0].id;
+    for (block, line) in d.lines.iter().zip(&old.lines) {
+        let was = (
+            line.uid,
+            line.number,
+            line.session_id,
+            line.origin,
+            line.group,
+            line.port,
+        );
+        let is = (
+            block.uid,
+            block.number,
+            block.session_id,
+            block.origin,
+            block.group,
+            block.port,
+        );
+        assert_eq!(is, was);
+        assert_eq!(block.channels, line.channels);
+        assert_eq!(block.routes, line.routes);
+        let b = line.uid.0;
+        assert_eq!(
+            block.ssrc(),
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]]).max(1)
+        );
+        assert_eq!(block.delay_ms, 10, "the chain's, as beta.8 had it");
+        assert_eq!(block.home, first);
+        assert_eq!(
+            block.labels,
+            vec![String::new(); usize::from(line.channels)]
+        );
+        assert_eq!(
+            block.receiver,
+            Receiver::default(),
+            "a block has no receiver"
+        );
+        assert_eq!((&block.changes, &block.past), (&line.changes, &line.past));
+    }
+    let by_number: Vec<Id> = old.lines.iter().map(|l| l.uid).collect();
+    assert_eq!(d.block_order(), by_number);
+    assert_eq!(d.order.blocks, by_number);
+    // Written as version 2, it reads back the same, and as no other version.
+    let text = d.to_text().unwrap();
+    assert!(text.starts_with("version = 2\n"), "{text}");
+    assert!(!text.contains("[line.receiver]"), "{text}");
+    assert_eq!(Document::parse(&text), Ok(d.clone()));
+    // Two engines that read the same file meet as one.
+    assert_eq!(d.merge(&Document::parse(BETA8).unwrap()), Ok(d.clone()));
+}
+
+#[test]
+fn a_migrated_block_is_named_as_task_0_chose() {
+    assert_eq!(MIGRATED_NAME, MigratedName::Receiver);
+    let names = |text: &str, how| -> Vec<String> {
+        let d = v1::read(text, how).unwrap();
+        d.lines.iter().map(|l| l.name.clone()).collect()
+    };
+    let third = BETA8.replace("number = 2", "number = 3");
+    assert_eq!(
+        names(&third, MigratedName::LineName),
+        ["Anyway Out 1", "Anyway Out 3"]
+    );
+    assert_eq!(
+        names(BETA8, MigratedName::Receiver),
+        ["Stage left amp", "Desk adapter"]
+    );
+    let twins = BETA8.replace("name = \"Stage left amp\"", "name = \"desk  Adapter \"");
+    assert_eq!(
+        names(&twins, MigratedName::Receiver),
+        ["desk  Adapter", "Desk adapter 2"]
+    );
+    let parsed = Document::parse(BETA8).unwrap();
+    assert_eq!(parsed.lines[0].name, "Stage left amp");
+}
+
+#[test]
+fn a_long_receiver_name_is_cut_cleanly_and_the_file_still_loads() {
+    let with = |name: &str| {
+        BETA8.replacen(
+            "name = \"Stage left amp\"",
+            &format!("name = \"{name}\""),
+            1,
+        )
+    };
+    let first = |name: &str| {
+        let text = with(name);
+        let d = Document::parse(&text).expect("a file beta.8 wrote loads");
+        d.lines[0].name.clone()
+    };
+    // 255 bytes, its 63rd byte just after a space: the cut does not end in one.
+    let spaced = format!("{} {}", "a".repeat(62), "b".repeat(192));
+    assert_eq!(spaced.len(), 255);
+    assert_eq!(first(&spaced), "a".repeat(62));
+    // Multibyte characters around byte 63: never cut in half.
+    let split = format!("{}{}", "a".repeat(62), "\u{e9}".repeat(100));
+    assert_eq!(first(&split), "a".repeat(62));
+    let whole = format!("{}\u{e9}{}", "a".repeat(61), "b".repeat(100));
+    assert_eq!(first(&whole), format!("{}\u{e9}", "a".repeat(61)));
+    let after = format!("{}\u{e9} {}", "a".repeat(60), "b".repeat(100));
+    assert_eq!(first(&after), format!("{}\u{e9}", "a".repeat(60)));
+}
+
+#[test]
+fn a_migrated_block_keeps_an_odd_size() {
+    let odd = BETA8.replacen("channels = 2", "channels = 3", 1);
+    let d = Document::parse(&odd).unwrap();
+    assert_eq!((d.lines[0].channels, d.lines[0].labels.len()), (3, 3));
+    assert_eq!(Document::parse(&d.to_text().unwrap()), Ok(d));
+}
+
+#[test]
+fn a_new_block_of_3_is_refused() {
+    let mut d = blocks(&[]);
+    let before = d.clone();
+    for size in [0, 3, 5, 6, 7, 9, 16] {
+        assert_eq!(
+            add_block(&mut d, "X", size, &pi(1, "Pi 2"), MOST),
+            Err(LineError::BadSize(size))
+        );
+    }
+    assert_eq!(d, before);
+    assert_eq!(BLOCK_SIZES, [1, 2, 4, 8]);
+    for (k, size) in BLOCK_SIZES.into_iter().enumerate() {
+        let uid = add_block(&mut d, &format!("X{k}"), size, &pi(1, "Pi 2"), MOST).unwrap();
+        let block = d.line(uid).unwrap();
+        assert_eq!(
+            (block.channels, block.labels.len()),
+            (size, usize::from(size))
+        );
+        assert_eq!((block.delay_ms, block.home), (DELAYS_MS[0], own()));
+        assert_eq!(block.receiver, Receiver::default());
+    }
+    assert_eq!(
+        LineError::BadSize(3).to_string(),
+        "a Dante output block has 1, 2, 4 or 8 channels, not 3"
+    );
+}
+
+#[test]
+fn a_name_like_another_in_case_or_spaces_is_refused() {
+    let mut d = blocks(&[]);
+    let home = pi(1, "Pi 2");
+    let amps = add_block(&mut d, " Stage amps ", 8, &home, MOST).unwrap();
+    assert_eq!(
+        d.line(amps).unwrap().name,
+        "Stage amps",
+        "kept without its outer spaces"
+    );
+    let before = d.clone();
+    for like in ["Stage Amps", "Stage amps ", "  stage   AMPS", "STAGE  AMPS"] {
+        let refused = add_block(&mut d, like, 2, &home, MOST);
+        assert_eq!(
+            refused,
+            Err(LineError::NameTaken("Stage amps".into())),
+            "{like:?}"
+        );
+    }
+    let foyer = add_block(&mut d, "Foyer", 2, &home, MOST).unwrap();
+    let renamed = d.rename_block(own(), foyer, "stage amps", &nothing_there());
+    assert_eq!(renamed, Err(LineError::NameTaken("Stage amps".into())));
+    // Its own name in other letters is no other's.
+    assert_eq!(
+        d.rename_block(own(), amps, "Stage Amps", &nothing_there()),
+        Ok(true)
+    );
+    assert_eq!(
+        d.rename_block(own(), amps, "Stage Amps", &nothing_there()),
+        Ok(false)
+    );
+    // A stream announced: the core asks by `name_key`, and is told the stream's own name.
+    let announced = |key: &str| (key == "lobby speakers").then(|| "Lobby  speakers".to_string());
+    let avoid = Avoid {
+        name: &announced,
+        ..nothing_there()
+    };
+    let mut random = numbers(4);
+    let made = d.add_block(
+        own(),
+        HERE,
+        "lobby speakers",
+        2,
+        &home,
+        MOST,
+        &avoid,
+        &mut random,
+    );
+    assert_eq!(made, Err(LineError::NameTaken("Lobby  speakers".into())));
+    let renamed = d.rename_block(own(), foyer, "LOBBY speakers", &avoid);
+    assert_eq!(renamed, Err(LineError::NameTaken("Lobby  speakers".into())));
+    assert_eq!(d.lines.len(), before.lines.len() + 1);
+    assert_eq!(name_key("  Stage \t amps "), "stage amps");
+    for like in ["Stage Amps", "Stage amps ", "lobby SPEAKERS"] {
+        let refused = d.rename_block(own(), foyer, like, &avoid);
+        assert!(matches!(refused, Err(LineError::NameTaken(_))), "{like:?}");
+    }
+    let words = LineError::NameTaken("Stage amps".into()).to_string();
+    assert!(words.contains("Stage amps"), "{words}");
+}
+
+#[test]
+fn a_label_with_a_comma_cr_or_lf_or_past_40_bytes_is_refused() {
+    let mut d = blocks(&[2]);
+    let uid = d.lines[0].uid;
+    let before = d.clone();
+    for bad in [
+        "Amp L, main",
+        "a\rb",
+        "a\nb",
+        "a\u{7}b",
+        &"x".repeat(41),
+        &"é".repeat(21),
+    ] {
+        assert_eq!(
+            d.set_label(own(), uid, 1, bad),
+            Err(LineError::BadLabel),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        d.set_label(own(), uid, 3, "Sub"),
+        Err(LineError::UnknownChannel(3))
+    );
+    assert_eq!(
+        d.set_label(own(), uid, 0, "Sub"),
+        Err(LineError::UnknownChannel(0))
+    );
+    assert_eq!(
+        d.set_label(own(), Id([9; 16]), 1, "Sub"),
+        Err(LineError::UnknownLine)
+    );
+    assert_eq!(d, before);
+    assert_eq!(d.set_label(own(), uid, 2, &"x".repeat(40)), Ok(true));
+    assert_eq!(d.set_label(own(), uid, 1, "Amp L"), Ok(true));
+    assert_eq!(d.lines[0].labels, ["Amp L".to_string(), "x".repeat(40)]);
+    assert_eq!(
+        d.set_label(own(), uid, 1, ""),
+        Ok(true),
+        "a label can be taken away"
+    );
+}
+
+#[test]
+fn a_name_past_63_bytes_is_refused() {
+    let mut d = blocks(&[]);
+    let home = pi(1, "Pi 2");
+    for bad in [
+        "",
+        "   ",
+        "a\nb",
+        "a\u{0}b",
+        &"n".repeat(64),
+        &"é".repeat(32),
+    ] {
+        assert_eq!(
+            add_block(&mut d, bad, 2, &home, MOST),
+            Err(LineError::BadName),
+            "{bad:?}"
+        );
+    }
+    let uid = add_block(&mut d, &"n".repeat(63), 2, &home, MOST).unwrap();
+    let long = "m".repeat(64);
+    assert_eq!(
+        d.rename_block(own(), uid, &long, &nothing_there()),
+        Err(LineError::BadName)
+    );
+}
+
+#[test]
+fn the_seventeenth_block_on_an_engine_is_refused_and_another_engine_has_room() {
+    let mut d = blocks(&[1; 16]);
+    let (a, b) = (pi(1, "Pi 2"), pi(2, "Rack PC"));
+    let before = d.clone();
+    let refused = add_block(&mut d, "Seventeen", 1, &a, MOST);
+    assert_eq!(
+        refused,
+        Err(LineError::TooManyBlocks {
+            on: "Pi 2".into(),
+            of: 16
+        })
+    );
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "16 of 16 Dante output blocks on Pi 2. Add a conductor, or put the block on another engine"
+    );
+    assert_eq!(d, before, "refused before anything changes");
+    let uid = add_block(&mut d, "Seventeen", 1, &b, MOST).unwrap();
+    assert_eq!(d.line(uid).unwrap().home, computer(2));
+    assert_eq!(
+        d.chain.computers.last(),
+        Some(&b),
+        "a home not in the chain is put at its end"
+    );
+    assert_eq!(d.blocks_on(computer(1)), (16, 16));
+    assert_eq!(d.blocks_on(computer(2)), (1, 1));
+    // The small profile, here by what this engine takes, and for another by what it wrote.
+    let small = Most {
+        blocks: 4,
+        channels: 32,
+        ..MOST
+    };
+    let mut d = blocks(&[2; 4]);
+    let refused = add_block(&mut d, "Fifth", 2, &a, small);
+    assert_eq!(
+        refused,
+        Err(LineError::TooManyBlocks {
+            on: "Pi 2".into(),
+            of: 4
+        })
+    );
+    let tiny = Computer {
+        max_blocks: 4,
+        max_channels: 32,
+        ..pi(3, "Pi 3")
+    };
+    for k in 0..4 {
+        add_block(&mut d, &format!("T{k}"), 8, &tiny, MOST).unwrap();
+    }
+    let refused = add_block(&mut d, "T4", 1, &tiny, MOST);
+    assert_eq!(
+        refused,
+        Err(LineError::TooManyBlocks {
+            on: "Pi 3".into(),
+            of: 4
+        })
+    );
+}
+
+#[test]
+fn the_channel_limit_binds_before_the_blocks_do() {
+    let twelve = Most {
+        channels: 12,
+        ..MOST
+    };
+    let a = pi(1, "Pi 2");
+    let mut d = blocks(&[]);
+    add_block(&mut d, "One", 8, &a, twelve).unwrap();
+    let refused = add_block(&mut d, "Two", 8, &a, twelve);
+    assert_eq!(
+        refused,
+        Err(LineError::TooManyChannels {
+            on: "Pi 2".into(),
+            of: 12
+        })
+    );
+    add_block(&mut d, "Two", 4, &a, twelve).unwrap();
+    // Blocks are checked first, then channels.
+    let both = Most {
+        blocks: 2,
+        ..twelve
+    };
+    let refused = add_block(&mut d, "Three", 8, &a, both);
+    assert_eq!(
+        refused,
+        Err(LineError::TooManyBlocks {
+            on: "Pi 2".into(),
+            of: 2
+        })
+    );
+}
+
+#[test]
+fn a_rename_label_delay_home_or_order_counts_one_change_and_learning_none() {
+    let mut d = blocks(&[2, 2]);
+    let (one, two) = (d.lines[0].uid, d.lines[1].uid);
+    d.chain.computers.push(pi(2, "Rack PC"));
+    let count = |d: &Document| {
+        let line = d.line(one).unwrap().change_count();
+        (
+            line,
+            changes_in(&d.order.changes),
+            changes_in(&d.chain.changes),
+        )
+    };
+    let start = count(&d);
+    let nobody = nothing_there();
+    assert_eq!(d.rename_block(own(), one, "Stage amps", &nobody), Ok(true));
+    assert_eq!(d.rename_block(own(), one, "Stage amps", &nobody), Ok(false));
+    assert_eq!(count(&d), (start.0 + 1, start.1, start.2));
+    assert_eq!(d.set_label(own(), one, 1, "Amp L"), Ok(true));
+    assert_eq!(d.set_label(own(), one, 1, "Amp L"), Ok(false));
+    assert_eq!(d.set_block_delay(own(), one, 10), Ok(true));
+    assert_eq!(d.set_block_delay(own(), one, 10), Ok(false));
+    assert_eq!(
+        d.set_block_delay(own(), one, 7),
+        Err(LineError::BadDelay(7))
+    );
+    assert_eq!(d.set_home(own(), one, computer(2), None), Ok(true));
+    assert_eq!(d.set_home(own(), one, computer(2), None), Ok(false));
+    assert_eq!(
+        d.set_home(own(), one, computer(9), None),
+        Err(LineError::NobodyHere)
+    );
+    assert_eq!(count(&d), (start.0 + 4, start.1, start.2));
+    assert_eq!(d.set_order(own(), &[two, one]), Ok(true));
+    assert_eq!(d.set_order(own(), &[two, one]), Ok(false));
+    assert!(d.rebalance(own()));
+    assert_eq!(d.order.rebalance, 1);
+    assert_eq!(count(&d), (start.0 + 4, start.1 + 2, start.2));
+    // Learned: nothing is counted.
+    d.set_route(own(), one, 1, Some(source("Stage box : 1", 1)), 32)
+        .unwrap();
+    let routed = count(&d);
+    assert!(d.learn_source("Stage box : 1", Some("device=aa"), Some("v=0\r\n")));
+    assert_eq!(count(&d), routed);
+    // Each on the computer it was made on, and the other block untouched.
+    let block = d.line(one).unwrap();
+    assert_eq!(
+        (block.name.as_str(), block.labels[0].as_str()),
+        ("Stage amps", "Amp L")
+    );
+    assert_eq!(
+        (block.delay_ms, block.home, block.by),
+        (10, computer(2), own())
+    );
+    assert_eq!(d.line(two).unwrap().change_count(), 1);
+    assert_eq!(Document::parse(&d.to_text().unwrap()), Ok(d.clone()));
+}
+
+#[test]
+fn the_order_puts_a_new_block_last_and_forgets_a_removed_one() {
+    let mut d = blocks(&[2, 2, 2]);
+    let [a, b, c] = [0, 1, 2].map(|k| d.lines[k].uid);
+    assert_eq!(d.block_order(), [a, b, c]);
+    d.set_order(own(), &[c, a, b]).unwrap();
+    let new = add_block(&mut d, "Last", 1, &pi(1, "Pi 2"), MOST).unwrap();
+    assert_eq!(d.block_order(), [c, a, b, new]);
+    d.remove_line(a).unwrap();
+    assert_eq!(d.block_order(), [c, b, new]);
+    // Named in part: those it does not name follow, by number.
+    d.set_order(own(), &[new]).unwrap();
+    assert_eq!(d.block_order(), [new, b, c]);
+}
+
+#[test]
+fn set_order_refuses_an_id_twice_or_not_a_block() {
+    let mut d = blocks(&[2, 2]);
+    let (a, b) = (d.lines[0].uid, d.lines[1].uid);
+    d.remove_line(b).unwrap();
+    let before = d.clone();
+    for bad in [vec![a, a], vec![Id([9; 16])], vec![a, b]] {
+        assert_eq!(
+            d.set_order(own(), &bad),
+            Err(LineError::BadOrder),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(d, before);
+}
+
+#[test]
+fn rebalance_counts_one_change_of_the_order() {
+    let mut d = blocks(&[2]);
+    let was = d.order.clone();
+    assert!(d.rebalance(computer(2)));
+    assert_eq!(d.order.rebalance, was.rebalance + 1);
+    assert_eq!(d.order.changes[&computer(2)], 1);
+    assert_eq!(d.order.by, computer(2));
+    assert_eq!(d.order.blocks, was.blocks);
+    assert!(is_older(&was, &d.order));
+    // Two pressed apart are two changes, and both are kept until one holds.
+    let mut other = d.clone();
+    d.rebalance(own());
+    other.rebalance(computer(2));
+    let m = d.merge(&other).unwrap();
+    assert_eq!(m.order.rebalance, d.order.rebalance);
+    assert_eq!(m.kept_orders.len(), 1);
+}
+
+#[test]
+fn two_orders_set_apart_settle_alike_whichever_merges_first() {
+    let mut a = blocks(&[2, 2, 2]);
+    let [x, y, z] = [0, 1, 2].map(|k| a.lines[k].uid);
+    a.chain.computers.push(pi(2, "Rack PC"));
+    let mut b = a.clone();
+    b.own_id = Some(computer(2));
+    a.set_order(own(), &[z, y, x]).unwrap();
+    b.set_order(computer(2), &[y, x, z]).unwrap();
+    let (ab, ba) = (a.merge(&b).unwrap(), b.merge(&a).unwrap());
+    assert_eq!(ab.chosen(), ba.chosen());
+    assert_eq!(
+        ab.block_order(),
+        [z, y, x],
+        "made on the computer first in the chain"
+    );
+    assert_eq!(ab.kept_orders.len(), 1);
+    assert_eq!(ab.whose(&b, &ab), Holds::Kept);
+    // Set again, it settles everywhere.
+    let mut settled = ab.clone();
+    settled.set_order(own(), &[z, y, x]).unwrap();
+    assert!(settled.kept_orders.is_empty());
+    assert!(b.merge(&settled).unwrap().kept_orders.is_empty());
+    let text = settled.to_text().unwrap();
+    assert_eq!(Document::parse(&text), Ok(settled));
+}
+
+#[test]
+fn a_version_3_document_is_newer() {
+    let text = BETA8.replace("version = 1", "version = 3");
+    assert_eq!(Document::parse(&text), Err(ReadError::Newer(3)));
+}
+
+/// "I have done this" is kept with the line, counted as a change, and passed on. A route is no such word:
+/// only a line of 0.1.0-beta.8, which could not keep one, counts as set up while it is in use, and after.
+#[test]
+fn a_line_is_set_up_by_a_persons_word_alone() {
+    let mut random = numbers(5);
+    let mut d = Document::new(own(), "Booth", &mut random);
+    let uid = add(&mut d, own(), 1, &mut random).unwrap();
+    assert!(!d.lines[0].is_set_up());
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    assert!(!d.lines[0].is_set_up(), "routed, and nobody said so");
+    let before = d.clone();
+    let count = d.lines[0].change_count();
+    assert_eq!(d.say_set_up(own(), uid, true), Ok(true));
+    assert_eq!(d.say_set_up(own(), uid, true), Ok(false), "said already");
+    assert!(d.lines[0].is_set_up());
+    assert_eq!(d.lines[0].change_count(), count + 1);
+    for text in [d.to_text().unwrap(), d.to_shared_text().unwrap()] {
+        assert!(Document::parse(&text).unwrap().lines[0].is_set_up());
+    }
+    // A copy that has the word is the newer one.
+    assert!(before.merge(&d).unwrap().lines[0].is_set_up());
+    d.set_route(own(), uid, 1, None, 32).unwrap();
+    assert!(d.lines[0].is_set_up(), "not asked for again");
+    assert_eq!(d.say_set_up(own(), uid, false), Ok(true));
+    assert!(!d.lines[0].is_set_up());
+    let nobody = Id([0x77; 16]);
+    assert_eq!(
+        d.say_set_up(own(), nobody, true),
+        Err(LineError::UnknownLine)
+    );
+}
+
+fn of_beta_8(d: &Document) -> Document {
+    let text = d.to_text().unwrap();
+    let kept = text.lines().filter(|l| !l.starts_with("set_up"));
+    Document::parse(&kept.collect::<Vec<_>>().join("\n")).unwrap()
+}
+
+#[test]
+fn a_line_of_a_file_before_the_word_counts_by_its_use() {
+    let mut random = numbers(5);
+    let mut d = Document::new(own(), "Booth", &mut random);
+    let uid = add(&mut d, own(), 1, &mut random).unwrap();
+    let mut idle = of_beta_8(&d);
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    let mut old = of_beta_8(&d);
+    assert!(old.lines[0].is_set_up());
+    old.set_route(own(), uid, 1, None, 32).unwrap();
+    assert!(old.lines[0].is_set_up(), "in use once");
+    // One that was not in use when this version took the file over.
+    assert!(!idle.lines[0].is_set_up());
+    idle.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    assert!(!idle.lines[0].is_set_up());
+}
+
+/// The replacement has none of the settings: whatever was said, and whatever is routed, it is to be set up.
+#[test]
+fn a_replacement_is_to_be_set_up_again() {
+    let mut random = numbers(5);
+    let mut d = Document::new(own(), "Booth", &mut random);
+    let uid = add(&mut d, own(), 1, &mut random).unwrap();
+    d.set_route(own(), uid, 1, Some(source("Desk", 1)), 32)
+        .unwrap();
+    let old = of_beta_8(&d);
+    d.say_set_up(own(), uid, true).unwrap();
+    for mut d in [d, old] {
+        assert!(d.lines[0].is_set_up());
+        d.accept_receiver(own(), uid, device(8), "New", 5).unwrap();
+        assert!(!d.lines[0].is_set_up());
+        let kept = Document::parse(&d.to_text().unwrap()).unwrap();
+        assert!(!kept.lines[0].is_set_up());
+        d.set_route(own(), uid, 2, Some(source("Desk", 2)), 32)
+            .unwrap();
+        assert!(!d.lines[0].is_set_up());
+        assert_eq!(d.say_set_up(own(), uid, true), Ok(true));
+        assert!(d.lines[0].is_set_up());
+    }
+}
+
+/// A description at 192.0.2.10 of `name`, sent to 239.69.200.1 (no block's of this system), saying
+/// `keywords` where given.
+fn described(name: &str, keywords: Option<&str>) -> String {
+    let words = keywords.map_or(String::new(), |k| format!("a=keywds:{k}\r\n"));
+    format!(
+        "v=0\r\no=- 7 1 IN IP4 192.0.2.10\r\ns={name}\r\n{words}c=IN IP4 239.69.200.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\na=ptime:1\r\n"
+    )
+}
+
+fn described_source(name: &str, keywords: Option<&str>) -> Source {
+    Source {
+        sdp: Some(described(name, keywords)),
+        ..source(name, 1)
+    }
+}
+
+/// Another system's block, renamed as anybody's stream may be: its description says what it is.
+#[test]
+fn a_block_named_like_any_stream_is_still_refused_as_a_source() {
+    let mut d = doc(2);
+    let uid = d.lines[0].uid;
+    let block = described_source("Stage amps", Some(BLOCK_KEYWORDS));
+    assert_eq!(
+        d.set_route(own(), uid, 1, Some(block), 32),
+        Err(LineError::Loop)
+    );
+    // The same name, described as nothing in particular, is anybody's stream.
+    let stream = described_source("Stage amps", None);
+    assert_eq!(d.set_route(own(), uid, 1, Some(stream), 32), Ok(true));
+}
+
+/// F9: the name says nothing where the description says something else.
+#[test]
+fn a_stream_named_anyway_out_3_with_other_keywords_is_routable() {
+    assert!(!is_block("Anyway Out 3", Some("Stage")));
+    let mut d = doc(2);
+    let uid = d.lines[0].uid;
+    let other = described_source("Anyway Out 3", Some("Stage"));
+    assert_eq!(d.set_route(own(), uid, 1, Some(other), 32), Ok(true));
+}
+
+/// F9: beta.8's lines say nothing in their descriptions; their names tell them, until the release
+/// after the next.
+#[test]
+fn a_beta8_line_named_anyway_out_3_without_keywords_is_a_block() {
+    assert!(is_block("Anyway Out 3", None));
+    assert!(is_block("Stage amps", Some(BLOCK_KEYWORDS)));
+    assert!(!is_block("Stage amps", None));
+    assert!(!is_block("Anyway Out 3 ", None));
+    let mut d = doc(2);
+    let uid = d.lines[0].uid;
+    let beta8 = described_source("Anyway Out 3", None);
+    assert_eq!(
+        d.set_route(own(), uid, 1, Some(beta8), 32),
+        Err(LineError::Loop)
+    );
+}
+
+/// The one place that reads a description's keywords.
+#[test]
+fn a_blocks_keywords_are_read_from_its_description() {
+    let block = described("Stage amps", Some(BLOCK_KEYWORDS));
+    assert_eq!(keywords_of(&block).as_deref(), Some(BLOCK_KEYWORDS));
+    assert_eq!(keywords_of(&described("Stage amps", None)), None);
+    assert_eq!(keywords_of("not a description"), None);
+    let d = doc(2);
+    assert!(d.is_ours(d.lines[1].group));
+    assert!(!d.is_ours(Ipv4Addr::new(239, 69, 200, 1)));
+}
+
+/// Task 3's finding: a block with a version kept beside it, which nobody changes, is carried on by
+/// every change of the chain (`go_on`). Changed apart again and again on several engines, its
+/// versions that say the same must become one, or merge would refuse past [`MAX_KEPT`] and the
+/// engines would stop taking each other's documents.
+#[test]
+fn a_chain_changed_apart_again_and_again_never_piles_up_versions_of_a_block() {
+    let mut base = doc(2);
+    for n in 2..=4 {
+        base.chain.computers.push(pi(n, &format!("Pi {n}")));
+    }
+    let mut all: Vec<Document> = (1..=4)
+        .map(|n| {
+            let mut d = base.clone();
+            d.own_id = Some(computer(n));
+            d
+        })
+        .collect();
+    // Block 1 changed apart on 1 and 2: one version holds, one is kept.
+    let one = base.lines[0].uid;
+    for (k, s) in [(0, "A"), (1, "B")] {
+        let by = computer(k as u8 + 1);
+        all[k]
+            .set_route(by, one, 1, Some(source(s, 1)), 32)
+            .unwrap();
+    }
+    let heal = |all: &mut Vec<Document>| {
+        let mut joined = all[0].clone();
+        for d in all.iter().skip(1) {
+            joined = joined.merge(d).unwrap();
+        }
+        for d in all.iter_mut() {
+            *d = d.merge(&joined).unwrap();
+        }
+    };
+    heal(&mut all);
+    assert_eq!(all[0].kept_lines.len(), 1);
+    for round in 0..40u8 {
+        // Apart, every engine changes the chain: who comes first.
+        for (k, d) in all.iter_mut().enumerate() {
+            let by = computer(k as u8 + 1);
+            let mut computers = d.chain.computers.clone();
+            computers.rotate_left(usize::from(round % 4) + 1);
+            d.chain.computers = computers;
+            d.count_chain(by);
+        }
+        heal(&mut all);
+        let versions = all[0].kept_lines.iter().filter(|l| l.uid == one).count();
+        assert!(versions <= 4, "round {round}: {versions} kept");
+        let digests: Vec<u64> = all.iter().map(Document::digest).collect();
+        assert!(digests.iter().all(|d| *d == digests[0]), "round {round}");
+    }
+    // What a person chose apart still waits, once.
+    let kept = all[0].kept_lines.iter().filter(|l| l.uid == one);
+    let differ = kept.filter(|k| !k.says_the_same(all[0].line(one).unwrap()));
+    assert_eq!(differ.count(), 1);
+}
+
+#[test]
+fn take_over_makes_the_conductor_home_of_every_block_it_can_carry_and_no_other() {
+    let (mut d, me) = (blocks(&[2; 6]), own());
+    let order: Vec<Id> = d.block_order().into_iter().rev().collect();
+    d.set_order(me, &order).unwrap();
+    let was = d.clone();
+    let rack = Computer {
+        id: computer(9),
+        name: "Rack PC".into(),
+        max_blocks: 4,
+        max_channels: 32,
+        ..Computer::default()
+    };
+    // All but the first of the order: that arrives there too late.
+    let moved = d.take_over(me, &rack, &|b| b.uid != order[0]).unwrap();
+    assert_eq!(moved, order[1..5]);
+    for b in &d.lines {
+        let home = if moved.contains(&b.uid) {
+            rack.id
+        } else {
+            was.line(b.uid).unwrap().home
+        };
+        assert_eq!(b.home, home);
+    }
+    assert!(d.is_carried_by(rack.id));
+    assert_eq!(
+        (d.order.rebalance, d.order.scope),
+        (was.order.rebalance + 1, None)
+    );
+    assert_eq!(
+        Document::parse(&d.to_shared_text().unwrap()).unwrap().order,
+        d.order
+    );
+    // Again: it has them, and is full.
+    assert!(d.take_over(me, &rack, &|_| true).unwrap().is_empty());
+}
+
+#[test]
+fn an_order_with_a_block_that_takes_over_is_one_change() {
+    let mut d = blocks(&[2, 2]);
+    let was = d.clone();
+    let order: Vec<Id> = d.block_order().into_iter().rev().collect();
+    d.set_order_over(own(), &order, order[0]).unwrap();
+    assert_eq!(d.block_order(), order);
+    assert_eq!(d.change_total(), was.change_total() + 1);
+    assert_eq!(d.order.scope, Some(order[0]));
+    assert_eq!(
+        Document::parse(&d.to_shared_text().unwrap()).unwrap().order,
+        d.order
+    );
+    // A Rebalance after it is for all.
+    d.rebalance(own());
+    assert_eq!(d.order.scope, None);
+    let twice = [order[0], order[0]];
+    let refused = d.set_order_over(own(), &twice, order[0]);
+    assert_eq!(refused, Err(LineError::BadOrder));
 }

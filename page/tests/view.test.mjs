@@ -487,7 +487,7 @@ function network() {
   return { a, b, c, amp };
 }
 
-test("the Send rows: each engine's streams under it (its inputs are no rows), then other devices' streams, then those not seen", () => {
+test("the Send rows: each engine's streams under it (its inputs are no rows), then other devices' streams, then those not found", () => {
   const { a, b, c, amp } = network();
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
@@ -499,20 +499,20 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
       ["Kitchen", []],
       ["Studio Mac", ["Studio Mac:1,2"]],
       ["192.0.2.20", ["Mono mic:1"]],
-      ["Amp", []],
-      ["Not seen", ["Gone away:1"]],
+      ["Not found", ["Gone away:1"]],
+      ["Amp", []], // "Not sending"
     ],
   );
   assert.deepEqual(
     v.sends.map((d) => d.note),
-    ["", "no sends", "", "", "no streams", ""], // D3
+    ["", "no sends", "", "", "", "no streams"], // D3
   );
   const studio = v.sends[2].groups[0]; // D3
   assert.equal(studio.detail, "2 ch"); // the format is in the title
   assert.match(studio.title, /L24 · 48 kHz/);
   assert.match(studio.title, /sending/);
-  assert.equal(v.sends[5].groups[0].missing, true);
-  assert.match(v.sends[5].groups[0].title, /not seen on the network/);
+  assert.equal(v.sends[4].groups[0].missing, true);
+  assert.match(v.sends[4].groups[0].title, /not found on the network/);
   assert.deepEqual(
     v.others.map((o) => o.name),
     ["Amp"],
@@ -526,9 +526,9 @@ test("the Receive columns: each engine's outputs only (a send's channels are pic
     v.receives.map((d) => [d.name, d.blocks.map((blk) => `${blk.name}:${blk.channels.map((x) => x.label).join(",")}`)]),
     // D3
     [
-      ["Desk PC", ["Out:Speakers L,Speakers R"]],
-      ["Kitchen", ["Out:HDMI"]],
-      ["Studio Mac", ["Out:Speakers L,Speakers R"]],
+      ["Desk PC", [":Speakers L,Speakers R"]],
+      ["Kitchen", [":HDMI"]],
+      ["Studio Mac", [":Speakers L,Speakers R"]],
     ],
   );
   // No "+" column anywhere: nothing on the matrix adds a channel.
@@ -638,9 +638,9 @@ test("a turned-off subscription's routes are drawn off, not playing", () => {
 });
 
 test("a stream played on more channels than it is known to have shows them all", () => {
-  // Not seen (no channel count known): as many rows as its highest channel played.
+  // Not found (no channel count known): as many rows as its highest channel played.
   const p = engine("ws://a/", "A", { ports: [out(1), out(2), out(3)], endpoints: [sub(2, "Far", [toOutput(3, 1), toOutput(1, 3)])] });
-  const g = buildView([p]).sends.find((d) => d.name === "Not seen").groups[0];
+  const g = buildView([p]).sends.find((d) => d.name === "Not found").groups[0];
   assert.deepEqual(
     g.channels.map((c) => c.label),
     ["1", "2", "3"],
@@ -859,7 +859,7 @@ test("a stream whose name holds the characters the page's keys are made with kee
   const odd = "a\u0001b\u0003c\u0000d";
   const p = engine("ws://a/", "A", { endpoints: [sub(2, odd, [toOutput(2, 1)])] });
   const v = buildView([p]);
-  const g = v.sends.find((d) => d.name === "Not seen").groups[0];
+  const g = v.sends.find((d) => d.name === "Not found").groups[0];
   assert.equal(g.name, odd);
   assert.deepEqual(
     routeList(v).map((r) => r.slice(0, 2)),
@@ -1050,7 +1050,7 @@ test("a name holding markup is kept as text, and the page writes no markup from 
   });
   const v = buildView([p]);
   assert.equal(v.receives[0].name, name);
-  assert.equal(v.sends.find((d) => d.name === "Not seen").groups[0].name, name);
+  assert.equal(v.sends.find((d) => d.name === "Not found").groups[0].name, name);
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../page.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment/);
@@ -1518,7 +1518,7 @@ test("a stream last heard is said in this computer's time, on the matrix and in 
     const routes = [...buildView([a]).routes.values()].flatMap((m) => [...m.values()]);
     assert.ok(routes.length > 0);
     for (const r of routes) {
-      assert.equal(r.reason, `the stream is not seen on the network; last heard ${local}`);
+      assert.equal(r.reason, `the stream is not found on the network; last heard ${local}`);
       assert.deepEqual(Object.keys(r).sort(), ["kind", "reason", "words"]);
     }
   } finally {

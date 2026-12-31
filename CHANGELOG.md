@@ -7,6 +7,245 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+## 0.1.0-beta.9
+
+What a user notices first:
+
+- **Choosing another source no longer silences the output.** What plays goes on until the new sound is there.
+- **Dante output blocks.** A block is a stream of 1, 2, 4 or 8 channels that Dante Controller lists as a device of its
+  own, under the name you give it. You route to it in the matrix. It replaces 0.1.0-beta.8's Dante lines.
+- **Several computers can carry the blocks for each other.** If the one that sends goes away, another takes over.
+- **The page says how to begin and what its squares mean,** with fewer words and tags.
+- **Less memory:** `--profile small` keeps within its 32 MB again.
+
+Before the update:
+
+- **Update all computers together,** as with every beta.
+- **The patch file stays as it is.** To go back to 0.1.0-beta.8, install it (on Windows,
+  remove this version first); it reads the same files.
+- **On Linux, a computer in two networks hears streams only by the network it was started on** (`--interface`, and
+  `--second-interface` for a second path). A stream that reached 0.1.0-beta.8 by the other network, as the same
+  multicast group was in use in both, is silent now. Start the engine on the network that the stream comes by.
+- **The Dante lines you have become blocks,** at the same addresses, so nothing has to be set up again in Dante Controller.
+  On a Raspberry Pi the sound was away for 3.4 s at the update. The file of the lines stays, and 0.1.0-beta.8 reads it.
+- **On the page, "Dante lines" is now "Dante out",** and "Focus" is "Show".
+
+Known limits:
+
+- **Dante Controller shows the numbers of a block's channels, never their labels.**
+- **A block is silent for about 5 s at most when the computer that sends it goes away without a word:** 3.8 s when it was
+  killed, 2.1 s when it was stopped, on the bench.
+- **A sound device plays 64 sources at a time at most,** those that play on for an output still waiting for its new
+  one counted too. If you chose and hear all 64, which takes a device with more than 64 outputs, a new one stays
+  silent until you take one of them away, and an output you switch off can play on until then.
+- **The times below were measured on a PC with a simulated sound card,** not on a Raspberry Pi or another small
+  board, and not at the output of a real device. The memory of `--profile small` was measured on a PC too; the
+  figures for a Raspberry Pi in [docs/running.md](docs/running.md) are those of an earlier version.
+- **Two unicast streams that are both sent to one address and port of this computer** cannot be told apart by it: while
+  both are sent, either may be heard under the name of the one you chose. Give each a port of its own.
+- **A stream over two paths can play the wrong device, very rarely.** It takes all of this: the stream's device is off;
+  another device, heard on the second path only, was renamed and is still announced under the old name; and somebody
+  routes the stream again just then. When the right device comes back, the wrong one plays on. An alert says so after
+  some three minutes, and routing the stream again cures it. 0.1.0-beta.8 has it too.
+- **After a restart of the engine** an output is silent until its source comes: what it played before is not kept.
+- **PTP by address was not tried with a grandmaster of another make.**
+- **No screen offers another language yet,** though the alerts are ready for it.
+- **Dante was tried with one make of receiver,** Audinate's AVIO adapters.
+- **Those of 0.1.0-beta.8 stand:** no sound output on a real Mac or Windows computer has been tried, and the others
+  listed there but three: Dante devices have been tried now, a change of source on a Dante device has no gap now (but see "a unicast
+  stream" below), and a pair plays whichever path has another format.
+
+### Breaking: Dante output blocks over AES70 (AnywayEngine class version 7)
+
+- **A block is made by its name, size and home** (AddDanteBlock, method 3.30): 1, 2, 4 or 8
+  channels, silent until something is routed to it, with no receiver chosen. Renamed (3.31), labelled
+  channel by channel (3.32), given a home (3.34); GetDanteBlocks (3.29) lists them in their order, 8 a
+  page. Its address, session and SSRC never change.
+- **The lines' own members answer NotImplemented:** GetDanteLines, AddDanteLine, AcceptDanteReceiver,
+  SetDanteDelay and SetDanteSetUp. A page made for beta.8's lines has to be updated with the engine.
+- **A rename or a label is heard without a gap:** the block's send is described anew (a new version
+  of the same session, announced at once) and goes on sending; its relay keeps what it carries.
+  This is new in Anyway Stream 0.1.0-beta.18 (`SendSession::describe`).
+- **Each block has its own delay, 5 or 10 ms** (SetDanteBlockDelay, 3.33): the one block is opened
+  again, the others play on. A line of beta.8 keeps the delay its file had. "choose 10 ms" is said
+  of the channel of the block that needs it.
+- **Limits by profile:** 16 blocks and 128 channels on the ordinary profile, 4 and 32 on the small
+  one; the 17th is refused in words ("16 of 16 Dante output blocks on Pi 2. Add a conductor, or put
+  the block on another engine").
+- **Alert 40 (line receiver) is withdrawn;** its number is not given again. **Alert 43** is raised
+  for another system's block named like one of this system's (by its description, the same but for
+  case and spaces), or for two of this system's named alike.
+
+### Changed: which engine sends a Dante output block
+
+- A chain of several engines is followed in a release now; the cargo feature `two-computers` is
+  gone. One rule, computed alike on every engine from the document and the engines heard, seats
+  each block: it stays on the engine that sends it while that one is heard (sticky), and moves only
+  off one that went away, to the first engine of its order with room (its home, then the one where
+  its sources arrive in time, the primary conductor, then the secondary, the one that receives most
+  of its sources, the chain's order). Blocks are placed top first; what does not fit is silent, from
+  the bottom up, with alert 41: "Stage amps is silent: Pi 2 is offline, no other engine can carry
+  it", or "... and the engines left have no room for it".
+- Of two engines that send one block, the later in its order stops at once. The audio no longer
+  decides who sends (the 0.3 s and 6 s rules are gone). A backup listens every 5 s. When the engine
+  that sends is gone (its presence not read for 3.5 s) the next one is seated and opens at once: the
+  block is silent for about 5 s at most. A backup that is not seated opens after (k + 2) x 5 s with
+  nobody heard, k its place. An engine back from down opens nothing until it has read another
+  engine's document (or waited 2.5 s).
+- An engine with the small profile holds the whole document of its chain, also with more blocks or
+  sources than it can carry itself, and sends the blocks seated on it before it backs up others.
+- **Take over now, Rebalance and the order of blocks** (methods 3.35, 3.38 and 3.37). Take over now
+  makes an engine the home of every block it can carry; Rebalance puts each block back on its home, the
+  rest where they fit best. A new order moves nothing that plays, unless a silent block is dragged above
+  one that plays and the person says yes: then that one takes over, the lowest goes silent, and no other
+  moves. The engine that sends a block stops before the other starts: about half a second of silence
+  (median of 6 in the lab: 0.48 s), never two senders. No block is given to an engine that has no PTP
+  clock or no wired network, nor to one with no room for the block's sources: that is refused, with words.
+- `--kind node|conductor` says what kind of engine this is (default: conductor on macOS, Windows
+  and Linux on x86_64 with the ordinary profile; node otherwise).
+- SetDanteChain and SetDanteBlockChain take a chain of up to 16 engines with ranks; one that leaves
+  out the home of a block, or the only engine that can carry one, is refused, naming the blocks.
+- An engine that runs but cannot send any more (its PTP clock or its wired network is lost) gives its
+  blocks to the engines that can, at once. One that has just started has 10 s to find its clock first. Small
+  nodes no longer all stand by for the same four blocks while others are silent.
+- Take over now and Rebalance no longer wait 3.5 s for an engine whose power went.
+- A backup says that packets of the engine that sends are lost on the way (alert 48) also while it listens
+  only every 5 s: within 20 s, once two of its looks together miss more than one packet in ten.
+  It no longer says so right after a block has moved, with nothing lost.
+- An engine that stands by and begins to listen closely no longer says for a moment that a block it hears
+  is silent ("nothing listens there").
+
+### Changed: Dante out on the page
+
+- **Blocks are columns of the matrix,** after all devices, one per channel, under the block's name;
+  the **+** after the last adds one. They are routed as any other column is.
+- **Dante out, under the matrix,** replaces the panel of Dante devices: the blocks in their order of
+  priority (drag, Alt with an arrow key, or ↑ ↓) and who sends each, the engines that send, **Take over
+  now** and **Rebalance**. A block's name opens its own view: name, home, delay, labels, Remove, and the
+  settings to make once in Dante Controller. Every change reaches the other engines without the page.
+- A question that is open when the page locks is closed unanswered. A Dante device with no AES67 flow is
+  listed under **Not sending** as any other device.
+- **An engine added from a page is what it says it is:** its kind and its room come from the engine
+  itself. It was taken for a node with room for 16 blocks.
+- **An engine that holds a copy of the blocks can add itself** under Engines, to send them in place of one
+  that is gone for good. This replaces "Send from this computer".
+- **An engine without a wired network or a PTP clock says of itself that it cannot send,** so Rebalance is
+  not offered where it would do nothing.
+- The words of the alerts, refusals and the report say "Dante output block" where they said "Dante line".
+- **A page is told when another engine takes a block over** (GetDanteBlocks is raised): it went on
+  showing the engine that sent it before.
+
+### Changed: a Dante output block is told by its description, not by its name
+
+- **A block's description says what it is:** `a=keywds:Anyway out`. Its session is announced
+  under the block's own name (`s=Stage amps`), and its channels are named as a Dante device names its
+  own (`i=8 channels: Amp L, 2, 3, …`; a channel with no label, or one the line cannot hold, by its
+  number).
+- **Another system's block is found by those words,** whatever it is called: it is refused as a
+  source (no loop), and an engine that has none of its own says that the other one carries the blocks.
+- **A stream of another make named "Anyway Out 3"** whose description says something else is
+  anybody's stream, and may be routed.
+- **Legacy rule (F9):** a stream whose description has no keywords is a block only by beta.8's name
+  "Anyway Out 3". This rule is for 0.1.0-beta.8's lines, and goes in the release after the next.
+- **The log's privacy blanking:** a block's name is a name a person gave, and is blanked like any
+  other. Only "Anyway Out 3", which nobody gave, is shown as it is.
+
+### Changed: what plays goes on until what you chose is there
+
+- **A press no longer silences the output.** The old sound is heard until the new one has come, and the two cross
+  over in 5 ms. Before, the output was silent for 190 ms where the new stream was received already, and for 199 ms
+  where it was not. A stream that is received already, or another channel of it, is now heard at once.
+- **If the new one never comes, the old one plays on, however long.** After 2 s an alert (49) says so: what was
+  chosen, for which outputs, and what is still heard there.
+- **The output is still silent at once** when you switch it off, or when a stream is left because another device has
+  its address.
+- **A unicast stream to the same address and port as the new one stops first** (5004 is the usual port), as the computer
+  could hand the packets of either to the other. The output is silent for a moment, some 0.2 s, until the new one is
+  heard. The same holds where a unicast stream that plays is described anew, and for a Dante device's source.
+  If the new one is announced and nothing comes to that port, the output stays silent, and its square says that no
+  sound arrives: choose the old one again. A new one that is not announced yet silences nothing.
+- **It plays on only while it is itself.** Once the old one has brought nothing for 2 s, or another name is
+  announced at its address, it is let go of, so that no other device is heard in its place.
+- **An output is silent when the new stream is there without the channel you chose.** The alert about its channels
+  says which is missing.
+- Where there is no memory for both (`--profile small`, full), the old one stops first, as before.
+- The same holds for a stream chosen by a controller over AES70 or NMOS, and for Listen on the phone.
+- **When a sound device is full** (64 sources at a time):
+  - A new source that is there is heard within half a second. An old one makes room for it: the one on the output
+    where the new one is to play, which is silent for 50 ms, or else the one heard on the fewest outputs, which are
+    silent until what you chose for them comes.
+  - Outputs that you switch off are silent within 109 ms, and no other falls silent for it, as long as one of the 64
+    places is held for a source that has not come. If all 64 are heard, it takes up to 359 ms, and one old source
+    makes room.
+  - A stream that had left entirely and is chosen again can be silent for 50 ms where it was still heard.
+
+### Changed: the page
+
+- **Dante devices are listed only under Dante,** also those that only another computer finds. Other devices that send
+  nothing are last on the Send side, under **Not sending**.
+- **"Press LOCKED to edit"** stands on the line under the tabs while there is nothing else to say.
+- **One line under the matrix names every square:** plays, not confirmed, fault, same device. **Level sent** stands
+  over the bars, and **Receive** and **Send** are together at the corner, larger. A computer's own sends are no
+  longer shaded on the Dante devices it sends to.
+- **Fewer tags over the columns.** APP is **Apps** (programs on that computer), JACK is gone, and an output that
+  nobody named is "1". Its title, a screen reader, the trace and the alerts still say "Out 1".
+- **A stream that nobody sees is "Not found"** everywhere, on the page and the phone. It was "Not seen". One that is
+  announced, and whose packets do not come, is said to be found and not playing: look at the cable and the switch.
+- **After a TAKE that failed in part,** the list says "Stays on" what the output was set to, not "Plays": that may
+  never have come.
+- The alert about too much PTP traffic says "1 management message", not "1 management messages".
+
+### Changed: on Anyway Stream 0.1.0-beta.18
+
+It was 0.1.0-beta.15. Beside what stands above:
+
+- **Two networks on one computer are kept apart** (Linux; see "Before the update"). With the same group in both, a device
+  of the wrong one could be played or listed.
+- **A network port that was made again, or whose address moved to another one,** is followed within about a second, by what
+  is received and by the PTP clock. Some of these were silent for good.
+- **The thread that takes a sound input asks for real-time priority** (Linux), so that a busy computer delays it less. Not
+  tried with a real sound card.
+- **One sender with very many announcements no longer keeps new devices off the list.**
+
+### Added
+
+- Engines of one chain pass the Dante output blocks to each other over AES70, with no page open:
+  each reads the others' presence (GetDantePresence, now answered) once a second, pulls a document
+  that differs and pushes its own where another holds less (PutDanteDocument now joins the document
+  given, from an engine or a page, and answers whose holds). An engine that was off at a change gets
+  it from any engine when back; what a document takes away is alert 46, what was changed apart alert
+  47 (the order of blocks included), both live now. Versions of a block that say the same become one
+  when the chain changes, so changes made apart again and again never fill the document.
+
+- **PTP by address**, for a network that passes no multicast (IPv4 only, off by default). `--ptp-unicast-leader ADDRESS`
+  follows the clock at that address. `--ptp-unicast-serve` gives time to computers that ask for it, and
+  `--ptp-unicast-client ADDRESS` to one on another subnet. They are options of the program; the page does not show
+  them. They work for one PTP domain: an engine that follows by address has no clock in any other, and one that
+  serves does so by multicast alone, and says so, where another domain's clock ran first
+  ([docs/aes70.md](docs/aes70.md)).
+- **An alert (50) when another PTP program runs on the same computer** (Linux).
+- **The numbered alerts can be translated.** Their sentences are in `words/`, with Pirate as the first language.
+
+### Fixed
+
+- **After a short break of the cable the sound is back within about 3 s.** On a network switch that forgets which streams
+  were asked for, a cable that was out for up to some 1.5 s could cost 10 to 30 s of silence, as Route itself kept the
+  computer from asking again. 0.1.0-beta.7 and beta.8 have the fault. Measured with 300 breaks of 5 to 1,500 ms on
+  a simulated switch: back after 3.1 s at the latest, half of them within about 1 s.
+- **A Dante device's change of source has no gap,** but between two unicast streams to one port. It was 2 to 210 ms.
+- **A stream on two unicast paths is not taken over by another sender** in a silence, nor when it is joined again. The
+  alert says who sends there; route it again to play that one. The same device at a new address plays by itself once
+  only that address is announced.
+- **A pair plays when one of its paths, whichever, comes in another format.** It was silent when that was the first.
+- **What you answered about another sender stands when you route again.** If that device was off, the answer was
+  forgotten, and the same alert came once more when it was back.
+- **`--profile small` takes 31.7 MB at the peak,** where 0.1.0-beta.8 took 34.4 and its limit is 32 (measured by
+  `scripts/test-memory.sh`). The program's file is 13.5 MB, not 18.8 (Linux, x86-64).
+- **With more than 1,024 streams announced on the network** a new one could stay missing until it was announced anew.
+  There is room for all that discovery holds.
+
 ## 0.1.0-beta.8 (2026-12-27)
 
 What a user notices first:

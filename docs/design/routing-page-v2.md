@@ -83,7 +83,7 @@ card per clock, about thirteen rows, most of them "unknown", one with a paragrap
 - **Rows are Send** (what can be sent): each network stream's channels, grouped by the device
   that sends it (an engine by its name, any other device by its address), then by stream; and
   each engine's local inputs, under that engine as "Inputs". A stream a receive is connected
-  to that no engine sees is listed under "Not seen".
+  to that no engine sees is listed under "Not found".
 - **Columns are Receive** (what can receive): each engine's local outputs, and each of its
   sends' channels (a send channel receives one local input), grouped by engine. A send has a
   "+" column while it has fewer than 8 channels: a click there adds a channel carrying that

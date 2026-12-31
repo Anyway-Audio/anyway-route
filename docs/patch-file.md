@@ -88,7 +88,7 @@ written once in ten minutes. `patch.crash` holds what broke, if something did. N
 
 Earlier versions wrote `patch.log`. It is not written any more, and an old one is left alone.
 
-**A report.** `anyway-route report` makes one text file of the log, the patch, the Dante lines
+**A report.** `anyway-route report` makes one text file of the log, the patch, the Dante output blocks
 (`dante.toml`, field by field) and what is known of the computer, for whoever looks for a fault; it needs
 no running engine, but where the log is in memory (the packages' system unit) make it before you stop the engine. It opens ordinary files only, never a link. Names,
 addresses and identities are replaced by codes, the same code for the same one, and text whose private parts

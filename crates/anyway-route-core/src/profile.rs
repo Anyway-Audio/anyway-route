@@ -28,8 +28,11 @@ pub enum Profile {
     Small,
 }
 
+/// The most RAVENNA sessions discovery holds (Anyway Stream's `ravenna::MAX_ENTRIES`).
+pub const RAVENNA_SESSIONS: usize = 1024;
+
 impl Profile {
-    fn of<T>(self, ordinary: T, small: T) -> T {
+    const fn of<T: Copy>(self, ordinary: T, small: T) -> T {
         match self {
             Profile::Ordinary => ordinary,
             Profile::Small => small,
@@ -46,12 +49,18 @@ impl Profile {
         self.of(MAX_SENDS, 4)
     }
 
-    /// Dante lines the engine carries, beside the patch's sends.
-    pub fn lines(self) -> usize {
+    /// Dante output blocks the engine sends, beside the patch's sends.
+    pub fn blocks(self) -> usize {
         self.of(16, 4)
     }
 
-    /// Streams received for Dante lines alone, beside the patch's.
+    /// The channels of the Dante output blocks it sends, all together: as many as its blocks'
+    /// places ([`Profile::blocks`]) of 8 channels each.
+    pub fn block_channels(self) -> usize {
+        self.of(128, 32)
+    }
+
+    /// Streams received for Dante output blocks alone, beside the patch's.
     pub fn line_sources(self) -> usize {
         self.of(MAX_SUBSCRIPTIONS, 4)
     }
@@ -62,15 +71,22 @@ impl Profile {
         self.of(128 << 20, 8 << 20)
     }
 
-    /// The same for the streams received for Dante lines: a share of its own, so that neither they nor
-    /// the patch's take the other's room.
+    /// The same for the streams received for Dante output blocks: a share of its own, so that
+    /// neither they nor the patch's take the other's room.
     pub fn line_audio_bytes(self) -> u64 {
         self.of(64 << 20, 8 << 20)
     }
 
     /// Announced streams held, to follow a name by and to draw.
-    pub fn announced(self) -> usize {
+    pub const fn announced(self) -> usize {
         self.of(MAX_ANNOUNCED, 256)
+    }
+
+    /// The most announcements discovery holds: over SAP a quarter more than [`Profile::announced`]
+    /// (Anyway Stream's `DirectoryLimits::most_sessions`), and the RAVENNA sessions beside them.
+    pub const fn heard(self) -> usize {
+        let sap = self.announced();
+        sap + sap / 4 + RAVENNA_SESSIONS
     }
 
     /// Other devices listed.
@@ -93,8 +109,8 @@ impl Profile {
         self.of(1 << 20, 256 << 10)
     }
 
-    /// The Dante lines' document as it is passed on, in bytes: half of what a session queues, so that
-    /// a computer that has one can give it.
+    /// The Dante output blocks' document as it is passed on, in bytes: half of what a session
+    /// queues, so that a computer that has one can give it.
     pub fn document_bytes(self) -> usize {
         self.session_queue_bytes() / 2
     }

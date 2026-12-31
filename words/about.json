@@ -1,0 +1,403 @@
+{
+  "alert_clock_unlocked": {
+    "number": 1000,
+    "note": "Locked: the engine's time follows the leader's.",
+    "keep": ["PTP"],
+    "places": []
+  },
+  "alert_clock_leader_changed": {
+    "number": 1001,
+    "note": "The leader is the clock every device takes its time from.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "from", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56" },
+      { "name": "to", "kind": "literal", "example": "AC-DE-48-FF-FE-00-00-01" }
+    ]
+  },
+  "alert_clock_leader_thrashing": {
+    "number": 1002,
+    "note": "Clocks take the lead from one another again and again. Three changes or more.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "changes", "kind": "count", "example": 3 },
+      { "name": "span", "kind": "duration", "how": "min0", "example": 600000000000 },
+      { "name": "clocks", "kind": "literal", "example": ["00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01"] }
+    ]
+  },
+  "alert_clock_master_contested": {
+    "number": 1003,
+    "note": "Somebody sends in the leader's name: its packets have one number and two contents, or two senders send at once. {master} is a clock and its port.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "master", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56/1" }
+    ]
+  },
+  "alert_clock_leader_stepped": {
+    "number": 1004,
+    "note": "The leader stayed, and its time moved at once, forward or back.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "by", "kind": "duration", "how": "ms1", "example": -120500000 },
+      { "name": "leader", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56" }
+    ]
+  },
+  "alert_clock_leader_stepped_several": {
+    "number": 1005,
+    "note": "As alert_clock_leader_stepped, more than once: the largest jump, how many, and the last. Two or more.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "by", "kind": "duration", "how": "ms1", "example": 200000000 },
+      { "name": "leader", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56" },
+      { "name": "count", "kind": "count", "example": 2 },
+      { "name": "last", "kind": "duration", "how": "ms1", "example": 1500000 },
+      { "name": "last_leader", "kind": "literal", "example": "AC-DE-48-FF-FE-00-00-01" }
+    ]
+  },
+  "alert_clock_path_delay_jumped": {
+    "number": 1006,
+    "note": "How long a packet takes from the leader to here moved at once.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "from", "kind": "duration", "how": "us0", "example": 25000 },
+      { "name": "to", "kind": "duration", "how": "us0", "example": 2025000 },
+      { "name": "leader", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56" }
+    ]
+  },
+  "alert_clock_path_delay_jumped_several": {
+    "number": 1007,
+    "note": "As alert_clock_path_delay_jumped, more than once: the newest change, how many, and the shortest and longest delay moved to. Two or more.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "from", "kind": "duration", "how": "us0", "example": 2025000 },
+      { "name": "to", "kind": "duration", "how": "us0", "example": 400000 },
+      { "name": "leader", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56" },
+      { "name": "count", "kind": "count", "example": 2 },
+      { "name": "low", "kind": "duration", "how": "us0", "example": 400000 },
+      { "name": "high", "kind": "duration", "how": "us0", "example": 2025000 }
+    ]
+  },
+  "alert_clock_sync_rate": {
+    "number": 1008,
+    "note": "Sync is a PTP message, not translated. The leader says how many it sends a second, and more arrive.",
+    "keep": ["PTP", "Sync"],
+    "places": [
+      { "name": "rate", "kind": "decimal", "how": "d1", "example": 64000 },
+      { "name": "stated", "kind": "decimal", "how": "d1", "example": 8000 }
+    ]
+  },
+  "alert_clock_management_refused": {
+    "number": 1009,
+    "note": "Management messages are a kind of PTP message. One or more.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "count", "kind": "count", "example": 300 },
+      { "name": "span", "kind": "duration", "how": "s0", "example": 10000000000 }
+    ]
+  },
+  "alert_clock_step_held": {
+    "number": 1010,
+    "note": "--ptp-max-step is an option of the program, not translated. {domain} is a PTP domain's number.",
+    "keep": ["PTP", "--ptp-max-step"],
+    "places": [
+      { "name": "by", "kind": "duration", "how": "ms1", "example": 200000000 },
+      { "name": "domain", "kind": "literal", "example": "0" }
+    ]
+  },
+  "alert_clock_leader_refused": {
+    "number": 1011,
+    "note": "The trusted-leader list names the clocks that may lead. {clocks} are the ones refused, one or more.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "clocks", "kind": "literal", "example": ["00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01"] }
+    ]
+  },
+  "alert_still_heard": {
+    "number": 1012,
+    "note": "{next} is the stream chosen for these outputs. Until it is there, what they played before goes on: {streams}, one or more. One of the same name as {next} has its address after it.",
+    "places": [
+      { "name": "next", "kind": "name", "example": "Stage Left" },
+      { "name": "outputs", "kind": "name", "example": ["Out 1", "Out 2"] },
+      { "name": "streams", "kind": "name", "example": ["Desk Mix"] }
+    ]
+  },
+  "alert_still_heard_many": {
+    "number": 1013,
+    "note": "As alert_still_heard, for more outputs than are named. Nine or more.",
+    "places": [
+      { "name": "next", "kind": "name", "example": "Stage Left" },
+      { "name": "count", "kind": "count", "example": 32 },
+      { "name": "streams", "kind": "name", "example": ["Desk Mix"] }
+    ]
+  },
+  "alert_clock_another_program": {
+    "number": 1014,
+    "note": "To serve: to give the time to other devices. Two programs on one computer may not hear each other, and then both give it.",
+    "keep": ["PTP"],
+    "places": []
+  },
+  "dante_same_tab": {
+    "note": "A setting is on the same tab of Dante Controller as the one above it.",
+    "places": []
+  },
+  "dante_restart": {
+    "note": "After a setting: the device may ask to be restarted.",
+    "places": []
+  },
+  "dante_starting": {
+    "note": "The computer begins to send.",
+    "places": []
+  },
+  "dante_looking": {
+    "note": "After a start: whether another computer sends to Dante devices already.",
+    "places": []
+  },
+  "dante_another_engine": {
+    "note": "In place of an engine’s name that is not known.",
+    "places": []
+  },
+  "dante_not_reported": {
+    "note": "After a route that is sent: Dante tells nobody what a receiver plays. Never “works”.",
+    "places": []
+  },
+  "dante_sent_by": {
+    "note": "The engine of the page only stands by for this block. dante_not_reported follows.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack PC" }
+    ]
+  },
+  "dante_engine_away": {
+    "note": "The page has lost that engine.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack PC" }
+    ]
+  },
+  "dante_engine_no_clock": {
+    "note": "A block’s state: nothing of it is sent.",
+    "keep": ["PTP"],
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack PC" }
+    ]
+  },
+  "dante_sent": {
+    "note": "A block’s state. Never “works”: nobody knows whether a receiver plays it.",
+    "places": []
+  },
+  "dante_sent_nothing": {
+    "note": "A block’s state while no channel has a source.",
+    "places": []
+  },
+  "dante_channel_silent": {
+    "note": "A block’s state. The channel is its number or a person’s label; the reason is the engine’s own sentence.",
+    "places": [
+      { "name": "channel", "kind": "name", "example": "Amp L" },
+      { "name": "why", "kind": "name", "example": "Stage box : 1: no packets" }
+    ]
+  },
+  "dante_channel_doubt": {
+    "note": "A block’s state: the channel is sent, with a doubt that the engine’s own sentence says.",
+    "places": [
+      { "name": "channel", "kind": "name", "example": "Amp L" },
+      { "name": "why", "kind": "name", "example": "Stage box : 1: late" }
+    ]
+  },
+  "dante_size": {
+    "note": "How many channels a block has, as short as can be.",
+    "places": [
+      { "name": "channels", "kind": "count", "example": 8 }
+    ]
+  },
+  "dante_two": {
+    "note": "The end of a list of names.",
+    "places": [
+      { "name": "a", "kind": "name", "example": "Stage amps" },
+      { "name": "b", "kind": "name", "example": "Monitors" }
+    ]
+  },
+  "dante_more": {
+    "note": "The end of a list of names that is cut; at least 2 more.",
+    "places": [
+      { "name": "a", "kind": "name", "example": "Stage amps, Monitors" },
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "dante_limits": {
+    "note": "How much of an engine’s room is taken.",
+    "places": [
+      { "name": "blocks", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 16 },
+      { "name": "channels", "kind": "count", "example": 18 },
+      { "name": "most_channels", "kind": "count", "example": 128 }
+    ]
+  },
+  "dante_take_over_ask": {
+    "note": "Asked before an engine takes over blocks. dante_take_over_one is for one block.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack PC" },
+      { "name": "blocks", "kind": "name", "example": "Stage amps and Monitors" },
+      { "name": "ms", "kind": "count", "example": 500 }
+    ]
+  },
+  "dante_take_over_one": {
+    "note": "As dante_take_over_ask, for one block.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack PC" },
+      { "name": "blocks", "kind": "name", "example": "Stage amps" },
+      { "name": "ms", "kind": "count", "example": 500 }
+    ]
+  },
+  "dante_rebalance_ask": {
+    "note": "Asked before blocks are moved between engines.",
+    "places": [
+      { "name": "ms", "kind": "count", "example": 500 }
+    ]
+  },
+  "dante_move_ask": {
+    "note": "Asked after a silent block is dragged above ones that play. dante_move_one is for one that goes silent.",
+    "places": [
+      { "name": "lower", "kind": "name", "example": "Foyer and Bar" },
+      { "name": "name", "kind": "name", "example": "Stage amps" }
+    ]
+  },
+  "dante_move_one": {
+    "note": "As dante_move_ask, for one block that goes silent.",
+    "places": [
+      { "name": "lower", "kind": "name", "example": "Foyer" },
+      { "name": "name", "kind": "name", "example": "Stage amps" }
+    ]
+  },
+  "dante_hint": {
+    "note": "Over the list of blocks, which a person puts in order.",
+    "places": []
+  },
+  "dante_home_is": {
+    "note": "Beside a block that no engine sends now: the engine chosen for it.",
+    "places": [
+      { "name": "home", "kind": "name", "example": "Pi 2" }
+    ]
+  },
+  "dante_home_sent_by": {
+    "note": "Beside a block that another engine than its home sends.",
+    "places": [
+      { "name": "home", "kind": "name", "example": "Pi 2" },
+      { "name": "computer", "kind": "name", "example": "Rack PC" }
+    ]
+  },
+  "dante_offline": {
+    "note": "Beside an engine that is not heard.",
+    "places": []
+  },
+  "dante_cannot_send": {
+    "note": "Beside an engine that is there and has no clock or no wired network, or of which nothing is known yet.",
+    "places": []
+  },
+  "dante_sends_count": {
+    "note": "Beside an engine: how many blocks it sends now.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "dante_update": {
+    "note": "An engine too old for Dante output blocks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Pi 1" }
+    ]
+  },
+  "dante_all_full": {
+    "note": "Why no block can be added. A conductor is an engine on a PC.",
+    "places": []
+  },
+  "dante_not_in_chain": {
+    "note": "Why no block can be added from this page.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack PC" }
+    ]
+  },
+  "dante_other_system": {
+    "note": "Two sets of engines that know nothing of each other.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Rack PC" }
+    ]
+  },
+  "dante_each_channel": {
+    "note": "What is connected in Dante Controller.",
+    "places": []
+  },
+  "dante_subscribe": {
+    "note": "What each channel of the receiver is connected to in Dante Controller.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage amps" }
+    ]
+  },
+  "dante_label_is": {
+    "note": "Dante Controller shows a block’s channels by number: which one a person’s label is.",
+    "places": [
+      { "name": "label", "kind": "name", "example": "Amp L" },
+      { "name": "name", "kind": "name", "example": "Stage amps" },
+      { "name": "channel", "kind": "count", "example": 1 }
+    ]
+  },
+  "dante_flows": {
+    "note": "Help under a block’s steps. Ultimo is a Dante chip.",
+    "keep": ["AES67", "Ultimo"],
+    "places": [
+      { "name": "most", "kind": "count", "example": 16 },
+      { "name": "computer", "kind": "name", "example": "Pi 2" }
+    ]
+  },
+  "dante_remove_block_ask": {
+    "note": "Asked before a block is removed.",
+    "keep": ["Dante Controller"],
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage amps" }
+    ]
+  },
+  "page_press_locked": {
+    "note": "On the line under the tabs when nothing else is said there. LOCKED is the word on the button at the top right.",
+    "keep": ["LOCKED"],
+    "places": []
+  },
+  "page_show": {
+    "note": "Before a list of devices, the first of which is “All devices”: which of them the matrix shows.",
+    "places": []
+  },
+  "page_receive": {
+    "note": "At the matrix’s corner, before an arrow to the right: the devices in the columns receive.",
+    "places": []
+  },
+  "page_send": {
+    "note": "At the matrix’s corner, before an arrow down: the devices in the rows send.",
+    "places": []
+  },
+  "page_level_sent": {
+    "note": "Over the small bars beside each channel: how loud what it sends is. Very little room: two short words.",
+    "places": []
+  },
+  "page_plays": {
+    "note": "Under the matrix, after a black square: the sound arrives and is played.",
+    "places": []
+  },
+  "page_not_confirmed": {
+    "note": "Under the matrix, after a grey square: it is sent, and nobody says whether it is played; or its state is not known.",
+    "places": []
+  },
+  "page_fault": {
+    "note": "Under the matrix, after two red outlines, thin (no sound arrives) and thick (sound was lost).",
+    "places": []
+  },
+  "page_same_device": {
+    "note": "Under the matrix, after a shaded square: the row and the column are the same device.",
+    "places": []
+  },
+  "page_apps": {
+    "note": "Over the columns of a computer’s virtual sound card: the sound goes to programs on that computer, not to an output one can hear.",
+    "places": []
+  },
+  "page_not_found": {
+    "note": "In place of a device’s name, over the sends that something is connected to and that nobody sees on the network. Not “offline”: only that it is not seen is known.",
+    "places": []
+  },
+  "page_stream_not_found": {
+    "note": "Why nothing plays. It may stand in brackets after another sentence, so it begins with a small letter.",
+    "places": []
+  }
+}

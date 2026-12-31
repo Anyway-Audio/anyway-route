@@ -1294,7 +1294,7 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
                 match action {
                     SendAction::Open { spec } => {
                         let Feed::Inputs(sources) = &spec.feed else {
-                            panic!("no Dante line is made here");
+                            panic!("no Dante output block is made here");
                         };
                         let sdp = format!(
                             "v=0\r\no=- {sid} 0 IN IP4 198.51.100.1\r\ns={name}\r\nc=IN IP4 {group}\r\n\
@@ -1745,6 +1745,9 @@ impl anyway_route::sink::Sink for Watched {
     }
     fn remove(&mut self, id: anyway_stream_audio::FeedId) {
         self.inner.remove(id)
+    }
+    fn remove_unheard(&mut self, id: anyway_stream_audio::FeedId) -> bool {
+        self.inner.remove_unheard(id)
     }
     fn collect(&mut self) {
         self.inner.collect()

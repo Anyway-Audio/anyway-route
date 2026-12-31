@@ -4,7 +4,7 @@
 // The module's reading of the device core's answers (tools/anyway-route-page/src/answers.rs) held
 // against the page's own readers that it replaced (old-readers.mjs): on answers recorded from
 // two running engines (answers.json: 2026-12-25, among 30 simulated devices), on random ones, and on both cut short or
-// damaged (outputGroups and danteLines are written by hand). node --test page/tests/   ANSWERS=<n>: how many random answers of each member.
+// damaged (outputGroups and danteBlocks are written by hand). node --test page/tests/   ANSWERS=<n>: how many random answers of each member.
 import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -65,7 +65,7 @@ const SHAPE = {
   acknowledgedAlerts: "[qs]",
   eventsCleared: "qt",
   outputGroups: "[hhbssbss]",
-  danteLines: "ah[asb]hhww[ahssh[ssqhbs]asstbaqbhs]s",
+  danteBlocks: "a[asbbbhhh]hww[ahssh[sssqhbsh]haaqbhs]s",
   metricsUrl: "s",
 };
 function made(shape) {

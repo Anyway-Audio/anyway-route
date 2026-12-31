@@ -24,6 +24,7 @@
 //! | silence | fail | an enabled subscription is missing (no packet for 2 s, rule 9) for 5 s | receiving for 5 s; at once when disabled |
 //! | sync lost | warn | the clock a subscription is timed by lost its lock (flag 4, clock holdover) for 2 s | the flag down for 10 s |
 //! | resyncing | warn | flag 512 (rule 18, its own hysteresis) is set | it is cleared |
+//! | still heard | warn | a stream chosen for an output has not come for 2 s, and the one before is heard there | it has come, or the output plays nothing any more |
 //! | margin low | warn | receiving, with a headroom under 1 ms in every second for 3 s | 2 ms or more in every second for 10 s |
 //!
 //! Four more are about the patch file and stand for the engine's life, from its start
@@ -287,29 +288,38 @@ pub enum AlertKind {
     /// What is routed to a sound output plays on another device of its name, as that one is gone
     /// (a spare), until a person has it otherwise.
     SparePlays,
-    /// Another device sends to a Dante line's address: the line is not started beside it, or goes on.
+    /// Another device sends to a Dante output block's address: the line is not started beside it,
+    /// or goes on.
     LineAddressShared,
-    /// Another unit answers to the name of a Dante line's receiver: it has no subscription to the
-    /// line unless a person made one.
+    /// Withdrawn with the receivers (class version 7): nothing raises it. Its number, 40, is kept
+    /// and never given again.
     LineReceiver,
-    /// A channel of a Dante line has a source and is silent: that is missing, or not told to be its
-    /// own.
+    /// A channel of a Dante output block has a source and is silent: that is missing, or not told
+    /// to be its own.
     LineSilent,
-    /// A Dante line's source is not timed by the PTP leader the line is timed by.
+    /// A Dante output block's source is not timed by the PTP leader the line is timed by.
     LineOtherClock,
-    /// Another system on the network announces a line of the same name.
+    /// Another system on the network announces a Dante output block named like one of this
+    /// system's (by its description's words and [`crate::dante::document::name_key`]), or two of
+    /// this system's are named alike.
     LineNameTaken,
-    /// The file of the Dante lines was damaged, or is a newer program's.
+    /// The file of the Dante output blocks was damaged, or is a newer program's.
     LinesFile,
-    /// The source a Dante line carries may be another device than the one chosen.
+    /// The source a Dante output block carries may be another device than the one chosen.
     LineSource,
-    /// A document given by another computer took Dante lines away.
+    /// A document given by another computer took Dante output blocks away.
     LinesTakenAway,
-    /// A Dante line, or who carries them, was changed on two computers that were apart: one version
-    /// holds, the other waits.
+    /// A Dante output block, or who carries them, was changed on two computers that were apart: one
+    /// version holds, the other waits.
     LineVersions,
-    /// A channel of a Dante line loses audio all the time: late, or lost on the way.
+    /// A channel of a Dante output block loses audio all the time: late, or lost on the way.
     LineLoses,
+    /// A stream chosen for an output has not come, and the one before is still heard there. (An
+    /// output is not silenced for one that brings nothing.)
+    StillHeard,
+    /// Another PTP program runs on this computer beside the engine's clock: they may not hear each other,
+    /// so only one of them is to serve.
+    AnotherPtp,
 }
 
 /// How the name of a sound output ends that was found by its name alone, and is not the device it
@@ -335,7 +345,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 48] = [
+    pub const ALL: [AlertKind; 50] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -384,6 +394,8 @@ impl AlertKind {
         AlertKind::LinesTakenAway,
         AlertKind::LineVersions,
         AlertKind::LineLoses,
+        AlertKind::StillHeard,
+        AlertKind::AnotherPtp,
     ];
 
     pub fn number(self) -> u8 {
@@ -436,10 +448,13 @@ impl AlertKind {
             AlertKind::LinesTakenAway => 46,
             AlertKind::LineVersions => 47,
             AlertKind::LineLoses => 48,
+            AlertKind::StillHeard => 49,
+            AlertKind::AnotherPtp => 50,
         }
     }
 
-    /// Whether it is about the Dante lines: about the engine, then, though several may stand.
+    /// Whether it is about the Dante output blocks: about the engine, then, though several may
+    /// stand.
     pub fn is_of_lines(self) -> bool {
         AlertKind::is_number_of_lines(self.number())
     }
@@ -500,6 +515,8 @@ impl AlertKind {
             AlertKind::LinesTakenAway => "lines_taken_away",
             AlertKind::LineVersions => "line_versions",
             AlertKind::LineLoses => "line_loses",
+            AlertKind::StillHeard => "still_heard",
+            AlertKind::AnotherPtp => "another_ptp_program",
         }
     }
 
@@ -558,6 +575,7 @@ impl AlertKind {
             | AlertKind::PtpExcessTraffic
             | AlertKind::StepHeld
             | AlertKind::LeaderRefused
+            | AlertKind::AnotherPtp
             | AlertKind::LineOtherClock => Area::Clock,
             AlertKind::PatchRecovered
             | AlertKind::PatchUnreadable
@@ -595,7 +613,8 @@ impl AlertKind {
             | AlertKind::LineReceiver
             | AlertKind::LineSilent
             | AlertKind::LineSource
-            | AlertKind::LineLoses => Area::Stream,
+            | AlertKind::LineLoses
+            | AlertKind::StillHeard => Area::Stream,
         }
     }
 
@@ -655,16 +674,18 @@ impl AlertKind {
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
             AlertKind::MayBeAnother => "another device may be playing",
-            AlertKind::LineAddressShared => "another device sends to a Dante line's address",
-            AlertKind::LineReceiver => "another unit answers to the name of a Dante line's receiver",
-            AlertKind::LineSilent => "a Dante line is silent",
-            AlertKind::LineOtherClock => "a Dante line's source is on another clock",
-            AlertKind::LineNameTaken => "two Dante lines have one name",
-            AlertKind::LinesFile => "the file of the Dante lines",
-            AlertKind::LineSource => "a Dante line may carry another device",
-            AlertKind::LinesTakenAway => "Dante lines were taken away",
-            AlertKind::LineVersions => "two versions of a Dante line",
-            AlertKind::LineLoses => "a Dante line loses audio",
+            AlertKind::LineAddressShared => "another device sends to a Dante output block's address",
+            AlertKind::LineReceiver => "another unit answers to the name of a Dante output block's receiver",
+            AlertKind::LineSilent => "a Dante output block is silent",
+            AlertKind::LineOtherClock => "a Dante output block's source is on another clock",
+            AlertKind::LineNameTaken => "two Dante output blocks are named alike",
+            AlertKind::LinesFile => "the file of the Dante output blocks",
+            AlertKind::LineSource => "a Dante output block may carry another device",
+            AlertKind::LinesTakenAway => "Dante output blocks were taken away",
+            AlertKind::LineVersions => "two versions of a Dante output block",
+            AlertKind::LineLoses => "a Dante output block loses audio",
+            AlertKind::StillHeard => "the stream before is still heard",
+            AlertKind::AnotherPtp => "another PTP program runs on this computer",
             AlertKind::ChannelsMissing => "channels not sent",
             AlertKind::OutputAway => "silent",
             AlertKind::OutputFailed => "silent, could not be opened",
@@ -781,7 +802,8 @@ impl Alert {
         self.kind.level()
     }
 
-    /// The endpoint a controller is told: a Dante line has none (`endpoint` tells its alerts apart).
+    /// The endpoint a controller is told: a Dante output block has none (`endpoint` tells its
+    /// alerts apart).
     pub fn about(&self) -> u32 {
         match self.kind.is_of_lines() {
             true => 0,
@@ -790,8 +812,8 @@ impl Alert {
     }
 
     /// As the log keeps it, after `before`. Of a sentence with no number yet the kind's own words
-    /// are shown, and the rest, which may name anybody, is private as a whole; a Dante line's
-    /// knows its private parts.
+    /// are shown, and the rest, which may name anybody, is private as a whole; a Dante output
+    /// block's knows its private parts.
     pub fn line(&self, before: &'static str) -> Line {
         let said = self.said.as_ref().and_then(Said::line);
         let line = said.or_else(|| self.marked.clone()).unwrap_or_else(|| {
@@ -1388,6 +1410,18 @@ impl Health {
         detail: String,
     ) -> (Vec<Change>, bool) {
         let says = on.then(|| Says::plain(kind, &detail));
+        self.hold_saying(kind, endpoint, unix_ms, says)
+    }
+
+    /// The same, by a sentence of the table's.
+    pub(crate) fn hold_said(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        unix_ms: u64,
+        said: Option<Said>,
+    ) -> (Vec<Change>, bool) {
+        let says = said.map(|said| Says::numbered(kind, said));
         self.hold_saying(kind, endpoint, unix_ms, says)
     }
 
