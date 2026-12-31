@@ -113,6 +113,7 @@ final class Browser: @unchecked Sendable {
             self?.listed(results.map(\.endpoint))
         }
         b.stateUpdateHandler = { [weak self, weak b] state in
+            if let denied = Browser.denied(state) { self?.access(denied) }
             guard let self, case .failed = state else { return }
             b?.cancel()
             queue.asyncAfter(deadline: .now() + Browser.retry) { [self] in
@@ -125,6 +126,29 @@ final class Browser: @unchecked Sendable {
     }
 
     static let retry: DispatchTimeInterval = .seconds(2)
+
+    /// Told when the system refuses the local network, and when it gives it. Set before `start`.
+    var access: @Sendable (_ denied: Bool) -> Void = { _ in }
+
+    /// What `state` says of the local network: refused only by the system's own refusal; nil:
+    /// it says nothing about it.
+    static func denied(_ state: NWBrowser.State) -> Bool? {
+        switch state {
+        case .ready: false
+        case .waiting(.dns(let code)), .failed(.dns(let code)):
+            code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) ? true : nil
+        default: nil
+        }
+    }
+
+    /// Browses anew.
+    func restart() {
+        queue.async { [self] in
+            guard browser != nil else { return }
+            browser?.cancel()
+            begin()
+        }
+    }
 
     func stop() {
         queue.async { [self] in

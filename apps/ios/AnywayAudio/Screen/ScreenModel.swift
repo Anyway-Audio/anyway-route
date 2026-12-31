@@ -678,6 +678,8 @@ final class ScreenModel {
         if list != lockList { lockList = list }
         let undo = core.undoOffered(now)
         if undo != undoOffered { undoOffered = undo }
+        let waiting = now.planned ? lock.list()?.steps.count ?? 0 : 0
+        if waiting != plannedCount { plannedCount = waiting }
     }
 
     /// The lock of the device page that is open: Locked or Edit, never Direct, since nothing there is
@@ -774,6 +776,9 @@ final class ScreenModel {
             }
         }
     }
+
+    /// How many changes wait for TAKE: the core's list's lines.
+    private(set) var plannedCount = 0
 
     // MARK: Saved sets and Undo
 

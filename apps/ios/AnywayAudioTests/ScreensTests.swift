@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import Foundation
+import dnssd
+import Network
+import Testing
+@testable import AnywayAudio
+
+/// The start screen and the planned line: what they say, and by what.
+@MainActor
+struct ScreensTests {
+    private func made(lock: String = "edit") -> (FakeCore, ScreenModel) {
+        let defaults = UserDefaults(suiteName: "screens-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "fake-core")
+        defaults.set(lock, forKey: "open-lock")
+        let core = FakeCore()
+        let changes = CoreChanges()
+        core.setObserver(changes)
+        let listen = ListenModel(core: core, changes: changes, session: FakeSession())
+        let screen = ScreenModel(core: core, listen: listen, changes: changes, defaults: defaults)
+        screen.cameToFront()
+        return (core, screen)
+    }
+
+    private func firstCell(_ screen: ScreenModel) throws -> (String, String) {
+        let cols = screen.columns.compactMap { c in if case .channel(let key, _, _) = c { key } else { nil } }
+        for case .channel(let row, _, _) in screen.rows {
+            for col in cols where screen.data.tap(.edit, .cell(row: row, col: col)) == .edit { return (row, col) }
+        }
+        throw CoreError.notFound
+    }
+
+    @Test func thePlannedLineSaysTheLastChangeAndHowMany() async throws {
+        let (_, screen) = made()
+        #expect(screen.plannedCount == 0)
+        let (row, col) = try firstCell(screen)
+        screen.tap(row: row, col: col)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(screen.plannedCount == 1)
+        #expect(!screen.lastSaid.isEmpty)
+        screen.cancelEdits()
+        #expect(screen.plannedCount == 0)
+    }
+
+    @Test func noDeviceKnownIsTheStartScreenAndASilentOneIsNot() {
+        let core = FakeCore()
+        let devices = DevicesModel(core: core)
+        #expect(!devices.noneKnown)
+        core.forgetAll()
+        devices.refresh()
+        #expect(devices.noneKnown)
+        core.addGone(1)
+        devices.refresh()
+        #expect(!devices.noneKnown)
+    }
+
+    @Test func theLastSearchIsTheTimeItEnded() {
+        let core = FakeCore()
+        core.forgetAll()
+        let devices = DevicesModel(core: core)
+        let then = Date(timeIntervalSince1970: 1_000_000)
+        devices.wall = { then }
+        #expect(devices.lastSearch == nil && devices.startWord == nil)
+        core.holdSearch = true
+        devices.search()
+        #expect(devices.startWord == "Looking")
+        #expect(devices.lastSearch == nil)
+        core.holdSearch = false
+        devices.refresh()
+        #expect(devices.lastSearch == then)
+        #expect(devices.startWord == nil)
+    }
+
+    @Test func onlyTheSystemsRefusalSaysAccessIsOff() {
+        let denied = NWError.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied))
+        #expect(Browser.denied(.waiting(denied)) == true)
+        #expect(Browser.denied(.failed(denied)) == true)
+        #expect(Browser.denied(.ready) == false)
+        #expect(Browser.denied(.waiting(.posix(.ENETDOWN))) == nil)
+        #expect(Browser.denied(.setup) == nil)
+        let core = FakeCore()
+        core.forgetAll()
+        let devices = DevicesModel(core: core)
+        devices.accessDenied = true
+        #expect(devices.startWord == "No access")
+    }
+
+    @Test func theAddressNamesItsKind() {
+        #expect(LocalNetwork.words(kind: .wifi, address: "192.0.2.23") == "Wi-Fi, 192.0.2.23")
+        #expect(LocalNetwork.words(kind: .wiredEthernet, address: "192.0.2.23") == "Ethernet, 192.0.2.23")
+        #expect(LocalNetwork.words(kind: nil, address: nil) == "no network")
+    }
+}

@@ -45,9 +45,16 @@ struct AnywayAudioApp: App {
         // UI tests: saved devices that do not answer, for the link panel's Remove.
         let gone = UserDefaults.standard.integer(forKey: "fake-gone")
         if gone > 0 { (core as? FakeCore)?.addGone(gone) }
+        // UI tests: the start screen.
+        if UserDefaults.standard.bool(forKey: "fake-empty") { (core as? FakeCore)?.forgetAll() }
         let changes = CoreChanges()
         core.setObserver(changes)
-        _devices = State(initialValue: DevicesModel(core: core, changes: changes))
+        let found = DevicesModel(core: core, changes: changes)
+        if core is FakeCore {
+            found.accessDenied = UserDefaults.standard.bool(forKey: "fake-denied")
+            found.network = LocalNetwork.words(kind: .wifi, address: "192.0.2.23")
+        }
+        _devices = State(initialValue: found)
         let listen = ListenModel(core: core, changes: changes)
         // Hand checks: `-listen-left <stream>:<channel>` patches the left ear.
         if let argument = UserDefaults.standard.string(forKey: "listen-left"),
@@ -64,11 +71,16 @@ struct AnywayAudioApp: App {
         browser = Browser(core: core)
         // Held to loopback: no Bonjour browse and no search on a network change.
         if !loopbackOnly {
+            let held = _devices.wrappedValue
+            if !(core is FakeCore) { browser.access = { denied in Task { @MainActor in held.accessDenied = denied } } }
+            held.browseAgain = { [browser] in browser.restart() }
             browser.start()
             // A new network: while no engine answers, the phone looks again (engines found
             // there before are not kept).
             let devices = _devices.wrappedValue
-            path.start { devices.networkChanged() }
+            // The fake's network is made up: pictures say no real address.
+            let real = !(core is FakeCore)
+            path.start({ devices.networkChanged() }, network: { if real { devices.network = $0 } })
         }
     }
 

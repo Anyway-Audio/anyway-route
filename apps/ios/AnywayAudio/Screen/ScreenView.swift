@@ -25,22 +25,36 @@ struct ScreenView: View {
             VStack(alignment: .leading, spacing: 0) {
                 // Turned, the phone has little height: the switches stand in the head's one row. The
                 // matrix below is the same view either way: its place in the scroll stays.
-                HeaderView(model: model) {
-                    HStack(spacing: Style.unit * 2) {
-                        paneButtons
-                        endButtons
+                HeaderView(model: model, word: devices.startWord ?? (devices.noneKnown ? model.linkSummary.header : nil)) {
+                    if !devices.noneKnown {
+                        HStack(spacing: Style.unit * 2) {
+                            paneButtons
+                            endButtons
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerHeight = $0 }
-                // Over the matrix they lie on the grid and scroll away with its head.
-                if model.pane != .matrix {
-                    if heightClass != .compact { switches.padding(.top, Style.unit) }
-                    // The Listen page has nothing to say here, unless something waits or failed.
-                    if model.pane != .listen || statusStays { status }
+                if devices.noneKnown {
+                    StartView(devices: devices, scan: { scanning = true }, add: { adding = true })
+                        .accessibilityHidden(model.linkPanelOpen)
+                } else {
+                    // Over the matrix they lie on the grid and scroll away with its head.
+                    if model.pane != .matrix {
+                        if heightClass != .compact { switches.padding(.top, Style.unit) }
+                        // The Listen page has nothing to say here, unless something waits or failed.
+                        if model.pane != .listen || statusStays { status }
+                    }
+                    pane.accessibilityHidden(model.linkPanelOpen)
                 }
-                pane.accessibilityHidden(model.linkPanelOpen)
+                // While something waits for TAKE: one line under everything.
+                if planned {
+                    PlannedBar(model: model, problem: model.problem ?? devices.lastProblem)
+                        .padding(.horizontal, -Style.margin)
+                }
             }
+            // Turned, there is little height: that line lies where the home indicator is.
+            .ignoresSafeArea(.container, edges: planned && heightClass == .compact ? .bottom : [])
             .padding(.horizontal, Style.margin)
             // With the header's 44 pt row, the logo sits 16 pt down, as on the page.
             .padding(.top, heightClass == .compact ? 0 : Style.unit)
@@ -134,6 +148,8 @@ struct ScreenView: View {
             devices.searchIfNothingReachable()
         }
     }
+
+    private var planned: Bool { model.lockState.planned && !devices.noneKnown }
 
     /// A sheet or another question is on screen.
     private var covered: Bool {
@@ -249,7 +265,7 @@ struct ScreenView: View {
     /// refusal, or that each press switches at once.
     private var statusStays: Bool {
         let lock = model.lockState
-        return lock.planned || lock.failed || lock.mode == .direct || !lock.bad.isEmpty
+        return lock.failed || lock.mode == .direct || !lock.bad.isEmpty
             || model.problem != nil || devices.lastProblem != nil
     }
 
@@ -278,10 +294,11 @@ struct ScreenView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(([said] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
-                .accessibilityHidden(said.isEmpty && problems.isEmpty)
+                .accessibilityHidden(lock.planned || said.isEmpty && problems.isEmpty)
+                // What waits is said at the bottom: the line keeps its room, so nothing moves.
+                .opacity(lock.planned ? 0 : 1)
             // Beside the lines, whose height is kept: they come and go and move nothing.
-            if lock.planned { statusButton("Cancel") { model.cancelEdits() } }
-            if lock.planned || lock.failed { statusButton("List") { model.lockListShown = true } }
+            if lock.failed, !lock.planned { statusButton("List") { model.lockListShown = true } }
             if model.undoOffered { statusButton("Undo") { model.undo() } }
             if model.pane == .matrix { statusButton("Sets") { model.openSets() } }
         }

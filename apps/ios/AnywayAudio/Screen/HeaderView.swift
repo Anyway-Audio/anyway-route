@@ -8,6 +8,8 @@ import SwiftUI
 struct HeaderView<Middle: View>: View {
     let model: ScreenModel
     var page = false
+    /// Said in place of the link's word, with its cross (the start screen).
+    var word: String?
     /// What stands between the logo and the link where a phone is turned: the head is one row then.
     @ViewBuilder let middle: Middle
     @Environment(\.verticalSizeClass) private var height
@@ -72,13 +74,13 @@ struct HeaderView<Middle: View>: View {
             withAnimation(.easeOut(duration: 0.2)) { model.toggleLinkPanel() }
         } label: {
             HStack(spacing: Style.unit) {
-                switch s.sign {
+                switch word == nil ? s.sign : .cross {
                 case .dot:
                     Circle().frame(width: Style.unit, height: Style.unit)
                 case .cross:
                     Image(systemName: "xmark").font(.system(size: Style.unit, weight: .bold))
                 }
-                Text(long || s.short.isEmpty ? s.header : s.short).smallCaps().lineLimit(1).fixedSize()
+                Text(word ?? (long || s.short.isEmpty ? s.header : s.short)).smallCaps().lineLimit(1).fixedSize()
             }
             .frame(minHeight: Style.target)
             .contentShape(Rectangle())
@@ -86,7 +88,7 @@ struct HeaderView<Middle: View>: View {
         .buttonStyle(.plain)
         .disabled(s.rows.isEmpty)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(s.label)
+        .accessibilityLabel(word ?? s.label)
         .accessibilityAddTraits(model.linkPanelOpen ? .isSelected : [])
     }
 
@@ -155,8 +157,8 @@ struct HeaderView<Middle: View>: View {
 }
 
 extension HeaderView where Middle == EmptyView {
-    init(model: ScreenModel, page: Bool = false) {
-        self.init(model: model, page: page) { EmptyView() }
+    init(model: ScreenModel, page: Bool = false, word: String? = nil) {
+        self.init(model: model, page: page, word: word) { EmptyView() }
     }
 }
 

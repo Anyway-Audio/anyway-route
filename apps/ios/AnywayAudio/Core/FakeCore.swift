@@ -390,6 +390,18 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func devices() -> [DeviceRow] { lock.withLock { rows } }
 
+    /// No device known at all: for tests of the start screen.
+    func forgetAll() {
+        lock.withLock { rows = [] }
+    }
+
+    /// A search stays under way while true: for tests.
+    var holdSearch: Bool {
+        get { lock.withLock { searchHeld } }
+        set { lock.withLock { searchHeld = newValue } }
+    }
+    private var searchHeld = false
+
     /// The device list's foot line, as the core's `devices_note` gives it (nil: none).
     var note: String? {
         get { lock.withLock { noteText } }
@@ -436,7 +448,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         set { lock.withLock { searchingNow = newValue } }
     }
     private var searchingNow = false
-    func isSearching() -> Bool { searching }
+    func isSearching() -> Bool { holdSearch || searching }
 
     /// When each device the fake lost was last reached, as the panel says it ("18:42").
     private var lostAt: [String: String] = [:]

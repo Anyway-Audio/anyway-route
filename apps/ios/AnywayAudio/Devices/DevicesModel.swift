@@ -26,12 +26,32 @@ final class DevicesModel {
         note = core.devicesNote()
         let ended = searching && !core.isSearching()
         searching = core.isSearching()
+        if ended { lastSearch = wall() }
         // A network change while it ran: the search was of the network before.
         if ended && owed { searchIfNothingReachable(gapped: false) }
     }
 
     /// Why the address typed was not added (the core's line); nil: it was.
     private(set) var addedLine: String?
+
+    /// No device is known, silent ones included: the start screen stands in the matrix's place.
+    var noneKnown: Bool { rows.isEmpty }
+    /// The system refused the local network (the browser's word, never guessed).
+    var accessDenied = false
+    /// When the last search ended.
+    private(set) var lastSearch: Date?
+    /// The phone's own network and address, as the start screen says it.
+    var network = LocalNetwork.words(kind: nil, address: nil)
+    /// The header's word over the start screen; nil: the link's own.
+    var startWord: String? {
+        guard noneKnown else { return nil }
+        if accessDenied { return "No access" }
+        return searching ? "Looking" : nil
+    }
+    /// Starts Bonjour anew, for access given while the app was away.
+    var browseAgain: () -> Void = {}
+    /// The time of day (tests set their own).
+    var wall: () -> Date = { Date() }
 
     /// A search for engines with no Bonjour is under way.
     private(set) var searching = false
@@ -42,6 +62,8 @@ final class DevicesModel {
         owed = false
         core.search()
         searching = core.isSearching()
+        // One that was over before it could be seen under way.
+        if !searching { lastSearch = wall() }
     }
 
     /// Said of a code that came while an engine was being asked: it is not offered, so that a
@@ -339,7 +361,10 @@ final class DevicesModel {
     }
 
     /// The app came to the front.
-    func cameToFront() { searchIfNothingReachable() }
+    func cameToFront() {
+        if accessDenied { browseAgain() }
+        searchIfNothingReachable()
+    }
 
     /// The phone's network changed (`PathSignal`): a search is owed until one runs.
     func networkChanged() {
