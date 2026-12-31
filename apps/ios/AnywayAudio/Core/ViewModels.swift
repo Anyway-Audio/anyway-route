@@ -897,6 +897,22 @@ struct PageReceive: Decodable, Equatable, Sendable {
     let problem: Bool
 }
 
+/// One channel a device sends, or one of its outputs.
+struct PageChannel: Decodable, Equatable, Sendable {
+    /// The matrix's row or column key: its level's too.
+    let key: String
+    let n: Int
+    let name: String
+    /// A small heading over the rows that share it, or "".
+    let group: String
+    let words: String
+    /// nil with no route.
+    let mark: StatusKind?
+    let problem: Bool
+    /// nil: the row takes no press.
+    let opens: Target?
+}
+
 struct DevicePage: Decodable, Equatable, Sendable {
     let id: String
     let name: String
@@ -924,6 +940,12 @@ struct DevicePage: Decodable, Equatable, Sendable {
     let receives: [PageReceive]
     let sendLines: [PageLine]
     let receiveLines: [PageLine]
+    /// Each channel the device sends, and each of its outputs, for the phone's page.
+    var sent: [PageChannel]
+    var played: [PageChannel]
+    /// The clock in a few words, and the same with the clock it follows; "" when not read.
+    let clockShort: String
+    let clockLine: String
     let alerts: [AlertItem]
     let history: [HistoryItem]
     let clock: PageClock

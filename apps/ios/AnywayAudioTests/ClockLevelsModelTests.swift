@@ -44,7 +44,7 @@ struct ClockLevelsModelTests {
         #expect(!core.clocksShown)
     }
 
-    @Test func levelsAreAskedForOnlyWhileTheMatrixShows() {
+    @Test func levelsAreAskedForOnlyWhereTheyAreShown() {
         let drawn = keys
         #expect(!drawn.isEmpty)
         model.showDrawn(drawn)
@@ -56,8 +56,9 @@ struct ClockLevelsModelTests {
         model.covered = true
         #expect(core.levelsShown.isEmpty)
         model.covered = false
+        // A device's page asks for its own channels' levels, not the matrix's.
         model.openDevice("c")
-        #expect(core.levelsShown.isEmpty)
+        #expect(!core.levelsShown.isEmpty && core.levelsShown != drawn)
         model.devicePath = []
         #expect(core.levelsShown == drawn)
     }

@@ -141,4 +141,26 @@ struct ScreensTests {
         devices.sceneActive(true)
         #expect(browsed == 2)
     }
+
+    /// A device's page follows the levels of what it lists; left, the matrix's again.
+    @Test func aDevicePageAsksForTheLevelsOfItsChannels() throws {
+        let (core, screen) = made()
+        screen.showDrawn(["a drawn key"])
+        screen.devicePath = ["s"]
+        let page = try #require(screen.whole.devicePage("s"))
+        #expect(!page.sent.isEmpty)
+        #expect(core.levelsShown == (page.sent + page.played).map(\.key))
+        screen.devicePath = []
+        #expect(core.levelsShown == ["a drawn key"])
+    }
+
+    @Test func theLongSamplePageHasEveryKindOfRow() throws {
+        let core = FakeCore()
+        core.longPage = true
+        let page = try #require(core.shownPage(core.screen().devicePage("s")))
+        #expect(page.sent.count > 8)
+        #expect(page.sent.contains { $0.words == "Not routed" && $0.mark == nil })
+        #expect(page.sent.contains { $0.problem })
+        #expect(page.played.contains { $0.words == "No source" && $0.opens == nil })
+    }
 }
