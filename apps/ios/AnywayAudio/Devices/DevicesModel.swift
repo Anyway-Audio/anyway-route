@@ -36,8 +36,24 @@ final class DevicesModel {
 
     /// No device is known, silent ones included: the start screen stands in the matrix's place.
     var noneKnown: Bool { rows.isEmpty }
-    /// The system refused the local network (the browser's word, never guessed).
-    var accessDenied = false
+    /// The system refused the local network (the browser's word, never guessed), and the app
+    /// is active: while the system's question is up it is not, and the word is held.
+    var accessDenied: Bool {
+        get { refused && active }
+        set { refused = newValue }
+    }
+    private var refused = false
+    private var active = true
+
+    /// The scene is active, or not. On the return a refusal held is dropped and the network
+    /// browsed anew: it shows only if it comes back (also after access given in Settings).
+    func sceneActive(_ now: Bool) {
+        if now, !active, refused {
+            refused = false
+            browseAgain()
+        }
+        active = now
+    }
     /// When the last search ended.
     private(set) var lastSearch: Date?
     /// The phone's own network and address, as the start screen says it.
@@ -361,10 +377,7 @@ final class DevicesModel {
     }
 
     /// The app came to the front.
-    func cameToFront() {
-        if accessDenied { browseAgain() }
-        searchIfNothingReachable()
-    }
+    func cameToFront() { searchIfNothingReachable() }
 
     /// The phone's network changed (`PathSignal`): a search is owed until one runs.
     func networkChanged() {

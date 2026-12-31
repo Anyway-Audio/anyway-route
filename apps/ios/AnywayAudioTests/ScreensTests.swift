@@ -114,4 +114,31 @@ struct ScreensTests {
             #expect(a.place() == "Lobby Pi · Line L")
         }
     }
+
+    /// The system's question makes the scene inactive: what the browser says behind it is held,
+    /// and only a refusal that comes back afterwards is shown.
+    @Test func aRefusalBehindThePermissionQuestionIsNotShown() {
+        let core = FakeCore()
+        core.forgetAll()
+        let devices = DevicesModel(core: core)
+        var browsed = 0
+        devices.browseAgain = { browsed += 1 }
+        devices.sceneActive(false)
+        devices.accessDenied = true
+        #expect(!devices.accessDenied && devices.startWord == nil)
+        // Answered: active again. The held word is dropped and the network browsed anew.
+        devices.sceneActive(true)
+        #expect(!devices.accessDenied && browsed == 1)
+        // Refused indeed: it comes back, and is shown.
+        devices.accessDenied = true
+        #expect(devices.accessDenied && devices.startWord == "No access")
+        // Back from Settings, the same once more.
+        devices.sceneActive(false)
+        devices.sceneActive(true)
+        #expect(!devices.accessDenied && browsed == 2)
+        // With nothing refused, a return does not browse anew.
+        devices.sceneActive(false)
+        devices.sceneActive(true)
+        #expect(browsed == 2)
+    }
 }

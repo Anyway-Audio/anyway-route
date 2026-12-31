@@ -36,7 +36,8 @@ struct ScreenView: View {
                 }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerHeight = $0 }
                 if devices.noneKnown {
-                    StartView(devices: devices, scan: { scanning = true }, add: { adding = true })
+                    StartView(devices: devices, scan: { scanning = true }, add: { adding = true },
+                              licences: { licence = true })
                         .accessibilityHidden(model.linkPanelOpen)
                 } else {
                     // Over the matrix they lie on the grid and scroll away with its head.
@@ -67,6 +68,8 @@ struct ScreenView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            // (At the start too: the system's permission question leaves the scene inactive.)
+            .onChange(of: scenePhase, initial: true) { _, phase in devices.sceneActive(phase == .active) }
             // A call or the notification centre came over the screen: no finger press goes on.
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { model.touchesLost() }

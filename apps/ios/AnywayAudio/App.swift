@@ -75,7 +75,12 @@ struct AnywayAudioApp: App {
         if !loopbackOnly {
             let held = _devices.wrappedValue
             if !(core is FakeCore) { browser.access = { denied in Task { @MainActor in held.accessDenied = denied } } }
-            held.browseAgain = { [browser] in browser.restart() }
+            // The fake's refusal comes back when asked anew, as a real one does.
+            let fakeRefuses = core is FakeCore && UserDefaults.standard.bool(forKey: "fake-denied")
+            held.browseAgain = { [browser] in
+                browser.restart()
+                if fakeRefuses { Task { @MainActor in held.accessDenied = true } }
+            }
             browser.start()
             // A new network: while no engine answers, the phone looks again (engines found
             // there before are not kept).

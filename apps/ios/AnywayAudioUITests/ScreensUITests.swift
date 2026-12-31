@@ -42,12 +42,14 @@ final class ScreensUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["No devices found"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Search again")).firstMatch.exists)
             XCTAssertFalse(app.buttons["Matrix"].exists)
+            XCTAssertTrue(app.buttons["Licences"].exists)
         }
     }
 
     func testAccessRefused() {
         looks("noaccess", ["-fake-empty", "YES", "-fake-denied", "YES"]) { app in
             XCTAssertTrue(app.staticTexts["Local Network access is off"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Licences"].exists)
         }
     }
 

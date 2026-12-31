@@ -10,6 +10,7 @@ struct StartView: View {
     let devices: DevicesModel
     let scan: () -> Void
     let add: () -> Void
+    let licences: () -> Void
     @Environment(\.openURL) private var openURL
 
     /// "phone", "iPad" or "Mac": what the app runs on.
@@ -22,6 +23,14 @@ struct StartView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if devices.accessDenied { denied } else { none }
+                // The licences stay in reach with no Devices menu.
+                Button(action: licences) {
+                    Text(verbatim: "LICENCES").smallCaps().textCase(nil).foregroundStyle(Style.mute)
+                        .frame(minWidth: Style.target, minHeight: Style.target, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(verbatim: "Licences"))
+                .padding(.top, Style.unit * 3)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, Style.unit * 4)

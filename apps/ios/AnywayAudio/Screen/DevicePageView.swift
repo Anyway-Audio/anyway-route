@@ -167,7 +167,7 @@ struct DevicePageView: View {
             hairline
             fold(.name, [page.name, page.location]) { naming(page) }
             fold(.clock, [clockWords(page)]) { clock(page.clock) }.id("clock")
-            fold(.details, [fact(page, "Version"), fact(page, "Address")]) { details(page) }
+            fold(.details, [fact(page, "Version"), fact(page, "Model")]) { details(page) }
         }
         .padding(.top, Style.unit * 4)
     }
