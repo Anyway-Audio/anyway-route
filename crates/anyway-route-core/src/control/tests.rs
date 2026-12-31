@@ -5522,3 +5522,31 @@ fn a_pinned_engine_refuses_to_accept_a_held_step() {
     assert!(lock(&core).step_accepts().is_empty());
     assert_eq!(lock(&core).step_held(), Some(7_000_000), "still held");
 }
+
+/// GetLatencies gives each send the delay of the input it is fed from, and nothing while no input
+/// is open: a delay not known is never given as none.
+#[test]
+fn a_controller_reads_how_long_after_its_capture_a_send_leaves() {
+    use anyway_control_face::wire::LatencyEntry;
+    let d = Dir::new("input-delay");
+    let core = open_sending(&d);
+    let (mut dev, t, x, mut p, _) = rig(&core);
+    for (name, inputs) in [("Stage mix", &[1u16, 2][..]), ("Desk", &[3][..])] {
+        let send = send_ep(name, inputs);
+        add(&mut p, &mut dev, t, &send, EpState::Running).unwrap();
+    }
+    let mut read = || -> Vec<LatencyEntry> {
+        let (all,) = p.call(&mut dev, x, dv::GET_LATENCIES, &()).unwrap();
+        all
+    };
+    assert_eq!(read(), []);
+    let of = |endpoint, us| LatencyEntry {
+        endpoint,
+        kind: numbers::latency_kind::INPUT,
+        us,
+    };
+    core.lock().unwrap().input_delay_us = Some(12_000);
+    assert_eq!(read(), [of(1, 12_000), of(2, 12_000)]);
+    core.lock().unwrap().input_delay_us = Some(25_000);
+    assert_eq!(read(), [of(1, 25_000), of(2, 25_000)]);
+}

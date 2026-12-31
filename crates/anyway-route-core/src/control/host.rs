@@ -212,7 +212,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
         })
     }
 
-    /// The delays people chose; a send's input latency is not known.
+    /// The delay of each send's input.
     fn latencies(&self, f: &mut dyn FnMut(EndpointId, Latency)) {
         sound::latencies(self.core, f);
     }

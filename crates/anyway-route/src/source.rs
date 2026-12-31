@@ -34,6 +34,10 @@ pub trait SoundSource: Send {
     fn never_rests(&self) -> bool {
         false
     }
+    /// How long after its capture its audio is sent, in ms; None for one that captures nothing.
+    fn delay_ms(&self) -> Option<f64> {
+        None
+    }
     /// Its captured inputs, to read their levels from; None for one that captures nothing.
     fn input_point(&self) -> Option<InputPoint> {
         None
@@ -65,11 +69,6 @@ impl DeviceSource {
         Input::open(device_name_part)
             .map(|input| DeviceSource { input })
             .map_err(|e| e.to_string())
-    }
-
-    /// How long after its capture its audio is sent, in ms.
-    pub fn delay_ms(&self) -> f64 {
-        self.input.capture_delay_ms()
     }
 
     /// Reads the input device's inputs (the default device, or the one `device_name_part`
@@ -138,9 +137,19 @@ impl SoundSource for DeviceSource {
         self.input.failed()
     }
 
+    fn delay_ms(&self) -> Option<f64> {
+        Some(self.input.capture_delay_ms())
+    }
+
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
         let i = &self.input;
-        captured_at(i.reader(), i.channels(), i.rate(), pick, self.delay_ms())
+        captured_at(
+            i.reader(),
+            i.channels(),
+            i.rate(),
+            pick,
+            i.capture_delay_ms(),
+        )
     }
 
     fn never_rests(&self) -> bool {

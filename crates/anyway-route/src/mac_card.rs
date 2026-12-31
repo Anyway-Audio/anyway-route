@@ -829,6 +829,11 @@ impl SoundSource for MacSource {
         };
         crate::source::captured(reader.clone(), self.channels, RATE, pick)
     }
+    fn delay_ms(&self) -> Option<f64> {
+        self.reader
+            .as_ref()
+            .map(|_| anyway_stream::capture::DEFAULT_CAPTURE_DELAY_MS)
+    }
     fn input_point(&self) -> Option<InputPoint> {
         Some(InputPoint {
             reader: self.reader.clone()?,

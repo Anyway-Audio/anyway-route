@@ -16,6 +16,7 @@ listed at its end.
   A USB card that does not keep up at that is opened again and sent after 25.
   So two microphones on two computers, one of each kind, are 13 ms apart. `--inputs-in-step` sends the card's after 25
   as well.
+- **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until now.
 
 ### Added: the Listen page in the apps' core
 

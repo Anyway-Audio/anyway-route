@@ -225,6 +225,9 @@ struct HeldBack {
 }
 
 pub struct Core {
+    /// How long after its capture the input device's audio is sent, in microseconds; None while
+    /// no input is open. A controller reads it (GetLatencies).
+    pub input_delay_us: Option<u32>,
     /// Subscriptions that a person or a controller gave another stream since the engine last asked.
     chosen: BTreeSet<u32>,
     /// What is still heard on an output that is to play something else ([`Core::still_heard`]).
@@ -971,6 +974,7 @@ impl Core {
             line_resolver: None,
             source_acts: Vec::new(),
             takes: takes::Takes::default(),
+            input_delay_us: None,
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
         core.open_sets(unix_ms);

@@ -74,6 +74,8 @@ pub struct SourceCheck {
     pub opened: bool,
     /// Its inputs; `None` = there is none.
     pub channels: Option<usize>,
+    /// How long after its capture its audio is sent, in microseconds.
+    pub delay_us: Option<u32>,
     /// Why there is none.
     pub error: Option<String>,
 }
@@ -984,6 +986,8 @@ impl SendPath for SessionSends {
             }
         }
         check.channels = self.source.as_ref().map(|s| s.channels());
+        let delay = self.source.as_ref().and_then(|s| s.delay_ms());
+        check.delay_us = delay.map(|ms| (ms * 1000.0).round() as u32);
         check.error = self.source_error.clone().filter(|_| self.source.is_none());
         check
     }
@@ -1132,6 +1136,7 @@ mod tests {
         let mut sends = SessionSends::new(interface, tone(2));
         let check = sends.check_source(true);
         assert!(check.opened && check.channels == Some(2), "{check:?}");
+        assert_eq!(check.delay_us, None, "a tone captures nothing");
         let s = spec(1, 4_000_001, 1, 1);
         sends.open(&s, None).unwrap();
         let r = until_sent(&mut sends, 1);

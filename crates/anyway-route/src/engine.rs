@@ -1257,6 +1257,7 @@ impl Pass {
                 lock(&self.core).send_source(now, unix_ms(), check.channels);
                 self.source_told = Some(check.channels);
             }
+            lock(&self.core).input_delay_us = check.delay_us;
         }
         if due {
             let interface = self.options.interface;

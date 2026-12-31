@@ -2,15 +2,23 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! What a controller sets and reads of how the engine sounds: the delay chosen for a route, a send's
-//! address, a channel of a send with no input, and what shows the computer (Identify). Nothing of it
-//! is done yet.
+//! address, a channel of a send with no input, and what shows the computer (Identify). Only the input's
+//! delay is done yet.
 
 use anyway_control_face::{Applied, EndpointId, Latency, Refused as FaceRefused, SendAt};
 
 use crate::core::Core;
 
-/// The delays people chose, one for each such receiver; an automatic one is not listed.
-pub(super) fn latencies(_core: &Core, _f: &mut dyn FnMut(EndpointId, Latency)) {}
+/// How long after its capture each send's audio leaves, while the input is open. (The delays
+/// people choose for receivers are not kept yet.)
+pub(super) fn latencies(core: &Core, f: &mut dyn FnMut(EndpointId, Latency)) {
+    let Some(us) = core.input_delay_us else {
+        return;
+    };
+    for s in &core.patch().sends {
+        f(EndpointId(s.id), Latency::Input(us));
+    }
+}
 
 /// The delay of a received stream: 0 automatic, else microseconds.
 pub(super) fn set_delay(
