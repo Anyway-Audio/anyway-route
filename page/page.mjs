@@ -1113,8 +1113,9 @@ export function joinedOps(ops, endpoints, random = Math.random) {
     const maps = op.method === "SetEndpointChannelMap";
     const was = maps || op.method === "DeleteEndpoint" ? endpoints.find((e) => e.IDInternal === id) : null;
     if (!was || (!maps && was.Direction !== 1)) return op;
-    // A second path has no map of its own: its removal is the path's.
-    if (!maps && !was.ChannelMap.length && endpoints.some((e) => e !== was && was.RedundantSetID && e.RedundantSetID === was.RedundantSetID)) return op;
+    // A second path, any but the first of its set, shows the subscription's map and has none of its own: its removal is
+    // the path's.
+    if (!maps && was.RedundantSetID && endpoints.find((e) => e.Direction === 1 && e.RedundantSetID === was.RedundantSetID) !== was) return op;
     const next = maps ? [...map, ...(op.kept ?? [])] : [];
     return { method: "ChangeEndpointChannelMap", args: [id, less(next, was.ChannelMap), less(was.ChannelMap, next)] };
   });

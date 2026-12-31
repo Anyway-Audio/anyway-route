@@ -995,23 +995,23 @@ async function main() {
   });
   ok(shown, `the page shows the route on: ${shown.label}`);
 
-  // Levels: the devices here give silence, so what is sent is silent, in its row's header; a
-  // column has no mark and no level. A mark moves nothing and draws nothing.
+  // Levels: the devices here give silence, so what is sent is silent, in its row's header; what
+  // an output receives stands over its number, upright. A mark moves nothing and draws nothing.
   const lit = await until("levels on the page", async () => {
     const m = await browser.evaluate(`(() => {
       const all = (q) => [...document.querySelectorAll(q)];
       return {
         rows: all('#matrix th.rh[data-row]').map((th) => th.querySelector('.lv')?.dataset.l),
-        cols: all('#matrix th.ch .lv').length,
+        cols: all('#matrix th.ch[data-col]').every((th) => th.querySelectorAll('.lv.up').length === 1),
         sizes: [...new Set(all('#matrix th.rh .lv').map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height))],
         key: document.querySelector('#matrix th.corner .sent').textContent.replace(/\\s+/g, ' ').trim(),
       };
     })()`);
     return m.rows.includes("silent") && m;
   });
-  ok(lit.cols === 0 && lit.rows.every(Boolean) && lit.sizes.length === 1 && lit.key === "Level sent", `each send channel's row has a mark of one size, no column has one, and "Level sent" stands over them (${JSON.stringify(lit)})`);
+  ok(lit.cols && lit.rows.every(Boolean) && lit.sizes.length === 1 && lit.key === "Level sent", `each send channel's row has a mark of one size, each output has one upright, and "Level sent" stands over them (${JSON.stringify(lit)})`);
   // Who does not see the marks hears them: a send channel's name says its level as the focus
-  // comes to it (and every 10 s), and its header's title as the pointer does. A column says none.
+  // comes to it (and every 10 s), and its header's title as the pointer does. An output's says what it receives.
   const named = await browser.evaluate(`(() => {
     const over = (b) => b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
     const say = (x) => { x.focus(); const l = x.getAttribute('aria-label') ?? x.textContent; x.blur(); over(x); return [l, x.closest('th').title]; };
@@ -1022,8 +1022,8 @@ async function main() {
   })()`);
   ok(
     named.row.some(([l, t]) => /^1 .*, sends: silent$/.test(l) && t.endsWith("\nSends: silent")) && named.row.every(([l]) => /, sends: /.test(l)) &&
-      named.col.length > 0 && named.col.every(([l, t]) => l !== "" && !/receives|silent|measured|dBFS/.test(l + t)),
-    `a send channel's accessible name and its title say its level, an output's say none (${JSON.stringify(named)})`,
+      named.col.length > 0 && named.col.every(([l]) => /, receives: /.test(l) && !/sends/.test(l)),
+    `a send channel's accessible name and its title say its level, an output's name what it receives (${JSON.stringify(named)})`,
   );
   const still = await browser.evaluate(`(async () => {
     const m = document.getElementById('matrix');
@@ -1052,7 +1052,8 @@ async function main() {
   ok(under.shown && under.text === "plays not confirmed fault same device" && same(under.marks, ["playing", "unknown", "nosound", "dropouts", "own"]) && under.seen && under.shade[0] === under.shade[1], `the key under the matrix names every square (${JSON.stringify(under)})`);
   // "1" over the column, its whole name for a screen reader and in the title.
   const outs = await browser.evaluate(`[...document.querySelectorAll('#matrix th.ch[data-col] button.name')].slice(0, 2).map((b) => [b.textContent, b.getAttribute('aria-label'), b.closest('th').title])`);
-  ok(same(outs, [["1", "Out 1", "Engine A · Out 1"], ["2", "Out 2", "Engine A · Out 2"]]), `an output nobody named is its number, and in words its name (${JSON.stringify(outs)})`);
+  const whole = outs.map(([n, l, t]) => [n, l.split(", receives: ")[0], t.split("\n")[0]]);
+  ok(same(whole, [["1", "Out 1", "Engine A · Out 1"], ["2", "Out 2", "Engine A · Out 2"]]), `an output nobody named is its number, and in words its name (${JSON.stringify(outs)})`);
 
   // 4b. A device's own send on its own receive (the core's Crossing.own): dimmed, still a button
   // that patches (a loopback), its label the crossing's.
@@ -1350,13 +1351,10 @@ async function main() {
   const squares = await browser.evaluate(SQUARES);
   ok(squares.ok, `every crosspoint is square and the same size in every column (${JSON.stringify(squares)})`);
   // Each column device's name stands on end over its columns, in full, a link a pointer can hit
-  // (as is its fold), and the rows under the header stick below it.
+  // (as is its fold). The tall header scrolls away with the rows: the short one stands for it.
   const colHeads = await browser.evaluate(`(() => {
-    const h0 = document.querySelector('#matrix tr.h-loc').getBoundingClientRect().height;
     const h1 = document.querySelector('#matrix tr.h-device').getBoundingClientRect().height;
-    const blkTop = parseFloat(getComputedStyle(document.querySelector('#matrix th.blk')).top);
-    const h2 = document.querySelector('#matrix tr.h-block').getBoundingClientRect().height;
-    const chTop = parseFloat(getComputedStyle(document.querySelector('#matrix th.ch')).top);
+    const stuck = ['blk', 'ch'].filter((c) => getComputedStyle(document.querySelector('#matrix th.' + c)).position === 'sticky');
     const names = [...document.querySelectorAll('#matrix th.device')].map((th) => {
       const n = th.querySelector('.fold-name');
       const r = n.getBoundingClientRect();
@@ -1366,15 +1364,15 @@ async function main() {
       const foldHit = f ? fold.contains(document.elementFromPoint(f.left + f.width / 2, f.top + f.height / 2)) : null;
       return [n.textContent, r.height > r.width, n.scrollHeight <= n.clientHeight + 1, n.contains(hit), foldHit];
     });
-    return { names, h1: Math.round(h1), h01: Math.round(h0 + h1), blkTop: Math.round(blkTop), h12: Math.round(h0 + h1 + h2), chTop: Math.round(chTop) };
+    return { names, h1: Math.round(h1), stuck };
   })()`);
   ok(
     colHeads.names.length === 3 && colHeads.names.every(([, onEnd, whole, hit, fold]) => onEnd && whole && hit && fold !== false),
     `every column device's name is on end, whole, and a link to click; its fold too (${JSON.stringify(colHeads.names)})`,
   );
   ok(
-    colHeads.h1 > 48 && colHeads.blkTop === colHeads.h01 && colHeads.chTop === colHeads.h12,
-    `the rows under the names stick right below them (${JSON.stringify(colHeads)})`,
+    colHeads.h1 > 48 && colHeads.stuck.length === 0,
+    `the tall header scrolls with the rows (${JSON.stringify(colHeads)})`,
   );
   // Only the test's own engines: nothing of this computer's networks is on the page.
   const devices = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
@@ -3774,11 +3772,11 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, take, hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
-      await played(scenes[name], current);
+      current = (await played(scenes[name], current)) ?? current;
     }
     current.close();
     throw null;

@@ -47,6 +47,7 @@ pub mod matrix;
 pub mod replaced;
 #[cfg(any(test, feature = "phone"))]
 pub mod sample;
+pub mod sets;
 mod sorted;
 pub mod status;
 pub mod streams;

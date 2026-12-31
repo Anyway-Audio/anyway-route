@@ -710,6 +710,13 @@ test("a plan joined: what differs of each map, sends and second paths as they we
   // A set that is free is drawn, the same for the two paths of one; one that is there is kept.
   const add = (id) => ({ method: "AddEndpoint", args: [{ RedundantSetID: id }, "Running"] });
   const draws = [0, 0.5];
+  // A second path shows the map of its subscription, as the engine says it, or none: removed by its own ID.
+  for (const map of [at([[1, 1]]), []]) {
+    const legs = [7, 8].map((id) => ({ IDInternal: id, Direction: 1, RedundantSetID: 5, ChannelMap: id === 7 ? at([[1, 1]]) : map }));
+    const gone = (id) => joinedOps([{ method: "DeleteEndpoint", args: [id] }], legs)[0];
+    assert.deepEqual(gone(8), { method: "DeleteEndpoint", args: [8] });
+    assert.equal(gone(7).method, "ChangeEndpointChannelMap");
+  }
   const sets = joinedOps([add(2), add(2), add(1), add(0)], all, () => draws.shift()).map((op) => op.args[0].RedundantSetID);
   assert.deepEqual(sets, [32768, 32768, 1, 0]);
 });

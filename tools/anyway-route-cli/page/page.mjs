@@ -716,7 +716,7 @@ export function joinedOps(ops, endpoints, random = Math.random) {
     const maps = op.method === "SetEndpointChannelMap";
     const was = maps || op.method === "DeleteEndpoint" ? endpoints.find((e) => e.IDInternal === id) : null;
     if (!was || (!maps && was.Direction !== 1)) return op;
-    if (!maps && !was.ChannelMap.length && endpoints.some((e) => e !== was && was.RedundantSetID && e.RedundantSetID === was.RedundantSetID)) return op;
+    if (!maps && was.RedundantSetID && endpoints.find((e) => e.Direction === 1 && e.RedundantSetID === was.RedundantSetID) !== was) return op;
     const next = maps ? [...map, ...(op.kept ?? [])] : [];
     return { method: "ChangeEndpointChannelMap", args: [id, less(next, was.ChannelMap), less(was.ChannelMap, next)] };
   });
@@ -1118,7 +1118,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "4b028c8c000b0791";
+export const PAGE_ID = "547776040a54d561";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";

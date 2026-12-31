@@ -1238,6 +1238,8 @@ fn devices_that_send_nothing_are_in_a_section_of_their_own() {
         dante("Stage box", "192.0.2.21"),
         dante("Stage left amp", "192.0.2.31"),
     ];
+    // Without the feature `phone` these are all there are.
+    #[allow(clippy::needless_update)]
     let mut o = MatrixOptions {
         by_location: true,
         split_kind: true,

@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use super::*;
+use crate::view::fixtures::*;
+use crate::view::lock::Mode;
+use crate::view::take::Take;
+
+fn how(name: &str, edit: u8) -> Saving {
+    Saving {
+        name: name.into(),
+        by: "Laptop".into(),
+        id: [1; 16],
+        edit: [edit; 16],
+        ..Saving::default()
+    }
+}
+
+/// The mockups' system, each device with an ID of its own and each send with a UID.
+fn system() -> (Matrix, Vec<Device>) {
+    let (_, mut ds) = mockup_system();
+    for (i, d) in ds.iter_mut().enumerate() {
+        let mut info = d.info.clone().unwrap_or_default();
+        info.aid = [i as u8 + 1; 16];
+        d.info = Some(info);
+        for s in &mut d.send_states {
+            s.uid = format!("send-{}", s.endpoint);
+        }
+    }
+    drawn(ds)
+}
+
+fn all(m: &Matrix, ds: &[Device]) -> SetEntry {
+    let (set, left) = save(m, ds, &Scope::All, &[], &how("Show open", 1));
+    assert!(left.is_empty(), "{left:?}");
+    set
+}
+
+fn against(set: &SetEntry, m: &Matrix, ds: &[Device]) -> Compared {
+    compare(set, m, ds, &Scope::All)
+}
+
+/// The first receiving output that plays something: its device, its number, and its subscription
+/// taken away.
+fn silence(ds: &mut [Device]) -> (String, u16) {
+    for d in ds.iter_mut() {
+        let subs = super::super::subscriptions_of(d);
+        let Some(s) = subs.iter().find(|s| s.on && !s.map.is_empty()) else {
+            continue;
+        };
+        let (id, output) = (s.id, s.map[0].1.index);
+        d.endpoints
+            .as_mut()
+            .unwrap()
+            .retain(|e| e.id_internal != id);
+        return (d.id.clone(), output);
+    }
+    panic!("nothing plays");
+}
+
+#[test]
+fn what_was_saved_is_as_now_and_silence_is_in_it() {
+    let (m, ds) = system();
+    let set = all(&m, &ds);
+    let outputs: usize = receivers(&m, &ds).iter().map(|x| x.1.len()).sum();
+    assert_eq!(set.line_count(), outputs);
+    let nothing = |l: &SetLineEntry| matches!(l.read(), Some(SetLine::Route { source: None, .. }));
+    assert!(set.devices.iter().flat_map(|d| &d.lines).any(nothing));
+    let c = against(&set, &m, &ds);
+    assert_eq!((c.right, c.words().as_str()), (outputs, "as now"), "{c:?}");
+}
+
+#[test]
+fn a_recall_plans_what_differs_and_only_in_edit() {
+    let (m, mut ds) = system();
+    let set = all(&m, &ds);
+    let (id, output) = silence(&mut ds);
+    let (m, ds) = drawn(ds);
+    let c = against(&set, &m, &ds);
+    assert!(!c.differs.is_empty() && c.left_out.is_empty(), "{c:?}");
+    assert!(c
+        .changes
+        .iter()
+        .any(|x| x.device == id && x.output == output));
+    assert!(c.differs.iter().all(|x| x.now == "off" && x.to != "off"));
+    let mut t = Take::default();
+    assert_eq!(t.recall(&m, &ds, &c.changes).0, 0, "Locked");
+    t.press("Locked", 1, 1, true);
+    assert_eq!(t.mode(), Mode::Edit);
+    assert_eq!(t.recall(&m, &ds, &c.changes), (c.changes.len(), vec![]));
+    // Again: the same, not twice.
+    t.recall(&m, &ds, &c.changes);
+    assert_eq!(t.count(), c.changes.len());
+    // What is planned is a set of its own.
+    let (small, _) = save(&m, &ds, &Scope::Planned, &t.planned(), &how("Small", 2));
+    assert_eq!(small.line_count(), c.changes.len());
+    assert_eq!(against(&small, &m, &ds).differs, c.differs);
+}
+
+#[test]
+fn a_device_that_is_not_here_is_left_out_and_said() {
+    let (m, mut ds) = system();
+    let set = all(&m, &ds);
+    let (id, _) = silence(&mut ds.clone());
+    let d = ds.iter_mut().find(|d| d.id == id).unwrap();
+    d.reachable = false;
+    let name = d.name.clone();
+    let lines = |s: &SetEntry| {
+        s.devices
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap()
+            .lines
+            .len()
+    };
+    let n = lines(&set);
+    let (m, mut ds) = drawn(ds);
+    let c = against(&set, &m, &ds);
+    assert!(
+        c.left_out.contains(&format!("{name} is not reachable")),
+        "{c:?}"
+    );
+    assert!(c.changes.iter().all(|x| x.device != id));
+    // Saved over meanwhile, its lines stay as they were.
+    let over = edited(&set, &m, &ds, &[], &how("Show open", 2));
+    assert_eq!(lines(&over), n);
+    assert_eq!(over.earlier, [[1; 16]]);
+    // Another device at its address is not it.
+    let d = ds.iter_mut().find(|d| d.id == id).unwrap();
+    d.reachable = true;
+    d.info.as_mut().unwrap().aid = [99; 16];
+    let (m, ds) = drawn(ds);
+    let c = against(&set, &m, &ds);
+    assert!(c.left_out.contains(&format!("{name} not found")), "{c:?}");
+}
+
+/// A stream that is followed by its send's own ID when it is renamed, and by its name alone, which
+/// is said, when the set has no more than that.
+#[test]
+fn a_send_is_found_by_its_id_then_by_its_name() {
+    let (m, mut ds) = system();
+    let mut set = all(&m, &ds);
+    silence(&mut ds);
+    let (m, mut ds) = drawn(ds);
+    let c = against(&set, &m, &ds);
+    let send = c.changes[0].to.clone().unwrap();
+    for s in &mut set.sends {
+        s.device_id = [0; 16];
+        s.uid.clear();
+        s.session_id = 0;
+    }
+    let by_name = against(&set, &m, &ds);
+    assert!(by_name.differs.iter().all(|x| x.by_name), "{by_name:?}");
+    let set = all(&m, &ds);
+    let from = ds.iter_mut().find(|d| d.id == send.device).unwrap();
+    for s in from.send_states.iter_mut().filter(|s| s.name == send.name) {
+        s.name = "Renamed".into();
+    }
+    let (m, ds) = drawn(ds);
+    let of = set.sends.iter().find(|s| s.name == send.name);
+    let f = Finder::new(&set, &m, &ds);
+    if let Some(e) = of {
+        let (row, by_name) = f.row(e, 1).unwrap();
+        assert_eq!((row.name.as_str(), by_name), ("Renamed", false));
+        assert_eq!(
+            f.row(e, 99).unwrap_err(),
+            "Renamed has no channel 99".to_string()
+        );
+    }
+}
+
+#[test]
+fn a_line_of_a_newer_version_is_kept_and_left_out() {
+    let (m, ds) = system();
+    let mut set = all(&m, &ds);
+    let odd = SetLineEntry {
+        kind: 200,
+        data: vec![1, 2, 3],
+    };
+    set.devices[0].lines.push(odd.clone());
+    assert_eq!(against(&set, &m, &ds).left_out.len(), 1);
+    let over = edited(&set, &m, &ds, &[], &how("Show open", 2));
+    assert!(over.devices[0].lines.contains(&odd));
+    assert_eq!(over.line_count(), set.line_count());
+}
+
+#[test]
+fn copies_are_made_alike_and_a_clash_is_told() {
+    let c = |k: &str, edit: u8, from: &[u8]| {
+        let from = from.iter().map(|e| [*e; 16]).collect();
+        (k.to_string(), [edit; 16], from)
+    };
+    let give = |edit: u8, to: &[&str]| {
+        Some(Alike::Give {
+            edit: [edit; 16],
+            to: to.iter().map(|k| k.to_string()).collect(),
+        })
+    };
+    assert_eq!(alike(&[c("a", 1, &[]), c("b", 1, &[])], &[]), None);
+    assert_eq!(
+        alike(&[c("a", 1, &[]), c("b", 2, &[1])], &[]),
+        give(2, &["a"])
+    );
+    assert_eq!(alike(&[c("a", 1, &[])], &["b".into()]), give(1, &["b"]));
+    let clash = [c("a", 2, &[1]), c("b", 3, &[1])];
+    assert_eq!(
+        alike(&clash, &[]),
+        Some(Alike::Clash(vec![[2; 16], [3; 16]]))
+    );
+    assert_eq!(alike(&[], &[]), None);
+}
+
+#[test]
+fn an_edit_names_those_before_it_and_undo_comes_after() {
+    let (m, ds) = system();
+    let set = all(&m, &ds);
+    let mut last = set.clone();
+    for n in 2..14 {
+        last = renamed(&last, true, &how("Doors", n));
+    }
+    assert_eq!(last.earlier.len(), EARLIER);
+    assert_eq!(
+        (last.earlier[0], last.flags),
+        ([12; 16], set_flags::PROTECTED)
+    );
+    let gone = deleted(&last, &how("", 20));
+    assert_eq!((gone.line_count(), gone.flags), (0, set_flags::DELETED));
+    assert_eq!(gone.name, "Doors");
+    let back = restored(&last, &gone, &how("", 21));
+    assert_eq!(back.earlier[0], [20; 16]);
+    assert_eq!(
+        (back.line_count(), back.flags),
+        (last.line_count(), last.flags)
+    );
+    assert!(name_problem(&"x".repeat(65)).is_some());
+    assert_eq!(name_problem("Doors"), None);
+}

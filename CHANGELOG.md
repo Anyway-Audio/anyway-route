@@ -15,6 +15,12 @@ listed at its end.
   device that sends it, and what plays now. One press plays it, in every state of the lock. Two channels are a pair by
   their names ("Keys L", "Keys R"), or as the only two of a stream that nobody named. (The app does not show it yet.)
 
+### Added: the core of saved sets
+
+- What plays now is saved as a **set**: of all devices, one location, one device, or only what is planned. A set is
+  compared with what plays, and recalled into the plan of **Edit**, so that nothing changes before **Take**. A device,
+  output or source that is not there is left out and named. (The page and the apps do not show it yet.)
+
 ### Added: the clocks in the apps
 
 - **Clock**, a page of the desktop app beside its engines (and in the menu **Engine**), and in the core for the

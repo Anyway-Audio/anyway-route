@@ -16,6 +16,7 @@
 use super::blocks::is_block;
 use super::lock::{cross, receive_words, Mode};
 use super::matrix::{col_key, output_fault, BlockKind, Matrix, RowKind};
+use super::sets::Change;
 use super::trace::{input_step, rows_of, send_of, RowAt};
 use super::{
     adaptation, display_name, engines, is_output, name_problem, new_subscription, ports_of,
@@ -941,6 +942,62 @@ fn asked<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
     })
 }
 
+/// How one output stands against what a set has for it.
+pub(super) struct Stands {
+    /// It plays that already.
+    pub is: bool,
+    pub device: String,
+    pub output: String,
+    pub to: String,
+    pub now: String,
+}
+
+/// `c` as an edit, as all is now; or why it cannot be made.
+fn edit_of(k: &Known, rows: &[RowAt], devices: &[Device], c: &Change) -> Result<Edit, String> {
+    let d = find(devices, &c.device);
+    let mut e = Edit {
+        device_name: d.map_or(String::new(), |d| d.name.clone()),
+        device: c.device.clone(),
+        output: c.output,
+        on: c.to.is_some(),
+        ..Edit::default()
+    };
+    if let Some(to) = &c.to {
+        e.row.clone_from(to);
+    } else if let Some(p) = d.and_then(|d| plays(k, d, c.output).into_iter().next()) {
+        // The row that goes off: the one it plays.
+        let its = |r: &&RowAt| {
+            let one = !r.shared || r.destination == p.destination;
+            r.name == p.name && r.channel == p.channel && one
+        };
+        let none = || RowAt {
+            key: super::matrix::row_key(&p.name, &p.destination, p.channel),
+            name: p.name.clone(),
+            destination: p.destination.clone(),
+            channel: p.channel,
+            ..RowAt::default()
+        };
+        e.row = rows.iter().find(its).cloned().unwrap_or_else(none);
+    }
+    e.now(k, devices, Some(rows), true).map_err(|(_, why)| why)
+}
+
+pub(super) fn stands(
+    k: &Known,
+    rows: &[RowAt],
+    devices: &[Device],
+    c: &Change,
+) -> Result<Stands, String> {
+    let e = edit_of(k, rows, devices, c)?;
+    Ok(Stands {
+        is: e.is(&e.was),
+        to: if e.on { e.from.clone() } else { "off".into() },
+        output: e.out,
+        device: e.device_name,
+        now: e.was_words,
+    })
+}
+
 /// What each counted edit brings beside itself, by its device's edits together.
 fn bring(k: &Known, edits: &mut [Edit], devices: &[Device]) {
     for d in devices {
@@ -1293,6 +1350,55 @@ impl Take {
             said = [&said, " · also starts: ", also].concat();
         }
         said
+    }
+
+    /// What is planned, for a set to be made of it.
+    pub fn planned(&self) -> Vec<Change> {
+        let of = |e: &Edit| Change {
+            device: e.device.clone(),
+            output: e.output,
+            to: e.on.then(|| e.row.clone()),
+        };
+        let stands = self.edits.iter().filter(|e| !e.out_of_it());
+        stands.map(of).collect()
+    }
+
+    /// A set recalled ([`super::sets::compare`]'s changes): each planned as if pressed, in the
+    /// place of what was planned for its output. How many are, and why the others are not. Only
+    /// in Edit.
+    pub fn recall(
+        &mut self,
+        m: &Matrix,
+        devices: &[Device],
+        changes: &[Change],
+    ) -> (usize, Vec<String>) {
+        if self.mode != Mode::Edit {
+            return (0, Vec::new());
+        }
+        let rows = rows_of(m);
+        let k = Known::new(devices);
+        let (mut n, mut not) = (0, Vec::new());
+        for c in changes {
+            let edit = edit_of(&k, &rows, devices, c).and_then(|e| {
+                let d = find(devices, &e.device).ok_or("not reachable")?;
+                match planned(&k, d, &[e.line()]) {
+                    Ok(_) => Ok(e),
+                    Err(why) => Err([&e.said(), ": ", &why].concat()),
+                }
+            });
+            match edit {
+                Ok(e) => {
+                    self.edits.retain(|x| x.col() != e.col());
+                    if !e.is(&e.was) {
+                        self.put(e);
+                        n += 1;
+                    }
+                }
+                Err(why) => not.push(why),
+            }
+        }
+        bring(&k, &mut self.edits, devices);
+        (n, not)
     }
 
     /// Kept in the list's order: by device, then by output. Its place there.
