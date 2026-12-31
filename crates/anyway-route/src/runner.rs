@@ -32,8 +32,8 @@ use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 use anyway_stream::ptp_service::{PtpConfig, PtpService};
 use anyway_stream::ptp_unicast::UnicastConfig;
 use anyway_stream::receive_session::{
-    choose_timing, Health, Leg, LegState, ReceiveClock, ReceiveOptions, ReceiveSession,
-    RedundancyOptions, StreamDescription, Timing, Why, NETWORK_ALLOWANCE_MS, STREAM_ALLOWANCE_MS,
+    choose_timing, play_allowance_ms, Health, Leg, LegState, ReceiveClock, ReceiveOptions,
+    ReceiveSession, RedundancyOptions, StreamDescription, Timing, Why, STREAM_ALLOWANCE_MS,
 };
 use anyway_stream::receiver::ReceiveCounts;
 use anyway_stream::resample::TAPS;
@@ -1858,7 +1858,10 @@ impl Held {
                 ms_to_frames(f64::from(MAX_OFFSET_MS)),
             )
         } else {
-            LinkOffset::automatic(rate, ms_to_frames(NETWORK_ALLOWANCE_MS))
+            LinkOffset::automatic(
+                rate,
+                ms_to_frames(play_allowance_ms(self.stream.frames_per_packet, rate)),
+            )
         };
         let source = play::Source {
             session: self.session_number,

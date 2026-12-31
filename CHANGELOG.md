@@ -16,6 +16,9 @@ listed at its end.
   A USB card that does not keep up at that is opened again and sent after 25.
   So two microphones on two computers, one of each kind, are 13 ms apart. `--inputs-in-step` sends the card's after 25
   as well.
+- **What a device receives plays 4 ms sooner**, on every engine alike: the network is allowed 5 ms and the packet's
+  length, 6 ms for packets of 1 ms, not 10. Late audio raises it, with one short gap, as before. Two paths keep what they
+  had. An engine of an older version plays 4 ms later than one of this: update those that play together.
 - **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until
   now. The device's page shows it: "Input delay", "12 ms".
 

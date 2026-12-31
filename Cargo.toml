@@ -101,9 +101,9 @@ opt-level = 2
 # NOT TO BE MERGED: Anyway Control's branch feat/shapes-on-beta15, until it is released.
 [patch.crates-io]
 # Until Anyway Stream's next release: a USB card's inputs sent sooner (feat/input-delay).
-anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "6360a834fdea44228b9441d23ab5a0598c0e3490" }
-anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "6360a834fdea44228b9441d23ab5a0598c0e3490" }
-anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "6360a834fdea44228b9441d23ab5a0598c0e3490" }
+anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "c5e6667a9f1e71fcf9c08c42a9c1c1e18e282254" }
+anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "c5e6667a9f1e71fcf9c08c42a9c1c1e18e282254" }
+anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "c5e6667a9f1e71fcf9c08c42a9c1c1e18e282254" }
 anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
 anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
 anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "b97e2455db54bed536db6f5c8f22df7caaf56547" }
