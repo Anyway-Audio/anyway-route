@@ -2027,3 +2027,56 @@ fn a_devices_page_is_locked_or_edit_and_never_direct() {
     assert!(!f.beat(1_000 + DIRECT_MS - 1));
     assert!(f.beat(1_000 + DIRECT_MS) && !f.open());
 }
+
+/// One call for an engine's part of a take: each line says what its output is to play and what it
+/// played; the answer is said line by line, and what was made can be undone.
+#[test]
+fn a_take_is_one_call_and_its_answer_is_said_at_each_line() {
+    use anyway_control_face::wire::TakeResultEntry;
+    let (m, ds) = mockup_system();
+    let planned = |t: &mut Take| {
+        t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 1), &col_key("c", 1));
+        t.edit(&m, &ds, &row_of(&m, "Laptop play", 2), &col_key("c", 2));
+        let n = t.count();
+        assert!(t.press(&format!("Take {n}"), 1, 1, true));
+        n
+    };
+    let mut t = edit();
+    let n = planned(&mut t);
+    let call = t.one_call(&m, &ds, "c", [7; 8]).unwrap().unwrap();
+    assert_eq!((call.number, call.lines.len()), ([7; 8], n));
+    let off = &call.lines[0];
+    assert!(off.asked && off.to.is_nothing() && off.expects.name == "Stage 1-8");
+    let on = &call.lines[1];
+    assert_eq!((on.to.name.as_str(), on.to.channel), ("Laptop play", 2));
+    let answer = |applied, second| TakeAnswerEntry {
+        applied,
+        undo: if applied { [9; 16] } else { [0; 16] },
+        results: vec![
+            TakeResultEntry {
+                output: 1,
+                ..TakeResultEntry::default()
+            },
+            TakeResultEntry {
+                output: 2,
+                result: second,
+                ..TakeResultEntry::default()
+            },
+        ],
+        ..TakeAnswerEntry::default()
+    };
+    assert!(t.undo().is_empty(), "not while it is under way");
+    t.answered_all("c", &answer(false, take_result::CHANGED_SINCE), "14:32");
+    assert!(t.undo().is_empty(), "nothing was made");
+    let why: Vec<&str> = t.last.iter().map(|t| t.error.as_str()).collect();
+    assert_eq!(why[0], "another change on this device failed");
+    assert!(why[1].ends_with(" changed since"), "{why:?}");
+
+    let mut t = edit();
+    planned(&mut t);
+    t.answered_all("c", &answer(true, take_result::DONE), "14:32");
+    assert!(t.last.iter().all(|t| t.error.is_empty()));
+    assert_eq!(t.undo(), [("c".to_string(), [9; 16])]);
+    assert_eq!(t.undoing().len(), 1);
+    assert!(t.undo().is_empty() && t.undoing().is_empty(), "once");
+}

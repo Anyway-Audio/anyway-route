@@ -13,6 +13,9 @@
 //! list before it. The engines need nothing new for a take: [`take_plan`] makes all of one
 //! engine's edits into the fewest of the calls every engine has.
 
+use anyway_control_face::numbers::{limits, take_result};
+use anyway_control_face::wire::{SourceKey, TakeAnswerEntry, TakeEntry, TakeLineEntry, FORMAT};
+
 use super::blocks::is_block;
 use super::lock::{cross, receive_words, Mode};
 use super::matrix::{col_key, output_fault, BlockKind, Matrix, RowKind};
@@ -858,6 +861,8 @@ pub struct Take {
     seen: bool,
     last: Vec<Taken>,
     ended: Option<String>,
+    /// See [`Take::undo`].
+    undo: Vec<(String, [u8; 16])>,
     done: String,
     /// Whether any device takes edits, as of the last check.
     editable: bool,
@@ -878,6 +883,7 @@ impl Default for Take {
             seen: false,
             last: Vec::new(),
             ended: None,
+            undo: Vec::new(),
             done: String::new(),
             editable: false,
             #[cfg(feature = "phone")]
@@ -942,6 +948,23 @@ fn asked<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
     })
 }
 
+/// The row of what is played; one made up for a stream that is no row any more.
+pub(super) fn played_row(rows: &[RowAt], p: &Plays) -> RowAt {
+    let its = |r: &&RowAt| {
+        let one = !r.shared || r.destination == p.destination;
+        r.name == p.name && r.channel == p.channel && one
+    };
+    let none = || RowAt {
+        key: super::matrix::row_key(&p.name, &p.destination, p.channel),
+        name: p.name.clone(),
+        destination: p.destination.clone(),
+        channel: p.channel,
+        missing: true,
+        ..RowAt::default()
+    };
+    rows.iter().find(its).cloned().unwrap_or_else(none)
+}
+
 /// How one output stands against what a set has for it.
 pub(super) struct Stands {
     /// It plays that already.
@@ -966,18 +989,7 @@ fn edit_of(k: &Known, rows: &[RowAt], devices: &[Device], c: &Change) -> Result<
         e.row.clone_from(to);
     } else if let Some(p) = d.and_then(|d| plays(k, d, c.output).into_iter().next()) {
         // The row that goes off: the one it plays.
-        let its = |r: &&RowAt| {
-            let one = !r.shared || r.destination == p.destination;
-            r.name == p.name && r.channel == p.channel && one
-        };
-        let none = || RowAt {
-            key: super::matrix::row_key(&p.name, &p.destination, p.channel),
-            name: p.name.clone(),
-            destination: p.destination.clone(),
-            channel: p.channel,
-            ..RowAt::default()
-        };
-        e.row = rows.iter().find(its).cloned().unwrap_or_else(none);
+        e.row = played_row(rows, &p);
     }
     e.now(k, devices, Some(rows), true).map_err(|(_, why)| why)
 }
@@ -1235,6 +1247,7 @@ impl Take {
                     });
                 }
                 self.ended = None;
+                self.undo.clear();
                 return true;
             }
             _ => self.mode = Mode::Locked,
@@ -1501,6 +1514,100 @@ impl Take {
             t.answered = true;
             t.error = [&t.edit.receive(), SINCE].concat();
         }
+    }
+
+    /// The take under way on device `id` as one call (AnywayRoutes Take): all of it or nothing, and
+    /// the engine keeps what undoes it. `None`: with [`Take::plan`]'s calls, as a Dante output is
+    /// among them, or two streams are played by one output. `number`: the same for every engine of
+    /// this take.
+    pub fn one_call(
+        &mut self,
+        m: &Matrix,
+        devices: &[Device],
+        id: &str,
+        number: [u8; 8],
+    ) -> Result<Option<TakeEntry>, String> {
+        // What does not stand any more leaves it here, and so does what cannot be made.
+        self.plan(devices, id)?;
+        let of = |t: &&Taken| t.edit.device == id && !t.answered;
+        let edits: Vec<&Edit> = self.last.iter().filter(of).map(|t| &t.edit).collect();
+        let odd = |e: &&Edit| is_block(e.output) || e.was.iter().filter(|p| p.on).count() > 1;
+        if edits.is_empty() || edits.len() > limits::TAKE_LINES || edits.iter().any(odd) {
+            return Ok(None);
+        }
+        let rows = rows_of(m);
+        let key = |row: &RowAt| super::sets::send_entry(devices, &rows, row).channel(row.channel);
+        let mut lines = Vec::with_capacity(edits.len());
+        for e in edits {
+            let was = e.was.iter().find(|p| p.on);
+            lines.push(TakeLineEntry {
+                output: e.output,
+                to: if e.on {
+                    key(&e.row)
+                } else {
+                    SourceKey::default()
+                },
+                asked: true,
+                expects: was.map_or_else(SourceKey::default, |p| key(&played_row(&rows, p))),
+            });
+        }
+        Ok(Some(TakeEntry {
+            format: FORMAT,
+            number,
+            lines,
+            ..TakeEntry::default()
+        }))
+    }
+
+    /// Engine `id`'s answer to [`Take::one_call`]: what stopped it is said at its own line.
+    pub fn answered_all(&mut self, id: &str, a: &TakeAnswerEntry, clock: &str) {
+        if a.undo != [0; 16] {
+            self.undo.push((id.to_string(), a.undo));
+        }
+        if !a.applied {
+            for t in &mut self.last {
+                if t.edit.device != id || t.answered {
+                    continue;
+                }
+                let its = a.results.iter().find(|r| r.output == t.edit.output);
+                let (receive, short) = (t.edit.receive(), &t.edit.short);
+                let why = match its.map_or(take_result::NOT_DONE, |r| r.result) {
+                    take_result::CHANGED_SINCE => [&receive, SINCE].concat(),
+                    take_result::NO_SUCH_OUTPUT => [&receive, " not found"].concat(),
+                    take_result::SOURCE_NOT_HEARD => {
+                        [short, " is not received by ", &t.edit.device_name].concat()
+                    }
+                    take_result::NO_ROOM => [&t.edit.device_name, " has no room for it"].concat(),
+                    _ => continue,
+                };
+                t.answered = true;
+                t.error = why;
+            }
+        }
+        let why = match a.applied {
+            true => "",
+            false => "another change on this device failed",
+        };
+        self.answered(id, why, clock);
+    }
+
+    /// What undoes the last take: each engine that made its part, and the ID it is asked for by.
+    /// Of what was answered, not of what was asked. Nothing while a take is under way.
+    pub fn undo(&self) -> &[(String, [u8; 16])] {
+        match self.ended {
+            Some(_) => &self.undo,
+            None => &[],
+        }
+    }
+
+    /// The Undo is asked for: it is offered no more, and the last take's result goes.
+    pub fn undoing(&mut self) -> Vec<(String, [u8; 16])> {
+        if self.ended.is_none() {
+            return Vec::new();
+        }
+        self.last.clear();
+        self.ended = None;
+        std::mem::take(&mut self.undo)
     }
 
     /// Engine `id` has answered the take, or `error` says why not. `clock`: the time now, as the

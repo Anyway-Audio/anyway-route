@@ -17,13 +17,14 @@ use std::collections::BTreeMap;
 
 use anyway_control_face::numbers::set_flags;
 use anyway_control_face::wire::{
-    SetDeviceEntry, SetEntry, SetLine, SetLineEntry, SetOutputEntry, SetSendEntry, WireTime, FORMAT,
+    SetDeviceEntry, SetEntry, SetLine, SetLineEntry, SetOutputEntry, SetSendEntry, StreamSeenEntry,
+    WireTime, FORMAT,
 };
 
 use super::blocks::{is_block, port};
 use super::location::Location;
 use super::matrix::Matrix;
-use super::take::{plays, stands, Known, Plays, Stands};
+use super::take::{played_row, plays, stands, Known, Stands};
 use super::trace::{cols_of, input_step, rows_of, send_of, RowAt};
 use super::{display_name, readable, Device};
 
@@ -145,19 +146,38 @@ fn receivers<'a>(m: &Matrix, devices: &'a [Device]) -> Vec<(&'a Device, Vec<u16>
 /// What `output` of `d` plays, as a row; none for nothing. A stream that is no row any more is
 /// told by its name.
 fn heard(k: &Known, rows: &[RowAt], d: &Device, output: u16) -> Option<RowAt> {
-    let p: Plays = plays(k, d, output).into_iter().find(|p| p.on)?;
-    let its = |r: &&RowAt| {
-        let one = !r.shared || r.destination == p.destination;
-        r.name == p.name && r.channel == p.channel && one
+    let p = plays(k, d, output).into_iter().find(|p| p.on)?;
+    Some(played_row(rows, &p))
+}
+
+/// The send of `row`, as a set names it, or a Take.
+pub(super) fn send_entry(devices: &[Device], rows: &[RowAt], row: &RowAt) -> SetSendEntry {
+    let mut e = SetSendEntry {
+        device_name: row.device_name.clone(),
+        name: row.name.clone(),
+        ..SetSendEntry::default()
     };
-    let none = || RowAt {
-        name: p.name.clone(),
-        destination: p.destination.clone(),
-        channel: p.channel,
-        missing: true,
-        ..RowAt::default()
+    if let Some((d, s)) = send_of(devices, row) {
+        e.device_id = aid_of(d);
+        let its = d.send_states.iter().find(|x| x.endpoint == s.id);
+        e.uid = its.map_or(String::new(), |x| x.uid.clone());
+    }
+    let mut seen = devices.iter().flat_map(|d| &d.streams_seen);
+    let its = |s: &&StreamSeenEntry| {
+        s.name == row.name && s.destination == row.destination && s.session_id != 0
     };
-    Some(rows.iter().find(its).cloned().unwrap_or_else(none))
+    if let Some(s) = seen.find(its) {
+        e.origin.clone_from(&s.origin);
+        e.session_id = s.session_id;
+    }
+    let of_it = |r: &&RowAt| {
+        r.device == row.device && r.name == row.name && r.destination == row.destination
+    };
+    for r in rows.iter().filter(of_it) {
+        let label = input_step(devices, r).map_or(String::new(), |s| s.label);
+        e.channels.push(label);
+    }
+    e
 }
 
 /// A set being made.
@@ -170,31 +190,7 @@ struct Making<'a> {
 impl Making<'_> {
     /// The place of `row`'s send among the set's, and its channel.
     fn send(&mut self, row: &RowAt) -> (u16, u16) {
-        let mut e = SetSendEntry {
-            device_name: row.device_name.clone(),
-            name: row.name.clone(),
-            ..SetSendEntry::default()
-        };
-        if let Some((d, s)) = send_of(self.devices, row) {
-            e.device_id = aid_of(d);
-            let its = d.send_states.iter().find(|x| x.endpoint == s.id);
-            e.uid = its.map_or(String::new(), |x| x.uid.clone());
-        }
-        let mut seen = self.devices.iter().flat_map(|d| &d.streams_seen);
-        let its = |s: &&anyway_control_face::wire::StreamSeenEntry| {
-            s.name == row.name && s.destination == row.destination && s.session_id != 0
-        };
-        if let Some(s) = seen.find(its) {
-            e.origin.clone_from(&s.origin);
-            e.session_id = s.session_id;
-        }
-        let of_it = |r: &&RowAt| {
-            r.device == row.device && r.name == row.name && r.destination == row.destination
-        };
-        for r in self.rows.iter().filter(of_it) {
-            let label = input_step(self.devices, r).map_or(String::new(), |s| s.label);
-            e.channels.push(label);
-        }
+        let e = send_entry(self.devices, self.rows, row);
         self.place(e, row.channel)
     }
 
