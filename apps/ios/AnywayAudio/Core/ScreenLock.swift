@@ -122,6 +122,8 @@ struct LockState: Decodable, Equatable, Sendable {
     let off: Bool
     /// Part of the last take was not taken: the list says which.
     let failed: Bool
+    /// The last take can be undone.
+    let undo: Bool
     let marks: [Mark]
 
     /// The mode alone.
@@ -129,7 +131,7 @@ struct LockState: Decodable, Equatable, Sendable {
         self.mode = mode
         word = mode.rawValue.prefix(1).uppercased() + mode.rawValue.dropFirst()
         (bad, quiet, hint, done) = ("", "", "", "")
-        (planned, off, failed) = (false, false, false)
+        (planned, off, failed, undo) = (false, false, false, false)
         marks = []
     }
 }

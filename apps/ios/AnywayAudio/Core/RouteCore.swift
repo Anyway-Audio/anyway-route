@@ -205,6 +205,15 @@ protocol RouteCore: AnyObject, Sendable {
     /// Carries out the take under way (`ScreenLock.press` said the press was one), on every engine
     /// at once. Waits for all of them: not on the main thread.
     func take()
+    /// The saved sets ([`SetsModel`]): `sets` answers at once; the others wait for the engines,
+    /// so not on the main thread.
+    func readSets()
+    func sets(_ what: String, _ arg: String) -> String
+    func changeSets(_ what: String, _ arg: String) -> String
+    /// Puts back what the last take changed; what became of it. Not on the main thread.
+    func undo() -> String
+    /// Undo can be asked for.
+    func undoOffered(_ lock: LockState) -> Bool
     /// The phone's link in a word.
     func linkWord() -> String
     /// The phone's link as the header and its panel show it: the state, the header's word, what
@@ -300,6 +309,11 @@ protocol RouteCore: AnyObject, Sendable {
 }
 
 extension RouteCore {
+    func readSets() {}
+    func sets(_ what: String, _ arg: String) -> String { "{}" }
+    func changeSets(_ what: String, _ arg: String) -> String { "{}" }
+    func undo() -> String { "" }
+    func undoOffered(_ lock: LockState) -> Bool { lock.undo }
     func listenPage(_ screen: ScreenData) -> ListenPage { screen.listenPage() }
     /// A core with no levels (the tests' stand-ins).
     func setLevelObserver(_ observer: LevelObserver?) {}
