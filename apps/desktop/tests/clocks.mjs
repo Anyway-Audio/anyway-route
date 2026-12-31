@@ -11,7 +11,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { APP, at, env, failed, finish, ok, page, serve, started, tell, until } from "./desk.mjs";
+import { APP, at, env, run, failed, finish, ok, page, serve, started, tell, until } from "./desk.mjs";
 
 const engine = await serve("engine", (q, a) => a.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>x</title><h1 id=engine>the engine</h1>"));
 at.engine = engine.origin;
@@ -83,6 +83,17 @@ async function main() {
   await press("[data-id=a1]");
   await until("the engine's page", async () => (await shown("#engine")) !== null);
   ok(asked() === "true false true false", `asked for no more (${asked()})`);
+  // By the menu's key, over the engine's page, with nothing else new: the core is asked all the same.
+  tell({ ...page(), clocks: null });
+  for (const w of run("xdotool", "search", "--onlyvisible", "--name", ".").split("\n")) run("xdotool", "windowfocus", "--sync", w);
+  run("xdotool", "key", "ctrl+k");
+  await until("the clock tab", async () => (await shown("#clocks")) !== null);
+  await until("the core is asked", () => asked().endsWith("true false true"));
+  // Those of before are not the clocks of now: until the first of those comes, nothing is drawn.
+  await until("the clocks of before to go", async () => (await js("return document.querySelector('#clock-title').textContent + document.querySelector('#clock-rows').textContent")) === "");
+  ok(true, "the core is asked for the clocks chosen over an engine's page, and nothing of before is drawn");
+  tell({ ...page(), clocks: two });
+  await until("the clocks", async () => (await shown("#clock-title")) === "2 clocks lead at once");
 }
 try {
   await main();

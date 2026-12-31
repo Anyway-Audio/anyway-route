@@ -66,6 +66,12 @@ impl Is {
             _ => false,
         }
     }
+
+    /// Whether `now` goes by another name; not where either gives none.
+    pub fn renamed(&self, now: &Is) -> bool {
+        let named = !self.name.is_empty() && !now.name.is_empty();
+        named && display_name(&self.name) != display_name(&now.name)
+    }
 }
 
 struct One {
@@ -164,6 +170,12 @@ impl Used {
     /// Whether `is` was used: anywhere, or, with no ID, at `place`.
     pub fn has(&self, place: &str, is: &Is) -> bool {
         self.of(place, is).is_some()
+    }
+
+    /// Where the device listed by `key` was last.
+    pub fn last_place(&self, key: &str) -> Option<&str> {
+        let one = self.ones.iter().find(|o| o.key == key)?;
+        one.at.last().map(String::as_str)
     }
 
     /// Each device used, by its key. One whose address was given to another by an earlier version

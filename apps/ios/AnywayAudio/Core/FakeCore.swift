@@ -510,15 +510,15 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         let (observer, marks) = lock.withLock { () -> (LevelObserver?, [LevelMark]) in
             let new = keys.filter { !levelKeys.contains($0) }
             levelKeys = keys
-            return (levelObserver, new.map(mark).filter { $0.state != .notMeasured })
+            return (levelObserver, new.map(levelMark).filter { $0.state != .notMeasured })
         }
         if !marks.isEmpty { observer?.levelsChanged(marks) }
     }
 
-    func levelMarks() -> [LevelMark] { lock.withLock { levelKeys.map(mark) } }
+    func levelMarks() -> [LevelMark] { lock.withLock { levelKeys.map(levelMark) } }
 
     func levelWords(_ key: String) -> String {
-        switch lock.withLock({ mark(key) }).state {
+        switch lock.withLock({ levelMark(key) }).state {
         case .notMeasured: "not measured"
         case .silent: "silent"
         case .signal: "-18 dBFS peak, -24 RMS"
@@ -529,15 +529,15 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     /// The next levels, as a tenth of a second later.
     func moveLevels() {
         let (observer, marks) = lock.withLock { () -> (LevelObserver?, [LevelMark]) in
-            let was = levelKeys.map(mark)
+            let was = levelKeys.map(levelMark)
             levelStep += 1
-            return (levelObserver, zip(was, levelKeys.map(mark)).filter { $0 != $1 }.map(\.1))
+            return (levelObserver, zip(was, levelKeys.map(levelMark)).filter { $0 != $1 }.map(\.1))
         }
         if !marks.isEmpty { observer?.levelsChanged(marks) }
     }
 
     /// The same for a key in every run: from its letters, not its hash.
-    private func mark(_ key: String) -> LevelMark {
+    private func levelMark(_ key: String) -> LevelMark {
         let n = key.unicodeScalars.reduce(0) { ($0 * 31 + Int($1.value)) % 9973 }
         return switch n % 8 {
         case 0: LevelMark(key: key)
@@ -604,6 +604,28 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     /// Forgets every device, as a first start would have none.
     func removeAllDevices() {
         lock.withLock { rows = [] }
+        notify()
+    }
+
+    /// Adds `count` saved devices that do not answer ("Old engine 1", …), for the panel's Remove
+    /// (-fake-gone, UI tests).
+    func addGone(_ count: Int) {
+        let gone = (1...max(count, 1)).map {
+            DeviceRow(id: "d-gone-\($0)", name: "Old engine \($0)", kind: .engine, health: .unknown, clockRole: "—",
+                      clockState: "—", reachable: false)
+        }
+        lock.withLock { rows = gone + rows }
+        notify()
+    }
+
+    /// Device `id` answers again (tests).
+    func answersAgain(_ id: String) {
+        lock.withLock {
+            rows = rows.map { r in
+                r.id != id ? r : DeviceRow(id: r.id, name: r.name, kind: r.kind, health: .fine, clockRole: r.clockRole,
+                                           clockState: r.clockState, reachable: true)
+            }
+        }
         notify()
     }
 

@@ -42,6 +42,9 @@ struct AnywayAudioApp: App {
         if UserDefaults.standard.bool(forKey: "fake-show-contacts") { FakeCore.shown = core as? FakeCore }
         // UI tests: the engine a code leads to answers by this name.
         if let name = UserDefaults.standard.string(forKey: "fake-answer-as") { (core as? FakeCore)?.answerAs = name }
+        // UI tests: saved devices that do not answer, for the link panel's Remove.
+        let gone = UserDefaults.standard.integer(forKey: "fake-gone")
+        if gone > 0 { (core as? FakeCore)?.addGone(gone) }
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))

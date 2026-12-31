@@ -10,7 +10,7 @@ struct GridCorner: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: head.location + head.device)
-            word("Receive →", head.block)
+            word("Receive →", head.block).opacity(head.block < GridGeometry.Head.low.block ? 0 : 1).clipped()
             word("Send ↓", head.channel)
         }
         .frame(width: GridGeometry.labelWidth, height: head.height, alignment: .topLeading)
@@ -33,15 +33,19 @@ struct GridCorner: View {
 /// its own top down.
 struct GridHeaders: View {
     let content: GridContent
+    /// The head as it is drawn now: shorter once scrolled down.
+    let head: GridGeometry.Head
     let cols: Range<Int>
     /// The part of the grid on screen.
     let port: CGRect
     let lit: Set<Int>
+    let levels: Levels
     let toggle: (String) -> Void
     let open: (String) -> Void
 
     private var geometry: GridGeometry { content.geometry }
-    private var head: GridGeometry.Head { geometry.head }
+    /// The location's and the block's rows are on their way out.
+    private var small: Bool { head.block < GridGeometry.Head.low.block }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -50,9 +54,9 @@ struct GridHeaders: View {
                 .frame(width: port.width, height: head.height)
                 .contentShape(Rectangle())
                 .offset(x: port.minX)
-            ForEach(shown(content.locationRuns)) { location($0) }
+            ForEach(shown(content.locationRuns)) { location($0).opacity(small ? 0 : 1) }
             ForEach(shown(content.deviceRuns)) { device($0) }
-            ForEach(shown(content.blockRuns)) { block($0) }
+            ForEach(shown(content.blockRuns)) { block($0).opacity(small ? 0 : 1).accessibilityHidden(small) }
             ForEach(cols, id: \.self) { channel($0) }
             ForEach(cols, id: \.self) { boundary($0) }
             Rectangle().fill(Style.ruleColor)
@@ -93,13 +97,17 @@ struct GridHeaders: View {
                 if !folded, run.cols.count > 1 {
                     Text(run.name).smallCaps(weight: .bold)
                         // Two lines, and a little smaller before a word is cut ("Listen" just fills
-                        // its two columns).
-                        .lineLimit(head == .low ? 1 : 2)
-                        .minimumScaleFactor(0.7)
+                        // its two columns); one word is never broken in two ("STAGE"), it is made
+                        // smaller.
+                        .lineLimit(head == .low || !run.name.contains(" ") ? 1 : 2)
+                        .minimumScaleFactor(run.name.contains(" ") ? 0.7 : 0.6)
                         .multilineTextAlignment(.leading)
                 }
             }
+            // Clear of the rules on both sides ("LISTEN" over two columns touched them); turned, the
+            // one line needs the room ("STAGE").
             .padding(.leading, 3)
+            .padding(.trailing, head == .low ? 0 : 3)
             .padding(.bottom, Style.unit / 2)
             .frame(width: width(run), height: head.location, alignment: .bottomLeading)
             .clipped()
@@ -110,7 +118,9 @@ struct GridHeaders: View {
     @ViewBuilder
     private func device(_ run: HeaderRun) -> some View {
         let spoken = run.place.isEmpty ? run.name : "\(run.place) / \(run.name)"
-        let name = OnEnd(length: head.device - (run.fold == nil ? Style.unit / 2 : Style.cell),
+        // Small, the whole row is the name's: the chevron is back at the top.
+        let folds = run.fold != nil && !small
+        let name = OnEnd(length: head.device - (folds ? Style.cell : Style.unit / 2),
                          lines: run.cols.count > 1 ? 2 : 1) {
             // Verbatim: a name from the network is text, never Markdown.
             Text("\(Text(verbatim: run.place.isEmpty ? "" : "\(run.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(Text(verbatim: run.name))")
@@ -126,7 +136,7 @@ struct GridHeaders: View {
             } else {
                 name.accessibilityLabel(spoken)
             }
-            if let key = run.fold {
+            if folds, let key = run.fold {
                 Button { toggle(key) } label: {
                     Chevron(folded: run.folded)
                         .frame(width: GridGeometry.cell)
@@ -138,7 +148,7 @@ struct GridHeaders: View {
                 .accessibilityValue(run.folded ? "Folded" : "Open")
             }
         }
-        .padding(.bottom, run.fold == nil ? Style.unit / 2 : 0)
+        .padding(.bottom, folds ? 0 : Style.unit / 2)
         .frame(width: width(run), height: head.device, alignment: .bottomLeading)
         .offset(x: geometry.x(run.cols.lowerBound), y: head.location)
     }
@@ -167,14 +177,25 @@ struct GridHeaders: View {
             .offset(x: geometry.x(col), y: head.location)
             .accessibilityHidden(true)
         } else {
-            let name = content.columnLabel(col)
-            OnEnd(length: head.channel - Style.unit) {
-                Text(name).font(.system(size: 11, weight: lit.contains(col) ? .bold : .regular).monospacedDigit())
+            let full = content.columnLabel(col)
+            let name = small && content.phoneColumns.contains(col) ? String(full.prefix(1)) : full
+            // The level over the name; in a low head there is less room for both.
+            let mark: CGFloat = head.channel < GridGeometry.Head.upright.channel ? 14 : 22
+            let key: String? = if case .channel(let key, _, _) = content.columns[col] { key } else { nil }
+            VStack(spacing: 2) {
+                if let key {
+                    LevelMarkView(cell: levels.board.cell(key), length: mark, upright: true, words: levels.words)
+                }
+                OnEnd(length: head.channel - Style.unit - (key == nil ? 0 : mark + 2)) {
+                    Text(name).font(.system(size: 11, weight: lit.contains(col) ? .bold : .regular).monospacedDigit())
+                }
             }
+            .frame(width: GridGeometry.cell, height: head.channel - Style.unit, alignment: .bottom)
             .padding(.vertical, Style.unit / 2)
             .background(lit.contains(col) ? Style.highlight : .clear)
             .offset(x: geometry.x(col), y: head.height - head.channel)
-            .accessibilityHidden(name.isEmpty)
+            .accessibilityElement(children: .combine)
+            .accessibilityHidden(full.isEmpty)
         }
     }
 
@@ -202,6 +223,8 @@ struct GridRowLabel: View {
     let lit: Bool
     /// The first row's rule is the headers'.
     let first: Bool
+    /// A channel row's level, at its right end.
+    var level: LevelMarkView?
     let toggle: (String) -> Void
     let open: (String) -> Void
 
@@ -262,10 +285,11 @@ struct GridRowLabel: View {
         .minimumScaleFactor(0.8)
         .truncationMode(.middle)
         .padding(.leading, indent)
-        .padding(.trailing, Style.unit)
+        .padding(.trailing, level == nil ? Style.unit : LevelMarkView.row + 1.5 * Style.unit)
         // A location's name and a device's sit low, under their rules.
         .padding(.top, label.kind == .location || label.kind == .device ? Style.unit : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .overlay(alignment: .trailing) { level.padding(.trailing, Style.unit / 2) }
         .contentShape(Rectangle())
     }
 

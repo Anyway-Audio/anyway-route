@@ -177,8 +177,23 @@ final class ListenModel {
     /// core's patch, the one the grid draws, or on the pick still under way, so that a pick on
     /// the other ear made just before is kept.
     func want(_ ear: Ear, _ source: ListenSource, on: Bool) {
-        let base = worker != nil ? current?.patch ?? core.listenPatch() : core.listenPatch()
-        apply(CoreRules.listenWant(base, ear, source, on: on))
+        want([(ear, source, on)])
+    }
+
+    /// Several ears at once (a TAKE), each by the rule of `want(_:_:on:)`, made into ONE patch and
+    /// applied once: nothing stops in between, and an ear that does not change plays on.
+    func want(_ ears: [(ear: Ear, source: ListenSource, on: Bool)]) {
+        guard !ears.isEmpty else { return }
+        apply(ears.reduce(base) { CoreRules.listenWant($0, $1.ear, $1.source, on: $1.on) })
+    }
+
+    /// What a tap is built on: the core's patch, the one the grid draws; while a pick waits or is
+    /// under way, that pick; while a stop does, nothing (build 3 took the core's patch then, which
+    /// still had the ear being stopped, and it came back). A pause keeps its own rule.
+    private var base: ListenPatch {
+        guard worker != nil else { return core.listenPatch() }
+        if let c = current { return c.patch }
+        return stopping ? ListenPatch() : core.listenPatch()
     }
 
     /// An empty patch is the stop path.
@@ -230,6 +245,8 @@ final class ListenModel {
 
     /// Asked for, not yet begun.
     private var wanted: Want?
+    /// The last wish was a stop (not a pause).
+    private var stopping = false
     /// Every wish counted, so that the pick under way, off the main thread, can tell that a
     /// newer one (a stop for the headphones pulled, say) came meanwhile and give way to it.
     private let wishes = WishCount()
@@ -258,6 +275,7 @@ final class ListenModel {
             lastProblem = reason
         }
         if case .pause = w {} else { pausedAt = nil }
+        if case .stop = w { stopping = true } else { stopping = false }
         wishes.next()
         wanted = w
         if worker != nil {

@@ -73,6 +73,8 @@ final class GridContent {
     private(set) var blockRuns: [HeaderRun] = []
     /// The boundary at each column's left edge.
     private(set) var boundaries: [GridBoundary] = []
+    /// The phone's own columns: "L" and "R" where the head is small.
+    private(set) var phoneColumns: Set<Int> = []
     private(set) var rowIndex: [String: Int] = [:]
     private(set) var colIndex: [String: Int] = [:]
 
@@ -100,14 +102,14 @@ final class GridContent {
     init(rows: [DrawnRow], columns: [DrawnColumn], matrix: Matrix?,
          summary: @escaping ([String], [String]) -> Summary,
          owners: Owners = Owners(), pending: Set<String> = [], marks: [LockState.Mark] = [],
-         head: GridGeometry.Head = .upright) {
+         head: GridGeometry.Head = .upright, above: CGFloat = 0, pinned: CGFloat = 0) {
         self.rows = rows
         self.columns = columns
         self.summary = summary
         self.owners = owners
         self.pending = pending
         planned = Dictionary(marks.map { (ScreenModel.cellKey($0.row, $0.col), $0) }, uniquingKeysWith: { _, b in b })
-        geometry = GridGeometry(rows: rows, columns: columns, head: head)
+        geometry = GridGeometry(rows: rows, columns: columns, head: head, above: above, pinned: pinned)
         routes = matrix?.routes ?? [:]
         for device in matrix?.sends.flatMap(\.devices) ?? [] {
             sendDevices[device.key] = device
@@ -153,6 +155,7 @@ final class GridContent {
                 guard let (d, l) = device[key] else { return }
                 // The phone's own columns take no fold.
                 let listen = d.blocks.contains { $0.kind == .listen }
+                if listen { phoneColumns.insert(col) }
                 here.location = l.key
                 here.device = key
                 locationRun = run(l.key, l.name)

@@ -4,7 +4,7 @@
 //! Devices that take each other's addresses, go, come back, and gain or lose a device ID: no act
 //! reaches another device than the one the person saw, and one device is one entry.
 
-use super::tests::{connects, says, task, told};
+use super::tests::{connects, task, told};
 use super::*;
 use crate::known::{Known, Who};
 
@@ -313,7 +313,7 @@ fn one_that_moved_before_its_connection_ended_is_one_entry_again() {
     let bench = Bench::new("moved");
     let control = phone(&bench.rt, &bench.dir);
     control.add_address("192.0.2.41", 65000);
-    says(&control, A, true, [1; 16]);
+    connects(&control, A, "Moved", Some([1; 16]));
     control.found_nearby("192.0.2.42", 65000, "".into());
     assert_eq!(connects(&control, B, "Moved", Some([1; 16])), B);
     assert_eq!(ids(&control).len(), 2);
@@ -352,8 +352,16 @@ struct World {
     /// What a person saw at some time: a row and the thing it was. An act may name it any time
     /// later: none of these is forgotten.
     seen: BTreeMap<String, usize>,
+    /// By row: the last move that was said of it. What was planned before is not carried out.
+    moves: BTreeMap<String, u64>,
+    /// The rows there were at the last look, of devices that had said who they are, and are not
+    /// removed since.
+    listed: BTreeSet<String>,
     log: Vec<String>,
 }
+
+/// The things 0 and 6 are of one image: they say one ID.
+const COPY: [u8; 16] = [1; 16];
 
 fn address(n: usize) -> String {
     format!("192.0.2.{}:65000", 40 + n)
@@ -374,7 +382,7 @@ impl World {
                     let again = inner.is.get(id).and_then(|is| is.aid);
                     let twice = |o: &&Device| {
                         let is = inner.is.get(&o.id).and_then(|is| is.aid);
-                        o.id != *id && is == again && again.is_some()
+                        o.id != *id && is == again && again.is_some() && is != Some(COPY)
                     };
                     inner.way.get(id) == Some(&at) && !inner.devices.iter().any(|d| twice(&d))
                 };
@@ -383,6 +391,8 @@ impl World {
                     (Some(_), _) => {
                         silent(control, &at);
                         self.on.remove(&place);
+                        let there = &lock(&control.inner).is;
+                        self.listed.retain(|id| there.contains_key(id));
                     }
                     (None, _) => {}
                 }
@@ -409,12 +419,26 @@ impl World {
                 (&self.things[*thing].name, true),
                 "{log}"
             );
+            // Another with its ID may have the row: then that is said, and what was planned
+            // is planned again.
+            let moved = control.moves().get(id).copied();
+            if moved != self.moves.get(id).copied() {
+                assert!(moved.is_some(), "{log}\n{id} was moved, and is not");
+                let said = control.note_of(id).is_some() || !self.listed.contains(id);
+                assert!(said, "{log}\nnot said of {id}");
+                self.moves.extend(moved.map(|n| (id.clone(), n)));
+                // The person looks at it.
+                control.use_all([id.as_str()]);
+                self.seen.insert(id.clone(), *thing);
+            }
             // An act on a row reaches what is on the row's connection, and that is who was seen.
             let was = *self.seen.entry(id.clone()).or_insert(*thing);
             assert_eq!(was, *thing, "{log}\nan act on {id} reaches another device");
             assert!(lock(&control.inner).conns.contains_key(id), "{log}");
         }
         let inner = lock(&control.inner);
+        self.listed = listed.iter().map(|d| d.id.clone()).collect();
+        self.listed.retain(|id| inner.is.contains_key(id));
         for id in inner.conns.keys() {
             assert!(
                 self.on.values().any(|(_, on)| on == id),
@@ -423,7 +447,7 @@ impl World {
         }
         // One device, one entry.
         let aids = listed.iter().filter_map(|d| inner.is.get(&d.id)?.aid);
-        let aids: Vec<_> = aids.collect();
+        let aids: Vec<_> = aids.filter(|aid| *aid != COPY).collect();
         let once: BTreeSet<_> = aids.iter().collect();
         assert_eq!(
             once.len(),
@@ -434,10 +458,10 @@ impl World {
     }
 }
 
-/// Sixty, or the one asked for (`ANYWAY_SWAPS_SEED`).
+/// Two hundred, or the one asked for (`ANYWAY_SWAPS_SEED`).
 fn seeds() -> Vec<u64> {
     let one = std::env::var("ANYWAY_SWAPS_SEED").ok();
-    one.map_or_else(|| (1..=60).collect(), |s| vec![s.parse().unwrap()])
+    one.map_or_else(|| (1..=200).collect(), |s| vec![s.parse().unwrap()])
 }
 
 #[test]
@@ -447,20 +471,22 @@ fn no_act_ever_reaches_a_device_other_than_the_one_the_person_saw() {
         let mut control = phone(&bench.rt, &bench.dir);
         let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let thing = |n: usize| Thing {
-            aid: (n % 3 != 2).then_some([n as u8 + 1; 16]),
+            aid: (n % 3 != 2).then_some([(n % 6) as u8 + 1; 16]),
             name: format!("Device {n}"),
             at: (n < 3).then_some(n),
         };
         let mut w = World {
-            things: (0..6).map(thing).collect(),
+            things: (0..7).map(thing).collect(),
             on: BTreeMap::new(),
             seen: BTreeMap::new(),
+            moves: BTreeMap::new(),
+            listed: BTreeSet::new(),
             log: vec![format!("seed {seed}")],
         };
         w.settle(&control);
         w.check(&control);
         for _ in 0..60 {
-            let (n, place) = (dice.roll(6), dice.roll(4));
+            let (n, place) = (dice.roll(7), dice.roll(4));
             let rows: Vec<String> = control.snapshot().into_iter().map(|d| d.id).collect();
             let row = (!rows.is_empty()).then(|| rows[dice.roll(rows.len())].clone());
             let what = dice.roll(12);
@@ -478,7 +504,7 @@ fn no_act_ever_reaches_a_device_other_than_the_one_the_person_saw() {
                 (4, _) => w.things[n].at = None,
                 // An ID gained, or lost, with the connection (a new version of its software).
                 (5, _) => {
-                    let mine = [n as u8 + 1; 16];
+                    let mine = [(n % 6) as u8 + 1; 16];
                     w.things[n].aid = w.things[n].aid.is_none().then_some(mine);
                     if let Some(at) = w.things[n].at {
                         silent(&control, &address(at));
@@ -489,6 +515,7 @@ fn no_act_ever_reaches_a_device_other_than_the_one_the_person_saw() {
                 (8, Some(row)) if control.can_forget(&row) => {
                     control.forget(&control.saved_as(&row).unwrap()).unwrap();
                     w.on.retain(|_, (_, on)| *on != row);
+                    w.listed.remove(&row);
                 }
                 (9, _) => {
                     control.add_address(&format!("192.0.2.{}", 40 + place), 65000);
@@ -498,6 +525,13 @@ fn no_act_ever_reaches_a_device_other_than_the_one_the_person_saw() {
                     // Only what was used, or is the person's, is planned on over a restart.
                     let stays = |id: &String| lock(&control.inner).stays(id);
                     w.seen.retain(|id, _| stays(id));
+                    // Of two with one ID, one is kept over it: an act on the other finds nobody,
+                    // or one with another ID.
+                    let copies: Vec<String> = {
+                        let inner = lock(&control.inner);
+                        let copies = inner.is.iter().filter(|(_, is)| is.aid == Some(COPY));
+                        copies.map(|(id, _)| id.clone()).collect()
+                    };
                     // Each device by its ID: of two entries of one, either may be the one listed.
                     let whose = |control: &Control, id: String| {
                         let aid = lock(&control.inner).is.get(&id).and_then(|is| is.aid);
@@ -508,6 +542,13 @@ fn no_act_ever_reaches_a_device_other_than_the_one_the_person_saw() {
                     control.shutdown();
                     control = phone(&bench.rt, &bench.dir);
                     w.on.clear();
+                    w.moves.clear();
+                    let there: Vec<String> = control.snapshot().into_iter().map(|d| d.id).collect();
+                    w.seen
+                        .retain(|id, _| !copies.contains(id) || there.contains(id));
+                    w.listed = there.into_iter().collect();
+                    w.listed
+                        .retain(|id| lock(&control.inner).is.contains_key(id));
                     let now = control.snapshot().into_iter();
                     let now: BTreeSet<String> = now.map(|d| whose(&control, d.id)).collect();
                     assert_eq!(now, stay, "{}", w.log.join("\n"));
@@ -522,4 +563,175 @@ fn no_act_ever_reaches_a_device_other_than_the_one_the_person_saw() {
         control.shutdown();
     }
     let _ = task;
+}
+
+/// Two devices that say one ID, both seen at once; one goes silent.
+#[test]
+fn a_clone_never_takes_the_row_of_the_one_seen() {
+    let bench = Bench::new("rev-clone");
+    let control = phone(&bench.rt, &bench.dir);
+    control.add_address("192.0.2.41", 65000);
+    assert_eq!(connects(&control, A, "Stage left", Some([1; 16])), A);
+    let first = control.moves().get(A).copied();
+    control.found_nearby("192.0.2.42", 65000, "Lobby".into());
+    let lobby = connects(&control, B, "Lobby", Some([1; 16]));
+    assert_ne!(lobby, A);
+    assert_eq!(ids(&control).len(), 2, "both answer: they are two");
+    silent(&control, A);
+    let two = |up| [row(A, "Stage left", up), row(&lobby, "Lobby", true)];
+    assert_eq!(ids(&control), two(false), "its row stays, grey");
+    // Connected anew, at once and much later: with its own row.
+    assert_eq!(connects(&control, B, "Lobby", Some([1; 16])), lobby);
+    hours_pass(&control);
+    assert_eq!(connects(&control, B, "Lobby", Some([1; 16])), lobby);
+    assert_eq!(ids(&control), two(false));
+    // Stage left is back, at its own address, and is the person's own as before.
+    assert_eq!(connects(&control, A, "Stage left", Some([1; 16])), A);
+    assert_eq!(ids(&control), two(true));
+    assert_eq!(control.moves().get(A).copied(), first);
+    // The same with the clone that was only found: gone, it is no other's row.
+    silent(&control, B);
+    assert_eq!(ids(&control).len(), 2);
+    assert_eq!(control.note_of(A), None);
+    control.shutdown();
+}
+
+/// A clone that is found within seconds of the other's silence, by another name.
+#[test]
+fn another_name_at_another_address_just_then_is_another_device() {
+    let bench = Bench::new("just-then");
+    let control = phone(&bench.rt, &bench.dir);
+    control.add_address("192.0.2.41", 65000);
+    connects(&control, A, "Stage left", Some([1; 16]));
+    silent(&control, A);
+    control.found_nearby("192.0.2.42", 65000, "Lobby".into());
+    let lobby = connects(&control, B, "Lobby", Some([1; 16]));
+    assert_eq!(
+        ids(&control),
+        [row(A, "Stage left", false), row(&lobby, "Lobby", true)]
+    );
+    control.shutdown();
+}
+
+/// Long after the first went, or by its very name, nothing tells a clone from it: the row says so,
+/// until somebody acts on it. The same running device is known by its number.
+#[test]
+fn one_with_the_same_id_elsewhere_is_said() {
+    let bench = Bench::new("elsewhere");
+    let control = phone(&bench.rt, &bench.dir);
+    control.add_address("192.0.2.41", 65000);
+    connects(&control, A, "Desk", Some([1; 16]));
+    let moves = |control: &Control| control.moves().get(A).copied();
+    silent(&control, A);
+    control.found_nearby("192.0.2.42", 65000, "Desk".into());
+    assert_eq!(connects(&control, B, "Desk", Some([1; 16])), A);
+    let said = "A device with the same ID is now at another address: 192.0.2.42:65000. \
+                If it is the same, plan again.";
+    assert_eq!(control.note_of(A).as_deref(), Some(said));
+    let first = moves(&control).unwrap();
+    // It connects again there: nothing new.
+    assert_eq!(connects(&control, B, "Desk", Some([1; 16])), A);
+    assert_eq!(moves(&control), Some(first));
+    control.use_all([A]);
+    assert_eq!(control.note_of(A), None);
+    // Hours later, by another name.
+    silent(&control, B);
+    hours_pass(&control);
+    assert_eq!(connects(&control, A, "Lobby", Some([1; 16])), A);
+    assert!(control.note_of(A).is_some() && moves(&control) > Some(first));
+    control.use_all([A]);
+    control.shutdown();
+    // Over a restart: where it was last is known.
+    let control = phone(&bench.rt, &bench.dir);
+    assert_eq!(connects(&control, A, "Lobby", Some([1; 16])), A);
+    assert_eq!(control.note_of(A), None);
+    silent(&control, A);
+    control.shutdown();
+    let control = phone(&bench.rt, &bench.dir);
+    control.found_nearby("192.0.2.42", 65000, "Desk".into());
+    assert_eq!(connects(&control, B, "Desk", Some([1; 16])), A);
+    assert!(control.note_of(A).is_some());
+    control.use_all([A]);
+    // The number that it drew at its start says that it is the very same.
+    let there = |place: &str, name: &str, run: u8| {
+        lock(&control.inner).stop(place);
+        task(&control, place);
+        let at = place.parse().unwrap();
+        let is = Is::new(Some([1; 16]), name);
+        let id = lock(&control.inner)
+            .answers(place, is, at, Some([run; 16]))
+            .0;
+        control.update(&id, |d| (d.engine, d.reachable) = (Some(true), true));
+        id
+    };
+    assert_eq!(there(B, "Desk", 5), A);
+    silent(&control, B);
+    let known = moves(&control);
+    assert_eq!(there(A, "Desk", 5), A);
+    assert_eq!((moves(&control), control.note_of(A)), (known, None));
+    silent(&control, A);
+    assert_eq!(there(B, "Desk", 6), A);
+    assert!(
+        control.note_of(A).is_some(),
+        "another one, or started again"
+    );
+    control.shutdown();
+}
+
+/// The levels' order of engines is that of the rows drawn.
+#[test]
+fn levels_go_by_the_order_of_the_rows() {
+    let bench = Bench::new("rev-order");
+    let control = phone(&bench.rt, &bench.dir);
+    control.found_nearby("192.0.2.42", 65000, "Found".into());
+    connects(&control, B, "Found", Some([2; 16]));
+    control.add_address("192.0.2.41", 65000);
+    connects(&control, A, "Own", Some([1; 16]));
+    let drawn: Vec<String> = control.snapshot().into_iter().map(|d| d.id).collect();
+    let mut inner = lock(&control.inner);
+    let view = inner.view();
+    let order: Vec<String> = inner.in_order(&view).map(|d| d.id.clone()).collect();
+    assert_eq!((&drawn, drawn[0].as_str()), (&order, A));
+    drop(inner);
+    control.shutdown();
+}
+
+/// Remove, the address typed again, and the file as an older build reads it.
+#[test]
+fn removed_and_typed_again() {
+    let bench = Bench::new("rev-typed");
+    let control = phone(&bench.rt, &bench.dir);
+    control.add_address("192.0.2.41", 65000);
+    connects(&control, A, "Monitors", Some([1; 16]));
+    control.forget(&control.saved_as(A).unwrap()).unwrap();
+    control.add_address("192.0.2.41", 65000);
+    connects(&control, A, "Monitors", Some([1; 16]));
+    let file = std::fs::read_to_string(bench.dir.join(crate::known::FILE)).unwrap();
+    assert!(file.lines().any(|l| l == A), "an older build finds it");
+    assert!(!file.contains("#t"), "{file}");
+    assert_eq!(ids(&control), [row(A, "Monitors", true)]);
+    assert!(control.can_forget(A));
+    control.shutdown();
+}
+
+/// The person types an address where a new device is, whose key is one's that moved.
+#[test]
+fn an_address_typed_is_the_one_there() {
+    let bench = Bench::new("rev-moved");
+    let control = phone(&bench.rt, &bench.dir);
+    control.add_address("192.0.2.41", 65000);
+    connects(&control, A, "Monitors", Some([1; 16]));
+    silent(&control, A);
+    control.found_nearby("192.0.2.42", 65000, "Monitors".into());
+    assert_eq!(connects(&control, B, "Monitors", Some([1; 16])), A);
+    // A new device is put at A; the person types its address before it has answered.
+    let typed = control.add(A);
+    assert_ne!(typed, A);
+    assert_eq!(connects(&control, A, "Lobby", Some([2; 16])), typed);
+    assert!(
+        lock(&control.inner).found.is_own(&typed),
+        "what was typed is saved"
+    );
+    assert_eq!(control.place_of(A), B);
+    control.shutdown();
 }

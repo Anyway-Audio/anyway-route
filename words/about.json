@@ -413,6 +413,19 @@
       { "name": "device", "kind": "name", "example": "FOH" }
     ]
   },
+  "app_elsewhere_now": {
+    "note": "On a device’s row: nothing tells whether it is the same device or a copy of it. What was planned for TAKE there waits until it is planned again.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.10:65000" }
+    ]
+  },
+  "app_renamed_now": {
+    "note": "On a device’s row: another name and the same ID at the same address; nothing tells whether it is the same device. What was planned for TAKE there waits until it is planned again.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Lobby" },
+      { "name": "was", "kind": "name", "example": "Desk" }
+    ]
+  },
   "app_only_found": {
     "note": "Why a device cannot be forgotten.",
     "places": []
@@ -535,6 +548,23 @@
     "note": "The one sentence on top of the clock page: all is well. In step: they keep the same time.",
     "places": []
   },
+  "app_clock_report_in_step": {
+    "note": "The title of the clock page where all devices that report their clock are in step and the rest only do not report one. Under it a line names those that do not.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 4 }
+    ]
+  },
+  "app_clock_report_one_in_step": {
+    "note": "The same title where only one device reports its clock.",
+    "places": []
+  },
+  "app_clock_some_in_step": {
+    "note": "The title of the clock page where nothing is wrong and somebody does not say how their clock is.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 4 },
+      { "name": "all", "kind": "literal", "example": "5" }
+    ]
+  },
   "app_clock_all_follow": {
     "note": "Under it: the clock that leads.",
     "places": [
@@ -547,12 +577,26 @@
       { "name": "device", "kind": "name", "example": "FOH" }
     ]
   },
+  "app_clock_leader": {
+    "note": "The title where one clock leads, no other says that it follows it, and somebody does not say.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Console" }
+    ]
+  },
+  "app_clock_nobody_named": {
+    "note": "The title where all that are locked do not say to which clock.",
+    "places": []
+  },
   "app_clock_nothing": {
     "note": "On top of the clock page: nothing is known.",
     "places": []
   },
   "app_clock_none_runs": {
     "note": "On top of the clock page: every device says that its clock does not run. No fault.",
+    "places": []
+  },
+  "app_clock_none_known": {
+    "note": "The title where those that answer run no clock and somebody does not say.",
     "places": []
   },
   "app_clock_rivals": {
@@ -596,13 +640,68 @@
     "note": "Under it: what it means.",
     "places": []
   },
-  "app_clock_unanswered_one": {
-    "note": "A line on the clock page, below what those that answer say.",
-    "places": []
-  },
-  "app_clock_unanswered": {
-    "note": "The same for 2 or more.",
+  "app_clock_hears_one": {
+    "note": "The title where nobody is known to lead, and somebody does not say.",
     "places": [
+      { "name": "device", "kind": "name", "example": "Van" }
+    ]
+  },
+  "app_clock_hears": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Van" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_away_one": {
+    "note": "A line on the clock page, below what those that answer say.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" }
+    ]
+  },
+  "app_clock_away": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_mute_one": {
+    "note": "A line on the clock page: the device answers, but says nothing of its clock.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" }
+    ]
+  },
+  "app_clock_mute": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_whose_one": {
+    "note": "A line on the clock page.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" }
+    ]
+  },
+  "app_clock_whose": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Amp" },
+      { "name": "count", "kind": "count", "example": 2 }
+    ]
+  },
+  "app_clock_which_one": {
+    "note": "A line on the clock page: others follow a clock that may be this device, or another.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Desk" }
+    ]
+  },
+  "app_clock_which": {
+    "note": "The same for 2 or more; the number is of the others.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Desk" },
       { "name": "count", "kind": "count", "example": 2 }
     ]
   },
@@ -662,15 +761,9 @@
     "note": "What a leading clock says of itself: it had an outside reference, and has none now.",
     "places": []
   },
-  "app_clock_no_reference": {
-    "note": "What a leading clock says of itself: nothing sets it from outside. For sound alone that is enough.",
+  "app_clock_source_unsaid": {
+    "note": "What a leading clock says of itself, where it names no time reference.",
     "places": []
-  },
-  "app_clock_class": {
-    "note": "What a leading clock says of itself, where its class has no words: a number from the PTP standard.",
-    "places": [
-      { "name": "class", "kind": "literal", "example": "135" }
-    ]
   },
   "app_clock_accuracy": {
     "note": "What a leading clock says of itself. It is its word, not ours.",
@@ -680,6 +773,10 @@
   },
   "app_clock_best": {
     "note": "After it: of the clocks that say how good they are, this one says the best.",
+    "places": []
+  },
+  "app_clock_best_said": {
+    "note": "The same where somebody does not say how good their clock is.",
     "places": []
   },
   "app_clock_set": {

@@ -175,8 +175,13 @@ function part(heading, rows, off = "") {
 }
 let clocksDrawn = "";
 function clocks(c) {
-  // The first of it is a moment away.
-  if (!c) return;
+  // The first of it is a moment away: what was drawn before is of then, and goes.
+  if (!c) {
+    clocksDrawn = "";
+    text(by("clock-title"), "");
+    for (const id of ["clock-lines", "clock-rows"]) by(id).replaceChildren();
+    return;
+  }
   const is = JSON.stringify(c);
   if (is === clocksDrawn) return;
   clocksDrawn = is;

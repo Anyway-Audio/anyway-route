@@ -76,8 +76,13 @@ fn all_in_step_as_in_the_picture() {
     });
     let p = page(&[desk, follows("Amp", SKY, -8_400), follows("Bar", SKY, -640)]);
     assert!(p.ok);
-    assert_eq!(p.title, "Everyone is in step");
-    assert_eq!(p.lines, ["All follow Clock 00-00-5E-FF-FE-00-53-01"]);
+    // The Dante device does not say: not everyone, for all that is known.
+    assert_eq!(p.title, "All 3 that report are in step");
+    assert_eq!(p.lines, ["AVIOAO2 does not report its clock."]);
+    let three = [follows("Desk", SKY, 5), follows("Amp", SKY, 5)];
+    let q = page(&three);
+    assert_eq!((q.title.as_str(), q.ok), ("Everyone is in step", true));
+    assert_eq!(q.lines, ["All follow Clock 00-00-5E-FF-FE-00-53-01"]);
     let [c] = &p.clocks[..] else {
         panic!("{:?}", p.clocks)
     };
@@ -199,10 +204,10 @@ fn what_is_not_said_is_not_wrong_and_what_is_old_is_not_said() {
     ];
     let p = clock_page(&all, |id| id == "Hung", false);
     assert!(p.ok);
-    assert_eq!(p.title, "Everyone is in step");
+    assert_eq!(p.title, "1 of 3 in step");
     let lines = [
-        "All follow Clock 00-00-5E-FF-FE-00-53-01",
-        "2 devices do not answer. Their clocks are not known.",
+        "Gone and 1 more do not answer. Their clocks are not known.",
+        "Odd and 2 more do not report their clocks.",
     ];
     assert_eq!(p.lines, lines);
     assert_eq!(rows(&p.idle), ["Bar:  ()"]);
@@ -217,6 +222,14 @@ fn what_is_not_said_is_not_wrong_and_what_is_old_is_not_said() {
         ]
     );
     assert_eq!(p.note, "");
+    // One that runs no clock follows nobody.
+    let p = page(&[follows("Desk", SKY, 5), idle.clone()]);
+    assert_eq!(
+        (p.title.as_str(), p.lines.len()),
+        ("Everyone is in step", 0)
+    );
+    let p = page(&[idle.clone(), engine("Old", "Old")]);
+    assert_eq!(p.title, "No running clock is known here");
     let p = page(&[idle]);
     assert_eq!((p.title.as_str(), p.ok), ("No clock runs here now", true));
     let p = page(&[]);
@@ -243,7 +256,10 @@ fn a_leader_is_named_and_said_to_be_what_it_says() {
     });
     let p = page(&[desk]);
     assert_eq!(p.clocks[0].name, "AVIO");
-    assert_eq!(p.clocks[0].said, ["Names no time reference."]);
+    assert_eq!(
+        p.clocks[0].said,
+        ["Does not say where it takes its time from."]
+    );
     assert_eq!(p.silent, []);
 
     // An engine: the best by what each says, unless a person set it to lead.
@@ -275,16 +291,40 @@ fn a_leader_is_named_and_said_to_be_what_it_says() {
 }
 
 #[test]
-fn one_that_does_not_name_its_leader_is_with_the_only_one() {
+fn one_that_does_not_name_its_leader_is_kept_apart() {
     let mut amp = follows("Amp", SKY, 5);
     entry(&mut amp).known = known::OFFSET;
+    let p = page(&[
+        amp.clone(),
+        follows("Desk", SKY, 5),
+        leads("Bar", "00-00-5E-FF-FE-00-53-0A", 6),
+    ]);
+    // (Bar and the one Desk follows are two for certain.)
+    assert_eq!(p.title, "2 clocks lead at once");
     let p = page(&[amp.clone(), follows("Desk", SKY, 5)]);
     assert!(p.ok);
+    assert_eq!(p.title, "1 of 2 in step");
+    assert_eq!(p.lines, ["Amp does not say which clock it follows."]);
     let amps = "Amp: Locked, but does not say to which clock (5 ns)";
-    assert!(rows(&p.clocks[0].follow).contains(&amps.to_string()));
+    assert_eq!(p.clocks[1].name, "A clock without a name");
+    assert_eq!(rows(&p.clocks[1].follow), [amps]);
+    // It may follow a clock that is not in the list.
+    let p = page(&[amp.clone(), leads("Desk", "00-00-5E-FF-FE-00-53-0A", 248)]);
+    assert_eq!((p.title.as_str(), p.ok), ("Desk leads", true));
+    assert_eq!(p.lines, ["Amp does not say which clock it follows."]);
+    // Whether two of them follow one clock or two is not known.
+    let mut bar = amp.clone();
+    (bar.id, bar.name) = ("Bar".into(), "Bar".into());
+    entry(&mut bar).domain = 3;
+    let p = page(&[amp.clone(), bar]);
+    assert_eq!(p.title, "Nobody says which clock they follow");
+    assert_eq!(
+        p.lines,
+        ["Amp and 1 more do not say which clock they follow."]
+    );
+    assert_eq!((p.ok, p.clocks.len()), (true, 1));
     entry(&mut amp).known = 0;
     let p = page(&[amp]);
-    assert_eq!(p.clocks[0].name, "A clock without a name");
     assert_eq!(p.clocks[0].said, ["Does not say how good it is."]);
     assert_eq!(p.clocks[0].follow[0].off, "not said");
 }
@@ -301,4 +341,102 @@ fn a_distance_is_whole() {
         [is(9_999_499_999), is(u64::MAX)],
         ["9999 ms", "18446744073 s"]
     );
+}
+
+#[test]
+fn everyone_is_said_only_where_everyone_says_so() {
+    let mut gone = follows("Gone", SKY, 5);
+    gone.reachable = false;
+    let p = page(&[follows("Desk", SKY, 5), gone]);
+    assert_eq!((p.title.as_str(), p.ok), ("1 of 2 in step", true));
+    assert_eq!(p.lines, ["Gone does not answer. Its clock is not known."]);
+    let old = || engine("Old", "Old");
+    let p = page(&[follows("Desk", SKY, 5), old()]);
+    assert_eq!(p.title, "The one that reports is in step");
+    assert_eq!(p.lines, ["Old does not report its clock."]);
+    let p = page(&[leads("Desk", SKY, 248), old()]);
+    assert_eq!(p.title, "Desk leads");
+    assert_eq!(p.lines, ["Old does not report its clock."]);
+    // The leader follows itself: all four are counted, it too.
+    let p = page(&[
+        leads("Desk", SKY, 6),
+        follows("Amp", SKY, 1),
+        follows("Bar", SKY, 1),
+        follows("Van", SKY, 1),
+        old(),
+    ]);
+    assert_eq!(p.title, "All 4 that report are in step");
+    assert_eq!(p.lines, ["Old does not report its clock."]);
+    // One that reports is not locked: the count leaves out the one that never reports.
+    let mut far = follows("Far", SKY, 1);
+    entry(&mut far).locked = false;
+    let p = page(&[
+        leads("Desk", SKY, 6),
+        follows("Amp", SKY, 1),
+        follows("Bar", SKY, 1),
+        far,
+        old(),
+    ]);
+    assert_eq!(p.title, "3 of 4 in step");
+    // The same where one that reports does not answer.
+    let mut away = follows("Far", SKY, 1);
+    away.reachable = false;
+    let p = page(&[leads("Desk", SKY, 6), follows("Amp", SKY, 1), away, old()]);
+    assert_eq!(p.title, "2 of 3 in step");
+    // Everyone is in step only where all report.
+    let p = page(&[leads("Desk", SKY, 6), follows("Amp", SKY, 1)]);
+    assert_eq!(p.title, "Everyone is in step");
+    // Nobody is said to lead nowhere while one does not answer.
+    let mut away = leads("Machine room", SKY, 6);
+    away.reachable = false;
+    let van = with(engine("Van", "Van"), role::ALONE, 0, |_| {});
+    let p = page(&[van.clone(), away]);
+    assert_eq!((p.title.as_str(), p.ok), ("Van hears no clock", false));
+    assert_eq!(
+        p.lines,
+        ["Machine room does not answer. Its clock is not known."]
+    );
+    // What is wrong for certain stays first.
+    let p = page(&[follows("Desk", SKY, 5), van, old()]);
+    assert_eq!(p.title, "Van is not in step");
+    assert_eq!(p.lines, ["Old does not report its clock."]);
+}
+
+#[test]
+fn one_clock_written_two_ways_is_one() {
+    const UPPER: &str = "00-00-5E-FF-FE-00-53-0A";
+    let lower = UPPER.to_lowercase();
+    let p = page(&[leads("Desk", UPPER, 6), follows("Amp", &lower, 5)]);
+    assert_eq!((p.title.as_str(), p.ok), ("Everyone is in step", true));
+    assert_eq!(p.lines, ["All follow Desk"]);
+    assert_eq!(p.clocks[0].said[0], "Locked to a time reference.");
+    // One that leads and does not say as which clock may be the one that is followed.
+    let mut desk = leads("Desk", UPPER, 6);
+    entry(&mut desk).known = known::OWN_DATASET;
+    let p = page(&[desk.clone(), follows("Amp", UPPER, 5)]);
+    assert_eq!((p.title.as_str(), p.ok), ("1 of 2 in step", true));
+    assert_eq!(p.lines, ["Desk leads, but does not say as which clock."]);
+    // Two devices that both lead are two, whatever they say.
+    let mut bar = leads("Bar", UPPER, 6);
+    entry(&mut bar).known = 0;
+    let p = page(&[desk, bar]);
+    assert_eq!(p.title, "2 clocks lead at once");
+}
+
+#[test]
+fn the_best_is_said_of_those_that_say_how_good_they_are() {
+    let desk = leads("Desk", "00-00-5E-FF-FE-00-53-0A", 6);
+    let amp = leads("Amp", "00-00-5E-FF-FE-00-53-0B", 135);
+    let p = page(&[desk.clone(), amp.clone()]);
+    let last = |p: &ClockPage, name: &str| {
+        let mut all = p.clocks.iter();
+        let its = all.find(|c| c.name == name).unwrap();
+        its.said.last().unwrap().clone()
+    };
+    assert_eq!(last(&p, "Desk"), "Best clock here.");
+    let source = "Does not say where it takes its time from.";
+    assert_eq!(last(&p, "Amp"), source);
+    let p = page(&[desk, amp, engine("Old", "Old")]);
+    let best = "Best of those that say how good they are.";
+    assert_eq!(last(&p, "Desk"), best);
 }

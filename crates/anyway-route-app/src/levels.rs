@@ -209,9 +209,18 @@ impl Following {
     }
 }
 
+/// Whether `e` says nothing of the engine: it did not answer, or was not even asked, as too much
+/// waits to be sent to it.
+fn unasked(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Timeout | Error::Closed(_) | Error::TaskEnded | Error::Busy | Error::OutputFull
+    )
+}
+
 fn gave_up(e: &Error) -> Sub {
     match e {
-        Error::Timeout | Error::Closed(_) | Error::TaskEnded => Sub::Unanswered(Instant::now()),
+        e if unasked(e) => Sub::Unanswered(Instant::now()),
         _ => Sub::None,
     }
 }
@@ -229,7 +238,7 @@ async fn find(link: &Link, role: &str) -> Result<Option<u32>, Error> {
     let ask = oca_block::find_action_objects_by_role_path(ROOT, path, Give::ONo);
     match link.call(ask).await {
         Ok(found) => Ok(found.first().map(|o| o.identification.o_no)),
-        Err(e @ (Error::Timeout | Error::Closed(_) | Error::TaskEnded)) => Err(e),
+        Err(e) if unasked(&e) => Err(e),
         // An engine from before the levels.
         Err(_) => Ok(None),
     }

@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-/// The app's one screen: the header, Matrix or Tree, the Alerts sheet and the Devices menu; the
+/// The app's one screen: the header, Matrix, Tree or Clock, the Alerts sheet and the Devices menu; the
 /// device pages are pushed over it.
 struct ScreenView: View {
     @Bindable var model: ScreenModel
@@ -33,8 +33,11 @@ struct ScreenView: View {
                     .buttonStyle(.plain)
                 }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerHeight = $0 }
-                if heightClass != .compact { switches.padding(.top, Style.unit) }
-                status
+                // Over the matrix they lie on the grid and scroll away with its head.
+                if model.pane != .matrix {
+                    if heightClass != .compact { switches.padding(.top, Style.unit) }
+                    status
+                }
                 pane.accessibilityHidden(model.linkPanelOpen)
             }
             .padding(.horizontal, Style.margin)
@@ -97,8 +100,24 @@ struct ScreenView: View {
         } message: { o in
             Text(verbatim: devices.connectLines(o).joined(separator: "\n"))
         }
+        // "Remove", from a device's page or the link's panel: asked before it is done, naming the
+        // device as the core showed it; the button holds the question it was made for (the alert's
+        // closing may clear it first).
+        .alert(
+            Text(verbatim: model.trustAsk?.title ?? ""),
+            isPresented: Binding(get: { model.trustAsk != nil }, set: { if !$0 { model.cancelTrust() } }),
+            presenting: model.trustAsk
+        ) { ask in
+            Button(ask.button, role: .destructive) { model.confirmTrust(ask) }
+            Button("Cancel", role: .cancel) { model.cancelTrust() }
+        } message: { ask in
+            Text(verbatim: ask.message)
+        }
         // No question is raised over a sheet or another question: it waits until they have gone.
-        .onChange(of: covered, initial: true) { _, c in devices.covered = c }
+        .onChange(of: covered, initial: true) { _, c in
+            devices.covered = c
+            model.covered = c
+        }
         .task {
             // Bonjour first; with nothing reachable after a few seconds (a network that
             // does not carry it to the phone), the phone looks itself.
@@ -109,7 +128,7 @@ struct ScreenView: View {
 
     /// A sheet or another question is on screen.
     private var covered: Bool {
-        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.deviceAsk != nil
+        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil
     }
 
     private var traced: Binding<TraceShown?> {
@@ -142,6 +161,7 @@ struct ScreenView: View {
     private var paneButtons: some View {
         paneButton("Matrix", .matrix)
         paneButton("Tree", .tree)
+        if let page = model.clockPage { paneButton(page.headings.page, .clock) }
     }
 
     /// Alerts and Devices.
@@ -209,6 +229,14 @@ struct ScreenView: View {
         }
     }
 
+    /// The status line says something that is never scrolled out of sight: what waits for TAKE, a
+    /// refusal, or that each press switches at once.
+    private var statusStays: Bool {
+        let lock = model.lockState
+        return lock.planned || lock.failed || lock.mode == .direct || !lock.bad.isEmpty
+            || model.problem != nil || devices.lastProblem != nil
+    }
+
     /// The page's status line: what the last act said, and why one failed (a Connect too). Its
     /// height never changes with what it says, so a line said never slides the grid under a finger
     /// aiming at it; what the core says fits in it whole. The whole of it is read by VoiceOver.
@@ -240,16 +268,23 @@ struct ScreenView: View {
             if lock.planned || lock.failed { statusButton("List") { model.lockListShown = true } }
         }
         .padding(.vertical, low ? Style.unit / 2 : Style.unit)
+        .fixedSize(horizontal: false, vertical: true)
+        // A button's touch reaches over the grid's top edge.
+        .zIndex(1)
     }
 
+    /// 44 pt to touch, but no higher in the line than nothing: turned, the line is one text line
+    /// high, and the button stands over its edges (the line lies over the grid for that). Build 3's
+    /// button took all the height it was offered, and the line with it a share of the grid's.
     private func statusButton(_ word: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(word).smallCaps().fixedSize()
-                .frame(minWidth: Style.target, maxHeight: .infinity)
+                .frame(minWidth: Style.target, minHeight: Style.target)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize()
+        .frame(height: 0)
     }
 
     /// The grid, or the tree.
@@ -258,9 +293,19 @@ struct ScreenView: View {
         switch model.pane {
         case .matrix:
             // To the screen's right edge, as the mockup's.
-            MatrixGrid(model: model).padding(.trailing, -Style.margin)
+            MatrixGrid(model: model,
+                       switches: AnyView(Group {
+                           if heightClass != .compact {
+                               switches.padding(.top, Style.unit).padding(.trailing, Style.margin)
+                           }
+                       }),
+                       status: AnyView(status.padding(.trailing, Style.margin)),
+                       statusStays: statusStays)
+                .padding(.trailing, -Style.margin)
         case .tree:
             TreeView(model: model).padding(.top, Style.unit)
+        case .clock:
+            ClockView(model: model).padding(.top, Style.unit)
         }
     }
 }

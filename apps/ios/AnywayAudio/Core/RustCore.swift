@@ -86,7 +86,7 @@ final class RustCore: RouteCore, @unchecked Sendable {
     /// `decode`) and reads as done with nothing to say or open: the act ran, so it is no
     /// refusal, and a retry would undo it.
     static func acted(_ json: String) -> Acted {
-        RustScreenData.decode(json) ?? Acted(said: "", open: nil, ask: nil)
+        RustScreenData.decode(json) ?? Acted(said: "", open: nil)
     }
 
     func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {

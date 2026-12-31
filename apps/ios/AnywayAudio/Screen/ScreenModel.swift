@@ -7,7 +7,7 @@ import SwiftUI
 import UIKit
 
 /// Which of the screen's two drawings shows.
-enum Pane: Sendable { case matrix, tree }
+enum Pane: Sendable { case matrix, tree, clock }
 
 /// The one screen's state: the lock, what is folded and focused, what is traced, the callout
 /// under a finger. What is drawn and what a tap means are the core's.
@@ -39,7 +39,26 @@ final class ScreenModel {
     }
     /// How many times fields went from held to editable or back: what was typed before is dropped.
     private(set) var lockTurns = 0
-    var pane = Pane.matrix
+    var pane = Pane.matrix {
+        didSet { sendShown() }
+    }
+    /// The clock page as the core has it, read at each refresh.
+    private(set) var clockPage: ClockPage?
+    /// A sheet or a question lies over the screen (the view's).
+    var covered = false {
+        didSet { sendShown() }
+    }
+    /// The matrix's level marks.
+    @ObservationIgnored let levels = LevelBoard()
+    /// The core holds its observer weakly.
+    @ObservationIgnored private var levelInbox: LevelInbox?
+    /// Not in the background.
+    @ObservationIgnored private var front = true
+    /// The keys of the channel rows and columns drawn now.
+    @ObservationIgnored private var drawnKeys: [String] = []
+    /// What the core was told last.
+    @ObservationIgnored private var levelsAsked: [String] = []
+    @ObservationIgnored private var clocksAsked = false
     private(set) var folds: Set<String>
     /// The one device the matrix is narrowed to; nil: all devices.
     private(set) var focus: String?
@@ -54,7 +73,9 @@ final class ScreenModel {
     private(set) var callout: (row: String, col: String, crossing: Crossing)?
     var alertsShown = false
     /// The device pages on the navigation stack.
-    var devicePath: [String] = []
+    var devicePath: [String] = [] {
+        didSet { sendShown() }
+    }
     /// The device whose page was opened at its clock (a clock link); its page scrolls there.
     var clockShown: String?
     /// What was typed in a device's Location and not saved because the near-duplicate question
@@ -166,14 +187,18 @@ final class ScreenModel {
         }
     }
 
-    /// "Forget" asked about, waiting for the person: the device as the core showed it then, given
-    /// back to it.
+    /// "Remove" asked about, waiting for the person: the devices as the core showed them then,
+    /// given back to it.
     struct TrustAsk: Equatable {
-        let shown: Shown
+        let shown: [Shown]
+        /// Asked as "Remove all not reachable": one that answers again by the press is kept.
+        var goneOnly = false
         /// The question, a fixed shape: the name short and isolated.
-        var title: String { "Forget \(CoreRules.shortName(shown.name))?" }
-        var message: String { "You can add it again.\nAddress: \(shown.address)" }
-        var button: String { "Forget" }
+        var title: String {
+            shown.count == 1 ? "Remove \(CoreRules.shortName(shown[0].name))?" : "Remove \(shown.count) devices?"
+        }
+        var message: String { "It comes back if it answers again." }
+        var button: String { "Remove" }
     }
     private(set) var trustAsk: TrustAsk?
 
@@ -184,18 +209,34 @@ final class ScreenModel {
         core.canForget(device: id)
     }
 
-    /// A tap on "Forget": asks first, naming the device as it is saved.
-    func askForget(_ id: String) {
-        guard !asking, let shown = core.savedDevice(device: id) else { return }
-        trustAsk = TrustAsk(shown: shown)
+    /// "Remove" on a device's page, or a row of the link's panel swiped: asks first, naming the
+    /// device as it is saved.
+    func askForget(_ id: String) { askRemove([id]) }
+
+    /// "Remove" for these devices (those the core lets go of): asks first.
+    func askRemove(_ ids: [String], goneOnly: Bool = false) {
+        let shown = ids.filter { core.canForget(device: $0) }.compactMap { core.savedDevice(device: $0) }
+        guard !asking, !shown.isEmpty else { return }
+        trustAsk = TrustAsk(shown: shown, goneOnly: goneOnly)
         takeBackUnlessShown()
     }
 
-    /// Confirmed, the question `ask` (its button holds it): done on the device asked about.
+    /// The panel's rows that are not reachable and can be removed: "Remove all not reachable".
+    var removableGone: [String] {
+        linkRows.filter { !$0.reachable && core.canForget(device: $0.id) }.map(\.id)
+    }
+
+    /// Confirmed, the question `ask` (its button holds it): done on the devices asked about, each
+    /// on its own (one the core refuses says why, and the others go). A route that uses one is not
+    /// touched.
     func confirmTrust(_ ask: TrustAsk) {
         if trustAsk == ask { trustAsk = nil }
-        if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: ask.shown) }) {
-            devicePath.removeAll { $0 == ask.shown.id }
+        // The core's forget is pinned to the device as it was shown (another there by now is refused).
+        let reachable = Set(core.linkSummary().rows.filter(\.reachable).map(\.id))
+        for shown in ask.shown where !(ask.goneOnly && reachable.contains(shown.id)) {
+            if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: shown) }) {
+                devicePath.removeAll { $0 == shown.id }
+            }
         }
     }
 
@@ -228,18 +269,23 @@ final class ScreenModel {
         if let asked = openLock { Self.reach(asked, lock) }
         lockState = LockState(mode: .locked)
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
+        if fake, defaults.string(forKey: "open-view") == "clock" { pane = .clock }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
         whole = screen
         data = screen
         listen.failed = { [weak self] in self?.feel(.refused) }
         changes?.add { [weak self] in self?.refresh() }
+        let inbox = LevelInbox(levels)
+        levelInbox = inbox
+        core.setLevelObserver(inbox)
         refresh()
     }
 
     /// Reads the core again.
     private func refresh() {
         whole = core.screen()
+        clockPage = whole.clocks()
         wholeMatrix = whole.matrix()
         generation += 1
         narrow()
@@ -708,6 +754,8 @@ final class ScreenModel {
     /// the one the core has (the first start after an installation can be in Direct already, and
     /// a hold there locks again).
     func cameToFront() {
+        front = true
+        sendShown()
         lockBeat()
         if let asked = openLock {
             openLock = nil
@@ -715,6 +763,33 @@ final class ScreenModel {
                 Self.reach(asked, lock)
                 readLock()
             }
+        }
+    }
+
+    /// A level mark in words, for VoiceOver.
+    func levelWords(_ key: String) -> String { core.levelWords(key) }
+
+    /// The matrix draws these rows and columns now (told when the set changes, not at each
+    /// point of a scroll).
+    func showDrawn(_ keys: [String]) {
+        drawnKeys = keys
+        sendShown()
+    }
+
+    /// Tells the core what of the levels and the clocks is looked at: an engine measures only
+    /// while somebody does.
+    private func sendShown() {
+        let seen = front && !covered && devicePath.isEmpty
+        let clock = seen && pane == .clock
+        if clock != clocksAsked {
+            clocksAsked = clock
+            core.showClocks(clock)
+        }
+        let keys = seen && pane == .matrix ? drawnKeys : []
+        if keys != levelsAsked {
+            levelsAsked = keys
+            core.showLevels(keys)
+            levels.set(core.levelMarks())
         }
     }
 
@@ -734,6 +809,8 @@ final class ScreenModel {
     /// centre, a call's banner, the app switcher): a Direct that was held ends. The core keeps
     /// one of the first start after an installation that was never touched.
     func wentToBackground() {
+        front = false
+        sendShown()
         lock.away()
         readLock()
     }
@@ -753,10 +830,13 @@ final class ScreenModel {
     /// Carries the take out off the main actor (it waits for every engine), then shows what came
     /// of it: what was not taken opens the list.
     private func carryOut() {
-        // The phone's own ears, by the listening's one worker: it has the audio session.
+        // The phone's own ears, by the listening's one worker: it has the audio session. All of them
+        // in one patch, so that nothing stops between them and an ear not planned plays on.
+        var ears: [(ear: Ear, source: ListenSource, on: Bool)] = []
         for e in lock.earsTaken() {
-            listen.want(e.ear, e.source, on: e.on)
+            ears.append((e.ear, e.source, e.on))
         }
+        listen.want(ears)
         let core = self.core
         acting += 1
         Task {

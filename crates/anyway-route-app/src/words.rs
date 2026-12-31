@@ -56,7 +56,7 @@ impl System {
 pub const STARTING: &str = "Starting";
 pub const STARTING_WAITS: &str = "Reading what the app keeps on this computer.";
 /// Under why it did not start.
-pub const STARTING_AGAIN: &str = "No engine is watched. It is tried again by itself.";
+pub const STARTING_AGAIN: &str = "No engine is watched. Anyway keeps trying.";
 
 /// While an engine's page is on its way.
 pub fn opening(who: &str) -> String {
@@ -74,7 +74,7 @@ pub const UNRULED_WHY: &str = "The web engine could not store its rules on this 
 /// In the window's title, while a page just loaded does not answer yet.
 pub const BUSY: &str = "the page is still busy loading";
 /// The same of the app's own page, which can no longer say it itself.
-pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minute";
+pub const WINDOW_ENDED: &str = "the window stopped. Anyway will try again in a minute";
 
 /// Notifications do not reach the person.
 pub const fn notices_fail(on: System) -> &'static str {
@@ -239,7 +239,7 @@ pub const LOOKING_LINES: [&str; 2] = [
 /// Engines are there and none is chosen.
 pub const CHOOSE: &str = "Choose an engine";
 /// Under what does not answer.
-pub const TRIED_AGAIN: &str = "It is tried again by itself.";
+pub const TRIED_AGAIN: &str = "Anyway keeps trying.";
 /// Likewise.
 pub const SOUND_UNKNOWN: &str = "Whether its sound goes on is not known from here.";
 /// An engine with nothing to see to.
@@ -293,7 +293,7 @@ pub const NO_NETWORK: &str = "This computer is off the network.";
 /// Under an engine whose page has not answered.
 pub const PAGE_LINES: [&str; 2] = [
     "The engine itself answers, and it is watched.",
-    "Its page is tried again by itself.",
+    "Anyway keeps trying to load its page.",
 ];
 /// Under an engine that serves no page.
 pub const NO_PAGE_LINES: [&str; 2] = [
@@ -593,6 +593,18 @@ pub fn another_by_now(now: &str, was: &str) -> String {
     fill(screen::APP_OTHER_NOW, &[("device", &now), ("was", &was)])
 }
 
+/// On a device's row: what says its ID answers at `address`, where it was not before, and nothing
+/// tells whether it is the same one or a copy.
+pub fn at_another_address(address: &str) -> String {
+    fill(screen::APP_ELSEWHERE_NOW, &[("address", address)])
+}
+
+/// The same where `device` answers at the address of `was`, with its ID and another name.
+pub fn by_another_name(device: &str, was: &str) -> String {
+    let (now, was) = (short_name(device), short_name(was));
+    fill(screen::APP_RENAMED_NOW, &[("device", &now), ("was", &was)])
+}
+
 /// An act on `device`, which states no ID and has connected again since it was read.
 pub fn connected_anew(device: &str) -> String {
     fill(
@@ -873,8 +885,10 @@ pub(crate) mod tests {
             places.extend([
                 ("identity", "00-00-5E-FF-FE-00-53-01"),
                 ("within", "100 ns"),
+                ("address", "192.168.100.100:65000"),
+                ("all", "64"),
             ]);
-            places.extend([("class", "135"), ("domain", "127")]);
+            places.push(("domain", "127"));
             let said = fill(text, &places);
             assert!(!said.contains('{'), "{key}: {said}");
             assert!(said.chars().count() <= 120, "{key}: {said}");

@@ -104,6 +104,8 @@ struct Line {
     stream: Arc<Mutex<Option<TcpStream>>>,
     /// The bytes that came, all told.
     heard: Arc<AtomicU64>,
+    /// When some came last, by the steady clock in ms.
+    came: Arc<AtomicU64>,
     talk: Arc<Mutex<Talk>>,
     /// What came, cut into messages, and what it gives of the engine's endpoints.
     said: Arc<Mutex<(Framer, Given)>>,
@@ -167,6 +169,7 @@ impl Line {
         Ok(Line {
             stream: Arc::new(Mutex::new(Some(stream))),
             heard: Arc::default(),
+            came: Arc::default(),
             talk: Arc::new(Mutex::new(Talk::new(Instant::now(), steady_ms()))),
             said: Arc::new(Mutex::new((Framer::default(), Given::default()))),
             lists: Arc::new(Mutex::new(Lists::new())),
@@ -207,6 +210,7 @@ impl AsyncRead for Line {
         self.heard.fetch_add(came.len() as u64, Ordering::Relaxed);
         let mut levels = 0;
         if !came.is_empty() {
+            self.came.store(steady_ms(), Ordering::Relaxed);
             let mut said = held(&self.said);
             let (framer, given) = &mut *said;
             framer.push(came);
@@ -389,6 +393,11 @@ impl Link {
         let (now, mut talk) = (Instant::now(), held(&self.line.talk));
         let (old, next) = talk.look(now);
         (old, next, talk.ask_at(now))
+    }
+
+    /// When anything came from the device last, by the steady clock in ms.
+    pub(crate) fn came(&self) -> u64 {
+        self.line.came.load(Ordering::Relaxed)
     }
 
     /// When what is shown of the device was good last ([`Talk::good`]).

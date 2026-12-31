@@ -75,6 +75,8 @@ pub struct RouteView {
     old: Arc<BTreeMap<String, String>>,
     /// Where each device is, by id.
     at: Arc<BTreeMap<String, String>>,
+    /// By device: the connection since which another may answer for it ([`crate::take::Lock`]).
+    pub(crate) moves: Arc<BTreeMap<String, u64>>,
     /// Whether any device is connected and answers ([`crate::take::Lock`]).
     pub(crate) live: bool,
 }
@@ -82,8 +84,7 @@ pub struct RouteView {
 impl RouteView {
     pub(crate) fn of(devices: Vec<Device>, listen: ListenOptions) -> Arc<RouteView> {
         RouteView::of_old(
-            devices,
-            BTreeMap::new(),
+            (devices, BTreeMap::new(), BTreeMap::new()),
             listen,
             BTreeMap::new(),
             BTreeMap::new(),
@@ -91,12 +92,11 @@ impl RouteView {
     }
 
     /// [`RouteView::of`] where the devices in `old` do not answer, each with the line that says
-    /// so: their routes are shown as they were, and no state of them. `twins`: the device ID of
-    /// each that has none in `devices` because another one there says the same. `at`: where each
+    /// so: their routes are shown as they were, and no state of them. The first three are the
+    /// snapshot's ([`crate::control::Control::snapshot_and_twins`]). `at`: where each
     /// is, which its id does not say of one that has moved.
     pub(crate) fn of_old(
-        mut devices: Vec<Device>,
-        twins: BTreeMap<String, [u8; 16]>,
+        (mut devices, twins, moves): crate::control::Snapshot,
         listen: ListenOptions,
         old: BTreeMap<String, String>,
         at: BTreeMap<String, String>,
@@ -137,6 +137,7 @@ impl RouteView {
             matrix,
             old: Arc::new(old),
             at: Arc::new(at),
+            moves: Arc::new(moves),
             live,
         })
     }
@@ -177,6 +178,7 @@ impl RouteView {
             matrix: fold::focus(&self.matrix, &device),
             old: Arc::clone(&self.old),
             at: Arc::clone(&self.at),
+            moves: Arc::clone(&self.moves),
             live: self.live,
         })
     }

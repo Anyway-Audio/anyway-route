@@ -1203,10 +1203,8 @@ impl MobileCore {
         let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
         self.lock.stands(mode)?;
         let listen = self.listen_options();
-        let (devices, twins) = self.control.snapshot_and_twins();
         let v = RouteView::of_old(
-            devices,
-            twins,
+            self.control.snapshot_and_twins(),
             listen.clone(),
             Default::default(),
             Default::default(),
@@ -1307,11 +1305,11 @@ impl MobileCore {
         let old = old.map(|(id, (_, line))| (id, line)).collect();
         // Before the devices are read: what the lock learns of is in them.
         self.lock.heard(|id| self.control.good(id));
-        let (devices, twins) = self.control.snapshot_and_twins();
-        let at = devices.iter().map(|d| d.id.clone());
+        let snapshot = self.control.snapshot_and_twins();
+        let at = snapshot.0.iter().map(|d| d.id.clone());
         let at = at.map(|id| (id.clone(), self.control.place_of(&id)));
         let at = at.collect();
-        RouteView::of_old(devices, twins, self.listen_options(), old, at)
+        RouteView::of_old(snapshot, self.listen_options(), old, at)
     }
 
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
@@ -1345,8 +1343,10 @@ impl MobileCore {
         std::thread::scope(|s| {
             for id in self.lock.devices() {
                 s.spawn(move || {
-                    let plan =
-                        |_: &[view::Device], now: &[view::Device]| Ok(self.lock.plan(now, &id));
+                    // (The moves after the devices: none of these is missed.)
+                    let plan = |_: &[view::Device], now: &[view::Device]| {
+                        Ok(self.lock.plan(now, &self.control.moves(), &id))
+                    };
                     let made = self.control.write(&id, plan);
                     self.lock.answered(&id, &made);
                     (self.changed)();
