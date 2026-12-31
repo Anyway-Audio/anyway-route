@@ -28,7 +28,7 @@ listed at its end.
 - **Undo**, beside the line that says how a take went: one press puts back what the take changed, on every device.
   An output that somebody changed since is left as it is, and counted ("Undone · 1 changed since").
 - **Changed:** each engine is given its part of a take in one call (AnywayRoutes Take): all of it is made there, or
-  none. An engine from before this release gets the separate calls as until now, and so do outputs on Dante output
+  none. (An output that somebody else changed before the press is left out of it, and named.) An engine from before this release gets the separate calls as until now, and so do outputs on Dante output
   blocks; those have no Undo.
 - Two engines on one computer have one address. A take no longer reads one's sends as the other's.
 

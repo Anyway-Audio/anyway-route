@@ -828,7 +828,7 @@ export async function takes(browser, t) {
   const rounds = Number(process.env.E2E_ROUNDS) || 25;
   const roll = dice(seed);
   const rows = ["Mix 1", "Mix 2", "Stage 1", "Stage 2", "Vox 1", "Vox 2"];
-  const count = { takes: 0, taken: 0, refused: 0, brought: 0, others: 0, wrong: 0 };
+  const count = { takes: 0, taken: 0, refused: 0, brought: 0, others: 0, left: 0, wrong: 0 };
   const by = { Mix: ca, Stage: cb, Vox: cb };
   /** What an output plays, as the list says it: the send's channel and the input that it carries now. */
   const sound = (peer, out) =>
@@ -899,12 +899,25 @@ export async function takes(browser, t) {
     count.brought += brings.length;
     count.taken += list.length;
     const n = Number(l.word.slice(5));
+    // Another's change in the last instant, not on the page yet at the press: that output is left
+    // as it is, and named in the list of what failed. No other line may be missing.
+    const failed = await p.browser.evaluate(`document.getElementById('trace').innerText`);
+    const left = [];
+    for (const x of list) {
+      const i = who.indexOf(x.device) * 2 + Number(x.out.slice(4)) - 1;
+      if (res.bad && now[i] === before[i] && want[i] !== before[i] && failed.includes(`${x.device} ${x.out} changed since`)) left.push(i);
+    }
+    for (const i of left) want[i] = before[i];
+    const part = /^(\d+) of (\d+) taken/.exec(res.line);
+    const told = !left.length || (Number(part?.[1]) === n - left.length && Number(part[2]) === n);
     // A red cross in the list, or a part refused in the last instant, is said.
     const whole = /^(\d+) taken/.exec(res.line);
-    const right = n === list.length && same(now, want) && same(seen, every()) && (res.bad || Number(whole?.[1]) === n);
+    const right = told && n === list.length && same(now, want) && same(seen, every()) && (res.bad || Number(whole?.[1]) === n);
     if (res.bad) count.refused += 1;
+    count.left += left.length;
     if (!right) {
       count.wrong += 1;
+      console.log(`     why: ${failed.replace(/\s+/g, " ").slice(0, 900)}`);
       ok(false, `take: seed ${seed}, round ${round}: listed ${JSON.stringify(list)}, before ${JSON.stringify(before)}, wanted ${JSON.stringify(want)}, plays ${JSON.stringify(now)}, shown ${JSON.stringify(seen)}, said ${JSON.stringify([l, res])}`);
     }
     await p.browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
