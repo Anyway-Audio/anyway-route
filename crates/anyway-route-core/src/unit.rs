@@ -54,6 +54,9 @@ pub struct Last {
     pub at: (Ipv4Addr, u16),
     /// The first path's, and the second's when both were heard together.
     pub from: (Ipv4Addr, Option<Ipv4Addr>),
+    /// The second was heard with the first when this was written. An older engine wrote a second
+    /// with no such check, so a file without the word says nothing: it is heard paired again.
+    pub paired: bool,
 }
 
 /// Whether two units are one.
@@ -112,9 +115,12 @@ impl Unit {
         if let Some((origin, id)) = self.session {
             parts.push(format!("session={origin}/{id}"));
         }
-        if let Some(Last { at, from }) = self.last {
+        if let Some(Last { at, from, .. }) = self.last {
             let second = from.1.map(|a| format!(",{a}")).unwrap_or_default();
             parts.push(format!("last={}{second}@{}:{}", from.0, at.0, at.1));
+            if self.last.is_some_and(|l| l.paired && l.from.1.is_some()) {
+                parts.push("paired".to_string());
+            }
         }
         match self.by {
             Some(By::Announcement) => parts.push("by=announcement".to_string()),
@@ -134,6 +140,7 @@ impl Unit {
     /// what it is known by is not confirmed: only its device ID counts.
     pub fn parse(text: &str) -> Option<Unit> {
         let mut unit = Unit::default();
+        let mut paired = false;
         for part in text.split(';') {
             match part.split_once('=') {
                 Some(("device", d)) if !d.is_empty() => unit.device = Some(d.to_string()),
@@ -146,10 +153,14 @@ impl Unit {
                 }
                 Some(("by", "announcement")) => unit.by = Some(By::Announcement),
                 Some(("by", "person")) => unit.by = Some(By::Person),
+                None if part == "paired" => paired = true,
                 None if part == "disputed" => unit.disputed = true,
                 None if part == "refused" => unit.refused = true,
                 _ => {}
             }
+        }
+        if let Some(last) = unit.last.as_mut() {
+            last.paired = paired && last.from.1.is_some();
         }
         if unit.by.is_none() {
             (unit.from, unit.session, unit.last) = (None, None, None);
@@ -194,6 +205,7 @@ impl Last {
         Some(Last {
             at: (group.parse().ok()?, port.parse().ok()?),
             from: (one.parse().ok()?, two),
+            paired: false,
         })
     }
 }
@@ -242,6 +254,7 @@ mod tests {
             a.last = Some(Last {
                 at: (Ipv4Addr::new(239, 1, 2, 3), 5004),
                 from: (Ipv4Addr::new(192, 0, 2, 8), second),
+                paired: second.is_some(),
             });
             for disputed in [false, true] {
                 a.disputed = disputed;

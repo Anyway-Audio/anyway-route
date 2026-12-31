@@ -372,6 +372,7 @@ fn unit_described(had: Option<&str>, sdp: &str) -> Option<String> {
         last: Some(Last {
             at: (its.destination, its.port),
             from: (from, None),
+            paired: false,
         }),
         by: Some(By::Person),
         ..had.unwrap_or_default()

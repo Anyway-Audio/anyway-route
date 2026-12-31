@@ -693,6 +693,7 @@ fn what_is_kept_of_a_unit_on_its_second_path_alone() {
         let last = Last {
             at: at(GROUP),
             from: (host(from), second.map(host)),
+            paired: second.is_some(),
         };
         Unit {
             device: device.map(str::to_string),
@@ -931,7 +932,9 @@ fn what_is_told_of_a_group() {
     let there = || announced(of("Pulpit", 4, "239.10.0.2"), 4);
     assert!(ask(&nothing, &[there()]).elsewhere);
     assert!(!ask(&nothing, &[there(), own()]).elsewhere && !ask(&nothing, &[vox(3, 3)]).elsewhere);
-    // Where its unit may be found: not on the second path by its address, nor in a dispute.
+    // Where its unit may be found, on the second path also by its own address, and by its
+    // description's origin only while no other sender is known: that may announce for others. In a
+    // dispute nowhere.
     let known = |s: &mut Sub| {
         unit(8)(s);
         s.device_at = vec![host(5)]
@@ -941,8 +944,14 @@ fn what_is_told_of_a_group() {
     known(&mut sub);
     assert_eq!(
         group(&sub, &[], 1, at(SECOND), None, 100_000).device,
-        [host(5)]
+        [host(5), host(8)]
     );
+    sub.unit.as_mut().unwrap().from = None;
+    assert_eq!(
+        group(&sub, &[], 1, at(SECOND), None, 100_000).device,
+        [host(5), host(3)]
+    );
+    sub.unit.as_mut().unwrap().from = Some(host(8));
     sub.unit.as_mut().unwrap().disputed = true;
     let g = group(&sub, &[], 0, at(GROUP), None, 100_000);
     assert!(g.disputed && g.device.is_empty());
@@ -1858,6 +1867,15 @@ fn whom_the_other_path_of_two_takes() {
         "what plays was confirmed"
     );
     assert_eq!(
+        ask(
+            second,
+            window(1, &[(9, 9)], &[(109, 7), (108, 9)]),
+            confirmed
+        ),
+        Some(([Some(9), Some(108)], false, false)),
+        "and the one announced has its own second path beside it"
+    );
+    assert_eq!(
         ask(second, window(1, &[(9, 9)], &[(109, 7)]), nothing),
         Some(([Some(9), None], false, false)),
         "and was not"
@@ -2665,6 +2683,7 @@ fn what_a_dispute_and_a_change_over_leave_of_the_unit() {
     let last = Last {
         at: at(GROUP),
         from: (host(9), None),
+        paired: false,
     };
     let known = || {
         let mut sub = playing_from([Some(9), None]);

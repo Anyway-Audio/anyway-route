@@ -93,8 +93,21 @@ struct U {
     next: u64,
     since: u64,
     twice: bool,
+    /// Its ports that are down, and whether the second has an address of its own.
+    down: [bool; 2],
+    own2: bool,
 }
 impl U {
+    /// Whether it sends on path `p`, and from where.
+    fn sends(&self, p: usize) -> bool {
+        self.on && !self.down[p] && (p == 0 || self.twice)
+    }
+    fn at(&self, p: usize) -> Ipv4Addr {
+        match p == 1 && self.own2 {
+            true => Ipv4Addr::new(198, 51, 100, self.from),
+            false => host(self.from),
+        }
+    }
     fn sdp(&self) -> String {
         sdp(
             NAMES[self.name],
@@ -149,6 +162,17 @@ struct W {
     /// The entry is turned off; the group its unit sent to then.
     off: Option<usize>,
     given: bool,
+    /// Whom a person accepted while it played on the second path alone, and who has not left the
+    /// place since; and since when only the second path of what plays is sent on.
+    yes: Option<(usize, Ipv4Addr, usize)>,
+    /// The same, also after the entry was set or turned on again.
+    said_yes: Option<(usize, Ipv4Addr, usize)>,
+    /// The same, however short it had played there: with alert 24 up it plays on.
+    pressed: Option<(usize, Ipv4Addr, usize)>,
+    alone: Option<u64>,
+    told_beside: bool,
+    /// Ports go down in this network.
+    ports: bool,
     id: u32,
 }
 impl Drop for W {
@@ -202,6 +226,12 @@ impl W {
             sender: None,
             off: None,
             given: false,
+            yes: None,
+            said_yes: None,
+            pressed: None,
+            alone: None,
+            told_beside: false,
+            ports: false,
             id: 0,
         }
     }
@@ -227,6 +257,15 @@ impl W {
         self.base = self.now;
         self.core = W::open(&self.dir, 0);
         self.held.clear();
+        // A yes to one on the second path alone is kept in the patch only of a unit that is known.
+        let known = lock(&self.core)
+            .patch()
+            .get(self.id)
+            .map(|s| s.identity.is_some());
+        (self.yes, self.said_yes) = (None, None);
+        if self.ports && known == Some(false) {
+            (self.confirmed, self.vouched) = Default::default();
+        }
         (self.began, self.sender) = (None, None);
         (self.at, self.from, self.last, self.plays, self.listen) =
             (None, [None; 2], None, None, false);
@@ -449,6 +488,8 @@ impl W {
                 }
             }
         }
+        let alone = self.plays.is_some_and(|i| !self.units[i].sends(0));
+        self.alone = self.alone.or(Some(self.now)).filter(|_| alone);
         let Some(i) = self.plays else { return };
         let u = &self.units[i];
         let start = self
@@ -494,7 +535,8 @@ impl W {
         {
             return;
         }
-        if own.iter().any(|(o, _)| *o == host(u.from)) {
+        let second = (self.from[0].is_none() || !u.sends(0)) && u.own2;
+        if !second && own.iter().any(|(o, _)| *o == host(u.from)) {
             self.confirmed.insert(u.from);
         }
     }
@@ -509,15 +551,59 @@ impl W {
         let [only] = there.as_slice() else {
             return false;
         };
-        let its = |u: &&U| u.on && u.origin == u.from && u.name == 0 && **only == &info(&u.sdp());
+        let its =
+            |u: &&U| u.sends(0) && u.origin == u.from && u.name == 0 && **only == &info(&u.sdp());
         let right = self.units.iter().find(its);
         // One announced under the name too, played on its second path, stays: a known limit.
         let other = |u: &U| {
             let says = |(s, _): &(StreamInfo, u64)| *s == info(&u.sdp());
             u.name == 0 && self.held.get(&u.key()).is_some_and(says)
         };
-        let wrong = |i: usize, r: &U| self.units[i].from != r.from && !other(&self.units[i]);
+        // Nor is the one known thrown off, or whom a person accepted there: that is said at once.
+        let known = |u: &U| {
+            let c = lock(&self.core);
+            let known = c.patch().get(self.id).and_then(|s| s.identity.clone());
+            let known = known.is_some_and(|k| {
+                let from = host(u.from);
+                let its = [format!("from={from};"), format!("session={from}/")];
+                its.iter().any(|i| k.contains(i)) && !k.contains("disputed")
+            });
+            known && (self.from[0].is_none() || !u.sends(0))
+        };
+        let accepted = |i: usize| {
+            let there = Some((i, self.units[i].at(1), self.units[i].group));
+            [self.said_yes, self.pressed].contains(&there)
+                && (self.told_beside || self.alerts().contains("24"))
+        };
+        let wrong = |i: usize, r: &U| {
+            let u = &self.units[i];
+            u.from != r.from && !other(u) && !known(u) && !accepted(i)
+        };
         right.is_some_and(|r| self.plays.is_some_and(|i| wrong(i, r)))
+    }
+    /// Who has played on the second path alone for long enough to be known to do so, and from where.
+    fn alone_now(&self) -> Option<(usize, Ipv4Addr, usize)> {
+        let long = self.alone.is_some_and(|t| self.now - t >= 2_000);
+        let i = self.plays.filter(|_| long)?;
+        let u = &self.units[i];
+        // (Not one that the engine has just left.)
+        let still = self.from[1] == Some(u.at(1)) && self.from[0].is_none_or(|a| a == host(u.from));
+        still.then_some((i, u.at(1), u.group))
+    }
+    /// A person routes it again: whom that accepts there, and whether alert 24 was up, which it
+    /// answers.
+    fn says_yes(&mut self) {
+        let yes = self.alone_now();
+        let again = yes.is_some() && yes == self.said_yes;
+        (self.yes, self.said_yes) = (yes, yes);
+        let alone = |i: &usize| self.from[0].is_none() || !self.units[*i].sends(0);
+        // (Or that has just stopped: the engine sees it later.)
+        let last = self.began.filter(|(.., t)| self.now - t <= 2_000);
+        let alone = self.plays.or(last.map(|(i, ..)| i)).filter(alone);
+        let pressed = alone.map(|i| (i, self.units[i].at(1), self.units[i].group));
+        let again = again || pressed.is_some() && pressed == self.pressed;
+        self.told_beside = again && self.told_beside || self.alerts().contains("24");
+        self.pressed = pressed;
     }
     /// What alert 24 asks now.
     fn asked(&self) -> Option<String> {
@@ -542,7 +628,11 @@ impl W {
         let from = self
             .plays
             .map(|i| format!("from={};", host(self.units[i].from)));
+        // From an address of its second port, which nothing has given yet, it cannot be told.
+        let second = self.plays.and_then(|i| self.units[i].own2.then_some(()));
+        let untold = self.from[0].is_none() && second.is_some();
         from.is_some_and(|f| known.contains(&f))
+            && !untold
             && known.contains("by=person")
             && !known.contains("disputed")
     }
@@ -562,6 +652,9 @@ impl W {
             let u = &self.units[i];
             let told = |(s, _): &(StreamInfo, u64)| u.origin == u.from && *s == info(&u.sdp());
             let given = u.name == 0 && u.twice && self.held.get(&u.key()).is_some_and(told);
+            // (By another one of the device, too.)
+            let by = |(s, _): &(StreamInfo, u64)| s.name == "Pulpit" && s.origin == u.at(1);
+            let given = given || self.ports && u.twice && self.held.values().any(by);
             let given = given && !known.contains("from=");
             strange(i) && !known.contains(&from) && !given
         };
@@ -624,10 +717,8 @@ impl W {
             self.units
                 .iter()
                 .enumerate()
-                .filter(|(_, u)| {
-                    u.on && (p == 0 || u.twice) && Some(group(u.group, p == 1)) == at[p]
-                })
-                .map(|(i, u)| (i, host(u.from)))
+                .filter(|(_, u)| u.sends(p) && Some(group(u.group, p == 1)) == at[p])
+                .map(|(i, u)| (i, u.at(p)))
                 .collect::<Vec<_>>()
         });
         let got = [0, 1].map(|p| {
@@ -727,6 +818,8 @@ impl W {
             next: self.now + 200,
             since: i as u64,
             twice: false,
+            down: [false; 2],
+            own2: false,
         });
         i
     }
@@ -1298,6 +1391,280 @@ fn a_first_sender_has_no_alert_once_its_name_is_announced() {
     assert_eq!((w.plays, w.alerts().as_str()), (Some(a), ""));
 }
 
+/// Another device alone on the second path, played by a person's word and given by no announcement:
+/// the one announced as itself on the first path takes its place back as soon as it sends.
+/// (The random networks' seed 361002232.) One that its own announcement gives plays on.
+#[test]
+fn the_one_announced_as_itself_takes_its_place_back_from_the_second_path() {
+    for given in [false, true] {
+        let mut w = W::new(&format!("second-alone-{given}"));
+        // The other device sends two streams, both announced by a computer for it.
+        let other = w.unit(0, 0, 12, 11, true);
+        w.units[other].twice = true;
+        let shares = w.unit(1, 1, 12, 11, true);
+        let its = w.unit(0, 1, 15, 15, true);
+        for (i, next) in [(other, 3_700), (shares, 1_600), (its, 3_000)] {
+            (w.units[i].next, w.units[i].period) = (next, 30_000);
+        }
+        let u = w.units[other].clone();
+        // The second path is where that device sends its own.
+        w.enter(NameFirst, &u, true);
+        w.run(16_600);
+        // Another name is announced at its address before its own: in dispute.
+        w.restart();
+        for (i, next) in [(other, 300), (shares, 400), (its, 600)] {
+            w.units[i].next = w.now + next;
+        }
+        w.run(60_000);
+        assert_eq!(w.plays, Some(its), "{given}: {}", w.log.join("\n"));
+        w.units[its].on = false;
+        w.units[shares].on = false;
+        let k = w.units[shares].key();
+        w.forget(&k);
+        w.run(10_000);
+        w.change(Change::SetSource {
+            id: EndpointId(w.id),
+            stream: StreamRef {
+                name: "Pulpit".into(),
+                identity: None,
+                sdp: None,
+            },
+        });
+        w.run(60_000);
+        assert_eq!(w.plays, Some(other), "{given}: {}", w.log.join("\n"));
+        if given {
+            // It announces the name itself.
+            (w.units[other].origin, w.units[other].next) = (11, w.now + 100);
+            w.run(2_000);
+        } else {
+            // Renamed, and that is never announced.
+            (w.units[other].name, w.units[other].told) = (2, false);
+        }
+        (w.units[its].on, w.units[its].next) = (true, w.now + 10_000);
+        w.run(3_000);
+        let right = if given { other } else { its };
+        assert_eq!(w.plays, Some(right), "{given}: {}", w.log.join("\n"));
+        w.run(60_000);
+        assert_eq!(w.plays, Some(right), "{given}: {}", w.log.join("\n"));
+        assert_eq!(w.alerts(), "", "{given}: {}", w.log.join("\n"));
+    }
+}
+
+/// The right device with its first port down, and one of its name that comes on the first path: the
+/// one known plays on where the session was made on the second path alone, and where the other took
+/// its place it is back once that one is gone, as on one path.
+#[test]
+fn the_unit_known_is_played_on_the_second_path_and_again_once_another_is_gone() {
+    let mut bad = Vec::new();
+    for (n, how) in ["made before", "engine again", "off and on"]
+        .iter()
+        .enumerate()
+    {
+        for yes in ["no", "before", "alone"] {
+            for ports in [false, true] {
+                for told in [false, true] {
+                    let what = format!("{how}, yes {yes}, two addresses {ports}, told {told}");
+                    let mut w = W::new(&format!("known{n}{yes}{ports}{told}"));
+                    let d = w.unit(0, 0, 11, 11, true);
+                    w.units[d].twice = true;
+                    w.units[d].own2 = ports;
+                    let x = w.unit(0, 0, 12, 12, false);
+                    w.run(1_000);
+                    let u = w.units[d].clone();
+                    w.enter(Click, &u, true);
+                    w.run(60_000);
+                    let id = EndpointId(w.id);
+                    let route = |w: &mut W| {
+                        let stream = StreamRef {
+                            name: "Pulpit".into(),
+                            identity: None,
+                            sdp: None,
+                        };
+                        w.change(Change::SetSource { id, stream });
+                        w.run(10_000);
+                    };
+                    if yes == "before" {
+                        route(&mut w);
+                    }
+                    w.units[d].down[0] = true;
+                    w.run(5_000);
+                    match n {
+                        1 => w.restart(),
+                        2 => {
+                            w.change(Change::SetEnabled { id, on: false });
+                            w.run(3_000);
+                            w.change(Change::SetEnabled { id, on: true });
+                        }
+                        _ => {}
+                    }
+                    w.run(60_000);
+                    if !told {
+                        w.units[d].told = false;
+                        w.run(320_000);
+                    }
+                    if yes == "alone" {
+                        route(&mut w);
+                    }
+                    let plays = w.plays == Some(d) && w.alerts().is_empty();
+                    (w.units[x].on, w.units[x].next) = (true, w.now + 200);
+                    let with = w.run(60_000);
+                    w.units[x].on = false;
+                    let after = w.run(400_000);
+                    let kept = with[d].0 >= 59_000;
+                    let back = after[d].1.is_some_and(|t| t <= 5_000) && after[d].0 >= 395_000;
+                    let ok = plays && back && (kept || yes != "alone");
+                    let line = format!(
+                        "{what}: before {plays}; beside the other {} of 60000; then {} of 400000, first {:?}; alerts [{}]",
+                        with[d].0, after[d].0, after[d].1, w.alerts()
+                    );
+                    println!("{} {line}", if ok { "ok " } else { "BAD" });
+                    if !ok {
+                        bad.push(format!("{line}\n{}", w.log.join("\n")));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} bad, the first:\n{}", bad.len(), bad[0]);
+}
+
+/// Looked for on the second path by its address, the unit known is never another device: not one
+/// that was played there in its place, nor the host that announces it for it, nor one of which
+/// nothing is known. After the engine starts again, too.
+#[test]
+fn nobody_else_is_taken_for_the_unit_known_on_the_second_path() {
+    let mut bad = Vec::new();
+    for who in ["played in its place", "its announcer", "a stranger"] {
+        for ports in [false, true] {
+            for shared in [false, true] {
+                for again in [false, true] {
+                    let what =
+                        format!("{who}, two addresses {ports}, shared {shared}, again {again}");
+                    let mut w = W::new(&format!("else{who}{ports}{shared}{again}"));
+                    let origin = if who == "its announcer" { 200 } else { 11 };
+                    let d = w.unit(0, 0, origin, 11, true);
+                    let x = w.unit(0, 0, 12, 12, false);
+                    // Another stream at the first path's address: there nobody new is learned.
+                    let v = w.unit(1, 0, 13, 13, false);
+                    for i in [d, x] {
+                        (w.units[i].twice, w.units[i].own2) = (true, ports);
+                    }
+                    w.run(1_000);
+                    let u = w.units[d].clone();
+                    w.enter(Click, &u, true);
+                    w.run(60_000);
+                    let id = EndpointId(w.id);
+                    let stream = StreamRef {
+                        name: "Pulpit".into(),
+                        identity: None,
+                        sdp: None,
+                    };
+                    w.change(Change::SetSource { id, stream });
+                    w.run(10_000);
+                    assert_eq!(w.plays, Some(d), "{what}");
+                    if shared {
+                        (w.units[v].on, w.units[v].next) = (true, w.now + 100);
+                        w.run(5_000);
+                    }
+                    w.units[d].on = false;
+                    if who == "played in its place" {
+                        // On both, then alone on the second, given by its announcement; then not.
+                        (w.units[x].on, w.units[x].next) = (true, w.now + 100);
+                        w.run(60_000);
+                        w.units[x].down = [true, false];
+                        w.run(60_000);
+                        w.units[x].on = false;
+                        let k = w.units[x].key();
+                        w.forget(&k);
+                        // The one known is back, by the first path alone.
+                        (w.units[d].on, w.units[d].twice) = (true, false);
+                        w.run(60_000);
+                        w.units[d].on = false;
+                    }
+                    let k = w.units[d].key();
+                    w.forget(&k);
+                    if shared {
+                        w.units[v].on = false;
+                        let k = w.units[v].key();
+                        w.forget(&k);
+                    }
+                    w.run(5_000);
+                    if again {
+                        w.restart();
+                    }
+                    let from = if who == "its announcer" { 200 } else { 12 };
+                    let s = &mut w.units[x];
+                    (s.on, s.told, s.from, s.origin) = (true, false, from, from);
+                    s.down = [true, false];
+                    let played = w.run(30_000)[x].0;
+                    if played > 0 {
+                        bad.push(format!("{what}: played {played} ms\n{}", w.log.join("\n")));
+                    }
+                }
+            }
+        }
+    }
+    let first = bad.first().map_or("", |b| b);
+    let all: Vec<&str> = bad.iter().filter_map(|b| b.lines().next()).collect();
+    assert!(bad.is_empty(), "{all:#?}, the first:\n{first}");
+}
+
+/// On the second path alone, by the address of its second port, which no announcement gives: with
+/// another name announced there the unit known plays on, one renamed is silent within a second,
+/// and so is one of which nothing is known; and why is said.
+#[test]
+fn another_name_on_the_second_path_alone_silences_whom_nothing_tells() {
+    for (n, (known, renamed)) in [(true, false), (true, true), (false, false), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
+        for (again, origin) in [(false, 11), (true, 11), (false, 200), (true, 200)] {
+            let what = format!("known {known}, renamed {renamed}, again {again}, by {origin}");
+            let mut w = W::new(&format!("name{n}{again}{origin}"));
+            let d = w.unit(0, 0, origin, 11, true);
+            let v = w.unit(1, 0, 13, 13, false);
+            for i in [d, v] {
+                (w.units[i].twice, w.units[i].own2) = (true, true);
+            }
+            if !known {
+                w.units[d].down = [true, false];
+            }
+            w.run(1_000);
+            let u = w.units[d].clone();
+            w.enter(Click, &u, true);
+            w.run(60_000);
+            if known && origin != 11 {
+                // Its announcer is another host: a person says that it is the one.
+                let stream = StreamRef {
+                    name: "Pulpit".into(),
+                    identity: None,
+                    sdp: None,
+                };
+                let id = EndpointId(w.id);
+                w.change(Change::SetSource { id, stream });
+                w.run(10_000);
+            }
+            w.units[d].down = [true, false];
+            w.run(5_000);
+            if again {
+                w.restart();
+                w.run(5_000);
+            }
+            assert_eq!(w.plays, Some(d), "{what}: {}", w.log.join("\n"));
+            let named = if renamed { d } else { v };
+            w.units[named].name = 1;
+            (w.units[named].on, w.units[named].next) = (true, w.now + 100);
+            w.run(1_500);
+            let played = w.run(30_000)[d].0;
+            let want = if known && !renamed { 30_000 } else { 0 };
+            assert_eq!(played, want, "{what}: {}", w.log.join("\n"));
+            let state = lock(&w.core).state(w.id).cloned().unwrap();
+            let said = state.taken.is_some() || state.stranger.is_some();
+            assert!(want > 0 || said, "{what}: {state:?}");
+        }
+    }
+}
+
 /// What a person accepted once is not asked again: with nothing announced, whoever was known
 /// before, over gaps and engine starts, with no wait.
 #[test]
@@ -1432,11 +1799,16 @@ impl Rng {
 }
 
 #[derive(Default)]
-struct Tally(BTreeMap<String, (u64, u64, u64, u64, String)>);
+struct Tally(BTreeMap<String, (u64, u64, u64, u64, String, u64)>);
 impl Tally {
     fn add(&mut self, class: String, ms: u64, seed: u64, at: u64, log: &[String], end: &str) {
+        // RV_EACH: every network of a class, not the longest alone.
+        if std::env::var_os("RV_EACH").is_some() && self.0.get(&class).is_none_or(|e| e.5 != seed) {
+            println!("EACH {seed} at {at}: {class}");
+        }
         let e = self.0.entry(class).or_default();
         e.0 += 1;
+        e.5 = seed;
         if ms > e.1 {
             let lines = std::env::var("RV_LOG").ok().and_then(|v| v.parse().ok());
             let lines = lines.unwrap_or(40);
@@ -1450,13 +1822,124 @@ impl Tally {
 /// A class of fault, and since when.
 type Since = Option<(String, u64)>;
 
-/// One network of `secs`; the last 420 s are quiet.
-fn network(seed: u64, secs: u64, t: &mut Tally) {
+/// The first port of the one that plays goes down, the session is made anew, its announcement goes,
+/// a person routes it again, another of the name comes on the first path, and goes, or the port is
+/// back: in this order or nearly, any of them left out. Returns when each is due.
+fn ports_down(g: &mut Rng, now: u64) -> Vec<(u64, u8)> {
+    let mut at = now;
+    let mut plan = Vec::new();
+    for step in 0..6 {
+        at += [100, 3_000, 20_000, 60_000][g.below(4) as usize];
+        if !g.one_in(8) {
+            plan.push((at, step));
+        }
+    }
+    if g.one_in(4) && plan.len() > 2 {
+        (plan[1].1, plan[2].1) = (plan[2].1, plan[1].1);
+    }
+    plan
+}
+
+/// One step of that. `new`: an address nobody has had.
+/// `twins`: units 0 and 1 are one device, whose two streams never go to one group.
+fn port_step(w: &mut W, g: &mut Rng, step: u8, new: u8, session: &mut u64, twins: bool) {
+    let it = w.plays.unwrap_or(0);
+    let others = |i: &usize| *i != it && w.units[*i].group == w.units[it].group;
+    let own = |i: &usize| twins && *i < 2 && it < 2;
+    let other = (0..4).find(|i| others(i) && !own(i));
+    let other = other.unwrap_or(if own(&((it + 1) % 4)) {
+        2
+    } else {
+        (it + 1) % 4
+    });
+    w.note(format!("PORTS step {step}: plays {it}, other {other}"));
+    let id = EndpointId(w.id);
+    match step {
+        0 => {
+            if w.units[it].twice {
+                w.units[it].down = [true, false];
+                w.units[other].on = false;
+            }
+        }
+        1 => match g.below(3) {
+            0 => w.restart(),
+            1 => {
+                w.yes = None;
+                w.change(Change::SetEnabled { id, on: false });
+                w.run(3_000);
+                w.change(Change::SetEnabled { id, on: true });
+            }
+            _ => {
+                w.yes = None;
+                let (a, b) = w.t();
+                let id = w.id;
+                lock(&w.core).set_again(a, b, id);
+                w.act();
+            }
+        },
+        2 => {
+            let k = w.units[it].key();
+            w.units[it].told = false;
+            if g.one_in(3) {
+                w.units[it].name = 1 + g.below(2) as usize;
+            }
+            w.forget(&k);
+        }
+        3 if g.one_in(2) => {
+            w.note("PERSON routes it again".into());
+            let asked = w.asked();
+            w.answered.extend(asked);
+            w.confirmed.clear();
+            w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
+            w.word = true;
+            w.says_yes();
+            w.change(Change::SetSource {
+                id,
+                stream: StreamRef {
+                    name: "Pulpit".into(),
+                    identity: None,
+                    sdp: None,
+                },
+            });
+        }
+        4 => {
+            *session += 1;
+            let next = w.now + [100, 10_000, 30_000][g.below(3) as usize];
+            let place = w.units[it].group;
+            let v = &mut w.units[other];
+            (v.name, v.group, v.on, v.told) = (0, place, true, true);
+            (v.down, v.session, v.next) = ([false; 2], *session, next);
+            if v.origin != v.from || g.one_in(2) {
+                (v.origin, v.from) = (new, new);
+            }
+            if twins && other < 2 {
+                let (origin, from) = (v.origin, v.from);
+                let t = &mut w.units[1 - other];
+                (t.origin, t.from) = (origin, from);
+                if t.group == place {
+                    (t.group, t.next) = ((place + 1) % 3, next);
+                }
+            }
+        }
+        5 => match g.below(3) {
+            0 => w.units[other].on = false,
+            1 => w.units[it].down = [false; 2],
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// One network of `secs`; the last 420 s are quiet. `ports`: with two paths, and ports that go down.
+fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
     let mut g = Rng(seed.wrapping_mul(0xa076_1d64_78bd_642f) | 1);
     let way = WAYS[g.below(12) as usize];
-    let two = g.one_in(3);
+    // (What the ports do is drawn apart: the other networks stay as they were, seed by seed.)
+    let mut more = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let two = g.one_in(3) || ports;
     let proxy = g.one_in(4);
-    let mut w = W::new(&format!("net{seed}"));
+    let mut w = W::new(&format!("net{seed}{ports}"));
+    w.ports = ports;
     let mut n = 10u8;
     let mut addr = move || {
         n = if n >= 190 { 10 } else { n + 1 };
@@ -1481,6 +1964,10 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
         w.units[u].twice = two && g.one_in(2);
         w.units[u].period = [2_000, 30_000, 30_000, 60_000][g.below(4) as usize];
         w.units[u].next = 100 + g.below(4_000);
+        if ports {
+            w.units[u].twice = i == 0 || more.one_in(2);
+            w.units[u].own2 = more.one_in(2);
+        }
     }
     // Two streams of one device: one address sends both, to two groups.
     let twins = g.one_in(3);
@@ -1501,7 +1988,17 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
     let mut lone: Option<u64> = None;
     let end = w.now + secs * 1_000;
     let mut at_last = w.now;
+    let mut plan: Vec<(u64, u8)> = Vec::new();
+    let (mut thrown, mut deaf) = (0u64, 0u64);
     while w.now < end {
+        if ports && plan.is_empty() && w.now + 900_000 < end && more.one_in(200) {
+            plan = ports_down(&mut more, w.now);
+        }
+        if let Some((_, step)) = plan.first().copied().filter(|(t, _)| *t <= w.now) {
+            plan.remove(0);
+            let new = addr();
+            port_step(&mut w, &mut more, step, new, &mut session, twins);
+        }
         if w.now + 420_000 < end && g.one_in(130) {
             let i = g.below(4) as usize;
             let new = addr();
@@ -1581,6 +2078,7 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                     w.confirmed.clear();
                     w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
                     w.word = true;
+                    w.says_yes();
                     w.change(Change::SetSource {
                         id,
                         stream: StreamRef {
@@ -1593,6 +2091,7 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                 13 => {
                     let id = EndpointId(w.id);
                     w.off = w.plays.map(|i| w.units[i].group);
+                    w.yes = None;
                     w.change(Change::SetEnabled { id, on: false });
                     w.run(1_000 + g.below(20_000));
                     w.change(Change::SetEnabled { id, on: true });
@@ -1602,6 +2101,7 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                     let (a, b) = w.t();
                     let id = w.id;
                     lock(&w.core).set_again(a, b, id);
+                    w.yes = None;
                     w.note("set again".into());
                     w.act();
                 }
@@ -1671,7 +2171,9 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
             format!("WRONG right one there too {right} | a person pressed before {person} | {} | gives its address {} | Pulpit announced there {first} | alert {:?}", w.unheard(i).unwrap_or("ANNOUNCED"), u.from == u.origin, alerts.iter().map(|a| a[..2].to_string()).collect::<Vec<_>>())
         });
         if wrong.as_ref().map(|(c, _)| c) != class.as_ref() {
-            if let Some((c, s)) = wrong.take() {
+            // (That the first path is back is in a report, 100 ms after what is announced there.)
+            let told = |(_, s): &(String, u64)| !ports || w.now - s > 100;
+            if let Some((c, s)) = wrong.take().filter(told) {
                 t.add(c, w.now - s, seed, s, &w.log, &tail);
             }
             wrong = class.map(|c| (c, w.now));
@@ -1718,11 +2220,69 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                 t.add(what.into(), 100, seed, w.now, &w.log, &tail);
             }
         }
+        let second = w.at.as_ref().and_then(|(_, b)| b.as_ref());
+        let second = second.map(|s| s.destination);
+        let second_here = |u: &U| u.sends(1) && Some(group(u.group, true)) == second;
+        if ports {
+            let named = |s: &StreamInfo| s.name == "Pulpit";
+            let place = |s: &StreamInfo| {
+                let g = s.destination;
+                (0..3).find(|n| g == group(*n, false) || g == group(*n, true))
+            };
+            let here = |g: usize| Some(group(g, false)) == at;
+            let shared = w
+                .held
+                .values()
+                .any(|(s, _)| !named(s) && place(s).is_some_and(here));
+            // Whom a person accepted there plays for as long as it sends there, and nowhere else.
+            let gone = |(i, from, place): (usize, Ipv4Addr, usize)| {
+                let u = &w.units[i];
+                (u.at(1), u.group) != (from, place)
+                    || u.sends(0)
+                    || !second_here(u)
+                    || !here(u.group)
+                    || state.fine == Fine::Disabled
+            };
+            let disputed = identity.as_deref().is_some_and(|k| k.contains("disputed"));
+            if w.yes.is_some_and(gone) || shared || disputed || !by_name {
+                w.yes = None;
+            }
+            let off = state.fine == Fine::Disabled;
+            let from = |i: usize| w.units[i].from;
+            let away = |(i, ..): (usize, Ipv4Addr, usize)| w.plays.map(from) != Some(from(i));
+            let away = w.yes.is_some_and(away) && !off;
+            thrown = if away { thrown + 1 } else { 0 };
+            if thrown > 30 {
+                let what = "THROWN OFF: a person accepted it, it sends on, and it does not play";
+                t.add(what.into(), 100, seed, w.now, &w.log, &tail);
+            }
+            // The unit known sends on the second path, alone at the address, and nobody plays.
+            let its = |u: &&U| {
+                let from = format!("from={};", host(u.from));
+                let known = identity.as_deref().is_some_and(|k| k.contains(&from));
+                // Its second port's own address is known once it has been played from there.
+                let first = group(u.group, false);
+                let second = u.own2.then(|| format!(",{}@{first}:", u.at(1)));
+                let second = second.is_none_or(|a| identity.as_deref().unwrap_or("").contains(&a));
+                known && second && second_here(u) && here(u.group)
+            };
+            let alone = |i: &U| {
+                let same = |u: &&U| u.group == i.group && (u.sends(0) || u.sends(1));
+                w.units.iter().filter(same).count() == 1
+            };
+            let silent = w.plays.is_none() && by_name && !shared && !disputed && !off;
+            let silent = silent && w.units.iter().find(its).is_some_and(alone);
+            deaf = if silent { deaf + 1 } else { 0 };
+            if deaf > 100 {
+                let what = "DEAF: the unit known sends on the second path alone, and nobody plays";
+                t.add(what.into(), 100, seed, w.now, &w.log, &tail);
+            }
+        }
         // Silent though somebody sends to its address, and no word of why.
         let there: Vec<&U> = w
             .units
             .iter()
-            .filter(|u| u.on && Some(group(u.group, false)) == at)
+            .filter(|u| (u.sends(0) || second_here(u)) && Some(group(u.group, false)) == at)
             .collect();
         let said = state.taken.is_some()
             || state.stranger.is_some()
@@ -1748,15 +2308,20 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
         }
         // Its own there, announced, alone in every way.
         let own: Vec<&U> = w.units.iter().filter(|u| u.on && u.name == 0).collect();
-        let clear = by_name && own.len() == 1 && told(own[0]) && state.fine != Fine::Disabled && {
-            let g0 = group(own[0].group, false);
-            !w.units
-                .iter()
-                .any(|u| u.on && u.name != 0 && u.group == own[0].group)
-                && w.held
-                    .values()
-                    .all(|(s, _)| (s.name == "Pulpit") == (s.destination == g0))
-        };
+        let clear = by_name
+            && own.len() == 1
+            && own[0].sends(0)
+            && told(own[0])
+            && state.fine != Fine::Disabled
+            && {
+                let g0 = group(own[0].group, false);
+                !w.units
+                    .iter()
+                    .any(|u| u.on && u.name != 0 && u.group == own[0].group)
+                    && w.held
+                        .values()
+                        .all(|(s, _)| (s.name == "Pulpit") == (s.destination == g0))
+            };
         if clear && w.plays.is_none() && !said {
             lone.get_or_insert(w.now);
         } else if let Some(s) = lone.take() {
@@ -1792,11 +2357,31 @@ fn nobody_is_played_against_an_announcement_and_every_silence_says_why() {
     };
     let mut t = Tally::default();
     // Another unit on the second path alone, with nothing said of it.
-    network(5_722, 1_500, &mut t);
+    network(5_722, 1_500, false, &mut t);
     let from: u64 = of("RV_FROM", 1);
     for seed in from..from + of("RV_SEEDS", 40) {
-        network(seed, 1_500, &mut t);
+        network(seed, 1_500, false, &mut t);
     }
+    judge(&t);
+}
+
+/// The same, of two paths, where the first port of the one that plays goes down: the one a person
+/// accepted there is not thrown off, and the unit known comes back when another one is gone.
+#[test]
+fn nor_where_a_port_goes_down() {
+    let of = |n: &str, d| {
+        let v = std::env::var(n).ok().and_then(|v| v.parse().ok());
+        v.unwrap_or(d)
+    };
+    let mut t = Tally::default();
+    let from: u64 = of("RV_FROM", 1);
+    for seed in from..from + of("RV_SEEDS", 40) {
+        network(seed, 1_500, true, &mut t);
+    }
+    judge(&t);
+}
+
+fn judge(t: &Tally) {
     for (c, m) in &t.0 {
         println!(
             "RV {:>5} times, longest {:>7} ms (seed {}, at {}): {c}",

@@ -947,6 +947,22 @@ fn of_two_devices_of_the_name_the_one_that_plays_on_the_second_path_stays() {
     assert_eq!(plays(&sim), Some(host(5)));
 }
 
+/// A patch file of beta.9 may hold a stranger as the unit's second port. Written so, it is not
+/// heard paired, and so not known: alone on the second path it is a stranger, flagged.
+#[test]
+fn a_stranger_written_as_the_second_port_by_an_old_patch_is_not_known_alone() {
+    let text = "from=192.0.2.1;session=192.0.2.1/11;last=192.0.2.1,192.0.2.9@239.10.0.1:5004;by=announcement";
+    let first = from("Pulpit", 1, 11, GROUP);
+    let mut sim = sim(&[with_identity(
+        two_paths(&first, Some(&from("Pulpit", 1, 11, SECOND))),
+        text,
+    )]);
+    announce_pair(&mut sim);
+    on_air_both_for(&mut sim, 60_000, &[], &[(9, 9)]);
+    let plays = both_from(&sim)[1] == Some(host(9)) && sim.fine(1) == Fine::Receiving;
+    assert!(!plays || sim.flags(1).unit_replaced, "played with no alert");
+}
+
 /// A person accepted a sender on the first path. It comes back on the second alone, from the same
 /// address, with nothing that gives it: that is not asked again.
 #[test]
@@ -958,6 +974,31 @@ fn whom_a_person_accepted_is_known_on_the_second_path_alone() {
     on_air_both_for(&mut sim, 1_000, &[9], &[]);
     assert_eq!(plays(&sim), Some(host(9)));
     on_air_both_for(&mut sim, 3_000, &[], &[]);
+    on_air_both_for(&mut sim, 1_000, &[], &[(9, 9)]);
+    assert_eq!(both_from(&sim)[1], Some(host(9)));
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    assert!(!sim.flags(1).unit_replaced);
+}
+
+/// A person's yes holds against a name that is only announced: nobody sends for it.
+#[test]
+fn whom_a_person_accepted_holds_against_a_name_only_announced() {
+    let mut sim = pair();
+    announce_pair(&mut sim);
+    // A stranger alone on the second path: asked, and a person says yes.
+    on_air_both_for(&mut sim, 1_000, &[], &[(9, 9)]);
+    sim.call(|r, now| r.accept(now, 1));
+    on_air_both_for(&mut sim, 1_000, &[], &[(9, 9)]);
+    assert_eq!(both_from(&sim)[1], Some(host(9)));
+    let other = Sighting {
+        keywords: None,
+        stream: from("Vox", 7, 77, SECOND),
+        key: key(7, 77),
+        heard_from: Some(host(7)),
+        second: None,
+        addresses: Vec::new(),
+    };
+    sim.call(|r, now| r.found(now, other));
     on_air_both_for(&mut sim, 1_000, &[], &[(9, 9)]);
     assert_eq!(both_from(&sim)[1], Some(host(9)));
     assert_eq!(sim.fine(1), Fine::Receiving);
@@ -4127,4 +4168,41 @@ fn a_path_lost_is_joined_from_its_new_sender_once_that_one_sends() {
         assert_eq!((over, leaves(&acts)), (vec![true], 0), "path {lost}");
         assert_eq!(both_from(&sim), named.map(|n| Some(host(n))));
     }
+}
+
+/// A dispute that is over stays so in the patch when the second path plays alone from an address
+/// of its own (the shared address is the same unit's, and is told): a start would wait for it.
+#[test]
+fn a_dispute_that_ended_on_the_second_path_from_its_own_address_is_over_in_the_patch() {
+    let text = "from=192.0.2.11;session=192.0.2.11/100;by=person;disputed";
+    let first = from("Pulpit", 11, 100, GROUP);
+    let mut sim = sim(&[with_identity(
+        two_paths(&first, Some(&from("Pulpit", 11, 100, SECOND))),
+        text,
+    )]);
+    let pulpit = Sighting {
+        keywords: None,
+        stream: first,
+        key: key(11, 100),
+        heard_from: Some(host(11)),
+        second: Some(from("Pulpit", 11, 100, SECOND)),
+        addresses: Vec::new(),
+    };
+    sim.call(|r, now| r.found(now, pulpit));
+    let drums = Sighting {
+        keywords: None,
+        stream: from("Drums", 11, 12, GROUP),
+        key: key(11, 12),
+        heard_from: Some(host(11)),
+        second: None,
+        addresses: Vec::new(),
+    };
+    sim.call(|r, now| r.found(now, drums));
+    on_air_both_for(&mut sim, 5_000, &[11], &[(12, 11)]);
+    let k = key(11, 12);
+    let mut acts = sim.call(|r, now| r.lost(now, &k));
+    acts.extend(on_air_both_for(&mut sim, 60_000, &[], &[(12, 11)]));
+    assert_eq!(both_from(&sim)[1], Some(host(12)));
+    let last = kept(&acts).expect("the end of the dispute is written");
+    assert!(!last.disputed, "{last:?}");
 }

@@ -219,7 +219,28 @@ listed at its end.
 - **Scrolled down, the matrix keeps a short header** on every screen, not only on a phone: each device's
   name over its outputs' levels and numbers. The grid's lines no longer show through beside it.
 
-## 0.1.0-beta.9
+### Fixed: who plays on the second path
+
+- **A stream over two paths no longer plays the wrong device.** This mends the known limit of 0.1.0-beta.9 of that
+  name. While a stream's device was off and another device was heard on the second path alone, that one could play on
+  after the right device had come back. Now the device that announces the stream itself takes its place within 3 s.
+- **The right device is no longer thrown off** when its first network port fails and another device of the same name
+  comes. It plays on by its second port. If the other one did take its place, the right one is back as soon as that
+  one is gone.
+- **A device that you accepted while it played on the second path alone plays on,** also when another one is
+  announced under the name. An alert says at once that both send. Your answer holds until the stream moves to another
+  address, or the engine starts again.
+- **Another device is no longer taken for the right one** because it once played on the second path in its place, or
+  because it announces the stream for the device that sends it.
+- **When only the second path is heard and nothing says whose it is,** the output is silent and the page says why.
+
+Known limits:
+
+- **One device that announces two names at one address,** without taking the first back, cannot be told from one that
+  was renamed: the newest name counts.
+- **A device renamed without announcing it** plays on under the old name: nothing on the network tells.
+
+## 0.1.0-beta.9 (2026-12-28)
 
 What a user notices first:
 
