@@ -273,6 +273,7 @@ final class ScreenModel {
         if fake, defaults.string(forKey: "open-view") == "listen" { pane = .listen }
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         if fake, defaults.string(forKey: "open-view") == "clock" { pane = .clock }
+        if fake, defaults.bool(forKey: "fake-undo") { (core as? FakeCore)?.undoable = true }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
         whole = screen
@@ -290,6 +291,7 @@ final class ScreenModel {
         whole = core.screen()
         clockPage = whole.clocks()
         listenPage = core.listenPage(whole)
+        sets?.read()
         if pane == .listen { sendShown() }
         wholeMatrix = whole.matrix()
         generation += 1
@@ -674,6 +676,8 @@ final class ScreenModel {
         if !now.done.isEmpty { lastSaid = now.done }
         let list = lockListShown ? lock.list() : nil
         if list != lockList { lockList = list }
+        let undo = core.undoOffered(now)
+        if undo != undoOffered { undoOffered = undo }
     }
 
     /// The lock of the device page that is open: Locked or Edit, never Direct, since nothing there is
@@ -768,6 +772,52 @@ final class ScreenModel {
                 Self.reach(asked, lock)
                 readLock()
             }
+        }
+    }
+
+    // MARK: Saved sets and Undo
+
+    /// The Sets sheet; nil: it is shut.
+    private(set) var sets: SetsModel?
+    /// The last take can be undone: the line offers it.
+    private(set) var undoOffered = false
+
+    func openSets() {
+        closeTrace()
+        let sets = SetsModel(core: core,
+                             mode: { [weak self] in self?.lockState.mode ?? .locked },
+                             planned: { [weak self] in self?.lockState.planned ?? false },
+                             say: { [weak self] in
+                                 self?.lastProblem = nil
+                                 self?.lastSaid = $0
+                             })
+        self.sets = sets
+        sets.read()
+    }
+
+    func closeSets() { sets = nil }
+
+    /// The open set is planned for TAKE: the sheet goes, and the list of what waits opens.
+    func recallSet() {
+        lock.pressed()
+        guard let r = sets?.planRecall() else { return }
+        sets = nil
+        lockListShown = true
+        lastProblem = nil
+        lastSaid = "\(r.name) · \(r.planned) planned" + (r.notAvailable > 0 ? " · \(r.notAvailable) not available" : "")
+        readLock()
+    }
+
+    /// Puts back what the last take changed.
+    func undo() {
+        undoOffered = false
+        lastProblem = nil
+        lastSaid = "Undo …"
+        let core = core
+        Task {
+            let said = await Task.detached { core.undo() }.value
+            lastSaid = said
+            refresh()
         }
     }
 

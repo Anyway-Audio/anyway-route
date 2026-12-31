@@ -97,6 +97,10 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     var screenLock: ScreenLock { ScreenLock(core.lock()) }
 
+    func readSets() { core.readSets() }
+    func sets(_ what: String, _ arg: String) -> String { core.sets(what: what, arg: arg) }
+    func changeSets(_ what: String, _ arg: String) -> String { core.changeSets(what: what, arg: arg) }
+    func undo() -> String { core.undo() }
     func take() { core.take() }
 
     func linkWord() -> String { core.linkWord() }

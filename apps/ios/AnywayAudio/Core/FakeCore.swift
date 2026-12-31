@@ -237,6 +237,131 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
+    // MARK: Saved sets and Undo
+
+    /// The last take can be undone: for tests.
+    var undoable: Bool {
+        get { lock.withLock { canUndo } }
+        set { lock.withLock { canUndo = newValue } }
+    }
+    private var canUndo = false
+
+    func undoOffered(_ state: LockState) -> Bool { !state.planned && (state.undo || undoable) }
+
+    func undo() -> String {
+        lock.withLock { canUndo = false; calls.append("undo") }
+        notify()
+        return "Undone"
+    }
+
+    private struct FakeSet {
+        let id: String
+        var name: String
+        var protected = false
+        var now = false
+    }
+    private var kept = [FakeSet(id: "01", name: "Doors", protected: true), FakeSet(id: "02", name: "Interval", now: true)]
+    private var replaced: [FakeSet]?
+
+    func readSets() { lock.withLock { calls.append("readSets") } }
+
+    func sets(_ what: String, _ arg: String) -> String {
+        let a = SetsModel.object(arg)
+        let id = a["id"] as? String ?? ""
+        let all = lock.withLock { kept }
+        let scopes = [["", "All"], ["at Stage", "Stage"], ["device stage-box", "Stage box"]]
+        let answer: [String: any Sendable]
+        switch what {
+        case "list":
+            let rows: [[any Sendable]] = all.map {
+                [$0.id, $0.name, "4 receives" + ($0.protected ? " · protected" : ""), $0.now ? "as now" : "2 differ", $0.now]
+            }
+            var list: [String: any Sendable] = ["rows": rows, "kept": ["Front of house", "Stage box"]]
+            if let was = lock.withLock({ replaced }), let gone = was.first(where: { w in !all.contains { $0.name == w.name } }) {
+                list["undo"] = gone.name
+            }
+            answer = list
+        case "one":
+            guard let set = all.first(where: { $0.id == id }) else { return SetsModel.text(["error": "The set is not there any more."]) }
+            answer = [
+                "name": set.name, "sub": "4 receives · " + (set.now ? "as now" : "2 differ"), "at": 1_798_700_000_000.0,
+                "by": "Page of Front of house", "protected": set.protected, "scopes": scopes,
+                "differs": (set.now ? [] : [["Out 1", "Amp ← Stage · 1 Vocal", "off", ""], ["Out 2", "Amp ← off", "Stage · 2 Guitar", ""]]) as [[String]],
+                "left": (set.now ? [] : ["Booth is not reachable"]) as [String],
+            ]
+        case "making":
+            let name = a["name"] as? String ?? ""
+            answer = ["name": name, "scopes": scopes, "on": 4, "off": 2, "left": [String]()]
+        case "recall":
+            lock.withLock { calls.append("sets recall \(arg)") }
+            answer = ["planned": planSome(4), "left": ["Booth is not reachable"]]
+        default:
+            answer = [:]
+        }
+        return SetsModel.text(answer)
+    }
+
+    /// Plans up to `n` crossings of the matrix, so the list of what waits has its lines.
+    private func planSome(_ n: Int) -> Int {
+        let data = screen()
+        var planned = 0
+        let columns = data.columns(folds: []).compactMap { c in if case .channel(let key, _, _) = c { key } else { nil } }
+        var free = columns[...]
+        for case .channel(let row, _, _) in data.rows(folds: []) where planned < n {
+            while let col = free.popFirst() {
+                if case .edit = data.tap(.edit, .cell(row: row, col: col)) {
+                    _ = screenLock.edit(data, row: row, col: col)
+                    planned += 1
+                    break
+                }
+            }
+        }
+        return planned
+    }
+
+    func changeSets(_ what: String, _ arg: String) -> String {
+        let a = SetsModel.object(arg)
+        let (id, name) = (a["id"] as? String ?? "", a["name"] as? String ?? "")
+        let answer: [String: any Sendable] = lock.withLock {
+            calls.append("changeSets \(what) \(arg)")
+            let at = kept.firstIndex { $0.id == id }
+            switch what {
+            case "save":
+                if let same = kept.firstIndex(where: { $0.name == name }) {
+                    if a["over"] as? Bool != true { return ["ask": "Replace \(name)?"] }
+                    replaced = kept
+                    kept[same].now = true
+                    return ["said": "\(name) saved", "id": kept[same].id]
+                }
+                let new = FakeSet(id: "0\(kept.count + 3)", name: name, now: true)
+                kept.append(new)
+                return ["said": "\(name) saved", "id": new.id]
+            case "undo":
+                guard let was = replaced else { return ["error": "Nothing to undo."] }
+                (kept, replaced) = (was, nil)
+                return ["said": "Restored"]
+            default:
+                guard let at else { return ["error": "The set is not there any more."] }
+                let set = kept[at]
+                switch what {
+                case "rename":
+                    kept[at].name = name
+                    return ["said": "Renamed", "id": id]
+                case "delete":
+                    replaced = kept
+                    kept.remove(at: at)
+                    return ["said": "\(set.name) deleted", "id": id]
+                default:
+                    replaced = kept
+                    kept[at].now = true
+                    return ["said": "\(set.name) replaced", "id": id]
+                }
+            }
+        }
+        notify()
+        return SetsModel.text(answer)
+    }
+
     func linkWord() -> String { "Live" }
 
     func listenNote() -> String { "" }

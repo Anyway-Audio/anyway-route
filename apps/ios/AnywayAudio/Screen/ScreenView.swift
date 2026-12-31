@@ -82,6 +82,14 @@ struct ScreenView: View {
         }
         .sheet(isPresented: $model.alertsShown) { AlertsSheet(model: model) }
         .sheet(isPresented: $model.lockListShown) { LockListSheet(model: model) }
+        // At the side on iPad and Mac; a sheet on the phone.
+        .inspector(isPresented: Binding(get: { model.sets != nil }, set: { if !$0 { model.closeSets() } })) {
+            if let sets = model.sets {
+                SetsSheet(model: model, sets: sets)
+                    .presentationBackground(Style.background)
+                    .presentationCornerRadius(0)
+            }
+        }
         .sheet(isPresented: $scanning) { ScanCodeView(model: devices) }
         .sheet(isPresented: $adding) { AddAddressView(model: devices) }
         .sheet(isPresented: $licence) { LicenceView() }
@@ -129,7 +137,7 @@ struct ScreenView: View {
 
     /// A sheet or another question is on screen.
     private var covered: Bool {
-        model.alertsShown || model.lockListShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil
+        model.alertsShown || model.lockListShown || model.sets != nil || scanning || adding || licence || model.traced != nil || model.trustAsk != nil
     }
 
     private var traced: Binding<TraceShown?> {
@@ -274,6 +282,8 @@ struct ScreenView: View {
             // Beside the lines, whose height is kept: they come and go and move nothing.
             if lock.planned { statusButton("Cancel") { model.cancelEdits() } }
             if lock.planned || lock.failed { statusButton("List") { model.lockListShown = true } }
+            if model.undoOffered { statusButton("Undo") { model.undo() } }
+            if model.pane == .matrix { statusButton("Sets") { model.openSets() } }
         }
         .padding(.vertical, low ? Style.unit / 2 : Style.unit)
         .fixedSize(horizontal: false, vertical: true)
