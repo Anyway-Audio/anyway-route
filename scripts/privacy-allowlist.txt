@@ -254,8 +254,10 @@ match 00-00-5e-ff-fe-00-53-01 apps/desktop/tests/clocks.mjs 2 -- a clock identit
 match 00-00-5e-ff-fe-00-53-01 apps/ios/AnywayAudio/Core/FakeCore.swift 1 -- a clock identity made from the documentation MAC range (RFC 7042)
 match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-app/src/words.rs 1 -- a clock identity made from the documentation MAC range (RFC 7042)
 match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-app/tests/control.rs 1 -- a clock identity made from the documentation MAC range (RFC 7042)
-match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-core/src/view/clock_page/tests.rs 3 -- a clock identity made from the documentation MAC range (RFC 7042)
-match 00-00-5e-ff-fe-00-53-0a crates/anyway-route-core/src/view/clock_page/tests.rs 5 -- a clock identity made from the documentation MAC range (RFC 7042)
-match 00-00-5e-ff-fe-00-53-0b crates/anyway-route-core/src/view/clock_page/tests.rs 2 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-core/src/view/clock_page/tests.rs 2 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-0a crates/anyway-route-core/src/view/clock_page/tests.rs 9 -- a clock identity made from the documentation MAC range (RFC 7042)
+match 00-00-5e-ff-fe-00-53-0b crates/anyway-route-core/src/view/clock_page/tests.rs 3 -- a clock identity made from the documentation MAC range (RFC 7042)
 match 00-00-5e-ff-fe-00-53-01 crates/anyway-route-core/src/view/sample.rs 1 -- a clock identity made from the documentation MAC range (RFC 7042)
 match 00-00-5e-ff-fe-00-53-01 words/about.json 1 -- a clock identity made from the documentation MAC range (RFC 7042)
+match studio.local crates/anyway-route-app/src/control/swaps.rs 2 -- an invented host name: a device typed by its name, in the tests of the app's list
+match nstudio.local crates/anyway-route-app/src/control/swaps.rs 1 -- the same after a line break written as \n

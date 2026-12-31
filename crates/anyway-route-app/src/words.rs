@@ -885,7 +885,7 @@ pub(crate) mod tests {
             places.extend([
                 ("identity", "00-00-5E-FF-FE-00-53-01"),
                 ("within", "100 ns"),
-                ("address", "192.168.100.100:65000"),
+                ("address", "198.51.100.100:65000"),
                 ("all", "64"),
             ]);
             places.push(("domain", "127"));

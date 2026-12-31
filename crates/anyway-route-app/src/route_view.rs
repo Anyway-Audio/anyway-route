@@ -14,7 +14,8 @@ use anyway_route_core::view::status::{Status, StatusKind};
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
-    alerts, clock_page, device_page, fold, location, lock, sample, trace, trace_view, tree, Device,
+    alerts, clock_page, device_page, fold, listen_page, location, lock, sample, trace, trace_view,
+    tree, Device,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -240,6 +241,12 @@ impl RouteView {
     /// Every engine's alerts, fail first, then newest.
     pub fn alerts(&self) -> String {
         to_json(&alerts::alert_list(&self.devices))
+    }
+
+    /// The Listen page (`listen_page::ListenPage`): the channels and pairs that this phone can play,
+    /// each with what a press gives each ear, and what plays now.
+    pub fn listen_page(&self) -> String {
+        to_json(&listen_page::listen_page(&self.matrix))
     }
 
     /// The clock page (`clock_page::ClockPage`): whether everyone keeps one time, who leads, who

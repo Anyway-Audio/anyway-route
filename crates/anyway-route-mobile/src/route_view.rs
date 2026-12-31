@@ -69,6 +69,12 @@ impl RouteView {
         self.0.alerts()
     }
 
+    /// The Listen page, as JSON (`ListenPage`): the channels and stereo pairs that this phone can
+    /// play, each with what a press gives each ear (`left`, `right`), and what plays now.
+    pub fn listen_page(&self) -> String {
+        self.0.listen_page()
+    }
+
     /// The clock page, as JSON (`ClockPage`): whether everyone keeps one time, who leads, who
     /// follows and how far off, and who does not say. Every word of it is in it, headings too.
     pub fn clocks(&self) -> String {

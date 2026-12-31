@@ -9,6 +9,12 @@ listed at its end.
 
 ## Unreleased
 
+### Added: the Listen page in the apps' core
+
+- **Listen**, a page of its own for the iPhone app: a row for each channel or stereo pair that can be heard, under the
+  device that sends it, and what plays now. One press plays it, in every state of the lock. Two channels are a pair by
+  their names ("Keys L", "Keys R"), or as the only two of a stream that nobody named. (The app does not show it yet.)
+
 ### Added: the clocks in the apps
 
 - **Clock**, a page of the desktop app beside its engines (and in the menu **Engine**), and in the core for the

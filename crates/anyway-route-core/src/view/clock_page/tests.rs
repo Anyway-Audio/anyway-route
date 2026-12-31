@@ -367,7 +367,7 @@ fn everyone_is_said_only_where_everyone_says_so() {
     ]);
     assert_eq!(p.title, "All 4 that report are in step");
     assert_eq!(p.lines, ["Old does not report its clock."]);
-    // One that reports is not locked: the count leaves out the one that never reports.
+    // One that reports is not locked: it is named, and nothing is counted.
     let mut far = follows("Far", SKY, 1);
     entry(&mut far).locked = false;
     let p = page(&[
@@ -377,8 +377,8 @@ fn everyone_is_said_only_where_everyone_says_so() {
         far,
         old(),
     ]);
-    assert_eq!(p.title, "3 of 4 in step");
-    // The same where one that reports does not answer.
+    assert_eq!((p.title.as_str(), p.ok), ("Far is not in step", false));
+    // One that reports does not answer: the count leaves out the one that never reports.
     let mut away = follows("Far", SKY, 1);
     away.reachable = false;
     let p = page(&[leads("Desk", SKY, 6), follows("Amp", SKY, 1), away, old()]);
