@@ -23,6 +23,15 @@ listed at its end.
   device that sends it, and what plays now. One press plays it, in every state of the lock. Two channels are a pair by
   their names ("Keys L", "Keys R"), or as the only two of a stream that nobody named. (The app does not show it yet.)
 
+### Changed: clearer screens in the iPhone and iPad app
+
+- **Start screen** while no device is known: what to install and where, this phone's network, when it last searched, and
+  the ways to add a device. When the system refuses the local network, a screen says so and opens Settings.
+- What waits for **Take** is one line at the bottom, with **Cancel** and **List**.
+- **Device page:** its sends and receives first; name and location, clock and details below, closed until pressed.
+- **Alerts** say the fault, the device and output, since when, and the source, each with one button. After a take that
+  failed in part, the list says first what failed and why, with **Plan again** under it.
+
 ### Added: Undo after a take, and a take that is whole on each device
 
 - **Undo**, beside the line that says how a take went: one press puts back what the take changed, on every device.

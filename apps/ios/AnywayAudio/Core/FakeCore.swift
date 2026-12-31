@@ -237,6 +237,52 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
+    // MARK: A take partly refused
+
+    /// The list is of a take of which one change failed: for tests and pictures.
+    var refusedTake: Bool {
+        get { lock.withLock { refusedList } }
+        set { lock.withLock { refusedList = newValue } }
+    }
+    private var refusedList = false
+
+    func shownList(_ list: LockList?) -> LockList? {
+        guard refusedTake else { return list }
+        func taken(_ out: String, _ what: String, _ was: String) -> LockList.Step {
+            .init(heading: "Taken 3", out: out, what: what, mark: "", red: "", after: "Previous: \(was)", also: "", cancel: "")
+        }
+        return LockList(title: "3 of 4 taken", sub: "1 of 4 changes failed", again: "Plan again", steps: [
+            .init(heading: "Wedges", out: "Wedges 1", what: "Vocal", mark: "", red: "No response from Wedges (192.0.2.44).",
+                  after: "Current route not confirmed.", also: "", cancel: ""),
+            taken("Front of house 1", "Music L", "Keys L"),
+            taken("Front of house 2", "Music R", "Keys R"),
+            taken("Lobby Pi 1", "Talkback", "none"),
+        ])
+    }
+
+    /// The approved picture's two alerts in the sample's place: for pictures.
+    var picturedAlerts: Bool {
+        get { lock.withLock { pictured } }
+        set { lock.withLock { pictured = newValue } }
+    }
+    private var pictured = false
+
+    func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem] {
+        guard picturedAlerts, let base = alerts.first else { return alerts }
+        func made(_ level: String, _ title: String, _ place: String, _ source: String, _ detail: String,
+                  _ press: String, minutesAgo: UInt64) -> AlertItem {
+            let now = UInt64(Date().timeIntervalSince1970 * 1000)
+            return AlertItem(seq: minutesAgo, key: title, id: title, engineId: base.engineId, engineKey: base.engineKey,
+                             engine: place, engineKeeps: false, acked: false, level: level, text: title,
+                             since: now - minutesAgo * 60_000, about: title, subscription: nil, opens: base.opens,
+                             title: title, where: place, source: source, detail: detail, press: press)
+        }
+        return [
+            made("fail", "No audio received", "Lobby Pi · Line L", "Source: Playback Mac, Music L", "No packets.", "Trace", minutesAgo: 1),
+            made("warn", "PTP clock not locked", "Front of house", "", "No PTP leader received. Dropouts possible.", "Clock", minutesAgo: 4),
+        ]
+    }
+
     // MARK: Saved sets and Undo
 
     /// The last take can be undone: for tests.
@@ -390,6 +436,18 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func devices() -> [DeviceRow] { lock.withLock { rows } }
 
+    /// No device known at all: for tests of the start screen.
+    func forgetAll() {
+        lock.withLock { rows = [] }
+    }
+
+    /// A search stays under way while true: for tests.
+    var holdSearch: Bool {
+        get { lock.withLock { searchHeld } }
+        set { lock.withLock { searchHeld = newValue } }
+    }
+    private var searchHeld = false
+
     /// The device list's foot line, as the core's `devices_note` gives it (nil: none).
     var note: String? {
         get { lock.withLock { noteText } }
@@ -436,7 +494,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         set { lock.withLock { searchingNow = newValue } }
     }
     private var searchingNow = false
-    func isSearching() -> Bool { searching }
+    func isSearching() -> Bool { holdSearch || searching }
 
     /// When each device the fake lost was last reached, as the panel says it ("18:42").
     private var lostAt: [String: String] = [:]

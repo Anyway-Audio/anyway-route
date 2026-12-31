@@ -20,6 +20,9 @@ struct DevicePageView: View {
     /// that there is more to the side.
     @ScaledMetric(relativeTo: .body) private var scaledGroupWidth: CGFloat = 168
     @State private var width: CGFloat = 0
+    /// The lines at the foot that are open.
+    @State private var open: Set<Fold> = []
+    private enum Fold: String { case name = "Name and location", clock = "Clock", details = "Details" }
     private var groupWidth: CGFloat { min(scaledGroupWidth, max(width - 40, 120)) }
     /// The page is scrolled: what goes under the head fades there.
     @State private var scrolled = false
@@ -33,7 +36,7 @@ struct DevicePageView: View {
         let page = state.page
         VStack(alignment: .leading, spacing: 0) {
             HeaderView(model: model, page: true)
-            crumb(page?.name)
+            crumb()
             if let problem = model.problem {
                 Text(problem).pageText().foregroundStyle(Style.attention).padding(.top, Style.unit)
             } else if !model.fieldHint.isEmpty {
@@ -70,6 +73,7 @@ struct DevicePageView: View {
                 // Opened from a clock link: at its clock (UX standard 8.5).
                 guard model.clockShown == state.id, state.page != nil else { return }
                 model.clockShown = nil
+                open.insert(.clock)
                 try? await Task.sleep(for: .milliseconds(50))
                 proxy.scrollTo("clock", anchor: .top)
             }
@@ -86,6 +90,8 @@ struct DevicePageView: View {
         .onChange(of: model.fieldsOpen) { focus = nil }
         .onAppear {
             model.pageOpened()
+            // A location left with its question open is asked again: its line is open.
+            if model.unsavedLocation[state.id] != nil { open.insert(.name) }
             state.appear()
         }
         .onDisappear {
@@ -99,6 +105,7 @@ struct DevicePageView: View {
         .task {
             let defaults = UserDefaults.standard
             guard defaults.bool(forKey: "fake-core"), let typed = defaults.string(forKey: "open-typed") else { return }
+            open.insert(.name)
             state.type(.location, typed)
             if defaults.bool(forKey: "open-submit") { state.submit(.location) }
         }
@@ -134,59 +141,121 @@ struct DevicePageView: View {
         .buttonStyle(.plain)
     }
 
-    /// `Matrix / {name}`: the way back.
-    private func crumb(_ name: String?) -> some View {
+    /// The way back.
+    private func crumb() -> some View {
+        Button {
+            model.pane = .matrix
+            model.devicePath = []
+        } label: {
+            Text("← Matrix")
+                .smallCaps()
+                .frame(minWidth: Style.target, minHeight: Style.target, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Style.mute)
+        .accessibilityLabel("Matrix")
+    }
+
+    /// What it sends and receives first; the rest behind a line each, open at a press.
+    @ViewBuilder
+    private func content(_ page: DevicePage) -> some View {
+        head(page)
+        section("Sends") { lines(page.sendLines) }
+        section("Receives") { lines(page.receiveLines) }
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: Style.unit / 2) {
-                Button {
-                    model.pane = .matrix
-                    model.devicePath = []
-                } label: {
-                    Text("Matrix")
-                        .smallCaps()
-                        .underline()
-                        .frame(minWidth: Style.target, minHeight: Style.target, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                if let name {
-                    Text(verbatim: "/ \(name)").smallCaps().lineLimit(1)
-                }
+            hairline
+            fold(.name, [page.name, page.location]) { naming(page) }
+            fold(.clock, [clockWords(page)]) { clock(page.clock) }.id("clock")
+            fold(.details, [fact(page, "Version"), fact(page, "Model")]) { details(page) }
+        }
+        .padding(.top, Style.unit * 4)
+    }
+
+    private func fact(_ page: DevicePage, _ label: String) -> String {
+        page.facts.first { $0.label == label && $0.value != "—" }?.value ?? ""
+    }
+
+    private func clockWords(_ page: DevicePage) -> String {
+        page.clock.rows.first { $0.label == "Clock" }?.value ?? ""
+    }
+
+    /// The name, then where it is, its state and its clock: the core's words.
+    private func head(_ page: DevicePage) -> some View {
+        VStack(alignment: .leading, spacing: Style.unit / 2) {
+            Text(verbatim: page.name).font(.title.bold()).accessibilityAddTraits(.isHeader)
+            let under = [page.location, fact(page, "State"), clockWords(page)].filter { !$0.isEmpty }
+            if !under.isEmpty {
+                Text(verbatim: under.joined(separator: " · ")).pageText().foregroundStyle(Style.mute)
             }
-            .foregroundStyle(Style.mute)
+            if !page.why.isEmpty {
+                Text(verbatim: "Read only · \(page.why)").pageText().foregroundStyle(Style.mute)
+            }
+        }
+        .padding(.top, Style.unit)
+    }
+
+    private func section(_ title: String, @ViewBuilder _ inside: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: title).smallCaps().foregroundStyle(Style.mute)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Style.unit * 3)
+                .padding(.bottom, Style.unit)
+            Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
+            inside()
+        }
+    }
+
+    private func fold(_ fold: Fold, _ summary: [String], @ViewBuilder _ inside: () -> some View) -> some View {
+        let shown = open.contains(fold)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                focus = nil
+                open.formSymmetricDifference([fold])
+            } label: {
+                HStack(spacing: Style.unit) {
+                    Text(verbatim: fold.rawValue).pageText(weight: .bold).fixedSize()
+                    Spacer(minLength: 0)
+                    if !shown {
+                        Text(verbatim: summary.filter { !$0.isEmpty }.joined(separator: fold == .name ? ", " : " · "))
+                            .pageText().foregroundStyle(Style.mute).lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(fold.rawValue)
+            .accessibilityValue(shown ? "Open" : "Closed")
+            if shown { inside().padding(.bottom, Style.unit * 2) }
             hairline
         }
     }
 
     @ViewBuilder
-    private func content(_ page: DevicePage) -> some View {
-        block("Device", first: true) {
-            if !page.why.isEmpty {
-                Text(verbatim: "Read only · \(page.why)").pageText().foregroundStyle(Style.mute)
-                    .padding(.bottom, Style.unit)
-            } else if state.unlocked, !page.adminWhy.isEmpty {
-                // Routes, but the name and location need an admin: the core's words.
-                Text(verbatim: "Name and location read only · \(page.adminWhyReason)").pageText()
-                    .foregroundStyle(Style.mute)
-                    .padding(.bottom, Style.unit)
-            }
-            row("Name") { field(.name, "Name") }
-                .accessibilityElement(children: state.editable ? .contain : .combine)
+    private func naming(_ page: DevicePage) -> some View {
+        if state.unlocked, !page.adminWhy.isEmpty, page.why.isEmpty {
+            // Routes, but the name and location need an admin: the core's words.
+            Text(verbatim: "Name and location read only · \(page.adminWhyReason)").pageText()
+                .foregroundStyle(Style.mute)
+                .padding(.bottom, Style.unit)
+        }
+        row("Name") { field(.name, "Name") }
+            .accessibilityElement(children: state.editable ? .contain : .combine)
+        hairline
+        row("Location") { location }
+            .accessibilityElement(children: state.editable ? .contain : .combine)
+    }
+
+    @ViewBuilder
+    private func details(_ page: DevicePage) -> some View {
+        ForEach(Array(page.facts.enumerated()), id: \.offset) { _, fact in
+            row(fact.label) { value(fact) }
+                .accessibilityElement(children: .combine)
             hairline
-            row("Location") { location }
-                .accessibilityElement(children: state.editable ? .contain : .combine)
-            hairline
-            ForEach(Array(page.facts.enumerated()), id: \.offset) { _, fact in
-                row(fact.label) { value(fact) }
-                    .accessibilityElement(children: .combine)
-                hairline
-            }
         }
         block("Inputs") { ports(page.inputGroups, output: false) }
         block("Outputs") { ports(page.outputGroups, output: true) }
-        block("Sends") { lines(page.sendLines) }
-        block("Receives") { lines(page.receiveLines) }
-        block("Clock") { clock(page.clock) }.id("clock")
     }
 
     /// The core's clock rows: a label and its value each.
@@ -202,13 +271,12 @@ struct DevicePageView: View {
         }
     }
 
-    private func block(_ title: String, first: Bool = false, @ViewBuilder _ inside: () -> some View) -> some View {
+    private func block(_ title: String, @ViewBuilder _ inside: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !first { hairline.padding(.top, Style.unit * 4) }
             Text(title)
                 .font(.system(size: titleSize, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, Style.unit * 2)
+                .padding(.top, Style.unit * 3)
                 .padding(.bottom, Style.unit)
             inside()
         }
@@ -405,15 +473,15 @@ struct DevicePageView: View {
     }
 
     private func row(_ line: PageLine) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Style.unit) {
-            Text(line.name).pageText().foregroundStyle(Style.mute)
-                .frame(width: labelWidth, alignment: .leading)
-            if let mark = line.mark { TraceMark(kind: mark) }
-            Text(line.words).pageText()
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(line.name).pageText()
+            HStack(alignment: .firstTextBaseline, spacing: Style.unit) {
+                if let mark = line.mark { TraceMark(kind: mark) }
+                Text(line.words).pageText().foregroundStyle(Style.mute)
+            }
         }
         .multilineTextAlignment(.leading)
-        .padding(.vertical, Style.unit / 2)
-        .frame(minHeight: Style.cell)
+        .padding(.vertical, Style.unit)
+        .frame(maxWidth: .infinity, minHeight: Style.cell, alignment: .leading)
     }
 }

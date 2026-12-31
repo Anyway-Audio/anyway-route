@@ -212,6 +212,10 @@ protocol RouteCore: AnyObject, Sendable {
     func changeSets(_ what: String, _ arg: String) -> String
     /// Puts back what the last take changed; what became of it. Not on the main thread.
     func undo() -> String
+    /// The lock's list as it is shown.
+    func shownList(_ list: LockList?) -> LockList?
+    /// The alerts as they are shown.
+    func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem]
     /// Undo can be asked for.
     func undoOffered(_ lock: LockState) -> Bool
     /// The phone's link in a word.
@@ -313,6 +317,8 @@ extension RouteCore {
     func sets(_ what: String, _ arg: String) -> String { "{}" }
     func changeSets(_ what: String, _ arg: String) -> String { "{}" }
     func undo() -> String { "" }
+    func shownList(_ list: LockList?) -> LockList? { list }
+    func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem] { alerts }
     func undoOffered(_ lock: LockState) -> Bool { lock.undo }
     func listenPage(_ screen: ScreenData) -> ListenPage { screen.listenPage() }
     /// A core with no levels (the tests' stand-ins).

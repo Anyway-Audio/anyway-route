@@ -273,6 +273,7 @@ final class ScreenModel {
         if fake, defaults.string(forKey: "open-view") == "listen" { pane = .listen }
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         if fake, defaults.string(forKey: "open-view") == "clock" { pane = .clock }
+        if fake, defaults.bool(forKey: "fake-refused-take") { lockListShown = true }
         if fake, defaults.bool(forKey: "fake-undo") { (core as? FakeCore)?.undoable = true }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
@@ -306,7 +307,7 @@ final class ScreenModel {
         if traced != nil, trace == nil { closeTrace() }
         drawTree()
         hereDevices = whole.devices()
-        alerts = whole.alerts()
+        alerts = core.shownAlerts(whole.alerts())
         link = core.linkWord()
         linkSummary = core.linkSummary()
         listenNote = core.listenNote()
@@ -674,10 +675,12 @@ final class ScreenModel {
         if wasOpen != fieldsOpen { lockTurns += 1 }
         if was.mode != now.mode { callout = nil }
         if !now.done.isEmpty { lastSaid = now.done }
-        let list = lockListShown ? lock.list() : nil
+        let list = lockListShown ? core.shownList(lock.list()) : nil
         if list != lockList { lockList = list }
         let undo = core.undoOffered(now)
         if undo != undoOffered { undoOffered = undo }
+        let waiting = now.planned ? lock.list()?.steps.count ?? 0 : 0
+        if waiting != plannedCount { plannedCount = waiting }
     }
 
     /// The lock of the device page that is open: Locked or Edit, never Direct, since nothing there is
@@ -774,6 +777,9 @@ final class ScreenModel {
             }
         }
     }
+
+    /// How many changes wait for TAKE: the core's list's lines.
+    private(set) var plannedCount = 0
 
     // MARK: Saved sets and Undo
 

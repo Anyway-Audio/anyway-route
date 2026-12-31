@@ -69,15 +69,32 @@ final class LayoutUITests: XCTestCase {
         return row.minY
     }
 
-    /// The height for rows under the grid's head, down to the window's foot.
+    /// Where the rows end: the top of the planned line, else the window's foot.
+    private func isTurned(_ app: XCUIApplication) -> Bool {
+        let window = app.windows.firstMatch.frame
+        return window.width > window.height
+    }
+
+    private func foot(_ app: XCUIApplication, turned: Bool) -> CGFloat {
+        let window = app.windows.firstMatch.frame
+        let cancel = app.buttons["Cancel"]
+        guard app.descendants(matching: .any).matching(identifier: "planned-bar").firstMatch.exists, cancel.exists else {
+            return window.maxY
+        }
+        // The line's words stand in its middle and reach 44 pt, over its edge where it is drawn
+        // lower: half its height (turned 36 pt, else 60) and the 2 pt rule.
+        return cancel.frame.midY - (turned ? 20 : 32)
+    }
+
+    /// The height for rows under the grid's head, down to its foot.
     private func room(_ app: XCUIApplication) -> CGFloat {
-        app.windows.firstMatch.frame.maxY - firstRowTop(app)
+        foot(app, turned: isTurned(app)) - firstRowTop(app)
     }
 
     /// Swipes up until the scroll is at its end; then the last row stands whole at the grid's foot.
     private func lastRowComes(_ app: XCUIApplication, _ what: String) {
         let grid = app.scrollViews.firstMatch
-        let bottom = app.windows.firstMatch.frame.maxY
+        let bottom = foot(app, turned: isTurned(app))
         let first = rowLabels(app).map(\.maxY).max() ?? 0
         var before = first
         var moved = false

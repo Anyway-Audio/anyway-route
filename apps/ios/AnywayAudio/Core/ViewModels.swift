@@ -797,6 +797,35 @@ struct AlertItem: Decodable, Equatable, Sendable {
     let about: String
     let subscription: UInt32?
     let opens: Target
+    /// The facts, each in its place (the alerts sheet's; a device page's alerts have none).
+    var title: String? = nil
+    var `where`: String? = nil
+    /// "Source: Music", or "".
+    var source: String? = nil
+    var detail: String? = nil
+    /// The word on its button: "Trace", "Clock" or "Details".
+    var press: String? = nil
+
+    /// "Lobby Pi · Line L · since 14:01", with the date when that was not `today`; no time
+    /// when it is not known.
+    func place(today: Date = Date(), calendar: Calendar = .current) -> String {
+        let place = `where` ?? engine
+        guard since > 0 else { return place }
+        let at = Date(timeIntervalSince1970: Double(since) / 1000)
+        var time = at.formatted(.dateTime.hour().minute())
+        if !calendar.isDate(at, inSameDayAs: today) {
+            time = at.formatted(.dateTime.day().month(.abbreviated)) + " " + time
+        }
+        return "\(place) · since \(time)"
+    }
+
+    /// The source and what else is known, on one line.
+    var known: String {
+        let parts = [source ?? "", detail ?? ""].filter { !$0.isEmpty }
+        return parts.enumerated().map { n, part in
+            n < parts.count - 1 && !part.hasSuffix(".") ? part + "." : part
+        }.joined(separator: " ")
+    }
 }
 
 struct Fact: Decodable, Equatable, Sendable {
