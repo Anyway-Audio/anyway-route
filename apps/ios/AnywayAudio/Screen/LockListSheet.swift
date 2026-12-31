@@ -19,8 +19,14 @@ struct LockListSheet: View {
                 }
                 Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
                 if let list = model.lockList {
+                    // What failed comes first, and "Plan again" right under it.
+                    let failed = list.steps.lastIndex { !$0.red.isEmpty }
                     if !list.sub.isEmpty {
-                        Text(verbatim: list.sub).pageText().foregroundStyle(Style.mute).padding(.vertical, Style.unit)
+                        if failed != nil, !model.lockState.planned {
+                            Text(verbatim: list.sub).font(.title.bold()).padding(.vertical, Style.unit * 2)
+                        } else {
+                            Text(verbatim: list.sub).pageText().foregroundStyle(Style.mute).padding(.vertical, Style.unit)
+                        }
                     }
                     ForEach(Array(list.steps.enumerated()), id: \.offset) { n, step in
                         if n == 0 || list.steps[n - 1].heading != step.heading {
@@ -31,14 +37,27 @@ struct LockListSheet: View {
                         }
                         line(n, step)
                         Rectangle().fill(Style.lineColor).frame(height: Style.line)
+                        if n == failed, !list.again.isEmpty { planAgain(list.again) }
                     }
-                    if !list.again.isEmpty { button(list.again) { model.planAgain() } }
+                    if failed == nil, !list.again.isEmpty { planAgain(list.again) }
                 }
             }
             .padding(.horizontal, Style.margin)
             .padding(.top, Style.unit)
         }
         .buttonStyle(.plain)
+    }
+
+    private func planAgain(_ word: String) -> some View {
+        Button { model.planAgain() } label: {
+            Text(verbatim: word.uppercased()).smallCaps(weight: .bold).textCase(nil)
+                .foregroundStyle(Style.background)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(Color.primary)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(verbatim: word))
+        .padding(.vertical, Style.unit * 2)
     }
 
     private func button(_ word: String, _ action: @escaping () -> Void) -> some View {
@@ -53,7 +72,11 @@ struct LockListSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: [step.out, step.what].filter { !$0.isEmpty }.joined(separator: " ← ")).pageText(weight: .bold)
                 if !step.red.isEmpty { Text(verbatim: step.red).pageText().foregroundStyle(Style.attention) }
-                if !step.after.isEmpty { Text(verbatim: step.after).pageText().foregroundStyle(Style.mute) }
+                // Under what failed, what follows from it is red too.
+                if !step.after.isEmpty {
+                    Text(verbatim: step.after).pageText()
+                        .foregroundStyle(step.red.isEmpty ? Style.mute : Style.attention)
+                }
                 if !step.also.isEmpty { Text(verbatim: step.also).pageText() }
             }
             .accessibilityElement(children: .combine)

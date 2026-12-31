@@ -47,6 +47,8 @@ struct AnywayAudioApp: App {
         if gone > 0 { (core as? FakeCore)?.addGone(gone) }
         // UI tests: the start screen.
         if UserDefaults.standard.bool(forKey: "fake-empty") { (core as? FakeCore)?.forgetAll() }
+        if UserDefaults.standard.bool(forKey: "fake-refused-take") { (core as? FakeCore)?.refusedTake = true }
+        if UserDefaults.standard.bool(forKey: "fake-alerts") { (core as? FakeCore)?.picturedAlerts = true }
         let changes = CoreChanges()
         core.setObserver(changes)
         let found = DevicesModel(core: core, changes: changes)

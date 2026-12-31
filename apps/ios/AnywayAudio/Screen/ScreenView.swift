@@ -363,7 +363,8 @@ private extension View {
     }
 }
 
-/// Every alert, in the core's order; a tap opens what it is about.
+/// Every alert, in the core's order: the fault, where and since when, what is known, and its
+/// button.
 private struct AlertsSheet: View {
     let model: ScreenModel
 
@@ -371,7 +372,8 @@ private struct AlertsSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text("Alerts").smallCaps(weight: .bold).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: model.alerts.isEmpty ? "ALERTS" : "ALERTS \(model.alerts.count)")
+                        .smallCaps(weight: .bold).textCase(nil).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button { model.alertsShown = false } label: {
                         Text("Close").smallCaps().frame(minWidth: Style.target, minHeight: Style.target)
@@ -383,9 +385,11 @@ private struct AlertsSheet: View {
                     Text("—").pageText().foregroundStyle(Style.mute).padding(.vertical, Style.unit)
                 }
                 ForEach(Array(model.alerts.enumerated()), id: \.offset) { _, alert in
-                    Button { model.openAlert(alert) } label: { row(alert) }
+                    row(alert)
                     Rectangle().fill(Style.lineColor).frame(height: Style.line)
                 }
+                Text("Alerts clear when the fault ends.").pageText().foregroundStyle(Style.mute)
+                    .padding(.vertical, Style.unit * 2)
             }
             .padding(.horizontal, Style.margin)
             .padding(.top, Style.unit)
@@ -394,18 +398,22 @@ private struct AlertsSheet: View {
     }
 
     private func row(_ alert: AlertItem) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: Style.unit) {
-                Text(alert.level).foregroundStyle(Style.levelColor(alert.level))
-                Text(alert.engine)
+        VStack(alignment: .leading, spacing: Style.unit / 2) {
+            Text(verbatim: alert.title ?? alert.about).font(.title3.bold())
+                .foregroundStyle(alert.level == "fail" ? Style.levelColor(alert.level) : Color.primary)
+            Text(verbatim: alert.place()).pageText().foregroundStyle(Style.mute)
+            if !alert.known.isEmpty { Text(verbatim: alert.known).pageText().foregroundStyle(Style.mute) }
+            Button { model.openAlert(alert) } label: {
+                Text(verbatim: (alert.press ?? "Details").uppercased()).smallCaps().textCase(nil)
+                    .padding(.horizontal, Style.unit * 2)
+                    .frame(minHeight: Style.cell + Style.unit)
+                    .border(Color.primary, width: Style.line)
+                    .frame(minHeight: Style.target)
+                    .contentShape(Rectangle())
             }
-            .smallCaps()
-            Text(alert.about).pageText(weight: .bold)
-            Text(alert.text).pageText()
+            .accessibilityLabel(Text(verbatim: alert.press ?? "Details"))
         }
-        .multilineTextAlignment(.leading)
-        .padding(.vertical, Style.unit)
-        .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
-        .contentShape(Rectangle())
+        .padding(.vertical, Style.unit * 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

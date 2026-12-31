@@ -84,4 +84,17 @@ final class ScreensUITests: XCTestCase {
             XCTAssertTrue(app.textFields["Name"].exists)
         }
     }
+
+    func testAlertsAndARefusedTake() {
+        looks("alerts", ["-fake-alerts", "YES"]) { app in
+            let alerts = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alerts,")).firstMatch
+            XCTAssertTrue(alerts.waitForExistence(timeout: 10))
+            alerts.tap()
+            XCTAssertTrue(app.staticTexts["Alerts clear when the fault ends."].waitForExistence(timeout: 5))
+        }
+        looks("refused", ["-fake-refused-take", "YES"]) { app in
+            XCTAssertTrue(app.buttons["Plan again"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["1 of 4 changes failed"].exists)
+        }
+    }
 }

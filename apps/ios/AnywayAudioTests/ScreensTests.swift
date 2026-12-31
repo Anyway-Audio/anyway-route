@@ -91,4 +91,27 @@ struct ScreensTests {
         #expect(LocalNetwork.words(kind: .wiredEthernet, address: "192.0.2.23") == "Ethernet, 192.0.2.23")
         #expect(LocalNetwork.words(kind: nil, address: nil) == "no network")
     }
+
+    @Test func anAlertSaysWhereAndSinceWhen() throws {
+        let core = FakeCore()
+        let alert = try #require(core.screen().alerts().first)
+        print("ALERTFACTS \(alert.title ?? "nil") | \(alert.`where` ?? "nil") | \(alert.press ?? "nil") | \(alert.source ?? "") | \(alert.detail ?? "") | \(alert.since) | \(alert.level) | \(alert.text)")
+        #expect(alert.title?.isEmpty == false)
+        #expect(alert.press != nil && alert.`where`?.isEmpty == false)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        var a = alert
+        a.`where` = "Lobby Pi · Line L"
+        a.source = "Source: Music"
+        a.detail = "No packets."
+        #expect(a.known == "Source: Music. No packets.")
+        let at = Date(timeIntervalSince1970: Double(a.since) / 1000)
+        if a.since > 0 {
+            #expect(a.place(today: at, calendar: calendar) == "Lobby Pi · Line L · since " + at.formatted(.dateTime.hour().minute()))
+            #expect(a.place(today: at.addingTimeInterval(3 * 86_400), calendar: calendar).contains(
+                at.formatted(.dateTime.day().month(.abbreviated))))
+        } else {
+            #expect(a.place() == "Lobby Pi · Line L")
+        }
+    }
 }
