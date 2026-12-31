@@ -969,7 +969,7 @@ mod tests {
         lock.give_up();
         let s = value(&lock.state(&view));
         assert_eq!((&s["mode"], &s["failed"]), (&"locked".into(), &true.into()));
-        assert_eq!(value(&lock.list())["again"], "Plan 1 again");
+        assert_eq!(value(&lock.list())["again"], "Plan again");
         lock.again(&view);
         assert_eq!(value(&lock.state(&view))["word"], "Take 1");
     }

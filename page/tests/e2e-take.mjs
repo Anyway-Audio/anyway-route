@@ -146,7 +146,7 @@ export async function takes(browser, t) {
   const planned = ["Mix 2 → Stagebox A Out 2 coming", "Stage 1 → Console Out 1 going", "Vox 1 → Console Out 1 coming", "Vox 2 → Front fill amp Out 1 coming"];
   ok(same(await page.marks(), planned), `take: the grid shows them, what goes off with what comes on (${JSON.stringify(await page.marks())})`);
   const listed = await page.list();
-  ok(listed?.in === "trace" && listed.text.startsWith("3 planned CANCEL Nothing changes until TAKE. CONSOLE OUT 1 Vox · 1 In 1 was Stage · 1 In 1"), `take: the list stands beside the grid (${JSON.stringify(listed)})`);
+  ok(listed?.in === "trace" && listed.text.startsWith("3 planned CANCEL Nothing changes until TAKE. CONSOLE OUT 1 Vox · 1 In 1 Previous: Stage · 1 In 1"), `take: the list stands beside the grid (${JSON.stringify(listed)})`);
   const spoken = await browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].filter((b) => b.title !== b.getAttribute('aria-label')).map((b) => b.getAttribute('aria-label'))`);
   ok(spoken.length === 4 && spoken.some((x) => /^Vox 1 → Console Out 1: off, planned on$/.test(x)) && spoken.some((x) => /^Stage 1 → Console Out 1: on, .*, planned off$/.test(x)), `take: a crosspoint's name says what is planned (${JSON.stringify(spoken)})`);
   ok((await page.box("#lock")).width === width, "take: the button is as wide whatever it says");
@@ -202,7 +202,7 @@ export async function takes(browser, t) {
   await said(cb, ["Mix 2", "off", "Stage 2", "Mix 2", "Vox 2", "off"], "their change stands, the rest is taken");
   l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()));
   const not = await page.list();
-  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed since\. Now on Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 was off PLAN 1 AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
+  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed since Current: Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 Previous: none PLAN AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
   await t.pressOn(browser, "#trace p.tools button");
   await page.says("Take 1");
   await sleep(900);
@@ -258,19 +258,19 @@ export async function takes(browser, t) {
   ok((await page.word()) === "Locked", "take: locked while an engine has not answered");
   l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()), 60000);
   const gone = await page.list();
-  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Front fill amp ← Stage · 2 In 2/.test(gone?.text) && !/Stays|Now/.test(gone.text), `take: one engine did not answer: it is named, and nothing is said of what it plays (${JSON.stringify([l.line, gone])})`);
+  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Front fill amp ← Stage · 2 In 2/.test(gone?.text) && !/Current: /.test(gone.text), `take: one engine did not answer: it is named, and nothing is said of what it plays (${JSON.stringify([l.line, gone])})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, "take-part-failed.png"));
   C.child.kill("SIGCONT");
   await page.read(3);
   // What it does with the calls it finds on waking is its own: the page says what is so, once it
   // has read the device again.
   const woke = Date.now();
-  const saysNow = async () => ((x) => (set(cc, 1) === "Stage 2" ? !x : /Stays off/.test(x?.text ?? "")))(await page.list());
+  const saysNow = async () => ((x) => (set(cc, 1) === "Stage 2" ? !x : /Current: off/.test(x?.text ?? "")))(await page.list());
   await until("the page says it", saysNow, 20000).catch(() => {});
   console.log(`     said ${Date.now() - woke} ms after it was read`);
   await sleep(300);
   const then = await page.list();
-  ok(set(cc, 1) === "Stage 2" ? !then : /Stays off/.test(then?.text ?? ""), `take: when it answers again the page says what it plays (${JSON.stringify([set(cc, 1), then])})`);
+  ok(set(cc, 1) === "Stage 2" ? !then : /Current: off/.test(then?.text ?? ""), `take: when it answers again the page says what it plays (${JSON.stringify([set(cc, 1), then])})`);
   await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
   await t.lockTo(browser, "locked");
   await clear();

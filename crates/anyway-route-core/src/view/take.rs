@@ -132,6 +132,21 @@ const SINCE: &str = " changed since";
 const FIELD: char = '\u{6}';
 const EDIT: char = '\u{7}';
 
+/// What an output played before, of an edit.
+fn previous(e: &Edit) -> String {
+    let was = match e.was.is_empty() {
+        true => "none",
+        false => &e.was_words,
+    };
+    ["Previous: ", was].concat()
+}
+
+/// Its engine gave no answer: "No response from Wedges (192.0.2.44)".
+fn no_response(e: &Edit) -> String {
+    let host = super::address_host(&e.device);
+    ["No response from ", &e.device_name, " (", host, ")"].concat()
+}
+
 /// One line of the list, under `heading` (a device, or how it went): `red` before `after`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListStep {
@@ -1642,7 +1657,7 @@ impl Take {
                 t.answered = true;
                 t.silent = error.starts_with("no answer");
                 t.error = if t.silent {
-                    "the device did not answer".into()
+                    no_response(&t.edit)
                 } else {
                     error.to_string()
                 };
@@ -1767,7 +1782,7 @@ impl Take {
             };
             let after = match e.out_of_it() {
                 true => String::new(),
-                _ => ["was ", &e.was_words, &e.note].concat(),
+                _ => previous(e) + &e.note,
             };
             // One that waits says why, as one that is out does.
             let after = if e.why.is_empty() {
@@ -1798,24 +1813,27 @@ impl Take {
         for taken in [false, true] {
             let n = self.last.iter().filter(|t| t.taken == taken).count();
             if !taken && n > 0 {
-                l.again = format!("Plan {n} again");
+                l.again = "Plan again".to_string();
+                if l.sub.is_empty() {
+                    l.sub = format!("{n} of {} changes failed", self.last.len());
+                }
             }
             for t in self.last.iter().filter(|t| t.taken == taken) {
                 let e = &t.edit;
                 let (mark, red, after) = if taken {
                     let mark = if e.on { "playing" } else { "none" };
-                    (mark, String::new(), ["was ", &e.was_words].concat())
+                    (mark, String::new(), previous(e))
                 } else {
                     let why = if t.error.is_empty() {
                         "not done"
                     } else {
                         &t.error
                     };
-                    let after = t.now.as_ref().map_or_else(String::new, |(p, w)| {
-                        // What it is to play: whether that is heard is not known here.
-                        let how = if *p == e.was { ". Stays " } else { ". Now " };
-                        [how, if p.is_empty() { "" } else { "on " }, w].concat()
-                    });
+                    // What it is to play: whether that is heard is not known here.
+                    let after = match &t.now {
+                        Some((_, w)) => ["Current: ", w].concat(),
+                        None => "Current route not confirmed.".to_string(),
+                    };
                     ("refused", why.to_string(), after)
                 };
                 l.steps.push(ListStep {

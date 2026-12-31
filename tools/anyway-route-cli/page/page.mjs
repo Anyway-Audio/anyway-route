@@ -1128,7 +1128,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "167677a304106428";
+export const PAGE_ID = "3863d3c276e001db";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -4316,8 +4316,8 @@ function start() {
     const sections = [];
     steps.forEach(([heading, kind, what, mark, red, after, cancel, also], n) => {
       if (sections.at(-1)?.heading !== heading) sections.push({ heading, steps: [] });
-      const parts = [red, red.endsWith(".") ? after.replace(/^\./, "") : after].filter(Boolean).map((words) => ({ words }));
-      const lines = [{ mark, problem: red !== "", parts }];
+      const lines = [{ mark, problem: red !== "", parts: [{ words: red || after }] }];
+      if (red && after) lines.push({ parts: [{ words: after }] });
       if (also) lines.push({ parts: [{ words: also }] });
       sections.at(-1).steps.push({ kind, what: [{ words: what }], lines, cancel, n });
     });

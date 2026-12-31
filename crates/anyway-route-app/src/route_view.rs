@@ -238,9 +238,9 @@ impl RouteView {
         }
     }
 
-    /// Every engine's alerts, fail first, then newest.
+    /// Every engine's alerts, fail first, then newest, each with its facts (`facts::AlertFacts`).
     pub fn alerts(&self) -> String {
-        to_json(&alerts::alert_list(&self.devices))
+        to_json(&alerts::facts::alert_facts(&self.devices))
     }
 
     /// The Listen page (`listen_page::ListenPage`): the channels and pairs that this phone can play,

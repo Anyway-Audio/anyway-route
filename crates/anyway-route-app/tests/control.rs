@@ -4247,7 +4247,7 @@ fn what_changed_since_it_was_planned_is_not_taken() {
         lock_list(&core)["title"] == "1 of 2 taken"
     });
     assert_eq!(lock_state(&core)["failed"], true);
-    assert_eq!(lock_list(&core)["again"], "Plan 1 again");
+    assert_eq!(lock_list(&core)["again"], "Plan again");
 }
 
 /// An engine that gives no answer to the question before its part: nothing is sent, then or
@@ -4271,7 +4271,8 @@ fn an_engine_that_does_not_answer_a_take_holds_no_other_and_makes_nothing_later(
     let l = lock_list(&core);
     let mut steps = l["steps"].as_array().unwrap().iter();
     let not = steps.find(|s| s["mark"] == "refused").unwrap();
-    assert_eq!(not["red"], "the device did not answer", "{l}");
+    assert_eq!(not["red"], "No response from Slow (127.0.0.1)", "{l}");
+    assert_eq!(l["sub"], "1 of 2 changes failed");
 }
 
 /// An engine that receives in a take and sends to another one of the same take: its own write, still
@@ -4402,7 +4403,7 @@ fn a_plan_and_what_became_of_a_take_are_kept_when_the_app_is_closed() {
         "{s}"
     );
     let l = lock_list(&core);
-    assert_eq!(l["steps"][0]["after"], ". Stays off", "{l}");
+    assert_eq!(l["steps"][0]["after"], "Current: off", "{l}");
     assert!(played_on(&face, 1).is_empty());
     core.lock().again(&core.route_view());
     press_take(&core, "Take 1");
@@ -4434,14 +4435,14 @@ fn what_an_engine_silent_at_the_take_plays_is_said_once_it_answers_again() {
     way.hangs(true);
     core.take();
     let step = || lock_list(&core)["steps"][0].clone();
-    assert_eq!(step()["red"], "the device did not answer");
+    assert_eq!(step()["red"], "No response from Slow (127.0.0.1)");
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(step()["after"], "", "nothing is known of it");
+    assert_eq!(step()["after"], "Current route not confirmed.");
     way.hangs(false);
     until("it is said what it plays", || {
-        step()["after"] == ". Stays off"
+        step()["after"] == "Current: off"
     });
-    assert_eq!(step()["red"], "the device did not answer");
+    assert_eq!(step()["red"], "No response from Slow (127.0.0.1)");
     assert!(way.none_ended());
 }
 
@@ -5911,7 +5912,7 @@ fn a_take_never_takes_off_what_somebody_put_there_since() {
     let step = steps.as_array().unwrap().iter().find(its).unwrap();
     let is = |key: &str| step[key].as_str().unwrap().to_string();
     assert!(is("red").contains("changed since"), "{step}");
-    assert!(is("after").contains("Now on Other"), "{step}");
+    assert!(is("after").contains("Current: Other"), "{step}");
     // The second press.
     core.lock().again(&core.route_view());
     until("TAKE", || {
