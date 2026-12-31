@@ -33,7 +33,7 @@ listed at its end.
 - Every engine that keeps sets keeps all of them (at most 64). One that was off is given what it missed when a page
   with Sets open and unlocked sees it again. A set changed on two screens at once is kept twice: "Show open (2)".
 - A set can be replaced, renamed, protected (it asks once more) and deleted; replacing and deleting can be undone.
-  All sets can be downloaded as one file, and loaded from it. (The apps do not have sets yet.)
+  All sets can be downloaded as one file, and loaded from it. The iPhone and iPad app has them too, but for the file and protecting.
 
 ### Added: the clocks in the apps
 
