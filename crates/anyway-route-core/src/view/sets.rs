@@ -12,6 +12,7 @@
 //! has it, which is said.
 
 pub mod book;
+pub mod panel;
 
 use std::collections::BTreeMap;
 

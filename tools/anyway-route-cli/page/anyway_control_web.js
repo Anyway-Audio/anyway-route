@@ -621,10 +621,7 @@ export class Lock {
         }
     }
     /**
-     * Bytes in and out. `list`: an engine's (`of`) answer to GetSets; `set`: its answer to GetSet
-     * (`of`: the engine and the edit, a line each), none when it gave none; `put`: number `of` of
-     * what is to be written, as PutSet's input; `file`: all sets as a file; `open`: a file.
-     * One byte answers the first two and `open`: whether it could be read.
+     * [`anyway_route_core::view::sets::panel::Panel::bytes`]
      * @param {string} what
      * @param {string} of
      * @param {Uint8Array | number[]} bytes
@@ -651,14 +648,7 @@ export class Lock {
         return v4;
     }
     /**
-     * `only` (`arg`: the engines there, a line each) and `wants` (what to read next: engine, set
-     * and edit, a line each) speak in lines. The rest in JSON: `list`; `one` (`id`, `scope`);
-     * `making` (`name`, `scope`): what a save would hold; `loading`: what the file opened would do;
-     * `recall` (`id`, `scope`). These change
-     * sets, and answer `{engines}`, what is to be written where (`sets_bytes`, `put`), or
-     * `{error}`: `save` (`name`, `scope`, `over`: also in the place of one of that name), `over`,
-     * `rename` (`name`), `protect`, `delete` (each `id`), `undo`, `sync`, `load`. They need
-     * `seed` (a random ID), `by` and `at`.
+     * [`anyway_route_core::view::sets::panel::Panel::say`]
      * @param {string} what
      * @param {RouteView} view
      * @param {string} arg
@@ -2325,4 +2315,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "3b3cd68708327c13";
+export const PAGE_ID = "faf35fcb916e8cae";

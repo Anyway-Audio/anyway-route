@@ -657,7 +657,7 @@ pub fn short_names(names: &str, chars: &str) -> String {
 #[wasm_bindgen]
 pub struct Lock {
     pub(crate) take: take::Take,
-    pub(crate) sets: crate::sets::Held,
+    pub(crate) sets: anyway_route_core::view::sets::panel::Panel,
 }
 
 #[wasm_bindgen]
