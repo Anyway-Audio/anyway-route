@@ -11,11 +11,8 @@
  * (MEASURE_PYTHON names the Python that has it). LATENCY_SECONDS: how long (20).
  */
 import { spawnSync } from "node:child_process";
-import { cable } from "./e2e-lines.mjs";
+import { cable, HERE, THERE } from "./e2e-lines.mjs";
 import { newSendPlan, portsOf, routePlan } from "../page.mjs";
-
-const TO = "192.0.2.1";
-const FROM = "192.0.2.2";
 
 export async function latency({ startEngine, checker, until, ok, pipewire, sleep, temp }) {
   if (!process.env.ANYWAY_ROUTE_PRIVATE_PIPEWIRE) throw new Error("run by scripts/test-pipewire-card.sh --run, on a private PipeWire");
@@ -40,12 +37,12 @@ export async function latency({ startEngine, checker, until, ok, pipewire, sleep
   // Two computers on a cable of their own, on PTP, as wired ones are; LATENCY_WIFI=1: on loopback,
   // each on its own clock, as over Wi-Fi.
   const wifi = process.env.LATENCY_WIFI === "1";
-  if (!wifi) cable([TO], temp);
+  if (!wifi) cable([HERE], temp);
   const place = (at, host) => (wifi ? { sound: false } : { sound: false, at, host });
-  const to = await startEngine("to", ["--card", "virtual"], wifi ? null : 8080, place(TO, ""));
+  const to = await startEngine("to", ["--card", "virtual"], wifi ? null : 8080, place(HERE, ""));
   const receiver = await checker(to);
   const before = new Set((await until("the receiver's card", () => { const p = ports("-i", "anyway_route.inputs"); return p.length ? p : null; }, 20000).catch(() => [])).map((p) => p.id));
-  const from = await startEngine("from", ["--card", "virtual", "--no-speakers"], wifi ? null : 8080, place(FROM, "sender"));
+  const from = await startEngine("from", ["--card", "virtual", "--no-speakers"], wifi ? null : 8080, place(THERE, "sender"));
   const sender = await checker(from);
   const card = await until("the sender's card", () => { const p = ports("-i", "anyway_route.inputs").filter((x) => !before.has(x.id)); return p.length ? p : null; }, 20000);
   for (const op of newSendPlan(sender.snapshot(), "Clicks", [1]).ops) await sender.call(op.method, op.args);

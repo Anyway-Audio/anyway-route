@@ -69,9 +69,9 @@ export async function onDemand(browser, t) {
 // --- made-up Dante devices
 
 // An engine lets in peers of private networks alone, and a documentation address is none.
-const HERE = "10.0.0.1";
+export const HERE = "10.0.0.1";
 /** A second computer: the desk of the pictures, the rack that takes the blocks over. */
-const THERE = "10.0.0.2";
+export const THERE = "10.0.0.2";
 const name = (parts) => Buffer.concat([...parts.map((p) => Buffer.concat([Buffer.from([Buffer.byteLength(p)]), Buffer.from(p)])), Buffer.from([0])]);
 const record = (owner, type, data, flush = true) => {
   const head = Buffer.alloc(10);
