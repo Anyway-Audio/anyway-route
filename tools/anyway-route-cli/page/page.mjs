@@ -13,7 +13,7 @@ export const LEVEL_LISTS = Object.freeze({
   outputs: "Meters/Output Levels",
 });
 export const MAX_LEVEL_ENGINES = 16;
-export const MATRIX_LEVELS = Object.freeze(["sends"]);
+export const MATRIX_LEVELS = Object.freeze(["sends", "receives"]);
 export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
 export const BEAT_MS = 250;
 export const BUSY_MS = 2000;
@@ -1089,7 +1089,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "858c5837dc9dc0d7";
+export const PAGE_ID = "cf2436adcf21c27d";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -3146,19 +3146,22 @@ function start() {
   let headSizes = null;
   const levels = new LevelBook();
   let meters = new Map();
-  function meter(key) {
-    const m = el("span", "lv");
+  let stripMeters = new Map();
+  function meter(key, into = meters, upright = false) {
+    const m = el("span", upright ? "lv up" : "lv");
     m.setAttribute("aria-hidden", "true");
-    meters.set(key, m);
+    into.set(key, m);
     paintMeter(key);
     return m;
   }
   function paintMeter(key) {
-    const m = meters.get(key);
-    if (!m) return;
     const code = levels.code(key);
-    m.dataset.l = code === 0 ? "none" : code === 1 ? "silent" : code === 255 ? "clip" : "on";
-    m.style.backgroundSize = code > 1 && code < 255 ? `${((code - 1) * 100) / 12}% 100%` : "";
+    for (const m of [meters.get(key), stripMeters.get(key)]) {
+      if (!m) continue;
+      m.dataset.l = code === 0 ? "none" : code === 1 ? "silent" : code === 255 ? "clip" : "on";
+      const full = `${((code - 1) * 100) / 12}%`;
+      m.style.backgroundSize = code > 1 && code < 255 ? (m.classList.contains("up") ? `100% ${full}` : `${full} 100%`) : "";
+    }
   }
   function paintTraceLevels() {
     for (const n of document.querySelectorAll("[data-level-of]")) text(n, `level ${levels.words(n.dataset.levelOf)}`);
@@ -3167,7 +3170,7 @@ function start() {
     if (network) network.wantLevels(document.hidden ? [] : traced !== null ? TRACE_LEVELS : MATRIX_LEVELS);
   }
   function nameLevel(b) {
-    attr(b, "aria-label", `${b.dataset.called}, sends: ${levels.words(b.dataset.levelName)}`);
+    attr(b, "aria-label", `${b.dataset.called}, ${b.dataset.receive ? "receives" : "sends"}: ${levels.words(b.dataset.levelName)}`);
   }
   ui.matrix.addEventListener("focusin", (ev) => {
     const b = ev.target.closest("button[data-level-name]");
@@ -3397,7 +3400,9 @@ function start() {
             nm.setAttribute("aria-label", c.ch.label);
             nm.type = "button";
             nm.dataset.receive = c.key;
-            th3.append(nm);
+            nm.dataset.called = c.ch.label;
+            nm.dataset.levelName = c.key;
+            th3.append(meter(c.key, meters, true), nm);
             h3.append(th3);
           }
         }
@@ -3480,13 +3485,14 @@ function start() {
   }
   const strip = el("div", "strip");
   strip.setAttribute("aria-hidden", "true");
-  const STRIP = 48;
+  const STRIP = 108;
   let stripSig = "";
   let touched = "";
   function drawStrip(columns, on) {
     strip.hidden = !on;
     if (!on) return;
     if (!strip.isConnected) ui.matrix.before(strip);
+    const corner = ui.matrix.querySelector("thead th.corner")?.getBoundingClientRect().width ?? 0;
     const runs = [];
     for (const c of columns) {
       const key = c.device ? c.device.key : c.key;
@@ -3495,36 +3501,41 @@ function start() {
       runs.at(-1).w += w;
       runs.at(-1).list.push([c, w]);
     }
-    const sig = JSON.stringify(runs.map((r) => [r.key, r.name, r.list.map(([c, w]) => [c.key, w])]));
+    const sig = JSON.stringify([corner, runs.map((r) => [r.key, r.name, r.list.map(([c, w]) => [c.key, w])])]);
     if (sig === stripSig) return placeStrip();
     stripSig = sig;
-    const pen = document.createElement("canvas").getContext("2d");
-    pen.font = `11px ${getComputedStyle(document.body).fontFamily}`;
-    const chars = Object.fromEntries([...new Set(runs.map((r) => `${r.name.toUpperCase()}${r.name}…`).join(""))].map((c) => [c, pen.measureText(c).width - 0.22]));
-    const names = JSON.parse(core.shortNames(JSON.stringify(runs.map((r) => [r.name, r.w - 3])), JSON.stringify(chars)));
+    stripMeters = new Map();
     const box = el("div", "in");
     const sc = el("div", "sc");
+    sc.style.width = `${corner}px`;
     sc.append(...axes());
     box.append(sc);
-    runs.forEach((r, i) => {
+    for (const r of runs) {
       const d = el("div", "d");
       const n = el("div", "ns");
       for (const [c, w] of r.list) {
-        const x = el("span", "", c.ch ? String(c.device.dante ? c.ch.n : c.ch.col.index) : "");
+        const x = el("span");
         x.style.width = `${w}px`;
-        if (c.ch) x.dataset.col = c.key;
+        if (c.ch) {
+          x.dataset.col = c.key;
+          x.append(meter(c.key, stripMeters, true), el("span", "v", String(c.device.dante ? c.ch.n : c.ch.short)));
+        }
         n.append(x);
       }
-      d.append(el("div", "nm", names[i]), n);
+      const nm = el("div", "nm");
+      nm.append(el("span", "vb", r.name));
+      nm.firstChild.style.maxWidth = `${Math.max(0, r.w - 4)}px`;
+      d.append(nm, n);
       box.append(d);
-    });
+    }
     strip.replaceChildren(box);
     placeStrip();
     touch(touched, false);
   }
   const placeStrip = () => {
     const wrap = ui.matrix.parentElement;
-    const under = strip.hidden ? 0 : Math.max(0, Math.round(ui.line.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top));
+    const top = () => Math.max(...[document.querySelector("header.top"), ui.line].map((e) => e.getBoundingClientRect().bottom));
+    const under = strip.hidden ? 0 : Math.max(0, Math.round(top() - wrap.getBoundingClientRect().top));
     strip.style.top = `${under}px`;
     strip.classList.toggle("on", !strip.hidden && wrap.scrollTop + under >= (ui.matrix.tHead?.offsetHeight ?? Infinity) - STRIP);
   };
@@ -6328,7 +6339,7 @@ function start() {
       }
     }
     updateMatrix(columns, rowList);
-    drawStrip(columns, small && !empty);
+    drawStrip(columns, !empty);
     drawLock();
     drawTrace();
     drawOrphans(view);
