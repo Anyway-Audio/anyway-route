@@ -4191,6 +4191,35 @@ fn sets_are_saved_on_every_engine_recalled_and_put_back() {
     );
 }
 
+/// The screen reads the sets at each change: read again with nothing new, they are no change, or it
+/// would read them without end.
+#[test]
+fn sets_read_again_with_nothing_new_are_no_change() {
+    struct Told(Arc<std::sync::atomic::AtomicUsize>);
+    impl anyway_route_app::CoreObserver for Told {
+        fn core_changed(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let dir = Folder::new("sets-again");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &face);
+    core.read_sets();
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    core.set_observer(Some(Box::new(Told(told.clone()))));
+    // Quiet for half a second, however often they are read meanwhile.
+    until("nothing is told", || {
+        let before = told.load(Ordering::Relaxed);
+        for _ in 0..10 {
+            core.read_sets();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        told.load(Ordering::Relaxed) == before
+    });
+    core.set_observer(None);
+}
+
 /// What somebody else changed since it was planned is not taken, and the rest is.
 #[test]
 fn what_changed_since_it_was_planned_is_not_taken() {

@@ -85,21 +85,25 @@ impl Sets {
             held(&self.read).retain(|id, _| there.iter().any(|k| k.0 == *id));
             let due = |k: &&(String, ReadAt)| held(&self.read).get(&k.0) != Some(&k.1);
             let due: Vec<_> = there.iter().filter(due).collect();
-            std::thread::scope(|s| {
-                for (id, at) in &due {
-                    s.spawn(move || match control.sets_of(id) {
-                        Ok(Some(heads)) => {
-                            held(&self.panel).book().listed(id, heads);
-                            held(&self.read).insert(id.clone(), *at);
-                        }
-                        Ok(None) => {
-                            held(&self.without).insert(id.clone(), at.conn);
-                        }
-                        Err(_) => {}
-                    });
-                }
+            // One that did not answer is no news: the screen reads again at each change, and would
+            // ask it without end.
+            any |= std::thread::scope(|s| {
+                let ask = |(id, at): &(String, ReadAt)| match control.sets_of(id) {
+                    Ok(Some(heads)) => {
+                        held(&self.panel).book().listed(id, heads);
+                        held(&self.read).insert(id.clone(), *at);
+                        true
+                    }
+                    Ok(None) => {
+                        held(&self.without).insert(id.clone(), at.conn);
+                        true
+                    }
+                    Err(_) => false,
+                };
+                let all: Vec<_> = due.into_iter().map(|d| s.spawn(move || ask(d))).collect();
+                let answered = |t: std::thread::ScopedJoinHandle<bool>| t.join().unwrap_or(false);
+                all.into_iter().map(answered).fold(false, |a, b| a | b)
             });
-            any |= !due.is_empty();
             loop {
                 let next = held(&self.panel).book().wants();
                 let Some((engine, id, edit)) = next else {
