@@ -114,4 +114,9 @@ struct ListenPageTests {
         screen.pane = .tree
         #expect(core.levelsShown.isEmpty)
     }
+
+    @Test func theBarNamesTheDeviceItPlaysOn() {
+        #expect(ListenBarView.title(.phone) == "Listening on this phone")
+        #expect(ListenBarView.title(.pad) == "Listening on this iPad")
+    }
 }

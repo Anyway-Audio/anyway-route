@@ -156,7 +156,11 @@ private struct ListenLevelView: View {
     }
 }
 
-private struct ListenBarView: View {
+struct ListenBarView: View {
+    static func title(_ idiom: UIUserInterfaceIdiom) -> String {
+        idiom == .pad ? "Listening on this iPad" : "Listening on this phone"
+    }
+
     let model: ScreenModel
     let bar: ListenBar
 
@@ -166,7 +170,7 @@ private struct ListenBarView: View {
             HStack(spacing: Style.unit) {
                 VStack(alignment: .leading, spacing: 2) {
                     if bar.stop {
-                        Text("Listening on this phone").pageText().foregroundStyle(Style.mute)
+                        Text(verbatim: Self.title(UIDevice.current.userInterfaceIdiom)).pageText().foregroundStyle(Style.mute)
                     }
                     ForEach(Array(bar.lines.enumerated()), id: \.offset) { _, line in
                         Text(verbatim: isolated(line)).pageText(weight: .bold)

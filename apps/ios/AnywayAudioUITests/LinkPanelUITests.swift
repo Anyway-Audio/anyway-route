@@ -19,7 +19,9 @@ final class LinkPanelUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-fake-core", "YES", "-open-link", "YES"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Matrix"].waitForExistence(timeout: 10) || app.buttons["Matrix"].exists)
+        // The panel is modal: the page behind it is not there to be found, so wait for its head.
+        let head = NSPredicate(format: "label ENDSWITH %@", " of 5 live")
+        XCTAssertTrue(app.staticTexts.matching(head).firstMatch.waitForExistence(timeout: 10))
         for word in ["mine", "Allow", "Use this one"] {
             let any = NSPredicate(format: "label CONTAINS %@", word)
             XCTAssertFalse(app.descendants(matching: .any).matching(any).firstMatch.exists, word)
