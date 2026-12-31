@@ -738,11 +738,7 @@ impl Core {
     /// Reads the sets kept beside the patch file: `--read-only`, then kept in memory only;
     /// `--pinned`, none is saved.
     pub fn open_sets(&mut self, unix_ms: u64) {
-        let dir = self
-            .store
-            .path()
-            .parent()
-            .map(|p| p.join(crate::sets::SETS_DIR));
+        let dir = crate::sets::folder(self.store.path());
         let mode = self.store.store_mode();
         let (mut kept, said) = crate::sets::Kept::open(dir, mode == Mode::Pinned);
         if mode == Mode::ReadOnly {

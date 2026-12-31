@@ -4041,6 +4041,156 @@ fn edits_wait_for_take_which_carries_them_all_out_and_locks() {
     assert_eq!(lock_state(&core)["mode"], "locked");
 }
 
+/// A take is one call on each engine, and Undo puts back what it changed, once, and only where
+/// nobody has changed it since.
+#[test]
+fn a_take_is_one_call_and_undo_puts_it_back() {
+    let dir = Folder::new("take-undo");
+    let a = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Booth", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &a);
+    mirror_whole(&core, &b);
+    // Both hear what both send.
+    for f in [&a, &b] {
+        let sends = lock(&f.core).patch().sends.clone();
+        for by in [&a, &b] {
+            for x in &sends {
+                lock(&by.core).found(40_000, 41_000, announced(x));
+            }
+        }
+    }
+    let undos = |f: &Face| lock(&f.core).undo_heads().len();
+    into_edit(&core);
+    let take = |all: &[(&Face, u16)]| {
+        for (f, output) in all {
+            planned(&core, &f.id(), *output);
+        }
+        assert_eq!(lock_state(&core)["undo"], false, "while edits wait");
+        press_take(&core, &format!("Take {}", all.len()));
+        core.take();
+        until("it can be undone", || lock_state(&core)["undo"] == true);
+    };
+    take(&[(&a, 1), (&a, 2), (&b, 1)]);
+    assert_eq!((undos(&a), undos(&b)), (1, 1), "one for each engine");
+    assert_eq!(core.undo(), "Undone");
+    for (f, output) in [(&a, 1), (&a, 2), (&b, 1)] {
+        assert!(played_on(f, output).is_empty());
+    }
+    assert_eq!(lock_state(&core)["undo"], false);
+    assert_eq!(core.undo(), "Not undone");
+    // Somebody else's change stays.
+    until("the undone take is seen", || {
+        !crossing_of(&core, &a.id(), 1).is_empty() && lock_state(&core)["mode"] == "locked"
+    });
+    // (The lock takes no press right after a take.)
+    until("Edit", || {
+        std::thread::sleep(Duration::from_millis(300));
+        lock_state(&core)["mode"] == "edit" || press_lock(&core)
+    });
+    take(&[(&a, 1), (&b, 1)]);
+    lock(&a.core)
+        .add(5_000, 6_000, other_stream(77, 1))
+        .unwrap();
+    assert_eq!(core.undo(), "Undone · 1 changed since");
+    assert_eq!(played_on(&a, 1), ["Other"]);
+    assert!(played_on(&b, 1).is_empty());
+}
+
+/// The saved sets, from two engines: saved on both, recalled in Edit and taken, deleted and put
+/// back, as a file and from it, and an engine that comes later is given them.
+#[test]
+fn sets_are_saved_on_every_engine_recalled_and_put_back() {
+    use anyway_control_face::numbers::set_flags;
+    let dir = Folder::new("sets");
+    let a = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Booth", Mode::Normal);
+    let core = phone(&dir);
+    mirror_whole(&core, &a);
+    let json = |s: String| -> serde_json::Value { serde_json::from_str(&s).unwrap() };
+    let list = || json(core.sets("list", "{}"));
+    let kept = |f: &Face| -> Vec<String> {
+        let heads = lock(&f.core).set_heads().1;
+        let live = heads
+            .into_iter()
+            .filter(|h| h.flags & (set_flags::DELETED | set_flags::UNDO) == 0);
+        live.map(|h| h.name).collect()
+    };
+    core.read_sets();
+    assert_eq!(list()["kept"], serde_json::json!(["Desk"]));
+    let save = |name: &str| {
+        let arg = serde_json::json!({ "name": name, "scope": "", "by": "Test phone" });
+        json(core.change_sets("save", &arg.to_string()))
+    };
+    // As it opens it is in Direct; Locked, nothing is changed.
+    core.lock().hold(0);
+    assert_eq!(save("Show")["error"], "Locked: unlock to edit");
+    assert!(!press_lock(&core));
+    planned(&core, &a.id(), 1);
+    press_take(&core, "Take 1");
+    core.take();
+    assert_eq!(played_on(&a, 1), ["Desk"]);
+    until("Edit", || {
+        std::thread::sleep(Duration::from_millis(300));
+        lock_state(&core)["mode"] == "edit" || press_lock(&core)
+    });
+    until("the route is seen", || {
+        json(core.sets("making", r#"{"name":"Show","scope":""}"#))["on"] == 1
+    });
+    let said = save(" Show ");
+    assert_eq!(said["said"], "Show saved", "{said}");
+    let arg = |more: &str| format!(r#"{{"id":"{}"{more}}}"#, said["id"].as_str().unwrap());
+    assert_eq!(kept(&a), ["Show"]);
+    assert_eq!(list()["rows"][0][4], true, "it is what plays now");
+    // The same name again is asked about.
+    assert_eq!(save("Show")["ask"], "Replace Show?");
+    // One that comes later is given it.
+    mirror_whole(&core, &b);
+    until("both keep it", || {
+        core.read_sets();
+        kept(&b) == ["Show"]
+    });
+    assert_eq!(list()["kept"], serde_json::json!(["Booth", "Desk"]));
+    // Another plays by now: recalled and taken, it is as it was.
+    planned(&core, &a.id(), 1);
+    press_take(&core, "Take 1");
+    core.take();
+    assert!(played_on(&a, 1).is_empty());
+    until("it differs", || list()["rows"][0][3] == "1 differs");
+    until("Edit", || {
+        std::thread::sleep(Duration::from_millis(300));
+        lock_state(&core)["mode"] == "edit" || press_lock(&core)
+    });
+    assert_eq!(json(core.sets("recall", &arg("")))["planned"], 1);
+    press_take(&core, "Take 1");
+    core.take();
+    assert_eq!(played_on(&a, 1), ["Desk"]);
+    until("Edit", || {
+        std::thread::sleep(Duration::from_millis(300));
+        lock_state(&core)["mode"] == "edit" || press_lock(&core)
+    });
+    // Deleted, put back; and from a file.
+    let file = core.sets_file();
+    let change = |what: &str, arg: &str| json(core.change_sets(what, arg))["said"].clone();
+    assert_eq!(change("delete", &arg("")), "Show deleted");
+    assert!(kept(&a).is_empty() && kept(&b).is_empty());
+    assert_eq!(list()["undo"], "Show");
+    assert_eq!(change("undo", "{}"), "Show restored");
+    assert_eq!(
+        (kept(&a), kept(&b)),
+        (vec!["Show".into()], vec!["Show".into()])
+    );
+    change("delete", &arg(""));
+    assert!(!core.open_sets(b"no sets"));
+    assert!(core.open_sets(&file));
+    assert_eq!(json(core.sets("loading", "{}"))["new"], 1);
+    assert_eq!(change("load", "{}"), "Sets loaded");
+    assert_eq!(
+        (kept(&a), kept(&b)),
+        (vec!["Show".into()], vec!["Show".into()])
+    );
+}
+
 /// What somebody else changed since it was planned is not taken, and the rest is.
 #[test]
 fn what_changed_since_it_was_planned_is_not_taken() {
@@ -5655,6 +5805,39 @@ fn a_slow_take(dir: &Folder) -> (Face, Way, Arc<MobileCore>, std::thread::JoinHa
     (face, way, core, took)
 }
 
+/// A send as the network announces it.
+fn announced(send: &anyway_route_core::patch::SendStream) -> Sighting {
+    let origin = Ipv4Addr::LOCALHOST;
+    let stream = StreamInfo {
+        name: send.name.clone(),
+        session_id: send.session_id,
+        session_version: 1,
+        origin,
+        destination: send.group,
+        port: send.port,
+        ttl: 32,
+        payload_type: 98,
+        encoding: Encoding::L24,
+        sample_rate: 48_000,
+        channels: 2,
+        frames_per_packet: 48,
+        ref_clock: RefClock::Ptp {
+            grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]),
+            domain: 0,
+        },
+        media_clock_offset: Some(0),
+        source: None,
+    };
+    Sighting {
+        key: format!("sap 127.0.0.1 {}", stream.session_id),
+        stream,
+        heard_from: None,
+        second: None,
+        addresses: Vec::new(),
+        keywords: None,
+    }
+}
+
 fn remove(core: &mut Core, name: &str) {
     let mut all = core.patch().subscriptions.iter();
     let id = all.find(|s| s.name == name).unwrap().id;
@@ -5676,8 +5859,8 @@ fn a_take_planned_again_ends_what_it_began() {
     assert_eq!(played_on(&face, 1), ["Bb"], "one stream on output 1");
 }
 
-/// The same, and somebody puts another on an output of the take meanwhile: theirs stays, the list
-/// says what is there, and it is taken off only once that is planned again.
+/// The same, and somebody puts another on an output of the take meanwhile: nothing is made on that
+/// device, the list says what is there, and theirs is taken off only once that is planned again.
 #[test]
 fn a_take_never_takes_off_what_somebody_put_there_since() {
     let dir = Folder::new("since-take");
@@ -5689,12 +5872,14 @@ fn a_take_never_takes_off_what_somebody_put_there_since() {
     }
     took.join().unwrap();
     way.there_and_back(0);
-    until("one is made", || {
-        lock_list(&core)["title"] == "1 of 2 taken"
+    until("none is made", || {
+        lock_list(&core)["title"] == "0 of 2 taken"
     });
-    assert_eq!(played_on(&face, 1), ["Bb"]);
+    assert_eq!(played_on(&face, 1), ["Aa"]);
     assert_eq!(played_on(&face, 2), ["Other"], "theirs stays");
-    let step = lock_list(&core)["steps"][0].clone();
+    let steps = lock_list(&core)["steps"].clone();
+    let its = |s: &&serde_json::Value| s["red"].as_str().unwrap().contains("changed since");
+    let step = steps.as_array().unwrap().iter().find(its).unwrap();
     let is = |key: &str| step[key].as_str().unwrap().to_string();
     assert!(is("red").contains("changed since"), "{step}");
     assert!(is("after").contains("Now on Other"), "{step}");
@@ -5702,10 +5887,11 @@ fn a_take_never_takes_off_what_somebody_put_there_since() {
     core.lock().again(&core.route_view());
     until("TAKE", || {
         let s = lock_state(&core);
-        s["word"] == "Take 1" && s["off"] == false
+        s["word"] == "Take 2" && s["off"] == false
     });
     assert!(press_lock(&core));
     core.take();
+    assert_eq!(played_on(&face, 1), ["Bb"]);
     assert_eq!(played_on(&face, 2), ["Cc"]);
 }
 

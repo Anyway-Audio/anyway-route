@@ -267,6 +267,8 @@ pub(crate) struct Link {
     stirred: Arc<Notify>,
     /// The engine changes single entries of a channel map (`Anyway Routes`).
     joins: Arc<AtomicBool>,
+    /// How often it has said that its list of saved sets is another.
+    sets: Arc<AtomicU64>,
 }
 
 /// A question under way.
@@ -372,6 +374,7 @@ impl Link {
             silences: Arc::default(),
             stirred: Arc::default(),
             joins: Arc::default(),
+            sets: Arc::default(),
         })
     }
 
@@ -427,6 +430,11 @@ impl Link {
 
     pub(crate) fn set_joins(&self, joins: bool) {
         self.joins.store(joins, Ordering::Relaxed);
+    }
+
+    /// How often the engine has said that its list of saved sets is another.
+    pub(crate) fn sets(&self) -> &AtomicU64 {
+        &self.sets
     }
 
     /// How long an answer may take now: the way there and back, as it was last, and the time the

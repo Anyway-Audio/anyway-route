@@ -28,6 +28,8 @@ use crate::{
     control, known, listen, pairing, phone_send, route_view, search, stream_cache, streams, words,
 };
 
+use anyway_control_face::wire::{TakeEntry, FORMAT};
+use anyway_route_core::ident::random_u64;
 use anyway_route_core::view;
 use anyway_route_core::view::lock;
 use anyway_route_core::view::matrix::ListenOptions;
@@ -426,6 +428,7 @@ pub struct MobileCore {
     fading: stream_cache::Fading,
     /// The screen's lock, with what waits for TAKE.
     lock: Arc<Lock>,
+    sets: crate::sets::Sets,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -523,6 +526,7 @@ impl MobileCore {
             stream_cache,
             fading: stream_cache::Fading::default(),
             lock,
+            sets: Default::default(),
         })
     }
 
@@ -1340,9 +1344,18 @@ impl MobileCore {
     /// those that send to it say then. What became of each is in the lock's list. Waits for all of
     /// them: call it off the main thread.
     pub fn take(&self) {
+        let number = random_u64().to_be_bytes();
         std::thread::scope(|s| {
             for id in self.lock.devices() {
                 s.spawn(move || {
+                    let entry = |now: &[view::Device]| {
+                        self.lock.whole(now, &self.control.moves(), &id, number)
+                    };
+                    // (One that does not answer, or refuses, says so again below.)
+                    if let Ok(Some(answer)) = self.control.take_whole(&id, entry) {
+                        self.lock.answered_whole(&id, &answer);
+                        return (self.changed)();
+                    }
                     // (The moves after the devices: none of these is missed.)
                     let plan = |_: &[view::Device], now: &[view::Device]| {
                         Ok(self.lock.plan(now, &self.control.moves(), &id))
@@ -1353,6 +1366,80 @@ impl MobileCore {
                 });
             }
         });
+    }
+
+    /// What the screen of saved sets draws, or a recall ([`crate::sets::Sets::say`]).
+    pub fn sets(&self, what: &str, arg: &str) -> String {
+        let view = self.route_view();
+        self.sets.say(&self.control, &self.lock, &view, what, arg)
+    }
+
+    /// Reads what is new of the engines' sets, and unless the lock is locked has every engine keep
+    /// all of them. While the screen shows them: as it opens and at each change. Waits for the
+    /// engines: call it off the main thread.
+    pub fn read_sets(&self) {
+        let view = self.route_view();
+        let sync = self.lock.mode() != "locked";
+        if self.sets.read(&self.control, &self.lock, &view, sync) {
+            (self.changed)();
+        }
+    }
+
+    /// Changes the sets on every engine that keeps them ([`crate::sets::Sets::change`]). Waits for
+    /// the engines: call it off the main thread.
+    pub fn change_sets(&self, what: &str, arg: &str) -> String {
+        if self.lock.mode() == "locked" {
+            return json!({ "error": "Locked: unlock to edit" }).to_string();
+        }
+        let view = self.route_view();
+        let sets = &self.sets;
+        let said = sets.change(&self.control, &self.lock, &view, what, arg);
+        (self.changed)();
+        said
+    }
+
+    /// All sets, as a file ("anyway-sets-2026-12-31.sets").
+    pub fn sets_file(&self) -> Vec<u8> {
+        self.sets.file()
+    }
+
+    /// Opens a file of sets, to be looked at (`loading`) and loaded; false: it is none.
+    pub fn open_sets(&self, bytes: &[u8]) -> bool {
+        self.sets.open(bytes)
+    }
+
+    /// Puts back what the last take changed ([`Lock::can_undo`]), on every engine at once: only
+    /// where nobody has changed it since. What became of it, in words. Waits for all of them: call
+    /// it off the main thread.
+    pub fn undo(&self) -> String {
+        let number = random_u64().to_be_bytes();
+        let one = |(id, set): (String, [u8; 16])| {
+            let entry = TakeEntry {
+                format: FORMAT,
+                number,
+                set,
+                ..TakeEntry::default()
+            };
+            let made = self.control.take_whole(&id, |_| Some(entry.clone()));
+            let name = || {
+                let all = self.control.snapshot();
+                let d = all.into_iter().find(|d| d.id == id);
+                d.map_or(id.clone(), |d| d.name)
+            };
+            let made = made.map_err(|e| match e {
+                CoreError::Refused { reason } => [&name(), ": ", &reason].concat(),
+                _ => [&name(), ": not reachable"].concat(),
+            });
+            (self.changed)();
+            made
+        };
+        let made = std::thread::scope(|s| {
+            let all = self.lock.undoing().into_iter();
+            let all: Vec<_> = all.map(|u| s.spawn(|| one(u))).collect();
+            let done = all.into_iter().filter_map(|t| t.join().ok());
+            done.collect::<Vec<_>>()
+        });
+        view::take::undone_words(&made)
     }
 
     /// The phone's link: "Live" while any device is reachable and answers, "No answer" while

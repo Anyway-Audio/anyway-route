@@ -5815,8 +5815,8 @@ function start() {
     );
     return [...new Set(why.filter(Boolean))].join(" · ");
   }
-  /** A change of the sets: `what` with `arg`, written to every engine; then `done` is said and `to` shown. */
-  async function changeSets(what, arg, done, to = { at: "list" }) {
+  /** A change of the sets: `what` with `arg`, written to every engine; then what was done is said and `to` shown. */
+  async function changeSets(what, arg, to = { at: "list" }) {
     const r = setsCall(what, arg);
     if (r.ask) setsAt = { ...setsAt, ask: "replace", words: r.ask };
     if (r.error) setsAt = { ...setsAt, error: r.error };
@@ -5824,7 +5824,7 @@ function start() {
     drawTrace();
     if (!r.engines) return;
     const why = await putSets(r.engines);
-    say(why ? `${done} · ${why}` : done);
+    if (r.said) say(why ? `${r.said} · ${why}` : r.said);
     if (setsAt) setsAt = to.at === "one" && r.id ? { ...to, id: r.id } : to;
     await readSets();
     queueDraw();
@@ -5914,7 +5914,7 @@ function start() {
       const none = kept ? off : "No device here can keep sets.";
       tools(
         button("Save set", () => show({ at: "save", first, scope: lockIs.planned ? "planned" : "" }), "box", none),
-        d.undo ? button(`Undo: ${d.undo}`, () => changeSets("undo", {}, `${d.undo} restored`)) : null,
+        d.undo ? button(`Undo: ${d.undo}`, () => changeSets("undo", {})) : null,
         d.rows.length ? button("Download", downloadSets, "text", "") : null,
         button("Load", openSets, "text", none),
       );
@@ -5929,7 +5929,7 @@ function start() {
         ["Off", String(d.off)],
       ]);
       if (d.left.length) steps(`Left out ${d.left.length}`, d.left.map((w) => ["", w]));
-      const save = (over) => changeSets("save", { name: setsAt.name ?? d.name, scope: setsAt.scope ?? "", over }, `${(setsAt.name ?? d.name).trim()} saved`);
+      const save = (over) => changeSets("save", { name: setsAt.name ?? d.name, scope: setsAt.scope ?? "", over });
       if (s.ask === "replace") {
         out.push(el("p", "what", s.words));
         tools(button("Replace", () => save(true), "box"), button("Cancel", () => show({ ...setsAt, ask: "" })));
@@ -5940,13 +5940,13 @@ function start() {
         ["New", String(d.new)],
         ["Replaced", String(d.replaced)],
       ]);
-      tools(button("Load", () => changeSets("load", {}, "Sets loaded"), "box"));
+      tools(button("Load", () => changeSets("load", {}), "box"));
     } else {
       const saved = new Date(d.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
       const here = { at: "one", id: s.id, scope: s.scope };
       out.unshift(el("p", "sub", d.sub));
       steps("", [
-        ["Name", name(d.name, (v) => changeSets("rename", { id: s.id, name: v }, "Renamed", here))],
+        ["Name", name(d.name, (v) => changeSets("rename", { id: s.id, name: v }, here))],
         ["Recall", scope("Recall")],
         ["Saved", `${saved} · ${d.by}`],
       ]);
@@ -5955,7 +5955,7 @@ function start() {
       if (ask) {
         out.push(el("p", "what", ask));
         if (d.protected) out.push(el("p", "quiet", "This set is protected."));
-        const go = () => changeSets(s.ask, { id: s.id }, s.ask === "over" ? `${d.name} replaced` : `${d.name} deleted`, s.ask === "over" ? here : { at: "list" });
+        const go = () => changeSets(s.ask, { id: s.id }, s.ask === "over" ? here : { at: "list" });
         tools(button(s.ask === "over" ? "Replace" : "Delete", go, "box"), button("Cancel", () => show({ ...setsAt, ask: "" })));
       } else tools(button("Recall", () => recallSet(s, d), "box", why));
       if (why && !ask) out.push(el("p", "quiet", why));
@@ -5963,7 +5963,7 @@ function start() {
       if (d.differs.length) steps(`Differs ${d.differs.length}`, d.differs.map(([output, to, was, note]) => [output, to, `now ${was}`, note]));
       tools(
         button("Save over", () => show({ ...setsAt, ask: "over" })),
-        button(d.protected ? "Unprotect" : "Protect", () => changeSets("protect", { id: s.id }, d.protected ? "Not protected" : "Protected", here)),
+        button(d.protected ? "Unprotect" : "Protect", () => changeSets("protect", { id: s.id }, here)),
         button("Delete", () => show({ ...setsAt, ask: "delete" })),
       );
     }

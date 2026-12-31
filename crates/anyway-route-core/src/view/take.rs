@@ -948,6 +948,30 @@ fn asked<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
     })
 }
 
+/// What became of an Undo, from each engine's answer (none: it has no such method) or why it gave
+/// none.
+pub fn undone_words(made: &[Result<Option<TakeAnswerEntry>, String>]) -> String {
+    let answers = || made.iter().flatten().flatten();
+    let count = |f: fn(u8) -> bool| {
+        let all = answers().flat_map(|a| &a.results);
+        all.filter(|r| f(r.result)).count()
+    };
+    let head = match answers().any(|a| a.applied) {
+        true => "Undone",
+        false => "Not undone",
+    };
+    let mut out = vec![head.to_string()];
+    let since = count(|r| r == take_result::CHANGED_SINCE);
+    let not = count(|r| r > take_result::CHANGED_SINCE);
+    for (n, words) in [(since, "changed since"), (not, "not available")] {
+        if n > 0 {
+            out.push(format!("{n} {words}"));
+        }
+    }
+    out.extend(made.iter().filter_map(|m| m.as_ref().err().cloned()));
+    out.join(" · ")
+}
+
 /// The row of what is played; one made up for a stream that is no row any more.
 pub(super) fn played_row(rows: &[RowAt], p: &Plays) -> RowAt {
     let its = |r: &&RowAt| {

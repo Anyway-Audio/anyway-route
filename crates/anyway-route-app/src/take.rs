@@ -19,9 +19,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use anyway_control_face::wire::{TakeAnswerEntry, TakeEntry};
 use anyway_route_core::view::listen::{Ear, ListenSource};
 use anyway_route_core::view::lock::{self, Mode, Target};
 use anyway_route_core::view::matrix::{col_key, LISTEN_DEVICE};
+use anyway_route_core::view::sets::panel::Panel;
 use anyway_route_core::view::take::{Fields, Take};
 use anyway_route_core::view::{self, display_name, Device, Plan};
 use serde::{Deserialize, Serialize};
@@ -399,7 +401,7 @@ impl Lock {
     /// there is nothing at all to say), `done` (what was found done
     /// already elsewhere: said once), `planned` (edits wait: the button is TAKE, and Cancel is
     /// there), `off` (TAKE takes no press), `failed` (part of the last take was not taken: the
-    /// list says which), and `marks`, each marked crossing's `row`, `col`, `kind` ("coming",
+    /// list says which), `undo` (the last take can be undone), and `marks`, each marked crossing's `row`, `col`, `kind` ("coming",
     /// "going", "refused") and `words`. Asked for at each change of the devices, and once a second
     /// while it is not locked.
     pub fn state(&self, view: &RouteView) -> String {
@@ -471,6 +473,7 @@ impl Lock {
             "planned": s.planned,
             "off": s.off || unread.is_some(),
             "failed": s.failed,
+            "undo": !take.undo().is_empty() && !s.planned,
             "marks": marks.collect::<Vec<Value>>(),
         })
         .to_string()
@@ -677,6 +680,54 @@ impl Lock {
         let strange = strangers(devices, moves, &self.moves().taken);
         let devices = strange.as_deref().unwrap_or(devices);
         take.plan(&asked_for(devices, id), id)
+    }
+
+    /// The same as one call (AnywayRoutes Take), `number` the take's own; none where it goes by
+    /// [`Lock::plan`]'s calls, or not at all.
+    pub fn whole(
+        &self,
+        devices: &[Device],
+        moves: &BTreeMap<String, u64>,
+        id: &str,
+        number: [u8; 8],
+    ) -> Option<TakeEntry> {
+        let mut take = self.take();
+        let strange = strangers(devices, moves, &self.moves().taken);
+        let devices = asked_for(strange.as_deref().unwrap_or(devices), id);
+        let m = crate::route_view::drawn(&devices, None);
+        take.one_call(&m, &devices, id, number).ok().flatten()
+    }
+
+    /// Engine `id`'s answer to [`Lock::whole`].
+    pub fn answered_whole(&self, id: &str, answer: &TakeAnswerEntry) {
+        self.take().answered_all(id, answer, &clock_now());
+    }
+
+    /// Whether the last take can be undone, on the engines that made it in one call.
+    pub fn can_undo(&self) -> bool {
+        !self.take().undo().is_empty()
+    }
+
+    /// The Undo is asked for: each engine, and the ID of what it is to undo.
+    pub fn undoing(&self) -> Vec<(String, [u8; 16])> {
+        self.take().undoing()
+    }
+
+    /// A verb of the saved sets' panel ([`crate::sets`]): a recall plans here, in Edit, and what is
+    /// planned here can be saved.
+    pub(crate) fn sets(
+        &self,
+        panel: &mut Panel,
+        view: &RouteView,
+        what: &str,
+        arg: &str,
+    ) -> String {
+        let mut take = self.take();
+        if what == "recall" {
+            take.pressed(awake::steady_ms());
+        }
+        let m = crate::route_view::drawn(&view.asked, None);
+        panel.say(what, &mut take, Ok((&m, &view.asked)), arg)
     }
 
     /// What became of the take's part on engine `id`.

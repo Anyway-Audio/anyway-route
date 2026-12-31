@@ -517,6 +517,45 @@ impl MobileCore {
         self.0.take()
     }
 
+    /// The screen of saved sets, as JSON. `what` and `arg` (JSON): `list`; `one` (`id`, `scope`);
+    /// `making` (`name`, `scope`), what a save would hold; `loading`, what the file opened would do;
+    /// `recall` (`id`, `scope`), planned for TAKE, only in Edit. Any may answer `error`.
+    pub fn sets(&self, what: String, arg: String) -> String {
+        self.0.sets(&what, &arg)
+    }
+
+    /// Reads what is new of the engines' sets: as the screen opens, and at each change while it is
+    /// open. Waits for the engines: call it off the main thread.
+    pub fn read_sets(&self) {
+        self.0.read_sets()
+    }
+
+    /// Changes the sets on every engine that keeps them: `save` (`name`, `scope`, `over`), `over`,
+    /// `rename` (`name`), `protect`, `delete` (each `id`), `undo`, `load`; `by` in each: this
+    /// device's name. As JSON: `said` for the line and the set's `id`; `ask`, a question to say yes
+    /// to (then again with `over`: true); or `error`. Waits for the engines: call it off the main
+    /// thread.
+    pub fn change_sets(&self, what: String, arg: String) -> String {
+        self.0.change_sets(&what, &arg)
+    }
+
+    /// All sets, as a file ("anyway-sets-2026-12-31.sets").
+    pub fn sets_file(&self) -> Vec<u8> {
+        self.0.sets_file()
+    }
+
+    /// Opens a file of sets, to be looked at (`loading`) and loaded; false: it is none.
+    pub fn open_sets(&self, bytes: Vec<u8>) -> bool {
+        self.0.open_sets(&bytes)
+    }
+
+    /// Puts back what the last take changed (the lock's state says `undo` while it can), only where
+    /// nobody has changed it since. What became of it, in words, for the line. Waits for every
+    /// engine: call it off the main thread.
+    pub fn undo(&self) -> String {
+        self.0.undo()
+    }
+
     /// The phone's link: "Live" while any device is reachable, "Searching" while a search is
     /// under way with none, else "No devices".
     pub fn link_word(&self) -> String {

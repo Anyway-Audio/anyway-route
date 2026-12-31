@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyway_control_client::model::{MethodId, OcaIODirection, OcaMultiMap, OcaPortID};
 use anyway_control_client::ocp1::Params;
 use anyway_control_client::{Call, Error};
+use anyway_control_face::numbers::{routes, take_result};
+use anyway_control_face::wire::{TakeAnswerEntry, TakeEntry};
 
 use super::{entries, model, Endpoints, Link};
 
@@ -23,6 +25,26 @@ pub(crate) const CHANGE: MethodId = MethodId { level: 3, index: 1 };
 pub(crate) const AGAIN_MOST: usize = 3;
 
 type Map = Vec<(u16, OcaPortID)>;
+
+/// Asks the engine for a whole Take: all of its lines, or none (class version 2; an older one
+/// refuses the method).
+pub(crate) async fn take(link: &Link, take: &TakeEntry) -> Result<TakeAnswerEntry, Error> {
+    let what = (take.clone(),);
+    let call = Call::new(OBJECT, routes::TAKE, &what, |n, bytes| {
+        <(TakeAnswerEntry,) as Params>::decode_params(n, bytes).map(|a| a.0)
+    });
+    anyway_control_client::Caller::call(link, call).await
+}
+
+/// Whether nothing was made only because the engine has not heard a stream yet: a plan's own calls
+/// bring its description with them.
+pub(crate) fn unheard(a: &TakeAnswerEntry) -> bool {
+    use take_result::{DONE, NOT_DONE, SOURCE_NOT_HEARD};
+    let mut all = a.results.iter().map(|r| r.result);
+    !a.applied
+        && all.clone().any(|r| r == SOURCE_NOT_HEARD)
+        && all.all(|r| matches!(r, DONE | NOT_DONE | SOURCE_NOT_HEARD))
+}
 
 /// One step of a pick.
 #[derive(Clone, Debug, PartialEq)]

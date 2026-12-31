@@ -155,7 +155,7 @@ impl Panel {
     /// `making` (`name`, `scope`): what a save would hold; `loading`: what the file opened would do;
     /// `recall` (`id`, `scope`). These change
     /// sets, and answer `{engines}`, what is to be written where ([`Panel::bytes`], `put`), or
-    /// `{error}`: `save` (`name`, `scope`, `over`: also in the place of one of that name), `over`,
+    /// what to `said` once it is, or `{error}`: `save` (`name`, `scope`, `over`: also in the place of one of that name), `over`,
     /// `rename` (`name`), `protect`, `delete` (each `id`), `undo`, `sync`, `load`. They need
     /// `seed` (a random ID), `by` and `at`.
     pub fn say(
@@ -196,6 +196,18 @@ impl Panel {
         };
         out.unwrap_or_else(|why| json!({ "error": why }))
             .to_string()
+    }
+}
+
+impl Panel {
+    /// The sets as read, for a screen that makes its calls in Rust.
+    pub fn book(&mut self) -> &mut Book {
+        &mut self.book
+    }
+
+    /// What the last change is to write.
+    pub fn puts(&self) -> &[Put] {
+        &self.puts
     }
 }
 
@@ -322,6 +334,7 @@ impl Panel {
         }
         let same = book.named(name);
         let mut was = None;
+        let said;
         let set = match what {
             "sync" => {
                 held.puts = book.sync(&mut args.fresh());
@@ -330,10 +343,13 @@ impl Panel {
             "load" => {
                 held.puts = book.load(&held.file, &mut args.fresh());
                 held.file.clear();
-                return Ok(held.engines());
+                let mut out = held.engines();
+                out["said"] = "Sets loaded".into();
+                return Ok(out);
             }
             "undo" => {
                 let (old, now) = held.undo.take().ok_or("Nothing to undo.")?;
+                said = [&old.name, " restored"].concat();
                 sets::restored(&old, &now, &args.saving(&old.name))
             }
             "save" => {
@@ -350,6 +366,7 @@ impl Panel {
                     set = sets::instead(old, set);
                     was = Some(old.clone());
                 }
+                said = [name, " saved"].concat();
                 set
             }
             _ => {
@@ -357,6 +374,13 @@ impl Panel {
                 let protected = old.flags & set_flags::PROTECTED != 0;
                 let how = args.saving(if what == "rename" { name } else { &old.name });
                 was = matches!(what, "over" | "delete").then(|| old.clone());
+                said = match what {
+                    "over" => [&old.name, " replaced"].concat(),
+                    "rename" => "Renamed".into(),
+                    "protect" if protected => "Not protected".into(),
+                    "protect" => "Protected".into(),
+                    _ => [&old.name, " deleted"].concat(),
+                };
                 match what {
                     "over" => sets::edited(old, m, devices, &planned, &how),
                     "rename" if same.is_some_and(|id| id != old.id) => {
@@ -374,6 +398,7 @@ impl Panel {
         }
         let mut out = held.engines();
         out["id"] = ident::hex(&set.id).into();
+        out["said"] = said.into();
         Ok(out)
     }
 }

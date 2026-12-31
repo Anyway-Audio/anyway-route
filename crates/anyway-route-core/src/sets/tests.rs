@@ -169,3 +169,12 @@ fn the_mark_of_a_deleted_set_is_kept() {
     };
     assert_eq!(from_file(&to_file(&mark).unwrap()), Ok(mark));
 }
+
+/// Two engines whose patch files are in one folder keep their sets apart.
+#[test]
+fn each_patch_file_has_a_folder_of_its_own() {
+    let of = |p: &str| folder(Path::new(p)).unwrap();
+    assert_eq!(of("/state/patch.toml"), Path::new("/state/sets"));
+    assert_eq!(of("/state/left.toml"), Path::new("/state/left-sets"));
+    assert_ne!(of("/state/left.toml"), of("/state/right.toml"));
+}

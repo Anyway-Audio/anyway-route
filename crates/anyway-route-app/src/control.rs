@@ -57,11 +57,12 @@ use anyway_control_client::model::{
 };
 use anyway_control_client::ocp1::{from_bytes, Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
-use anyway_control_face::numbers::{device as dv, engine as en, objects, roles};
+use anyway_control_face::numbers::{device as dv, engine as en, objects, roles, routes};
 use anyway_control_face::wire::{
     AccessEntry, AlertEntry, DanteBlockEntry, DanteBlocksEntry, DanteSourceEntry, DeviceClockEntry,
     DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, OutputGroupEntry,
-    SendStateEntry, StateEntry, StreamSeenEntry,
+    SendStateEntry, SetEntry, SetHeadEntry, StateEntry, StreamSeenEntry, TakeAnswerEntry,
+    TakeEntry,
 };
 use anyway_control_net::controller::connect_tcp;
 use tokio::runtime::Handle;
@@ -3047,6 +3048,99 @@ impl Control {
     }
 }
 
+impl Control {
+    /// A Take on engine `id` as one call, made from what it and the others say now: all of it or
+    /// nothing. None: nothing was made, and it goes by [`Control::write`] instead, as the engine is
+    /// older, has not heard a stream yet, or `entry` gave none.
+    pub fn take_whole(
+        &self,
+        id: &str,
+        entry: impl Fn(&[Device]) -> Option<TakeEntry>,
+    ) -> Result<Option<TakeAnswerEntry>, CoreError> {
+        self.not_dante(id)?;
+        let (client, writing) = self.engine(id)?;
+        if !client.joins() {
+            return Ok(None);
+        }
+        self.block(async {
+            let _turn = turn(&writing, &client).await?;
+            self.read_now(id, &client).await?;
+            let Some(entry) = entry(&self.mirrors()) else {
+                return Ok(None);
+            };
+            self.write_begins(id, |d| d.endpoints_stale = true);
+            // However it ends, the mirror is not left stale.
+            let mut settle = Settle {
+                control: self.clone(),
+                id: id.to_string(),
+                client: client.clone(),
+                armed: true,
+            };
+            let made = changed(&client, UNANSWERED, single::take(&client, &entry)).await;
+            settle.armed = self.read_now(id, &client).await.is_err();
+            match made {
+                Ok(answer) if single::unheard(&answer) => Ok(None),
+                Ok(answer) => Ok(Some(answer)),
+                Err(NotMade::Refused(OcaStatus::BadMethod | OcaStatus::NotImplemented)) => Ok(None),
+                Err(other) => Err(other.said()),
+            }
+        })
+    }
+}
+
+/// The saved sets (docs/aes70.md, AnywayRoutes class version 2).
+impl Control {
+    /// The engines that may keep sets, as far as they answer: each one's id, its connection, and
+    /// how often it has said on that one that its list is another.
+    pub(crate) fn set_keepers(&self) -> Vec<(String, u64, u64)> {
+        let inner = lock(&self.inner);
+        let there = inner.devices.iter().filter(|d| d.reachable);
+        let one = |d: &Device| {
+            let link = inner.clients.get(&d.id).filter(|l| l.joins())?;
+            let news = link.sets().load(std::sync::atomic::Ordering::Relaxed);
+            Some((d.id.clone(), *inner.conns.get(&d.id)?, news))
+        };
+        there.filter_map(one).collect()
+    }
+
+    /// Engine `id`'s list of sets; None: it keeps none, being older.
+    pub(crate) fn sets_of(&self, id: &str) -> Result<Option<Vec<SetHeadEntry>>, CoreError> {
+        let (link, _) = self.engine(id)?;
+        let call = Call::new(single::OBJECT, routes::GET_SETS, &(), |n, bytes| {
+            <(u32, Vec<SetHeadEntry>) as Params>::decode_params(n, bytes)
+        });
+        self.block(async {
+            match answered(&link, link.call(call)).await {
+                Ok((_, heads)) => Ok(Some(heads)),
+                Err(e) => match soft::<()>(e) {
+                    Ok(_) => Ok(None),
+                    Err(_) => Err(CoreError::Unreachable),
+                },
+            }
+        })
+    }
+
+    /// One set, as engine `id` keeps it; None: it gave none.
+    pub(crate) fn set_of(&self, id: &str, set: [u8; 16]) -> Option<SetEntry> {
+        let (link, _) = self.engine(id).ok()?;
+        let call = Call::new(single::OBJECT, routes::GET_SET, &(set,), |n, bytes| {
+            <(SetEntry,) as Params>::decode_params(n, bytes).map(|s| s.0)
+        });
+        let set = self.rt.block_on(answered(&link, link.call(call)));
+        set.ok()
+    }
+
+    /// Has engine `id` keep `set`, or the mark of a deleted one.
+    pub(crate) fn put_set(&self, id: &str, set: &SetEntry) -> Result<(), CoreError> {
+        let (link, _) = self.engine(id)?;
+        let what = (set.clone(),);
+        let call = Call::new(single::OBJECT, routes::PUT_SET, &what, |n, bytes| {
+            <() as Params>::decode_params(n, bytes)
+        });
+        self.block(change(&link, UNANSWERED, link.call(call)))
+    }
+}
+
 /// An engine whose levels can be followed ([`crate::levels`]).
 pub(crate) struct Metered {
     pub(crate) id: String,
@@ -3877,6 +3971,20 @@ async fn session(control: &Control, task: (&str, u64), at: SocketAddr, client: &
         ]);
     }
     let mut forwarders = Vec::new();
+    // Its saved sets: that they are others now is counted, and read when a screen shows them.
+    if client.joins() {
+        if let Ok(mut sub) = client.subscribe(single::OBJECT, PROPERTY_CHANGED).await {
+            let (control, client) = (control.clone(), client.clone());
+            forwarders.push(tokio::spawn(async move {
+                while sub.next().await.is_some() {
+                    client
+                        .sets()
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (control.changed)();
+                }
+            }));
+        }
+    }
     // The objects whose changes are not heard (a device that refuses subscriptions): read again
     // every POLL instead.
     let mut unheard = Vec::new();

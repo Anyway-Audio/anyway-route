@@ -55,6 +55,7 @@ pub mod phone;
 pub mod phone_send;
 pub mod route_view;
 pub mod search;
+pub mod sets;
 pub mod stream_cache;
 #[cfg(feature = "listen")]
 pub mod streams;

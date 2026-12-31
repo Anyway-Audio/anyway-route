@@ -22,8 +22,18 @@ use anyway_control_face::wire::{from_kept, KeptError, SetEntry};
 use crate::ident::{hex, read_hex};
 use crate::store::{aside, crc32, second_name, sync_folder, with_suffix, write_whole};
 
-/// The folder beside the patch file.
+/// The folder beside `patch.toml`.
 pub const SETS_DIR: &str = "sets";
+
+/// The folder of the sets beside a patch file: `sets`, or for a patch file of another name
+/// `<name>-sets`, as two engines may have theirs in one folder.
+pub fn folder(patch: &Path) -> Option<PathBuf> {
+    let dir = patch.parent()?;
+    Some(match patch.file_stem().and_then(|s| s.to_str()) {
+        None | Some("patch") => dir.join(SETS_DIR),
+        Some(name) => dir.join([name, "-", SETS_DIR].concat()),
+    })
+}
 const CRC: usize = 4;
 
 /// Why a file is no set to this program.

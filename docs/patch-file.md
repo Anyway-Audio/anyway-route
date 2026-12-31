@@ -62,7 +62,7 @@ app gives its own path.
 **Three kinds of file that nothing writes yet.** Their formats are set, and each is read back from the
 bytes in `crates/anyway-route-core/tests/golden/kept/` by the tests; what uses them comes later.
 
-- `sets/<set ID>.set`, a set of routes: the bytes of `AnywaySet` as AES70 carries it, whose first byte
+- `sets/<set ID>.set` (beside a patch file of another name than `patch.toml`, `<name>-sets/<set ID>.set`), a set of routes: the bytes of `AnywaySet` as AES70 carries it, whose first byte
   is its format (1), then their CRC-32 in four bytes, the highest first, in every format. The one
   before it is `<set ID>.set.previous`.
 - `place`: which computer this is. TOML: `format` (1), `device_id` (32 hexadecimal digits), `number`
