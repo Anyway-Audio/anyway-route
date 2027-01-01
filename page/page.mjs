@@ -7569,7 +7569,7 @@ function start() {
         ch.disabled = true;
         ch.title = op;
       }
-      const addr = el("span", "");
+      const addr = el("span", "send-to");
       const to = able?.routes && x.destination !== NONE ? field(x.destination, `${x.name} address`, "send-address", { id: String(x.id), name: x.name }, op) : el("span", "", x.destination);
       addr.append(to, document.createTextNode(" "));
       const again = el("button", "text", "New");

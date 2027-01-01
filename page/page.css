@@ -2287,6 +2287,17 @@ table.grid select.problem {
   color: var(--red);
 }
 
+/* A send's address and New: the address gives way, New stays clear of the column after it. */
+.send-to {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.send-to input {
+  min-width: 0;
+}
+
 /* A new send: name, channels, first input, Add, on one line under the sends. */
 p.new-send {
   margin: var(--u) 0 0;

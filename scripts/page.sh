@@ -95,8 +95,9 @@ wasm_gzip_max=348500
 # 400,000 since 2026-12-29: Dante output blocks (390,860 before, 391,227 with them); set to the
 # measured total when the page task ends. 432,000 since 2026-12-31: the saved sets, and a take as one
 # call (396,474 before the sets, 427,457 with them, all of it in the part loaded later). 440,000 since
-# 2027-01-01: "Ready check" (429,036 before, 434,730 with it).
-wasm_total_gzip_max=440000
+# 2027-01-01: "Ready check" (429,036 before, 434,730 with it). 446,000 since 2027-01-01: a Dante
+# source in steps, and a stream's description pasted, whose reader comes along (442,843 with them).
+wasm_total_gzip_max=446000
 # The most page.mjs may weigh, gzipped (page.mjs.gz as built into the program): it is in the
 # first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
 # so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when

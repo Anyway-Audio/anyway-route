@@ -1197,7 +1197,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "edb4b1135fa2c238";
+export const PAGE_ID = "9c7c4220915c84dd";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -5929,7 +5929,7 @@ function start() {
         ch.disabled = true;
         ch.title = op;
       }
-      const addr = el("span", "");
+      const addr = el("span", "send-to");
       const to = able?.routes && x.destination !== NONE ? field(x.destination, `${x.name} address`, "send-address", { id: String(x.id), name: x.name }, op) : el("span", "", x.destination);
       addr.append(to, document.createTextNode(" "));
       const again = el("button", "text", "New");
