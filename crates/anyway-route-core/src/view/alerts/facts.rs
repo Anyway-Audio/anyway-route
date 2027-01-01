@@ -89,6 +89,9 @@ fn label(kind: u8) -> Option<(&'static str, &'static str)> {
         51 => ("Duplicate device name", ""),
         52 => ("Replaced device is back", ""),
         53 => ("Place taken by another computer", "Silent."),
+        54 => ("Joined network: no cable", ""),
+        55 => ("Joined network: another clock leads", ""),
+        56 => ("Joined network: time not followed", ""),
         _ => return None,
     })
 }

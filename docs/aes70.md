@@ -1225,6 +1225,9 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 51 two of one name | warn | two devices announce one stream name, at one address or on the two paths. Raised by nothing yet, as 52 |
 | 52 original back | warn | the device that another stands in for, by a person's word, is back; nothing changes over by itself |
 | 53 place taken | fail | another computer has this one's place: this one is silent, sends nothing and plays nothing. The text has the other's address, or "it was seen at an earlier start" | a person has it play again or gives it a new identity (AnywayRoutes TakePlace, SetPlacePlays) |
+| 54 join no cable | fail | two networks are joined by this engine's computer ([networks-file.md](networks-file.md)), and for 2 s there is no cable, or no port, in the other one. The text names the network, the port and its address | the cable is back, or the join is ended |
+| 55 join other clock | fail | another clock leads in the joined network for 2 s, by its PTP identity in the text: nothing is brought over. Also a worse clock there that does not give way ("leads too"): what is brought over plays on | it leads no longer, or the join is ended |
+| 56 join not followed | warn | the joined network does not get the time of home for 2 s, for another reason: a time jump that waits, a question that waits for a person, another PTP domain, another subnet at the port. The text says which. A clock lost at home is alert 1 | the time is given again, or the join is ended |
 
 **Who announces it.** A SAP packet that comes from another address than the origin it names never
 moves, silences or renames a stream that its own host announces, and a deletion sent by another host

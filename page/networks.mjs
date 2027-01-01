@@ -4,6 +4,9 @@
 // The screen "Join two networks" (docs/networks-file.md): a module of its own, fetched when it is first
 // opened. One computer with a port in each network joins them; it is ordered by a text (the object with
 // the role ORDER), and says what it knows in another (FACTS). The facts' words are the engine's own.
+//
+// While two are joined the page has this module at hand: it puts what came over into the matrix's rows
+// under a group of the other network (rows), and the step between the networks into a trace (trace).
 
 const [ORDER, FACTS] = ["Networks Order", "Networks"];
 /** How often the facts are read while the screen is open. */
@@ -20,9 +23,123 @@ export function readFacts(bytes) {
   return s ? JSON.parse(s) : {};
 }
 
+/** What stands between a stream there and the same at home. */
+const LATE = "+8 ms";
+const SEP = "\u0001";
+/** How the matrix's rows of a stream brought over begin (view::matrix::row_key). */
+const rowHead = (c) => `s${SEP}${c.name}\u0000${c.group}${SEP}`;
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+const counted = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+/** The name there; of a stream that came over in parts, its channels too. */
+const partName = (c) => (c.first > 1 || c.name.startsWith(`${c.stream} ${c.first} (`) ? `${c.stream} ${c.first}–${c.first + c.channels - 1}` : c.stream);
+const senderOf = (c) => c.device || c.from;
+
+/**
+ * The matrix's rows with two networks joined. Home's stand under its name; what came over stands under
+ * the other network's and its own device there, not under the computer that brought it.
+ * `all`: the rows of the focus with nothing folded, where the matrix is focused on a device.
+ */
+export function joinedRows(v, list, folded, all, joins) {
+  const shown = all && new Set(all.filter((r) => r.type === "group").map((r) => r.device + SEP + r.group));
+  const groups = new Map();
+  for (const d of v.sends) for (const g of d.groups) groups.set(`${g.name}${SEP}${g.destination}`, [d, g]);
+  const moved = new Set();
+  const gone = new Set();
+  const nets = [];
+  for (const { join, crossings } of joins) {
+    const devices = new Map();
+    for (const c of crossings) {
+      const [d, g] = groups.get(`${c.name}${SEP}${c.group}`) ?? [];
+      if (!g || (shown && !shown.has(d.key + SEP + g.key))) continue;
+      moved.add(d.key + SEP + g.key);
+      for (const ch of g.channels) gone.add(ch.key);
+      const at = devices.get(c.from) ?? devices.set(c.from, { name: senderOf(c), list: [] }).get(c.from);
+      at.list.push([c, g]);
+    }
+    nets.push({ join, crossings, devices });
+  }
+  // What stands at home: without what came over, and without a device or a place that had nothing else.
+  const empty = new Map();
+  for (const d of v.sends) {
+    if (d.groups.length && d.groups.every((g) => moved.has(d.key + SEP + g.key))) empty.set(d.key, v.receives.some((r) => r.key === d.key));
+  }
+  const home = [];
+  for (const r of list) {
+    if (r.group && moved.has(r.device + SEP + r.group.key)) continue;
+    const fold = r.fold && r.fold.filter((c) => !gone.has(c.key));
+    if (r.type !== "device" || !empty.has(r.device)) home.push(fold ? { ...r, fold } : r);
+    else if (empty.get(r.device)) home.push({ ...r, fold: null, note: "no sends", noteTitle: "" });
+  }
+  const filled = home.filter((r, i) => r.type !== "location" || (r.fold ? r.fold.length > 0 || !list.find((x) => x.key === r.key).fold.length : (home[i + 1]?.type ?? "location") !== "location"));
+  const out = [];
+  const head = (key, name, more, channels, rows) => {
+    const shut = folded.has(key);
+    out.push({ type: "location", net: true, key, name, ...more, fold: shut ? channels : null });
+    if (!shut) out.push(...rows);
+  };
+  const homes = new Set(v.sends.filter((d) => d.groups.some((g) => !g.missing && !moved.has(d.key + SEP + g.key))).map((d) => d.key));
+  for (const d of v.receives) if (!d.dante) homes.add(d.key);
+  const ofHome = v.sends.flatMap((d) => d.groups.filter((g) => !moved.has(d.key + SEP + g.key) && (!shown || shown.has(d.key + SEP + g.key))).flatMap((g) => g.channels));
+  const [{ join: { home: here } }] = nets;
+  head("r:net:", here, { note: counted(homes.size, "device") }, ofHome, filled);
+  for (const { join, devices } of nets) {
+    const key = `r:net:${join.other}`;
+    const rows = [];
+    for (const [from, d] of [...devices].sort(([, a], [, b]) => a.name.localeCompare(b.name))) {
+      const device = key + SEP + from;
+      const at = `r:${device}`;
+      const shut = folded.has(at);
+      rows.push({ type: "device", key: at, device, name: d.name, place: "", located: "", fold: shut ? d.list.flatMap(([, g]) => g.channels) : null });
+      if (shut) continue;
+      for (const [c, g] of d.list) {
+        const group = { ...g, name: partName(c), title: `${c.name}\nfrom ${c.from} in ${join.other}`, late: LATE };
+        const gk = `${at}${SEP}${g.key}`;
+        const closed = folded.has(gk);
+        rows.push({ type: "group", key: gk, device, group, fold: closed ? g.channels : null });
+        if (!closed) for (const ch of g.channels) rows.push({ type: "channel", key: ch.key, device, group, ch });
+      }
+    }
+    const others = join.devices - devices.size;
+    if (others > 0 && !shown) rows.push({ type: "device", key: `r:${key}${SEP}`, device: `${key}${SEP}`, name: counted(others, "other device"), href: "#networks", place: "", located: "", note: "streams", noteTitle: "", fold: null });
+    const channels = [...devices.values()].flatMap((d) => d.list.flatMap(([, g]) => g.channels));
+    head(key, join.other, { ...netNote(join), noteTitle: "Networks", href: "#networks" }, channels, rows);
+  }
+  return out;
+}
+
+/** What is said beside the other network's name. */
+function netNote({ devices, leader, accuracy, fault }) {
+  if (fault) return { note: `${fault.text} since ${clock(fault.since_ms)}`, bad: true };
+  const time = leader ? `time from ${leader}${accuracy && `, ${accuracy}`}` : "";
+  return { note: [counted(devices, "device"), time].filter(Boolean).join(" · ") };
+}
+
+/** A trace with what stands between its send and what hears it, where that came over. */
+export function joinedTrace(tv, joins) {
+  for (const { computer, join, crossings } of joins) {
+    const { home, other } = join;
+    for (const c of crossings) {
+      if (!tv.rows.some((k) => k.startsWith(rowHead(c)))) continue;
+      const over = { kind: "Over", what: [{ words: `${computer} · ${other} to ${home}` }], lines: [{ mark: null, problem: false, parts: [{ words: LATE }] }] };
+      if (c.bad) over.lines.push({ mark: null, problem: true, parts: [{ words: c.text }] });
+      const sections = tv.sections.map((s) => {
+        const at = s.steps.findIndex((x) => x.kind === "Send");
+        if (at < 0) return s;
+        const steps = [...s.steps];
+        const [, ...rest] = steps[at].what;
+        steps[at] = { ...steps[at], what: [{ words: senderOf(c) }, ...rest] };
+        steps.splice(at + 1, 0, over);
+        return { ...s, steps };
+      });
+      return { ...tv, sections };
+    }
+  }
+  return tv;
+}
+
 /** `page`: what it takes from page.mjs. */
 export function networksScreen(page) {
-  const { el, network, inputBytes, refusalText, queueDraw } = page;
+  const { el, network, inputBytes, refusalText, queueDraw, joins = new Map(), view = () => null } = page;
   let at = "";
   let facts = null;
   let error = "";
@@ -56,7 +173,9 @@ export function networksScreen(page) {
 
   function open() {
     const all = able();
-    if (!all.some((p) => p.key === at)) at = "";
+    const joined = all.find((p) => joins.has(p.key));
+    if (!all.some((p) => p.key === at) && !joins.has(at)) at = "";
+    if (joined && !joins.has(at)) return choose(joined.key);
     const home = all.find((p) => p.key === network.homeKey) ?? all[0];
     if (at) order({ do: "ports" });
     else if (home) choose(home.key);
@@ -87,6 +206,8 @@ export function networksScreen(page) {
       names = { here: home || names.here, there: other };
     }
     facts = got;
+    // The matrix and a trace say the same as this screen.
+    if (got.join) joins.set(at, got);
     if (!job) return;
     if (got.said?.n === job.n) {
       error = got.said.ok ? "" : got.said.text.replace(/^./, (c) => c.toUpperCase());
@@ -114,14 +235,30 @@ export function networksScreen(page) {
     queueDraw();
   }
 
+  // Clocks are told by their PTP identity; an engine's has a name.
+  function named(v) {
+    const known = clocks();
+    return JSON.parse(JSON.stringify(v ?? null), (_, x) => (typeof x === "string" ? x.replace(IDENTITY, (id) => (known.has(id) ? title(known.get(id)) : id)) : x));
+  }
+  /** What the matrix and a trace need of each join; the computer by the name it has here. */
+  const told = () => [...joins].map(([key, f]) => ({ ...named({ join: f.join, crossings: f.crossings }), computer: network.peers.has(key) ? title(network.peers.get(key)) : f.computer }));
+
+  /** The outputs at home that play what came over, in few words: "Booth 1, 2". */
+  function heardAt(c) {
+    const v = view();
+    if (!v) return "";
+    const head = rowHead(c);
+    const on = new Set();
+    for (const [row, cols] of v.routes) if (row.startsWith(head)) for (const col of cols.keys()) on.add(col);
+    const all = v.receives.map((d) => [d.name, d.blocks.flatMap((b) => b.channels).filter((ch) => on.has(ch.key)).map((ch) => ch.short || ch.label)]);
+    return all.filter(([, of]) => of.length).map(([name, of]) => `${name} ${of.join(", ")}`).join("; ");
+  }
+
   function data(off) {
     if (performance.now() - readAt > (job ? BUSY_MS : AGE_MS)) read();
     const all = able();
     const p = peer();
     const known = clocks();
-    // Clocks are told by their PTP identity; an engine's has a name.
-    const named = (v) =>
-      JSON.parse(JSON.stringify(v ?? null), (_, x) => (typeof x === "string" ? x.replace(IDENTITY, (id) => (known.has(id) ? title(known.get(id)) : id)) : x));
     const primary = facts?.look?.make_primary || facts?.join?.make_primary || "";
     const f = named(facts);
     const words = find.trim().toLowerCase();
@@ -136,7 +273,7 @@ export function networksScreen(page) {
       find,
       ask,
       busy: Boolean(job),
-      facts: f && { ...f, said: null, streams: found.slice(0, LISTED) },
+      facts: f && { ...f, said: null, streams: found.slice(0, LISTED), crossings: (f.crossings ?? []).map((c) => ({ ...c, to: heardAt(c) })) },
       hidden: found.length - Math.min(found.length, LISTED) + (f?.more ?? 0),
       primary: primary && { key: known.get(primary)?.key ?? "", name: known.has(primary) ? title(known.get(primary)) : primary },
     };
@@ -229,7 +366,8 @@ export function networksScreen(page) {
     function joined(f) {
       const j = f.join;
       const { home } = j;
-      steps("", j.rows.map(fact));
+      const since = j.fault ? [["Since", clock(j.fault.since_ms)]] : [];
+      steps("", [...j.rows.slice(0, 2).map(fact), ...since, ...j.rows.slice(2).map(fact), ...(j.fault?.kind === "cable" ? [["To do", `Plug in the cable: ${f.computer}, ${j.port.split(",")[0]}`]] : [])]);
       if (j.asks) {
         say(j.asks.text, "what");
         tools(press(j.asks.yes, () => order({ do: "yes", question: j.asks.question }), "box"));
@@ -238,7 +376,7 @@ export function networksScreen(page) {
       const over = f.crossings ?? [];
       if (over.length) say(`Brought over to ${home}`, "name");
       for (const c of over) {
-        steps("", [["Stream", c.name, `${c.channels} ch · ${c.group}`, c.bad ? el("span", "problem", c.text) : c.text]].map(([k, w, s, t]) => [k, lines(w, t), s]));
+        steps("", [["Stream", c.name, [c.device, c.from, `${c.channels} ch`, c.group].filter(Boolean).join(" · "), c.bad ? el("span", "problem", c.text) : c.text]].map(([k, w, s, t]) => [k, lines(w, t), s, c.to && `${c.bad ? "Silent" : "Plays"}: ${c.to}`]));
         if (v.asking === c.uid) question(`${c.name} ends. What plays it in ${home} goes silent.`, "Remove", () => order({ do: "drop", uid: c.uid }));
         else tools(c.other_device ? press("Accept this device", () => order({ do: "right", uid: c.uid })) : null, press("Remove", () => ((asking = c.uid), queueDraw())));
       }
@@ -272,5 +410,11 @@ export function networksScreen(page) {
     }
   }
 
-  return { open, data, nodes };
+  /** The first join that is broken, in a few words: "Theatre: no cable since 14:03". */
+  function fault() {
+    const f = told().find((j) => j.join.fault);
+    return f ? `${f.join.other}: ${netNote(f.join).note}` : "";
+  }
+
+  return { open, data, nodes, fault, rows: (v, list, folded, all) => joinedRows(v, list, folded, all, told()), trace: (tv) => joinedTrace(tv, told()) };
 }

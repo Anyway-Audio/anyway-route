@@ -59,6 +59,7 @@ fn crossing(n: u8) -> Crossing {
         group: Ipv4Addr::new(239, 69, 1, n),
         port: 5004,
         ssrc: 9,
+        device: String::new(),
     }
 }
 
@@ -326,4 +327,96 @@ fn a_time_reads_as_a_person_says_it() {
     ] {
         assert_eq!(apart(ns), text);
     }
+}
+
+fn told(fault: Option<(FaultKind, u64)>) -> Facts {
+    let fault = fault.map(|(kind, since_ms)| Fault {
+        kind,
+        text: "no cable".into(),
+        detail: "port eth1, 198.51.100.11. Sound from Theatre is silent".into(),
+        since_ms,
+    });
+    Facts {
+        join: Some(JoinFacts {
+            home: "Arena".into(),
+            other: "Theatre".into(),
+            rows: Vec::new(),
+            asks: None,
+            make_primary: String::new(),
+            leader: String::new(),
+            accuracy: String::new(),
+            devices: 3,
+            port: "eth1, 198.51.100.11".into(),
+            fault,
+        }),
+        ..Facts::default()
+    }
+}
+
+#[test]
+fn what_is_wrong_with_a_join_is_one_alert_and_ends_by_itself() {
+    let d = Dir::new("alerts");
+    let mut core = crate::core::Core::open(
+        crate::store::Store::at(d.0.join("patch.toml")),
+        None,
+        "Rack Pi",
+        None,
+        vec!["Out 1".into()],
+        true,
+        0,
+        1_000,
+    );
+    let alerts = |core: &crate::core::Core| -> Vec<(u8, String)> {
+        let all = core.health().alerts().iter();
+        all.map(|a| (a.kind.number(), a.text.clone())).collect()
+    };
+    core.join_told(10_000, &told(Some((FaultKind::Cable, 9_500))));
+    assert!(alerts(&core).is_empty(), "half a second");
+    core.join_told(12_000, &told(Some((FaultKind::Cable, 9_500))));
+    let text = "no cable to the joined network: Theatre, port eth1, 198.51.100.11. Sound from Theatre is silent";
+    assert_eq!(alerts(&core), [(54, text.to_string())]);
+    core.join_told(20_000, &told(Some((FaultKind::Clock, 15_000))));
+    assert_eq!(alerts(&core).iter().map(|a| a.0).collect::<Vec<_>>(), [55]);
+    core.join_told(30_000, &told(Some((FaultKind::Time, 25_000))));
+    assert_eq!(alerts(&core).iter().map(|a| a.0).collect::<Vec<_>>(), [56]);
+    core.join_told(31_000, &told(None));
+    assert!(alerts(&core).is_empty());
+    core.join_told(40_000, &told(Some((FaultKind::Cable, 35_000))));
+    core.join_told(41_000, &Facts::default());
+    assert!(alerts(&core).is_empty(), "no longer joined");
+}
+
+#[test]
+fn a_clock_lost_at_home_is_no_fault_of_the_join() {
+    let n = Names {
+        home: "Arena",
+        other: "Theatre",
+        computer: "Rack Pi",
+    };
+    let kind = |c: Clock| c.fault(&n, "eth1, 198.51.100.11").map(|f| f.0);
+    for fine in [
+        Clock::HomesTime,
+        Clock::OwnTime,
+        Clock::HomeLost,
+        Clock::NoClock,
+        Clock::Listening,
+    ] {
+        assert_eq!(kind(fine), None);
+    }
+    assert_eq!(kind(Clock::NoPort), Some(FaultKind::Cable));
+    assert_eq!(kind(Clock::Better("X".into())), Some(FaultKind::Clock));
+    for time in [Clock::HomeJumped(5), Clock::Asked, Clock::Circle] {
+        assert_eq!(kind(time), Some(FaultKind::Time));
+    }
+}
+
+#[test]
+fn a_sources_name_is_kept_and_a_file_without_one_reads() {
+    let mut d = joined();
+    d.crossings = vec![crossing(1)];
+    let without = d.to_text().unwrap();
+    assert!(!without.contains("device = "), "{without}");
+    assert_eq!(Document::parse(&without).unwrap(), d);
+    d.crossings[0].device = "Choir desk".into();
+    assert_eq!(Document::parse(&d.to_text().unwrap()).unwrap(), d);
 }

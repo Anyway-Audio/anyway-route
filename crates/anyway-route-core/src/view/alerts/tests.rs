@@ -135,6 +135,8 @@ fn an_engines_alerts_that_a_list_of_the_network_is_full_are_about_the_network() 
         .map(|x| x.about)
         .collect();
     assert_eq!(about, ["network", "network", "network"]);
+    let joined = alert_list(&[engine(54), engine(55), engine(56)]);
+    assert!(joined.iter().all(|x| x.about == "networks"));
 }
 
 const AID: [u8; 16] = [
