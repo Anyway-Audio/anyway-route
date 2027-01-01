@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! The clocks, in words: an engine's clock as rows, its role and its rank among the clocks the
-//! engines see (the best master clock algorithm's order), its health and its last minutes; the
+//! engines see (the best timeTransmitter clock algorithm's order), its health and its last minutes; the
 //! Clocks tab's rows, one an engine; and the device page's clock (page.mjs's `clockRows`,
 //! `clockRole`, `clockRanking`, `clockSummary`, `clockRankRows`, `clockHealthRows`,
 //! `clockHistoryRows`, `otherClockItem`, `leaderAlarms`, `settledAlarms`, `buildView`'s clocks
@@ -103,7 +103,7 @@ pub fn clock_rows(clock: Option<&ClockEntry>, reachable: bool, reported: bool) -
     };
     let has = |bit: u16| c.known & bit != 0;
     let words = match c.role {
-        role::LEADING => "leading: it serves as a PTP master".to_string(),
+        role::LEADING => "leading: it serves as a PTP leader".to_string(),
         role::FOLLOWING if c.locked => "following, locked".into(),
         role::FOLLOWING => "following, not locked yet".into(),
         role::ALONE => "alone: free-running (no leader)".into(),
@@ -220,7 +220,7 @@ pub struct Leader {
     pub followers: Vec<String>,
 }
 
-/// Every clock the engines see, ranked as the best master clock algorithm ranks them (IEEE
+/// Every clock the engines see, ranked as the best timeTransmitter clock algorithm ranks them (IEEE
 /// 1588-2019 9.3.4: priority1, class, accuracy, variance, priority2, identity; lower wins),
 /// within its PTP domain (page.mjs `clockRanking`). Its maps are lists, in the page's order;
 /// its `byEngine`, `totals` and `others` are read from `ranked`.
@@ -492,7 +492,7 @@ fn rival_warning(leader: &Leader, domain: u8) -> String {
     let rank = leader
         .rank
         .map_or(String::new(), |r| format!(" (rank {r})"));
-    format!("A second master in domain {domain}: {followed}{rank}, the grandmaster, while this clock serves too, or is followed by another engine. Most often one of the two does not hear the other: a firewall that does not let PTP (UDP 319 and 320) in does this. During a handover it lasts a moment.")
+    format!("A second leader in domain {domain}: {followed}{rank}, the grandmaster, while this clock serves too, or is followed by another engine. Most often one of the two does not hear the other: a firewall that does not let PTP (UDP 319 and 320) in does this. During a handover it lasts a moment.")
 }
 
 /// The leader of the clock's domain when that is another clock than this one, which serves.
@@ -520,7 +520,7 @@ pub struct ClockSummary {
 
 /// Engine `d`'s clock in one row (page.mjs `clockSummary`). Leader is the domain's
 /// grandmaster as the engines follow it: an engine that serves while the others follow
-/// another clock is a Rival, a second master, with a warning.
+/// another clock is a Rival, a second leader, with a warning.
 pub fn clock_summary(d: &Device, r: &ClockRanking) -> ClockSummary {
     let Some(dc) = running(d) else {
         return ClockSummary {

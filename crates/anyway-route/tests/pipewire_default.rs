@@ -153,12 +153,12 @@ fn volumes(name: &str) -> Vec<(f32, f32)> {
             .filter_map(|l| l.trim().strip_prefix("Float ")?.trim().parse().ok())
             .collect()
     };
-    let master = floats("volume").first().copied().unwrap_or(f32::NAN);
+    let overall = floats("volume").first().copied().unwrap_or(f32::NAN);
     let soft = floats("softVolumes");
     floats("channelVolumes")
         .into_iter()
         .zip(soft)
-        .map(|(v, s)| (master * v, s))
+        .map(|(v, s)| (overall * v, s))
         .collect()
 }
 

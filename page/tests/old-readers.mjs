@@ -224,7 +224,7 @@ export function readClock(r) {
  * An alert raised (AnywayEngine GetAlerts, property 3.4). Kind: 1 clock unlocked, 2 leader
  * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
  * unreadable, 9 changes not kept, 10 pinned, 11 patch edited, 12 streams seen full, 13 devices
- * found full, 14 keys not announced, 15 leader thrashing, 16 master contested, 17 leader stepped,
+ * found full, 14 keys not announced, 15 leader thrashing, 16 leader contested, 17 leader stepped,
  * 18 path delay jumped, 19 clock role set from another host, 26 another NMOS system, 27 the NMOS
  * system's PTP domain, 28 the NMOS system's slow heartbeat, 31 the NMOS
  * registry refuses the engine or some of it; level 0 info, 1 warn, 2 fail;

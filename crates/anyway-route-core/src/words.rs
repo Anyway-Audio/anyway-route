@@ -261,7 +261,7 @@ impl How {
 const UNLOCKED: u16 = 1000;
 const LEADER_CHANGED: u16 = 1001;
 const LEADER_THRASHING: u16 = 1002;
-const MASTER_CONTESTED: u16 = 1003;
+const LEADER_CONTESTED: u16 = 1003;
 const LEADER_STEPPED: u16 = 1004;
 const LEADER_STEPPED_SEVERAL: u16 = 1005;
 const PATH_DELAY_JUMPED: u16 = 1006;
@@ -481,8 +481,8 @@ impl Said {
             .literals(2, clocks)
     }
 
-    pub fn master_contested(master: &str) -> Said {
-        Said::new(MASTER_CONTESTED).literal(0, master)
+    pub fn leader_contested(leader: &str) -> Said {
+        Said::new(LEADER_CONTESTED).literal(0, leader)
     }
 
     pub fn leader_stepped(by_ns: i64, leader: &str) -> Said {

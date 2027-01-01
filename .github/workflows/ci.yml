@@ -477,6 +477,10 @@ jobs:
         run: python3 -I scripts/test-msi.py
       - name: Tracked files
         run: scripts/privacy-scan.sh
+      - name: The words check's own tests
+        run: scripts/check-words.sh --self-test
+      - name: Clocks are leader and follower, never the words of before
+        run: scripts/check-words.sh
       - name: Every source file carries the licence header
         run: scripts/check-licence-notice.sh
       # Neither Tauri nor UniFFI in the apps' one core, no audio engine in the desktop's, no

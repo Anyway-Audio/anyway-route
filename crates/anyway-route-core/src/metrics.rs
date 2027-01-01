@@ -32,6 +32,39 @@ pub struct Options {
     pub names: bool,
 }
 
+/// A family under its name, then under the name it had before, with the name to ask for instead:
+/// both are written for one release, for dashboards that ask for the old one.
+type Renamed = [(&'static str, Option<&'static str>); 2];
+const PTP_LEADER_MESSAGES: Renamed = [
+    ("anyway_route_ptp_leader_messages_total", None),
+    (
+        "anyway_route_ptp_master_messages_total",
+        Some("anyway_route_ptp_leader_messages_total"),
+    ),
+];
+const PTP_LEADER_INTERVAL: Renamed = [
+    ("anyway_route_ptp_leader_interval_seconds", None),
+    (
+        "anyway_route_ptp_master_interval_seconds",
+        Some("anyway_route_ptp_leader_interval_seconds"),
+    ),
+];
+const PTP_LEADER_RATIO: Renamed = [
+    ("anyway_route_ptp_leader_sync_rate_ratio", None),
+    (
+        "anyway_route_ptp_master_sync_rate_ratio",
+        Some("anyway_route_ptp_leader_sync_rate_ratio"),
+    ),
+];
+
+/// The HELP of a [`Renamed`] family.
+fn help_of(now: Option<&str>, help: &str) -> String {
+    match now {
+        None => help.to_string(),
+        Some(now) => format!("Deprecated, use {now}. {help}"),
+    }
+}
+
 /// A label value as the format writes it: `\`, `"` and line feeds escaped.
 pub fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -156,7 +189,7 @@ pub struct Snapshot {
     pub leader_changes: u64,
     /// What the PTP clock received; None while no clock runs.
     pub ptp: Option<crate::network::PtpCounts>,
-    /// The Sync rate from the master followed against the rate it states.
+    /// The Sync rate from the leader followed against the rate it states.
     pub sync_ratio: Option<f64>,
     /// The steps the step guard holds, by PTP domain.
     pub steps_held: Vec<(u8, i64)>,
@@ -398,7 +431,7 @@ pub fn format(snap: &Snapshot) -> String {
         o.family(
             "anyway_route_ptp_delay_reqs_sent_total",
             "counter",
-            "Delay_Reqs the clock sent to the masters it followed, since it started.",
+            "Delay_Reqs the clock sent to the leaders it followed, since it started.",
         );
         o.sample(
             "anyway_route_ptp_delay_reqs_sent_total",
@@ -415,47 +448,49 @@ pub fn format(snap: &Snapshot) -> String {
             "",
             p.delay_resps_missing,
         );
-        o.family(
-            "anyway_route_ptp_master_messages_total",
-            "counter",
-            "Syncs and Announces from the port of the master followed, before any check, since the clock started (ER 1009 5.4, 5.5).",
-        );
-        for (t, n) in [("sync", p.master_syncs), ("announce", p.master_announces)] {
-            o.sample(
-                "anyway_route_ptp_master_messages_total",
-                &format!("type=\"{t}\""),
-                n,
+        // Each of these also under its name of before, for one release (docs/metrics.md).
+        for (name, now) in PTP_LEADER_MESSAGES {
+            o.family(
+                name,
+                "counter",
+                &help_of(now, "Syncs and Announces from the port of the leader followed, before any check, since the clock started (ER 1009 5.4, 5.5)."),
             );
+            for (t, n) in [("sync", p.leader_syncs), ("announce", p.leader_announces)] {
+                o.sample(name, &format!("type=\"{t}\""), n);
+            }
         }
         // Only an interval of -7..=4: 127 is none stated, anything else is suspect.
         let in_range = |log: Option<i8>| log.filter(|l| (-7..=4).contains(l));
         let intervals = [
-            ("sync", in_range(p.master_sync_log_interval)),
-            ("announce", in_range(p.master_announce_log_interval)),
+            ("sync", in_range(p.leader_sync_log_interval)),
+            ("announce", in_range(p.leader_announce_log_interval)),
         ];
         if intervals.iter().any(|(_, log)| log.is_some()) {
-            o.family(
-                "anyway_route_ptp_master_interval_seconds",
-                "gauge",
-                "The interval the master followed states for its Syncs and its Announces.",
-            );
-            for (t, log) in intervals {
-                if let Some(log) = log {
-                    o.sample(
-                        "anyway_route_ptp_master_interval_seconds",
-                        &format!("type=\"{t}\""),
-                        2f64.powi(i32::from(log)),
-                    );
+            for (name, now) in PTP_LEADER_INTERVAL {
+                o.family(
+                    name,
+                    "gauge",
+                    &help_of(
+                        now,
+                        "The interval the leader followed states for its Syncs and its Announces.",
+                    ),
+                );
+                for (t, log) in intervals {
+                    if let Some(log) = log {
+                        o.sample(name, &format!("type=\"{t}\""), 2f64.powi(i32::from(log)));
+                    }
                 }
             }
         }
         if let Some(ratio) = snap.sync_ratio {
-            o.family(
-                "anyway_route_ptp_master_sync_rate_ratio",
-                "gauge",
-                "Syncs from the master followed over the last 10 s against the rate it states (1 as stated; over 1.5 raises ptp_excess_traffic).",
-            );
-            o.sample("anyway_route_ptp_master_sync_rate_ratio", "", ratio);
+            for (name, now) in PTP_LEADER_RATIO {
+                o.family(
+                    name,
+                    "gauge",
+                    &help_of(now, "Syncs from the leader followed over the last 10 s against the rate it states (1 as stated; over 1.5 raises ptp_excess_traffic)."),
+                );
+                o.sample(name, "", ratio);
+            }
         }
         o.family(
             "anyway_route_ptp_management_received_total",
@@ -838,11 +873,16 @@ pub fn format(snap: &Snapshot) -> String {
         "Alerts raised now, by kind and level.",
     );
     for (kind, [now, _]) in &snap.alerts {
-        o.sample(
-            "anyway_route_alerts",
-            &format!("kind=\"{}\",level=\"{}\"", kind.name(), kind.level().name()),
-            *now,
-        );
+        for name in [Some(kind.name()), kind.deprecated_name()]
+            .into_iter()
+            .flatten()
+        {
+            o.sample(
+                "anyway_route_alerts",
+                &format!("kind=\"{name}\",level=\"{}\"", kind.level().name()),
+                *now,
+            );
+        }
     }
     o.family(
         "anyway_route_alerts_raised_total",
@@ -850,11 +890,16 @@ pub fn format(snap: &Snapshot) -> String {
         "Alerts raised since the engine started, by kind.",
     );
     for (kind, [_, raised]) in &snap.alerts {
-        o.sample(
-            "anyway_route_alerts_raised_total",
-            &format!("kind=\"{}\"", kind.name()),
-            *raised,
-        );
+        for name in [Some(kind.name()), kind.deprecated_name()]
+            .into_iter()
+            .flatten()
+        {
+            o.sample(
+                "anyway_route_alerts_raised_total",
+                &format!("kind=\"{name}\""),
+                *raised,
+            );
+        }
     }
     o.family(
         "anyway_route_healthy",

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::health::ClockEvent;
 use crate::network::ClockState;
 use crate::patch::{MapEntry, PathEntry, Subscription};
 use crate::store::Store;
@@ -489,7 +490,7 @@ fn the_ptp_messages_received_are_counted_by_type_and_refusal() {
 }
 
 // F65: the follower's Delay_Reqs and their missing answers (ER 1009 5.6), the Syncs and
-// Announces from the master followed with the intervals it states, and the measured Sync rate
+// Announces from the leader followed with the intervals it states, and the measured Sync rate
 // against the stated one (5.4, 5.5), the management messages (5.8, 5.9), and a held step (F66).
 #[test]
 fn the_ptp_counters_a_user_compares_are_in_the_metrics() {
@@ -498,10 +499,10 @@ fn the_ptp_counters_a_user_compares_are_in_the_metrics() {
     let at = |s: u64| crate::network::PtpCounts {
         delay_reqs_sent: 50,
         delay_resps_missing: 3,
-        master_syncs: s * 16,
-        master_announces: 40,
-        master_sync_log_interval: Some(-3),
-        master_announce_log_interval: Some(0),
+        leader_syncs: s * 16,
+        leader_announces: 40,
+        leader_sync_log_interval: Some(-3),
+        leader_announce_log_interval: Some(0),
         management_received: 9,
         management_answered: 4,
         management_not_supported: 2,
@@ -520,35 +521,17 @@ fn the_ptp_counters_a_user_compares_are_in_the_metrics() {
         v("anyway_route_ptp_delay_resps_missing_total", &[]),
         Some(3.0)
     );
-    assert_eq!(
-        v(
-            "anyway_route_ptp_master_messages_total",
-            &[("type", "sync")]
-        ),
-        Some(320.0)
-    );
-    assert_eq!(
-        v(
-            "anyway_route_ptp_master_messages_total",
-            &[("type", "announce")]
-        ),
-        Some(40.0)
-    );
-    assert_eq!(
-        v(
-            "anyway_route_ptp_master_interval_seconds",
-            &[("type", "sync")]
-        ),
-        Some(0.125)
-    );
-    assert_eq!(
-        v(
-            "anyway_route_ptp_master_interval_seconds",
-            &[("type", "announce")]
-        ),
-        Some(1.0)
-    );
-    assert_eq!(v("anyway_route_ptp_master_sync_rate_ratio", &[]), Some(2.0));
+    // Under the name and, for one release, under the one it had before.
+    for was in ["leader", "master"] {
+        let messages = format!("anyway_route_ptp_{was}_messages_total");
+        let interval = format!("anyway_route_ptp_{was}_interval_seconds");
+        assert_eq!(v(&messages, &[("type", "sync")]), Some(320.0));
+        assert_eq!(v(&messages, &[("type", "announce")]), Some(40.0));
+        assert_eq!(v(&interval, &[("type", "sync")]), Some(0.125));
+        assert_eq!(v(&interval, &[("type", "announce")]), Some(1.0));
+        let ratio = format!("anyway_route_ptp_{was}_sync_rate_ratio");
+        assert_eq!(v(&ratio, &[]), Some(2.0));
+    }
     assert_eq!(
         v("anyway_route_ptp_management_received_total", &[]),
         Some(9.0)
@@ -578,6 +561,8 @@ fn the_ptp_counters_a_user_compares_are_in_the_metrics() {
     );
     let samples = parse_strict(&render(&c, Options::default()));
     for n in [
+        "anyway_route_ptp_leader_interval_seconds",
+        "anyway_route_ptp_leader_sync_rate_ratio",
         "anyway_route_ptp_master_interval_seconds",
         "anyway_route_ptp_master_sync_rate_ratio",
         "anyway_route_ptp_step_held_seconds",
@@ -596,7 +581,7 @@ fn a_stated_interval_out_of_range_has_no_interval_series() {
             0,
             1_700_000_000_000,
             Some(crate::network::PtpCounts {
-                master_sync_log_interval: Some(log),
+                leader_sync_log_interval: Some(log),
                 ..crate::network::PtpCounts::default()
             }),
         );
@@ -632,5 +617,26 @@ fn a_sound_devices_interruptions_are_counted() {
         "anyway_route_output_device_errors_total 7",
     ] {
         assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
+}
+
+// The alert kind is under its name and, for one release, under the one it had before.
+#[test]
+fn a_contested_leader_is_counted_under_both_kinds() {
+    let d = Dir::new("contested-kinds");
+    let mut c = core(&d);
+    c.clock_event(
+        1_700_000_000_000,
+        ClockEvent::Contested {
+            leader: "00-1D-C1-FF-FE-12-34-56/1".into(),
+        },
+    );
+    let samples = parse_strict(&render(&c, Options::default()));
+    for kind in ["leader_contested", "master_contested"] {
+        let now = [("kind", kind), ("level", "fail")];
+        assert_eq!(value(&samples, "anyway_route_alerts", &now), Some(1.0));
+        let raised = [("kind", kind)];
+        let n = value(&samples, "anyway_route_alerts_raised_total", &raised);
+        assert_eq!(n, Some(1.0), "{kind}");
     }
 }

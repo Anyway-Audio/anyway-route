@@ -1004,7 +1004,7 @@ fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
     assert_eq!(c[1]["role"], "primary");
     assert_eq!(
         c[1]["rows"][0],
-        json!({"label": "Clock", "value": "leading: it serves as a PTP master, domain 0"})
+        json!({"label": "Clock", "value": "leading: it serves as a PTP leader, domain 0"})
     );
     let p = parse(&v.device_page_json("ws://192.0.2.11:65001/"));
     assert_eq!(p["clock"]["settable"], true);

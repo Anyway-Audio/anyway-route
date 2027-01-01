@@ -246,7 +246,7 @@ pub(super) struct Run {
     /// and no domain. Not saved: only for this run
     #[arg(long, visible_alias = "ptp-domain", default_value_t = 0)]
     pub(super) domain: u8,
-    /// Only follow PTP: never serve time, even when sending and no master is heard. Not
+    /// Only follow PTP: never serve time, even when sending and no leader is heard. Not
     /// saved: only for this run
     #[arg(long)]
     pub(super) no_serve: bool,

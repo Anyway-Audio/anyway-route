@@ -45,7 +45,7 @@
 //! likewise, a second neither missing nor receiving (found, say) agrees with it as it stands.
 //!
 //! **Why these numbers** (all provisional):
-//! - Clock unlocked, 10 s: a best-master election, or a leader's restart, unlocks a follower for
+//! - Clock unlocked, 10 s: a BMCA election, or a leader's restart, unlocks a follower for
 //!   a few seconds as a matter of course; an alert should mean it did not settle.
 //! - Leader changed, held 60 s: a change is worth seeing, but once is enough; a further change
 //!   within the minute holds it again rather than raising another.
@@ -99,7 +99,7 @@ pub const LEADER_CHANGED_HOLD_MS: u64 = 60_000;
 /// change clears it.
 pub const THRASHING_SPAN_MS: u64 = 600_000;
 pub const THRASHING_CHANGES: usize = 3;
-/// How long a contested master, a step of the leader's time or a path delay jump stays raised
+/// How long a contested leader, a step of the leader's time or a path delay jump stays raised
 /// after the newest.
 pub const PTP_EVENT_HOLD_MS: u64 = 600_000;
 /// The window the PTP counts are compared over.
@@ -247,12 +247,12 @@ pub struct Health {
     steps: Option<(i64, String, i64, u32)>,
     /// The path-delay changes said while the PathDelayJumped alert stands.
     path: Option<PathChanges>,
-    /// The start of the PTP counts' window: when, the Syncs from the master and the management
+    /// The start of the PTP counts' window: when, the Syncs from the leader and the management
     /// messages refused for their rate by then.
     ptp_window: Option<PtpWindow>,
     /// The StepHeld alert of each PTP domain whose clock holds a step, by sequence number.
     held_steps: BTreeMap<u8, u64>,
-    /// The Sync rate from the master over the last window against the stated one.
+    /// The Sync rate from the leader over the last window against the stated one.
     sync_ratio: Option<f64>,
     excess: Hyst,
     links: BTreeMap<u32, Link>,

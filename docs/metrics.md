@@ -105,11 +105,14 @@ none.
 | `anyway_route_ptp_received_total` | counter | Datagrams the PTP clock read on its two ports, before any check; while a clock runs |
 | `anyway_route_ptp_messages_total` | counter | Label `type` (announce, sync, follow_up, delay_resp): messages of other clocks accepted; while a clock runs |
 | `anyway_route_ptp_refused_total` | counter | Label `why` (malformed, other_domain, off_link, not_for_us): datagrams refused before the clock read them; while a clock runs |
-| `anyway_route_ptp_delay_reqs_sent_total` | counter | Delay_Reqs the clock sent to the masters it followed; while a clock runs |
-| `anyway_route_ptp_delay_resps_missing_total` | counter | Of those, the ones that got no Delay_Resp within 1 s (counted 1 s after each was sent; a change of master can add one); while a clock runs |
-| `anyway_route_ptp_master_messages_total` | counter | Label `type` (sync, announce): messages from the port of the master followed, before any check of their content or rate; while a clock runs |
-| `anyway_route_ptp_master_interval_seconds` | gauge | Label `type` (sync, announce): the interval the master followed states in its last message of that type; only while following, once it has been heard, and only for a logMessageInterval of -7 to 4 (127 is none stated; any other value is suspect, perhaps forged, and not shown) |
-| `anyway_route_ptp_master_sync_rate_ratio` | gauge | The Syncs from the master followed over the last 10 s against the rate its Syncs state: 1 as stated; over 1.5 raises the `ptp_excess_traffic` alert; only once a full window was measured while following the same master at the same stated interval, of -7 to 4 |
+| `anyway_route_ptp_delay_reqs_sent_total` | counter | Delay_Reqs the clock sent to the leaders it followed; while a clock runs |
+| `anyway_route_ptp_delay_resps_missing_total` | counter | Of those, the ones that got no Delay_Resp within 1 s (counted 1 s after each was sent; a change of leader can add one); while a clock runs |
+| `anyway_route_ptp_leader_messages_total` | counter | Label `type` (sync, announce): messages from the port of the leader followed, before any check of their content or rate; while a clock runs |
+| `anyway_route_ptp_leader_interval_seconds` | gauge | Label `type` (sync, announce): the interval the leader followed states in its last message of that type; only while following, once it has been heard, and only for a logMessageInterval of -7 to 4 (127 is none stated; any other value is suspect, perhaps forged, and not shown) |
+| `anyway_route_ptp_leader_sync_rate_ratio` | gauge | The Syncs from the leader followed over the last 10 s against the rate its Syncs state: 1 as stated; over 1.5 raises the `ptp_excess_traffic` alert; only once a full window was measured while following the same leader at the same stated interval, of -7 to 4 |
+| `anyway_route_ptp_master_messages_total` | counter | **Deprecated**, gone after the next release: the same as `anyway_route_ptp_leader_messages_total` |
+| `anyway_route_ptp_master_interval_seconds` | gauge | **Deprecated**, gone after the next release: the same as `anyway_route_ptp_leader_interval_seconds` |
+| `anyway_route_ptp_master_sync_rate_ratio` | gauge | **Deprecated**, gone after the next release: the same as `anyway_route_ptp_leader_sync_rate_ratio` |
 | `anyway_route_ptp_management_received_total` | counter | PTP management messages heard (not the clock's own); while a clock runs |
 | `anyway_route_ptp_management_total` | counter | Label `outcome` (answered, not_supported, ignored, rate_limited): how each was taken: answered with the data, answered NOT_SUPPORTED, not answered as no answer is due, not answered for its rate; while a clock runs |
 | `anyway_route_ptp_step_held_seconds` | gauge | Label `domain`: the step of the leader's time the step guard (`--ptp-max-step`) holds on that domain's clock, new minus old; only while one is held. Every running clock is read, not only the engine's own domain's |
@@ -119,9 +122,9 @@ The PTP counters are SMPTE ER 1009's detection for bad or masked Syncs and denia
 Sync rate (AES67's media profile default is 8 a second) shows forged or flooded Syncs, and a
 rising `anyway_route_ptp_refused_total` shows traffic the clock throws away. They count from the
 clock's start, so a restart of the clock resets them (Prometheus's `rate` allows for it).
-`anyway_route_ptp_master_messages_total{type="sync"}` counts only the port of the master
-followed, so its rate is the one to hold against `1 / anyway_route_ptp_master_interval_seconds{type="sync"}`;
-the engine does that itself over 10 s windows (`anyway_route_ptp_master_sync_rate_ratio`) and
+`anyway_route_ptp_leader_messages_total{type="sync"}` counts only the port of the leader
+followed, so its rate is the one to hold against `1 / anyway_route_ptp_leader_interval_seconds{type="sync"}`;
+the engine does that itself over 10 s windows (`anyway_route_ptp_leader_sync_rate_ratio`) and
 raises the `ptp_excess_traffic` alert past 1.5 times, or when any management message is refused
 for its rate (ER 1009 5.8, 5.9). A rising `anyway_route_ptp_delay_resps_missing_total` against
 `_delay_reqs_sent_total` is a leader that leaves its followers' requests unanswered (ER 1009
@@ -142,7 +145,7 @@ Read `clock_locked` with `clock_role`: `role="following"` and `clock_locked == 1
 | `anyway_route_patch_state` | gauge | Read from the patch alerts (back to ok when one clears). Label `state`: 1 for ok, recovered (read from its previous copy) or unreadable (an empty patch) |
 | `anyway_route_patch_mode` | gauge | Label `mode`: 1 for normal, read_only or pinned |
 | `anyway_route_alerts` | gauge | Labels `kind`, `level`: alerts raised now |
-| `anyway_route_alerts_raised_total` | counter | Label `kind`: alerts raised |
+| `anyway_route_alerts_raised_total` | counter | Label `kind`: alerts raised. The kind `leader_contested` is written in both families under its **deprecated** name `master_contested` too, until after the next release: a sum over all kinds counts it twice |
 | `anyway_route_healthy` | gauge | 1 when no alert of level fail is raised |
 
 The engine keeps no count of its own restarts across runs (it holds nothing across them in

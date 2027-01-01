@@ -79,6 +79,7 @@ Also run, when you change dependencies, scripts or text that names
 addresses or hosts (CI runs them):
 
     scripts/privacy-scan.sh         # no private network detail in tracked files
+    scripts/check-words.sh          # clocks are leader and follower in every name and text
     scripts/check-licence-notice.sh # every source file has the licence header
     cargo deny --locked check       # advisories, licences, sources
 

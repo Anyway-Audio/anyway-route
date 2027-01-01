@@ -3,10 +3,10 @@
 
 //! Whether the send domain's clock can hear the network's PTP, and so whether it may lead.
 //!
-//! A clock that may serve listens, hears no better master, and serves (Anyway Stream's best
-//! master choice). That choice is only as good as what comes in: where the machine drops PTP
+//! A clock that may serve listens, hears no better leader, and serves (Anyway Stream's best
+//! leader choice). That choice is only as good as what comes in: where the machine drops PTP
 //! arrivals (a firewall that does not let UDP 319 and 320 in, as Fedora's default zone does), the
-//! clock hears nothing, serves, and the network has a second master beside its grandmaster. Its
+//! clock hears nothing, serves, and the network has a second leader beside its grandmaster. Its
 //! Announces and Syncs go out, so every other clock sees a rival; it never sees the grandmaster,
 //! so it never gives way.
 //!
@@ -22,7 +22,7 @@
 //!   another address names, in its `ts-refclk`, the PTP grandmaster it is timed by. If this
 //!   engine has never heard another clock (in any domain), or the stream began to name that
 //!   grandmaster more than [`NEWS_MS`] after it last did, the grandmaster lives where this clock
-//!   does not hear it: the best master choice cannot be made, and the clock must not lead.
+//!   does not hear it: the choice of the best leader cannot be made, and the clock must not lead.
 //!
 //! **A leader that is gone is not one that is unheard.** Its name stands in announcements for
 //! minutes after it died. An engine that heard other clocks until then knows that PTP reaches it,
@@ -41,7 +41,7 @@
 //!   dies.
 //! - A grandmaster died before this engine started, no other clock is there, and a device still
 //!   announces a stream timed by it: the engine follows only, and is tried again now and then.
-//!   It has never heard anybody, so a firewall is as likely, and a second master beside a living
+//!   It has never heard anybody, so a firewall is as likely, and a second leader beside a living
 //!   grandmaster would last. With any other clock on the network it hears that one, and leads.
 //!   The same for an engine alone whose grandmaster died while it ran, when the announcement timed
 //!   out and is found again minutes later: that is a stream that names it anew. It follows only,
@@ -182,8 +182,8 @@ pub struct Hearing {
     received_at_ms: Option<u64>,
     /// When the count of other clocks' messages last rose.
     foreign_at_ms: Option<u64>,
-    /// Since when it has been the master, while it is.
-    master_since_ms: Option<u64>,
+    /// Since when it has been the leader, while it is.
+    leader_since_ms: Option<u64>,
     /// Other clocks' messages counted at the first reading of this clock.
     foreign_base: u64,
     /// When another clock's message last came in, on this clock or one before it (at least
@@ -232,8 +232,8 @@ pub enum Heard {
 
 impl Hearing {
     /// Takes in a reading of the clock `service` (a number the engine gives each clock it
-    /// holds, to tell a new one): its receive counts and whether it is the master now.
-    pub fn read(&mut self, service: usize, counts: &ReceiveCounts, master: bool, now_ms: u64) {
+    /// holds, to tell a new one): its receive counts and whether it is the leader now.
+    pub fn read(&mut self, service: usize, counts: &ReceiveCounts, leader: bool, now_ms: u64) {
         let foreign = foreign_heard(counts);
         if self.service != service {
             *self = Hearing {
@@ -255,8 +255,8 @@ impl Hearing {
                 self.heard_ms = Some(now_ms);
             }
         }
-        self.master_since_ms = if master {
-            Some(self.master_since_ms.unwrap_or(now_ms))
+        self.leader_since_ms = if leader {
+            Some(self.leader_since_ms.unwrap_or(now_ms))
         } else {
             None
         };
@@ -301,7 +301,7 @@ impl Hearing {
             }
             return Verdict::Stay;
         }
-        let Some(since) = self.master_since_ms else {
+        let Some(since) = self.leader_since_ms else {
             return Verdict::Stay;
         };
         if now_ms.saturating_sub(since) < DEAF_MS {
@@ -333,8 +333,8 @@ pub struct Reading {
     pub service: usize,
     pub counts: ReceiveCounts,
     pub identity: ClockIdentity,
-    /// Whether it is the master now.
-    pub master: bool,
+    /// Whether it is the leader now.
+    pub leader: bool,
 }
 
 /// Whether the send domain's clock may lead, kept from one clock to the next.
@@ -378,7 +378,7 @@ impl Guard {
         now_ms: u64,
     ) -> Option<String> {
         self.hearing
-            .read(clock.service, &clock.counts, clock.master, now_ms);
+            .read(clock.service, &clock.counts, clock.leader, now_ms);
         let other = if self.kept() {
             timed_by.other_grandmaster(domain, clock.identity)
         } else {
@@ -439,7 +439,7 @@ pub fn deaf_line(why: Deaf, domain: u8) -> String {
         ),
     };
     format!(
-        "the engine's clock does not lead, and follows only: {what}. {cause}, so it cannot tell whether a better master is there; a firewall that does not let UDP 319 and 320 in does this (firewalld: firewall-cmd --permanent --add-port=319-320/udp, then firewall-cmd --reload). It may lead again once it hears another clock, and it is tried again now and then (from 30 s apart to 5 min)"
+        "the engine's clock does not lead, and follows only: {what}. {cause}, so it cannot tell whether a better leader is there; a firewall that does not let UDP 319 and 320 in does this (firewalld: firewall-cmd --permanent --add-port=319-320/udp, then firewall-cmd --reload). It may lead again once it hears another clock, and it is tried again now and then (from 30 s apart to 5 min)"
     )
 }
 
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_clock_that_hears_its_own_messages_back_and_nobody_else_leads() {
-        // A lone master on a network with no other clock: its own Announces come back.
+        // A lone leader on a network with no other clock: its own Announces come back.
         let mut h = Hearing::default();
         serve(&mut h, 0, 20_000, |t| counts(t / 100, 0));
         assert_eq!(h.verdict(None, None, true, false, 20_000), Verdict::Stay);
@@ -531,8 +531,8 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_that_hears_other_clocks_leads_by_the_master_choice() {
-        // It hears another (worse) clock's Announces: the master choice is made on what it hears.
+    fn a_clock_that_hears_other_clocks_leads_by_the_leader_choice() {
+        // It hears another (worse) clock's Announces: the leader choice is made on what it hears.
         let mut h = Hearing::default();
         serve(&mut h, 0, 10_000, |t| counts(t / 100, t / 1_000));
         assert_eq!(
@@ -754,7 +754,7 @@ mod tests {
                 30,
                 "served for DEAF_MS",
                 |h, now| {
-                    h.master_since_ms
+                    h.leader_since_ms
                         .is_some_and(|since| now >= since + DEAF_MS + 1_000)
                 },
             );
@@ -765,15 +765,15 @@ mod tests {
             assert_eq!(hearing.verdict(None, None, true, false, now), Verdict::Stay);
         }
 
-        /// The best master choice, as the engine's clock makes it: serving alone, it gives way
+        /// The choice of the best leader, as the engine's clock makes it: serving alone, it gives way
         /// to a better clock that appears (here a pinned primary, priority1 1), and follows it.
         #[test]
-        fn the_engines_clock_gives_way_to_a_better_master_that_appears() {
+        fn the_engines_clock_gives_way_to_a_better_leader_that_appears() {
             let ours = engines(42_192);
             let mut hearing = Hearing::default();
             let began = Instant::now();
             watch(&ours, &mut hearing, began, 30, "served alone", |h, _| {
-                h.master_since_ms.is_some()
+                h.leader_since_ms.is_some()
             });
             let better = PtpService::start_for_test(
                 Ipv4Addr::LOCALHOST,
