@@ -1155,7 +1155,8 @@ export async function undoes(browser, t) {
   const A = await startEngine("UA", ["--page", PAGE, "--allow-page", `http://127.0.0.1:${web}`], web, { name: "Console" });
   const B = await startEngine("UB", ["--allow-page", `http://127.0.0.1:${web}`], null, { name: "Stagebox A" });
   const [ca, cb] = [await checker(A), await checker(B)];
-  for (const name of ["Stage", "Vox"]) {
+  // Not "Stage": the engines of a scene before this one may still send that, and two of a name are refused.
+  for (const name of ["Stand", "Vox"]) {
     for (const op of newSendPlan(cb, name, [1, 2]).ops) await cb.call(op.method, op.args);
     await until(`the send ${name}`, () => sendsOf(cb.snapshot()).some((x) => x.name === name));
   }
@@ -1170,7 +1171,7 @@ export async function undoes(browser, t) {
   const col = (e, out) => outputColKey(normalUrl(e.ws), out);
   const page = pageOf(browser, t, `http://127.0.0.1:${web}/?engine=${encodeURIComponent(B.ws)}`);
   const button = () => browser.evaluate(`!document.getElementById('undo').hidden`);
-  await other(ca, "Stage", 1, 1);
+  await other(ca, "Stand", 1, 1);
   await page.open(2);
   const take = async () => {
     await sleep(900);
@@ -1178,23 +1179,23 @@ export async function undoes(browser, t) {
     await page.says("Edit");
     ok(!(await button()), "undo: not offered while in Edit");
     await page.cell("Vox 1", col(A, 1));
-    await page.cell("Stage 2", col(A, 2));
+    await page.cell("Stand 2", col(A, 2));
     await page.cell("Vox 2", col(B, 1));
     await page.says("Take 3");
     await page.press();
-    await said(["Vox 1", "Stage 2", "Vox 2", "off"], "three changes on two engines are taken");
+    await said(["Vox 1", "Stand 2", "Vox 2", "off"], "three changes on two engines are taken");
     await until("Undo offered", button);
   };
   await take();
   await t.pressOn(browser, "#undo");
-  await said(["Stage 1", "off", "off", "off"], "and all put back by one press");
+  await said(["Stand 1", "off", "off", "off"], "and all put back by one press");
   await until("the word", async () => (await page.lock()).line === "Undone").catch(() => {});
   ok((await page.lock()).line === "Undone" && !(await button()), `undo: said, and offered no more (${JSON.stringify(await page.lock())})`);
   await take();
-  await other(ca, "Stage", 1, 2);
+  await other(ca, "Stand", 1, 2);
   await sleep(900);
   await t.pressOn(browser, "#undo");
-  await said(["Stage 1", "Stage 1", "off", "off"], "what somebody changed since stays");
+  await said(["Stand 1", "Stand 1", "off", "off"], "what somebody changed since stays");
   await until("the word", async () => /^Undone · 1 changed since$/.test((await page.lock()).line)).catch(() => {});
   ok((await page.lock()).line === "Undone · 1 changed since", `undo: and is counted (${JSON.stringify(await page.lock())})`);
 }
