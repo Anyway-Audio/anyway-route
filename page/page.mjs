@@ -117,6 +117,8 @@ export const KEEP_ALIVE_MS = 10000;
  * and, while a subscription receives, its counts (never raised).
  */
 export const CLOCK_POLL_MS = 2000;
+/** How often each device is asked for its checks while "Ready check" is open. */
+const CHECKS_MS = 4000;
 
 /** Events shown, newest first, across the engines (GetEvents asks each for as many). */
 export const EVENTS_SHOWN = 10;
@@ -1790,7 +1792,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -3162,6 +3164,15 @@ export class Peer {
     });
   }
 
+  /** AnywayDevice GetChecks: the answer's bytes. */
+  askChecks() {
+    return new Promise((resolve, reject) => {
+      const r = this.engine.callRaw(this.device, 3, 17, 0, new Uint8Array(0), this.now());
+      this.answers.set(r, { resolve: (c) => resolve(Uint8Array.from(c.bytes ?? [])), reject });
+      this.kick();
+    });
+  }
+
   /** AnywayRoutes' method `method`, which changes routes, with `count` inputs in `bytes`. */
   onRoutes(method, count, bytes) {
     return new Promise((resolve, reject) => {
@@ -4002,6 +4013,7 @@ function start() {
     more: $("more"),
     undo: $("undo"),
     setsGo: $("sets-go"),
+    readyGo: $("ready-go"),
     setsLine: $("sets-line"),
     direct: $("direct"),
     beside: $("lock-bad"),
@@ -4470,6 +4482,7 @@ function start() {
     ui.more.hidden = listIn === "panel" || !list;
     ui.direct.hidden = list || mode !== "edit";
     ui.setsGo.hidden = !lock || !(network.peers.size && [...network.peers.values()].some((p) => p.routes != null));
+    ui.readyGo.hidden = !lock;
     ui.undo.hidden = lockIs.planned || lockDo("undo") === "";
     // On a phone there is no side to hold it.
     ui.setsLine.hidden = ui.setsGo.hidden || screen !== "phone" || list || !onMatrix();
@@ -5693,9 +5706,10 @@ function start() {
   }
   function closeTrace() {
     if (traced === null && setsAt !== null) {
-      setsAt = setsAt.at === "list" ? null : { at: "list" };
+      const from = setsAt.at === "ready" ? [ui.readyGo] : [];
+      setsAt = ["list", "ready"].includes(setsAt.at) ? null : { at: "list" };
       drawTrace();
-      if (setsAt === null) ([ui.setsGo, ui.setsLine].find((b) => b.getClientRects().length > 0) ?? ui.lock).focus({ preventScroll: true });
+      if (setsAt === null) ([...from, ui.setsGo, ui.setsLine].find((b) => b.getClientRects().length > 0) ?? ui.lock).focus({ preventScroll: true });
       return;
     }
     // The list closed is the list seen.
@@ -5888,10 +5902,15 @@ function start() {
     return { ...waitingTrace(""), title, sub: why, sections, tools: again ? [{ words: again, again: true }] : [] };
   }
   // The saved sets: what of them the panel shows, or null. `at`: "list", "one" (with its `id`), "save" or
-  // "file"; `scope` and `name` as chosen; `ask`: what is to be confirmed.
+  // "file", or "ready": the answer to "Ready for the show?"; `scope` and `name` as chosen; `ask`: what is to be confirmed.
   let setsAt = null;
   let setsReading = false;
   let setsRetryAt = 0;
+  // The set last opened names the devices of the show.
+  let showSet = "";
+  // Each device's own checks as it answered: `{ at, bytes }` by key, no bytes where it has no such member.
+  const checksOf = new Map();
+  let checksAt = -Infinity;
   const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const setsCall = (what, arg = {}) => {
     const home = network.peer(network.homeKey);
@@ -5972,8 +5991,30 @@ function start() {
     await readSets();
     queueDraw();
   }
+  /** Asks every device for its checks; one that gives none is not checked. */
+  function readChecks() {
+    checksAt = now();
+    for (const p of network.peers.values()) {
+      if (!p.reachable || p.device === null) continue;
+      p.askChecks()
+        .then((bytes) => (bytes.length > 0xffff ? checksOf.delete(p.key) : checksOf.set(p.key, { at: now(), bytes })))
+        .catch((e) => (memberMissing(e?.message) ? checksOf.set(p.key, { at: now(), bytes: [] }) : checksOf.delete(p.key)))
+        .then(queueDraw);
+    }
+  }
+  /** "Ready for the show?": the core's answer (Lock::ready), as its lines. */
+  function readyView() {
+    if (now() - checksAt >= CHECKS_MS) readChecks();
+    const bytes = [];
+    for (const { at, bytes: b } of checksOf.values()) bytes.push(Math.min(255, Math.ceil((now() - at) / 1000)), b.length >> 8, b.length & 255, ...b);
+    // Those that went without a goodbye are no peers any more.
+    const lost = network.goneDevices().map((g) => g.name.replace(/\n/g, " "));
+    const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
+    return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
+  }
   /** What the panel shows of the sets, and how it is drawn (`nodes`). */
   function setsView() {
+    if (setsAt.at === "ready") return readyView();
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     // One that went away keeps none for now; back again, its list is read anew.
     const there = setsPeers();
@@ -5981,7 +6022,7 @@ function start() {
     const s = setsAt;
     const off = mode === "locked" ? "Locked: unlock to edit" : "";
     let d;
-    if (s.at === "one") d = setsCall("one", { id: s.id, scope: s.scope ?? "" });
+    if (s.at === "one") d = setsCall("one", { id: (showSet = s.id), scope: s.scope ?? "" });
     else if (s.at === "save") d = setsCall("making", { name: s.first, scope: s.scope ?? "" });
     else if (s.at === "file") d = setsCall("loading");
     else d = setsCall("list");
@@ -6048,6 +6089,19 @@ function start() {
     };
     const s = setsAt;
     if (s.error) out.push(el("p", "problem", s.error));
+    if (at === "ready") {
+      const [verdict, seen, dante, ...lines] = d;
+      out.push(el("p", verdict.startsWith("Not") ? "problem" : "name", verdict));
+      for (const [level, heading] of [["3", "Faults"], ["0", "Not checked"], ["2", "Warnings"]]) {
+        const all = lines.map((l) => l.split("\t")).filter((l) => l[0] === level);
+        if (all.length) steps(`${heading} ${all.length}`, all.map(([, who, fact]) => ["", el(level === "3" ? "b" : "span", "", fact), who]));
+      }
+      steps("Devices", [
+        ["Seen", seen],
+        ["Not seen", `${dante ? `Dante: ${dante} · ` : ""}Dante receivers, receivers of other makers, loudspeakers`],
+      ]);
+      return out;
+    }
     if (at === "list") {
       const listed = d.kept.length ? `Kept on ${d.kept.join(", ")}` : setsReading ? "Loading …" : "No device here can keep sets.";
       out.unshift(el("p", "sub", listed));
@@ -6061,7 +6115,7 @@ function start() {
         d.undo ? button(`Undo: ${d.undo}`, () => changeSets("undo", {})) : null,
         // Files and protecting are for a desk: every engine has a copy anyway.
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
-        small ? null : button("Load", openSets, "text", none),
+        small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
     } else if (at === "save") {
       const named = s.name ?? d.name;
@@ -6156,6 +6210,14 @@ function start() {
       if (needRest(() => setsAt && readSets())) readSets();
     });
   }
+  function openReady() {
+    traced = null;
+    setsAt = { at: "ready" };
+    checksOf.clear();
+    checksAt = -Infinity;
+    drawTrace();
+  }
+  ui.readyGo.addEventListener("click", openReady);
   function drawTrace() {
     let tv = null;
     // The panel sits beside the matrix: on any other view the trace is the sheet, and the list is
@@ -6181,7 +6243,7 @@ function start() {
     const where = !on ? null : beside ? "panel" : "sheet";
     listIn = list ? where : null;
     for (const h of document.querySelectorAll(".trace-title")) text(h, tv?.title ?? "Trace");
-    const close = sets && setsAt.at !== "list" ? "All sets" : "Close";
+    const close = sets && !["list", "ready"].includes(setsAt.at) ? "All sets" : "Close";
     text($("trace-close"), list && lockIs.planned ? "Cancel" : close);
     text($("sheet-close"), close);
     const sig = `${where}|${JSON.stringify(tv)}`;

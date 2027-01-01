@@ -200,6 +200,11 @@ impl Panel {
 }
 
 impl Panel {
+    /// The set of the ID `hex`, where it was read.
+    pub fn set(&self, hex: &str) -> Option<&SetEntry> {
+        self.book.set(&id_of(hex))
+    }
+
     /// The sets as read, for a screen that makes its calls in Rust.
     pub fn book(&mut self) -> &mut Book {
         &mut self.book

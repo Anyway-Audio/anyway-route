@@ -44,6 +44,7 @@ pub mod listen_page;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+pub mod ready;
 pub mod replaced;
 #[cfg(any(test, feature = "phone"))]
 pub mod sample;
