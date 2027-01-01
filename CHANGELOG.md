@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a Dante source in steps
+
+- **"Receive steps"** on a Dante device's page: what to set in Dante Controller so that it can be received, and the route,
+  one step after the other. A step is done only when an engine has seen it: the device found, its AES67 flow announced,
+  its route playing. AES67 mode and the restart say "Not visible from here".
+- **No real Dante device has been tried** with these steps.
+
 ### Changed: a USB card's inputs are sent sooner on Linux
 
 - **Changed:** the inputs of a USB sound card that is opened directly (`--card device --input-device hw:...`) are sent 12 ms

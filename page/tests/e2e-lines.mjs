@@ -7,7 +7,7 @@
 // the Dante devices are made up here, and announce what every one does over multicast DNS.
 import { execFileSync } from "node:child_process";
 import dgram from "node:dgram";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -98,9 +98,13 @@ function announcement(label, id, address) {
  */
 export function cable(addresses, temp) {
   const ip = (...a) => execFileSync("ip", a);
+  // The cable of a scene before this one goes, both ends.
+  const again = existsSync(join(temp, "net", "eth0"));
+  if (again) ip("link", "del", "eth0");
   ip("link", "add", "eth0", "type", "veth", "peer", "name", "e2e1");
   for (const a of addresses) ip("addr", "add", `${a}/24`, "dev", "eth0");
   for (const d of ["eth0", "e2e1"]) ip("link", "set", d, "up");
+  if (again) return;
   const card = join(temp, "net", "eth0");
   mkdirSync(join(card, "device"), { recursive: true });
   symlinkSync("/sys/bus/pci/drivers/lab", join(card, "device", "driver"));
@@ -109,7 +113,7 @@ export function cable(addresses, temp) {
 }
 
 /** Announces the made-up Dante devices (as `devices` has them then) once a second, on the cable of `at`, until the function it gives is called. */
-async function announced(devices, at = HERE) {
+export async function announced(devices, at = HERE) {
   const mdns = dgram.createSocket({ type: "udp4", reuseAddr: true });
   await new Promise((r) => mdns.bind(5353, r));
   mdns.setMulticastInterface(at);

@@ -64,7 +64,7 @@ NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_con
 # list of what waits for TAKE, a take as one call and its answer, and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
 # calling one before the page has loaded that part traps (page.mjs: REST_EXPORTS, needRest).
 # Moving a name here is a change to the page as well: page.mjs must load the rest before it.
-REST_EXPORTS=(lock_list lock_ready lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_blockView routeview_blockOrder routeview_traceView routeview_tree locationParse locationQuestion locationSuggest)
+REST_EXPORTS=(lock_list lock_ready lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_danteSource routeview_blockView routeview_blockOrder routeview_traceView routeview_tree locationParse locationQuestion locationSuggest)
 # The Binaryen release the module is split with: another version gives other bytes.
 binaryen_version=133
 # The toolchain the page is built with: the workspace's rust-version, so that

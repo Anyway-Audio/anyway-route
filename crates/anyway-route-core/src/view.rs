@@ -35,6 +35,7 @@ pub mod blocks;
 #[cfg(feature = "phone")]
 pub mod clock_page;
 pub mod clocks;
+pub mod dante_source;
 pub mod device_page;
 pub mod fold;
 pub mod link;

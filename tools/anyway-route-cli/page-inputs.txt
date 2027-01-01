@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 a0fe17d153537e95 scripts/page.sh
+fnv64 190af6a6f106269b scripts/page.sh
 fnv64 c270c657828180a9 scripts/page-rustc.sh
 fnv64 46ca0574fc8a3b35 tools/anyway-route-page/Cargo.toml
 fnv64 59ee7374beb0eae7 crates/anyway-route-core/Cargo.toml
@@ -117,7 +117,7 @@ fnv64 dbf3f16804669088 crates/anyway-route-core/src/store.rs
 fnv64 d8258e86eb7054e9 crates/anyway-route-core/src/system.rs
 fnv64 1ed0000ceda1f46a crates/anyway-route-core/src/system/tests.rs
 fnv64 079b592b2331a4cb crates/anyway-route-core/src/unit.rs
-fnv64 e9b7570879645643 crates/anyway-route-core/src/view.rs
+fnv64 594a621e5b0f1063 crates/anyway-route-core/src/view.rs
 fnv64 df083828b05ea637 crates/anyway-route-core/src/view/alerts.rs
 fnv64 de4547781bbbe37f crates/anyway-route-core/src/view/alerts/facts.rs
 fnv64 052e940e19be2557 crates/anyway-route-core/src/view/alerts/facts_tests.rs
@@ -128,6 +128,7 @@ fnv64 a3e6644d905accd0 crates/anyway-route-core/src/view/clock_page.rs
 fnv64 f50b17f0a81662c1 crates/anyway-route-core/src/view/clock_page/tests.rs
 fnv64 981d71c0cfdca6b2 crates/anyway-route-core/src/view/clocks.rs
 fnv64 a3537bffe4c32844 crates/anyway-route-core/src/view/clocks/tests.rs
+fnv64 ce0e2e6118665ccc crates/anyway-route-core/src/view/dante_source.rs
 fnv64 bd041cba2be8194f crates/anyway-route-core/src/view/device_page.rs
 fnv64 3a197982435f4d95 crates/anyway-route-core/src/view/device_page/channels.rs
 fnv64 82cabd78d18ef884 crates/anyway-route-core/src/view/device_page/tests.rs
@@ -174,8 +175,9 @@ fnv64 9d285f4577694f2b crates/anyway-route-core/src/words/screen.rs
 fnv64 c049c11cad6fe3b3 crates/anyway-route-core/src/words/table.rs
 fnv64 d5f84b294b518583 crates/anyway-route-core/src/words/tests.rs
 fnv64 98b397f048b71259 tools/anyway-route-page/src/answers.rs
+fnv64 e7d8c01eb8302bcf tools/anyway-route-page/src/dante_source.rs
 fnv64 234e091e94247941 tools/anyway-route-page/src/input.rs
-fnv64 e175e8c7774c8c2e tools/anyway-route-page/src/lib.rs
+fnv64 79be4d93fdfa7cbe tools/anyway-route-page/src/lib.rs
 fnv64 170450c2f26dcfb4 tools/anyway-route-page/src/out.rs
 fnv64 095e61b3a866eafb tools/anyway-route-page/src/peer.rs
 fnv64 d85e3ed86be4a5d8 tools/anyway-route-page/src/ready.rs
@@ -308,17 +310,17 @@ lock zerotrie 0.2.5
 lock zerovec 0.11.9
 lock zerovec-derive 0.11.7
 lock zmij 1.0.23
-built 8cd7c17998691750 anyway_control_web.js
-built d926e6cb26b36309 anyway_control_web.js.gz
-built 49d677872273384f anyway_control_web_bg.wasm
-built f9bd5b5a6598df1a anyway_control_web_bg.wasm.gz
-built b7c05e54685b148e anyway_control_web_rest.wasm
-built cf464a20b41146d0 anyway_control_web_rest.wasm.gz
+built 2846c7c496d53105 anyway_control_web.js
+built 370a1d1c297b190f anyway_control_web.js.gz
+built bb62ad5814f14768 anyway_control_web_bg.wasm
+built 5f1448950e8e0fd1 anyway_control_web_bg.wasm.gz
+built 283dbb2a2a7d2040 anyway_control_web_rest.wasm
+built 7ba1888cd207e2b8 anyway_control_web_rest.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built a0c390b54f19b1c5 favicon.svg.gz
-built 0feef966386afb4e index.html
-built 0065f2d042768d4f index.html.gz
-built d4ff50d4c67b5f8c page.css
-built 7c2fe7581f65da05 page.css.gz
-built 8903880864c6dac3 page.mjs
-built 7c10634e0e3b9f2e page.mjs.gz
+built f69ef1b1dfa68da3 index.html
+built 393e5510e31fa677 index.html.gz
+built 37d6161e473918f5 page.css
+built 283d56dd3ceb30a5 page.css.gz
+built 03e1a0bf202d7c2a page.mjs
+built df21996c4470bf06 page.mjs.gz

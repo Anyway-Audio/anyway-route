@@ -1792,7 +1792,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -7148,8 +7148,6 @@ function start() {
       if (more) b.append(" ", el("i", "", more));
       steps.append(el("span", "mute", where), el("span", "", what), b);
     }
-    const guide = el("a", "help", "Help");
-    Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
     // Another device in a source's place: the source given again as it is.
     const right = d.right.map((s) => {
       const b = danteButton("It is the right one", `right ${s.channel}`, !held, () => change("accepted", "setDanteRoute", ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
@@ -7178,7 +7176,7 @@ function start() {
         remove,
       ),
       block("Labels", facts(d.labels.map((l, i) => ({ label: String(i + 1), node: field(l, `Channel ${i + 1}`, "block-label", { ...its, id: i + 1 }, held) })))),
-      block("Once, in Dante Controller", steps, el("p", "quiet", d.help), guide),
+      block("Once, in Dante Controller", steps, el("p", "quiet", d.help), danteGuide()),
     ];
   }
 
@@ -7769,11 +7767,34 @@ function start() {
     return parts;
   }
 
-  function hostView(d) {
+  /** What to do in Dante Controller, and a way to read more. */
+  function danteGuide() {
+    const guide = el("a", "help", "Help");
+    return Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
+  }
+
+  /** A Dante device to be received, in steps (view::dante_source): what is done, an engine reports. */
+  function danteSteps(v, host) {
+    if (!needRest(queueDraw)) return el("p", "empty", restWords("view"));
+    const list = el("ol", "do src");
+    for (const line of v.core.danteSource(host).split("\n").slice(0, -1)) {
+      const [mark, where, what, value, more, state] = line.split("\t");
+      const li = el("li");
+      const b = el("b", "", value);
+      if (more) b.append(" ", el("i", "", more));
+      const says = el("span", ["mute", "done", "", "bad"][mark], mark === "1" ? `Done · ${state}` : state);
+      li.append(el("span", "mute", where), el("span", "", what), b, says);
+      list.append(li);
+    }
+    return list;
+  }
+
+  function hostView(v, d) {
     const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
-    const none = el("p", "empty", d.dante ? DANTE_ONLY : NONE);
+    const none = el("p", "empty", d.dante ? DANTE_ONLY_SHORT : NONE);
     return [
       block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts(d.facts)),
+      ...(d.dante ? [block("Receive steps", danteSteps(v, d.key.slice(5)), danteGuide())] : []),
       block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : none),
     ];
   }
@@ -7829,7 +7850,7 @@ function start() {
       name = d?.name || DANTE_OUT;
     } else if (route.kind === "host") {
       const d = hostDetail(network.snapshots(), route.id);
-      parts = hostView(d);
+      parts = hostView(v, d);
       name = d.name;
     } else {
       parts = clockView(v, route.id);

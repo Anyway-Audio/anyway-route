@@ -925,6 +925,25 @@ export class RouteView {
         }
     }
     /**
+     * [`text`] of the steps for the Dante device at address `host`; "" where none was found.
+     * @param {string} host
+     * @returns {string}
+     */
+    danteSource(host) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(host, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_danteSource(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.
      * @param {string} id
      * @returns {string}
@@ -2350,4 +2369,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "2f3b533b107d083b";
+export const PAGE_ID = "090d060df773094c";
