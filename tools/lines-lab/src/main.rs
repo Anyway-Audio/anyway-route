@@ -13,6 +13,8 @@
 //!   fixed groups, takes one SSRC, plays each frame 2 ms after its timestamp and has nothing to put in
 //!   the place of one that is not there by then. It checks every packet by the rules of the lines
 //!   (docs/dante-lines-file.md) and every sample against what the source sent.
+//! - `networks`: orders an engine to join two networks, and reads what it knows of them
+//!   (scripts/test-join-networks.py).
 //!
 //! Never on a network whose clocks matter: `clock` serves PTP.
 
@@ -25,7 +27,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyway_control_client::model::OcaLongBlob;
+use anyway_control_client::generated::calls;
+use anyway_control_client::model::{
+    OcaActionObjectSearchResultFlags, OcaClassID, OcaLongBlob, OcaStringComparisonType,
+};
 use anyway_control_client::ocp1::Params;
 use anyway_control_client::{Call, Caller, Limits};
 use anyway_control_device::model::MethodId;
@@ -84,9 +89,11 @@ fn main() {
         "document" => document(&o),
         "receive" => receive(&o),
         "press" => press(&o),
-        _ => {
-            Err("lines-lab clock | source | document | receive | press, each with --options".into())
-        }
+        "networks" => networks(&o),
+        _ => Err(
+            "lines-lab clock | source | document | receive | press | networks, each with --options"
+                .into(),
+        ),
     });
     if let Err(e) = done {
         eprintln!("lines-lab {command}: {e}");
@@ -164,9 +171,12 @@ fn source(o: &Options) -> Result<(), Failed> {
     locked(&service);
     let mut threads = Vec::new();
     for stream in first..first + o.get("streams", Some(1u32))? {
-        let mut config = SendConfig::new(stream_name(stream), channels);
+        // Another network may have a stream of the same name, group and numbers, with other audio.
+        let named = stream - first + o.get("named", Some(first))?;
+        let mut config = SendConfig::new(stream_name(named), channels);
+        config.session_id = o.get("session", Some(0u64)).map(|n| (n > 0).then_some(n))?;
         config.domain = domain;
-        config.destination = Some(source_group(interface, stream));
+        config.destination = Some(source_group(interface, named));
         let model = locked(&service);
         let mut session = SendSession::open(interface, config, Some(service.clone()), model)?;
         println!(
@@ -374,6 +384,50 @@ fn press(o: &Options) -> Result<(), Failed> {
     runtime.block_on(async { tokio::time::timeout(wait, all).await })?
 }
 
+/// Gives the engine `--to` an order for joining two networks (`--order JSON`; none: only reads), waits for
+/// its answer, and prints the facts that it then has.
+fn networks(o: &Options) -> Result<(), Failed> {
+    let to: std::net::SocketAddr = o.get("to", None)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let all = async {
+        let c = connect_stream(tokio::net::TcpStream::connect(to).await?, Limits::default());
+        let (c, mut at) = (&c, [0; 2]);
+        for (at, role) in at.iter_mut().zip(["Networks", "Networks Order"]) {
+            let found = calls::oca_block::find_action_objects_by_role(
+                100,
+                role.into(),
+                OcaStringComparisonType::Exact,
+                OcaClassID(vec![1, 1]),
+                OcaActionObjectSearchResultFlags(1),
+            );
+            *at = c
+                .call(found)
+                .await?
+                .first()
+                .ok_or("no such object")?
+                .identification
+                .o_no;
+        }
+        let read = || async move { c.call(calls::oca_string_sensor::get_reading(at[0])).await };
+        let number = std::process::id();
+        if let Some(order) = o.all("order").next() {
+            let order = order.replacen('{', &format!("{{\"n\":{number},"), 1);
+            c.call(calls::oca_string_actuator::set_setting(at[1], order))
+                .await?;
+            let answer = format!("\"said\":{{\"n\":{number},");
+            while !read().await?.contains(&answer) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        println!("{}", read().await?);
+        Ok::<_, Failed>(())
+    };
+    let wait = Duration::from_secs(8);
+    runtime.block_on(async { tokio::time::timeout(wait, all).await })?
+}
+
 fn read_plan(path: &Path) -> Result<Vec<Planned>, Failed> {
     let mut out = Vec::new();
     for line in std::fs::read_to_string(path)?.lines() {
@@ -513,7 +567,9 @@ fn hear(
         let word = |at: usize| {
             u32::from_be_bytes([packet[at], packet[at + 1], packet[at + 2], packet[at + 3]])
         };
-        if length < 12 || word(8) != p.ssrc {
+        // SSRC 0 in the plan: any stream, which is not numbered as a line is.
+        let any = p.ssrc == 0;
+        if length < 12 || (word(8) != p.ssrc && !any) {
             t.foreign += 1;
             continue;
         }
@@ -524,8 +580,8 @@ fn hear(
         let near = media.frame(now_ptp);
         let first = near + i64::from(stamp.wrapping_sub(near as u32) as i32);
         let place = first.div_euclid(FRAMES);
-        let ruled = first.rem_euclid(FRAMES) == 0 && number == place as u16;
-        if length != size || packet[0] != 0x80 || packet[1] & 0x7f != 97 || !ruled {
+        let ruled = any || number == place as u16 && packet[1] & 0x7f == 97;
+        if length != size || packet[0] != 0x80 || first.rem_euclid(FRAMES) != 0 || !ruled {
             t.broken += 1;
             continue;
         }
