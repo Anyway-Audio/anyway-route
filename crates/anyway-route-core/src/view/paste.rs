@@ -186,7 +186,8 @@ fn read(d: &Device, text: &str) -> Result<(OcaMediaStreamEndpoint, String), Stri
 mod tests {
     use super::super::fixtures::{engine, out, seeing};
     use super::super::matrix::{matrix, MatrixOptions};
-    use super::super::{parse_adaptation, route_plan, Call};
+    use super::super::status::{player_status, StatusKind};
+    use super::super::{parse_adaptation, route_plan, to_output, Call, StateEntry};
     use super::*;
 
     const TEXT: &str = "v=0\no=- 1 1 IN IP4 192.0.2.50\ns=Stagebox A\nc=IN IP4 239.69.10.20/32\nt=0 0\nm=audio 5004 RTP/AVP 97\na=rtpmap:97 L24/48000/8\na=ptime:1\n";
@@ -234,6 +235,57 @@ mod tests {
             matches!(&calls[..], [Call::SetMap { id: 4, map, .. }] if map.len() == 1),
             "{calls:?}"
         );
+    }
+
+    /// Nobody announces it, and it was added on purpose: a heading of its own, no fault while its
+    /// packets come or nothing is asked of it, and its last route leaves it there.
+    #[test]
+    fn a_stream_pasted_is_no_lost_one_and_stays_when_its_last_route_goes() {
+        let (mut e, _) = pasted(&console(), TEXT).unwrap();
+        e.id_internal = 4;
+        let seen = |fine: u8, map: &[u16], e: &OcaMediaStreamEndpoint| {
+            let mut d = console();
+            let mut e = e.clone();
+            e.channel_map.0 = map.iter().map(|o| to_output(1, *o)).collect();
+            d.endpoints = Some(vec![e]);
+            d.states = vec![StateEntry {
+                endpoint: 4,
+                fine,
+                name: "Stagebox A".into(),
+                ..StateEntry::default()
+            }];
+            d
+        };
+        let row = |d: &Device| {
+            let m = matrix(std::slice::from_ref(d), &MatrixOptions::default());
+            let mut all = m.sends.iter().flat_map(|l| &l.devices);
+            let its = all.find(|x| !x.groups.is_empty()).unwrap();
+            (its.name.clone(), its.groups[0].missing)
+        };
+        let under = |missing| ("Added by description".to_string(), missing);
+        assert_eq!(row(&seen(7, &[], &e)), under(false), "no outputs");
+        assert_eq!(row(&seen(3, &[1], &e)), under(false), "it plays");
+        assert_eq!(row(&seen(1, &[1], &e)), under(true), "nothing comes");
+        let d = seen(7, &[], &e);
+        let status = player_status(&d, subscriptions_of(&d).first());
+        assert_eq!(
+            (status.kind, status.words.as_str()),
+            (StatusKind::Silent, "No outputs")
+        );
+        let off = |d: &Device| route_plan(d, ("Stagebox A", ""), 1, 1, false).unwrap();
+        let calls = off(&seen(3, &[1], &e));
+        assert!(
+            matches!(&calls[..], [Call::SetMap { id: 4, map, .. }] if map.is_empty()),
+            "{calls:?}"
+        );
+        // Once announced, its identity stands beside it: lost, it is not found; off, it goes.
+        let text = String::from_utf8(e.adaptation_data.clone()).unwrap();
+        let mut known = adaptation::parse(text.as_bytes()).unwrap();
+        known.identity = Some("00-1d-c1-ff-fe-00-00-01".into());
+        e.adaptation_data = adaptation::write(&known);
+        let d = seen(3, &[1], &e);
+        assert_eq!(row(&d), ("Not found".to_string(), true));
+        assert!(matches!(&off(&d)[..], [Call::Delete { id: 4 }]));
     }
 
     #[test]

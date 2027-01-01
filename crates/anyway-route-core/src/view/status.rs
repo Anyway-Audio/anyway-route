@@ -358,6 +358,9 @@ pub fn status_of(
         if s.fine == 0 {
             return status(Silent, "Silent", "its subscription is turned off");
         }
+        if s.fine == 7 {
+            return status(Silent, "No outputs", "");
+        }
         let reason = fine_words(s.fine + u8::from(found && s.fine == 1))
             .map(str::to_string)
             .unwrap_or_else(|| format!("state {}", s.fine));

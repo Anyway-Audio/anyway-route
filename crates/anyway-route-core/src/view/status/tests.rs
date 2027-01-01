@@ -191,12 +191,15 @@ fn playing_only_while_the_engine_says_it_receives() {
         status_of_sub(&playing("Stage", 3)).kind,
         StatusKind::Playing
     );
-    for fine in [1, 2, 4, 5, 6, 7] {
+    for fine in [1, 2, 4, 5, 6] {
         let st = status_of_sub(&playing("Stage", fine));
         assert_eq!(st.kind, StatusKind::NoSound, "fine {fine}");
         assert_eq!(st.words, "No sound arriving");
         assert!(!st.reason.is_empty());
     }
+    // On no output: nothing is wrong.
+    let st = status_of_sub(&playing("Stage", 7));
+    assert_eq!((st.kind, &*st.words), (StatusKind::Silent, "No outputs"));
     assert!(status_of_sub(&playing("Stage", 1))
         .reason
         .contains("not found on the network"));

@@ -9,12 +9,34 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a report of all engines from the page
+
+- **"Report"**, in Alerts on the page: one press asks all engines, or those ticked, and puts their reports into one file:
+  log, versions, computer, network, state, patch. It is shown first, then saved. An engine that does not answer, or whose version gives no
+  report, is named in it.
+- **Names, addresses and identities are replaced by codes,** and one device has one code in the parts of all engines. What the codes
+  stand for is a second file, for you alone. The page sends nothing anywhere.
+- **New over AES70:** GetReport (AnywayDevice 3.18) answers, with at most 256 KiB (64 KiB with `--profile small`).
+
+### Fixed: levels of sound devices opened directly
+
+- **The outputs of a sound device opened directly have levels**: the engine started without `--card`, and every sound output
+  beside the card on macOS and Windows. They said "not measured" before.
+
+### Fixed: a stream added by its description
+
+- **It stands under "Added by description"**, not under "Not found", and is red only when it is routed and nothing of it comes.
+  Before it is routed it says "No outputs", no longer "No sound arriving".
+- **Its last route taken off, it stays,** so that the description need not be pasted again. "Remove" under the matrix takes it away.
+
 ### Added: a Dante source in steps
 
 - **"Receive steps"** on a Dante device's page: what to set in Dante Controller so that it can be received, and the route,
   one step after the other. A step is done only when an engine has seen it: the device found, its AES67 flow announced,
   its route playing. AES67 mode and the restart say "Not visible from here".
 - **No real Dante device has been tried** with these steps.
+- **Maker, model and firmware** of a Dante device stand on its page, as far as the device announces them by DNS-SD and word for
+  word ("Audinate", "DIOUSBC", "4.3.0"). Over AES70: the object `Dante Devices`.
 
 ### Added: a stream's description (SDP), copied and pasted
 
@@ -22,8 +44,7 @@ listed at its end.
   by themselves.
 - **A description can be pasted** under "Receives" of a device: the stream is then in the matrix with all its channels,
   though nobody announces it, for that device alone. A text that cannot be read is refused with the line and the fault.
-- **Changed:** a stream under "Not found" shows all the channels its description has, not only those routed. A pasted one
-  stands there too, also while it plays: nobody announces it.
+- **Changed:** a stream under "Not found" shows all the channels its description has, not only those routed.
 
 ### Changed: a USB card's inputs are sent sooner on Linux
 

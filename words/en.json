@@ -62,6 +62,7 @@
   "page_same_device": "same device",
   "page_apps": "Apps",
   "page_not_found": "Not found",
+  "page_described": "Added by description",
   "page_stream_not_found": "the stream is not found on the network",
   "app_other_now": "Not done: {device} answers there now, not {was}. Look again.",
   "app_connected_anew": "Not done: {device} has connected again since. Look again.",

@@ -307,6 +307,11 @@ pub(super) fn send_step(devices: &[Device], row: &RowAt) -> Step {
             "",
             Mark::Problem,
         ),
+        None if row.device == super::matrix::DESCRIBED_DEVICE => (
+            crate::words::screen::PAGE_DESCRIBED.to_string(),
+            "",
+            Mark::Ok,
+        ),
         None => ("found on the network".to_string(), "", Mark::Ok),
     };
     // "Sending", as a receive's "Playing" (the tree draws it so; the trace's line lowers it).

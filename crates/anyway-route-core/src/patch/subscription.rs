@@ -226,10 +226,23 @@ impl Patch {
     /// Takes `output` out of subscription `id`'s map; left with no output at all, the
     /// subscription is removed.
     pub(super) fn drop_output(&mut self, id: u32, output: u16) {
-        let Some(s) = self.get_mut(id) else { return };
-        s.map.retain(|e| e.output != output);
-        if s.map.is_empty() {
-            self.subscriptions.retain(|s| s.id != id);
+        self.unroute(id, output);
+        self.subscriptions
+            .retain(|s| s.id != id || !s.map.is_empty());
+    }
+
+    /// As [`Patch::drop_output`], by a click: one that nobody announces stays without outputs. There
+    /// is no other way back to it than its description, and it goes only when a person removes it.
+    pub(super) fn click_off(&mut self, id: u32, output: u16) {
+        match self.get(id).map(|s| s.follow) {
+            Some(Some(Follow::Sdp)) => self.unroute(id, output),
+            _ => self.drop_output(id, output),
+        }
+    }
+
+    fn unroute(&mut self, id: u32, output: u16) {
+        if let Some(s) = self.get_mut(id) {
+            s.map.retain(|e| e.output != output);
         }
     }
 

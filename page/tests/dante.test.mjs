@@ -35,6 +35,7 @@ import {
   inputBytes,
   movedTo,
   decodeAnswer,
+  productFacts,
 } from "../page.mjs";
 
 const numbers = JSON.parse(await readFile(new URL("../numbers.json", import.meta.url), "utf8"));
@@ -423,4 +424,14 @@ test("the blocks reach the core as they were read", () => {
   const dante = blocksOf([block(STAGE, 1, "Stage amps", ["Amp L"])]);
   assert.equal(peerSnapshot(withBlocks(dante)).danteBlocks, dante);
   assert.equal(peerSnapshot(engine()).danteBlocks, undefined);
+});
+
+// As two AVIO adapters announced it on 2027-01-01 (network::product_lines makes the lines).
+test("a Dante device's page shows what the device says of itself, and only that", () => {
+  const answers = ["", "Audinate\tDAO2\t4.3.0\t192.0.2.116 192.0.2.117\nExample\t\t\t192.0.2.11"];
+  const of = (host) => productFacts(answers, host).map((f) => `${f.label} ${f.value}`);
+  assert.deepEqual(of("192.0.2.117"), ["Maker Audinate", "Model DAO2", "Firmware 4.3.0"]);
+  assert.deepEqual(of("192.0.2.11"), ["Maker Example"]);
+  assert.deepEqual(of("192.0.2.1"), []);
+  assert.deepEqual(productFacts([""], ""), []);
 });

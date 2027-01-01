@@ -863,17 +863,20 @@ async fn a_computer_with_two_interfaces_on_one_network_is_found_at_the_address_i
     // And the engine's host name (the SRV target), from the origins of its page.
     let host: Arc<Mutex<Option<String>>> = Arc::default();
     let (t, h) = (told.clone(), host.clone());
-    let _browse = peer.browse(move |list, origins| {
-        for e in list.into_iter().filter(|e| e.name == "Laptop") {
-            t.lock().unwrap().push((e.ws_url, e.address));
-        }
-        if let Some(name) = origins.list.iter().find_map(|o| {
-            let name = o.strip_prefix("http://")?.split(':').next()?;
-            name.contains("-mdns").then(|| name.to_string())
-        }) {
-            *h.lock().unwrap() = Some(name);
-        }
-    });
+    let _browse = peer.browse(
+        move |list, origins| {
+            for e in list.into_iter().filter(|e| e.name == "Laptop") {
+                t.lock().unwrap().push((e.ws_url, e.address));
+            }
+            if let Some(name) = origins.list.iter().find_map(|o| {
+                let name = o.strip_prefix("http://")?.split(':').next()?;
+                name.contains("-mdns").then(|| name.to_string())
+            }) {
+                *h.lock().unwrap() = Some(name);
+            }
+        },
+        |_| (),
+    );
     // Long enough for the announcements on every interface, and the peer's queries again.
     tokio::time::sleep(std::time::Duration::from_secs(12)).await;
     let told = told.lock().unwrap().clone();
@@ -985,7 +988,7 @@ async fn two_engines_find_each_others_device_id_and_capabilities() {
             );
             let found: Found = Arc::default();
             let f = found.clone();
-            let browse = d.browse(move |list, _| *f.lock().unwrap() = list);
+            let browse = d.browse(move |list, _| *f.lock().unwrap() = list, |_| ());
             (d, announcement, browse, found, refused)
         };
     let keys =
@@ -1126,7 +1129,12 @@ async fn a_dante_device_announced_on_loopback_is_found() {
     d.own.send_replace(Some(None));
     let found: Arc<Mutex<Vec<FoundEngine>>> = Arc::default();
     let f = found.clone();
-    let _browse = d.browse(move |list, _| *f.lock().unwrap() = list);
+    let products: Arc<Mutex<Vec<_>>> = Arc::default();
+    let p = products.clone();
+    let _browse = d.browse(
+        move |list, _| *f.lock().unwrap() = list,
+        move |all| *p.lock().unwrap() = all,
+    );
     let t = std::time::Instant::now();
     let listed = loop {
         let now = found.lock().unwrap().clone();
@@ -1142,6 +1150,8 @@ async fn a_dante_device_announced_on_loopback_is_found() {
     assert_eq!(listed.caps, CAP_DANTE_FOUND);
     assert_eq!(listed.ws_url, "");
     assert_eq!(listed.address, "127.0.0.1", "its bare address");
+    let said = anyway_route::core::network::product_lines(&products.lock().unwrap());
+    assert_eq!(said, "Audinate\tDIOUSBC\t4.0.2\t127.0.0.1");
     assert!(
             lines.lock().unwrap().iter().any(|l| l
                 == "found by DNS-SD: Dante device \"AVIOUSBC-0d0e0f\" (Audinate DIOUSBC, version 4.0.2) at 127.0.0.1"),

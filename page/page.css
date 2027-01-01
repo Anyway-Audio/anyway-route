@@ -847,6 +847,28 @@ button.name.set {
   line-height: 16px;
 }
 
+/* An engine to tick for a report. */
+.pick input {
+  display: inline;
+  width: auto;
+  min-height: 0;
+  margin: 0 4px 0 0;
+  vertical-align: -2px;
+}
+
+details.report {
+  margin-top: var(--u);
+}
+
+/* A report's text, as it is in the file. */
+pre.report {
+  margin: var(--u) 0 0;
+  max-height: 400px;
+  overflow: auto;
+  font: 11px/16px ui-monospace, monospace;
+  user-select: text;
+}
+
 /* The trace as a sheet over the matrix (below 1200 px). */
 .scrim {
   position: fixed;

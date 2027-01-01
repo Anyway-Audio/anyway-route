@@ -80,6 +80,11 @@ pub static EMBEDDED: &[File] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../page/replace.mjs.gz"),
     ),
+    File::gzip(
+        "/report.mjs",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/report.mjs.gz"),
+    ),
 ];
 
 /// No page is built into this program (built without the feature `page`).
@@ -844,6 +849,7 @@ version = "9.0.0"
         // As scripts/page.sh builds it: without its comments.
         let module = page_gzip::without_comments(include_str!("../../../page/page.mjs"));
         let replace = page_gzip::without_comments(include_str!("../../../page/replace.mjs"));
+        let report = page_gzip::without_comments(include_str!("../../../page/report.mjs"));
         let with_id = |source: &[u8]| {
             std::str::from_utf8(source)
                 .unwrap()
@@ -879,6 +885,11 @@ version = "9.0.0"
                 replace.as_bytes(),
             ),
             (
+                "report.mjs",
+                include_bytes!("../page/report.mjs"),
+                report.as_bytes(),
+            ),
+            (
                 "favicon.svg",
                 include_bytes!("../page/favicon.svg"),
                 include_bytes!("../../../page/favicon.svg"),
@@ -907,6 +918,7 @@ version = "9.0.0"
             "/page.css",
             "/page.mjs",
             "/replace.mjs",
+            "/report.mjs",
         ];
         assert_eq!(EMBEDDED.len(), paths.len() + 1);
         for path in paths {

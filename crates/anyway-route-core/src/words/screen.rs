@@ -51,6 +51,7 @@ pub const PAGE_FAULT: &str = "fault";
 pub const PAGE_SAME_DEVICE: &str = "same device";
 pub const PAGE_APPS: &str = "Apps";
 pub const PAGE_NOT_FOUND: &str = "Not found";
+pub const PAGE_DESCRIBED: &str = "Added by description";
 pub const PAGE_STREAM_NOT_FOUND: &str = "the stream is not found on the network";
 pub const APP_OTHER_NOW: &str = "Not done: {device} answers there now, not {was}. Look again.";
 pub const APP_CONNECTED_ANEW: &str = "Not done: {device} has connected again since. Look again.";
@@ -184,6 +185,7 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_same_device", "same ship"),
         ("page_apps", "Shipmates"),
         ("page_not_found", "Lost at sea"),
+        ("page_described", "Charted by hand"),
         ("page_stream_not_found", "the stream be nowhere on the horizon"),
         ("app_other_now", "Belayed: {device} answers there now, not {was}. Look again."),
         ("app_connected_anew", "Belayed: {device} has come alongside anew. Look again."),

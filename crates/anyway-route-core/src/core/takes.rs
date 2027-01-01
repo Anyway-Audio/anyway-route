@@ -923,7 +923,7 @@ fn undone(patch: &Patch, undo: &Undo, back: &[(u16, On)]) -> Result<Patch, Patch
         was(id).is_some_and(empty) || patch.get(id).is_some_and(empty)
     };
     copy.subscriptions
-        .retain(|s| !s.map.is_empty() || idle(s.id));
+        .retain(|s| !s.map.is_empty() || s.follow == Some(Follow::Sdp) || idle(s.id));
     // One made again keeps its redundant set, unless another has it by now.
     for id in remade {
         let set = copy.get(id).map_or(0, |s| s.redundant_set);

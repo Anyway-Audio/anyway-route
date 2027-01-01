@@ -19,6 +19,7 @@ use anyway_route_core::levels::{Level, LevelPlan, LevelSource, MeterFrame};
 use anyway_stream::capture::CaptureReader;
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::delivery::FrameState;
+use anyway_stream::levels::LevelWatch;
 use anyway_stream::playout::FrameSource;
 use anyway_stream::ring::RingReader;
 use anyway_stream::send_session::PacketSource;
@@ -286,9 +287,9 @@ pub struct ReceivePoint {
 #[derive(Clone, Default)]
 pub struct Points {
     pub inputs: Option<(u64, InputPoint)>,
-    pub outputs: Option<Arc<Levels>>,
+    pub outputs: Option<SinkLevels>,
     /// Those of the other sound outputs, by block.
-    pub others: Vec<(usize, Arc<Levels>)>,
+    pub others: Vec<(usize, SinkLevels)>,
     pub sends: Vec<(u32, Arc<Levels>)>,
     pub receives: Vec<(u32, u64, ReceivePoint)>,
 }
@@ -313,7 +314,7 @@ impl LevelHub {
         let points = self.points.lock().unwrap_or_else(PoisonError::into_inner);
         let playing = !points.receives.is_empty();
         let card = points.outputs.iter().filter(|_| playing);
-        let card = card.map(|l| (None, l.blocks()));
+        let card = card.filter_map(|l| Some((None, l.blocks()?)));
         let sends = points.sends.iter().map(|(id, l)| (Some(*id), l.blocks()));
         card.chain(sends).collect()
     }
@@ -438,6 +439,79 @@ impl<R: Buffer> Follow<R> {
     }
 }
 
+/// Who measures what a sound output is given.
+#[derive(Clone)]
+pub enum SinkLevels {
+    /// This engine, which renders it.
+    Own(Arc<Levels>),
+    /// Anyway Stream, whose `Output` renders a sound device opened directly in a callback of its
+    /// own. It does not count its blocks.
+    Device(Arc<anyway_stream::levels::Levels>),
+}
+
+impl From<Arc<Levels>> for SinkLevels {
+    fn from(levels: Arc<Levels>) -> SinkLevels {
+        SinkLevels::Own(levels)
+    }
+}
+
+impl SinkLevels {
+    fn same(&self, other: &SinkLevels) -> bool {
+        match (self, other) {
+            (SinkLevels::Own(a), SinkLevels::Own(b)) => Arc::ptr_eq(a, b),
+            (SinkLevels::Device(a), SinkLevels::Device(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// As [`Levels::blocks`], where they are counted.
+    fn blocks(&self) -> Option<u64> {
+        match self {
+            SinkLevels::Own(l) => Some(l.blocks()),
+            SinkLevels::Device(_) => None,
+        }
+    }
+}
+
+/// The reading side of a [`SinkLevels`].
+struct SinkTaken {
+    of: SinkLevels,
+    reads: Reads,
+}
+
+enum Reads {
+    Own(Taken),
+    /// None while another reader still holds them: one at a time.
+    Device(Option<LevelWatch>),
+}
+
+impl SinkTaken {
+    fn new(of: SinkLevels) -> SinkTaken {
+        let reads = match &of {
+            SinkLevels::Own(l) => Reads::Own(Taken::new(l.clone())),
+            SinkLevels::Device(l) => Reads::Device(l.watch()),
+        };
+        SinkTaken { of, reads }
+    }
+
+    /// As [`Taken::read`].
+    fn read(&mut self) -> Option<Vec<Option<Level>>> {
+        let watch = match &mut self.reads {
+            Reads::Own(taken) => return taken.read(),
+            Reads::Device(watch) => watch,
+        };
+        if let (None, SinkLevels::Device(l)) = (&watch, &self.of) {
+            *watch = l.watch();
+        }
+        let levels = watch.as_mut()?.read()?.into_iter();
+        let level = |l: anyway_stream::levels::Level| {
+            let rms_db = l.rms_db();
+            Level::new(l.peak_db().max(rms_db), rms_db)
+        };
+        Some(levels.map(|l| l.map(level)).collect())
+    }
+}
+
 /// The reading side of a [`Levels`].
 struct Taken {
     levels: Arc<Levels>,
@@ -489,8 +563,8 @@ impl Drop for Taken {
 pub struct LevelReader {
     hub: Arc<LevelHub>,
     inputs: Option<Follow<CaptureReader>>,
-    outputs: Option<Taken>,
-    others: BTreeMap<usize, Taken>,
+    outputs: Option<SinkTaken>,
+    others: BTreeMap<usize, SinkTaken>,
     sends: BTreeMap<u32, Taken>,
     receives: BTreeMap<u32, Follow<RingReader>>,
     scratch: Vec<f32>,
@@ -529,18 +603,20 @@ impl LevelReader {
         let same = |taken: Option<&Taken>, l: &Arc<Levels>| {
             taken.is_some_and(|t| Arc::ptr_eq(&t.levels, l))
         };
+        let same_sink =
+            |taken: Option<&SinkTaken>, l: &SinkLevels| taken.is_some_and(|t| t.of.same(l));
         match &points.outputs {
             None => self.outputs = None,
-            Some(l) if !same(self.outputs.as_ref(), l) => {
-                self.outputs = Some(Taken::new(l.clone()));
+            Some(l) if !same_sink(self.outputs.as_ref(), l) => {
+                self.outputs = Some(SinkTaken::new(l.clone()));
             }
             Some(_) => {}
         }
         self.others
             .retain(|block, _| points.others.iter().any(|(b, _)| b == block));
         for (block, l) in &points.others {
-            if !same(self.others.get(block), l) {
-                self.others.insert(*block, Taken::new(l.clone()));
+            if !same_sink(self.others.get(block), l) {
+                self.others.insert(*block, SinkTaken::new(l.clone()));
             }
         }
         self.sends
@@ -596,10 +672,13 @@ impl LevelSource for LevelReader {
         let inputs = self.inputs.as_mut().and_then(|f| f.levels.take());
         let mut frame = MeterFrame::default();
         frame.inputs = fit(inputs, plan.inputs);
-        frame.outputs = fit(self.outputs.as_mut().and_then(Taken::read), plan.outputs);
+        frame.outputs = fit(
+            self.outputs.as_mut().and_then(SinkTaken::read),
+            plan.outputs,
+        );
         for (first, n) in &plan.more {
             let block = usize::from(first / BLOCK_OUTPUTS);
-            let levels = self.others.get_mut(&block).and_then(Taken::read);
+            let levels = self.others.get_mut(&block).and_then(SinkTaken::read);
             frame.outputs.extend(fit(levels, *n));
         }
         frame.receives = plan

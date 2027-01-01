@@ -225,6 +225,8 @@ struct HeldBack {
 }
 
 pub struct Core {
+    /// Who makes the reports; None: nobody, and GetReport answers NotImplemented.
+    pub reports: Option<crate::report::Reports>,
     /// How long after its capture the input device's audio is sent, in microseconds; None while
     /// no input is open. A controller reads it (GetLatencies).
     pub input_delay_us: Option<u32>,
@@ -285,6 +287,8 @@ pub struct Core {
 
     /// The other AES70 devices found by DNS-SD, as the browser last said.
     engines: Vec<FoundEngine>,
+    /// What the Dante devices among them say of themselves, for a controller.
+    dante_products: String,
     /// What kind of engine this one is, as the program said ([`Core::set_engine_kind`]).
     engine_kind: crate::dante::document::Kind,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
@@ -938,6 +942,7 @@ impl Core {
             audio: BTreeMap::new(),
             held_said: BTreeMap::new(),
             engines: Vec::new(),
+            dante_products: String::new(),
             engine_kind: crate::dante::document::Kind::Node,
             web_url: String::new(),
             metrics_url: String::new(),
@@ -985,6 +990,7 @@ impl Core {
             line_resolver: None,
             source_acts: Vec::new(),
             takes: takes::Takes::default(),
+            reports: None,
             input_delay_us: None,
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
@@ -3921,6 +3927,16 @@ impl Core {
 
     pub fn engines(&self) -> &[FoundEngine] {
         &self.engines
+    }
+
+    /// What the Dante devices found say of themselves.
+    pub fn set_dante_products(&mut self, products: &[crate::network::Product]) {
+        self.dante_products = crate::network::product_lines(products);
+    }
+
+    /// As [`crate::network::product_lines`] writes it.
+    pub fn dante_products(&self) -> &str {
+        &self.dante_products
     }
 
     /// The engine's own page, said once its web listener is bound; empty for none.

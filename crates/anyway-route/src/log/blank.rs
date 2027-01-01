@@ -47,6 +47,11 @@ impl Blank {
         &self.given
     }
 
+    /// Whether `value` is the computer's name, however it is spelled.
+    pub fn is_own(&self, value: &str) -> bool {
+        self.computer.as_deref() == Some(&*plainly(value))
+    }
+
     fn code(&mut self, word: &'static str, value: &str) -> String {
         // The computer's name is one name, however it is spelled.
         let own = self.computer.clone().filter(|c| *c == plainly(value));

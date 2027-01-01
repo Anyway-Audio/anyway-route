@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::matrix::{ColBlock, Matrix, ReceiveDevice, SendDevice, LISTEN_DEVICE, NOT_SEEN_DEVICE};
+use super::matrix::{
+    ColBlock, Matrix, ReceiveDevice, SendDevice, DESCRIBED_DEVICE, LISTEN_DEVICE, NOT_SEEN_DEVICE,
+};
 use super::sorted::{SortedMap, SortedSet};
 use super::Inserted;
 
@@ -353,6 +355,7 @@ pub fn devices(m: &Matrix) -> Vec<Listed> {
         .map(|d| (&d.key, &d.name));
     for (key, name) in sends.chain(receives) {
         if key != NOT_SEEN_DEVICE
+            && key != DESCRIBED_DEVICE
             && !(cfg!(feature = "phone") && key == LISTEN_DEVICE)
             && seen.insert(key.clone())
         {

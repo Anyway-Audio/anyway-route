@@ -62,6 +62,7 @@
   "page_same_device": "same ship",
   "page_apps": "Shipmates",
   "page_not_found": "Lost at sea",
+  "page_described": "Charted by hand",
   "page_stream_not_found": "the stream be nowhere on the horizon",
   "app_other_now": "Belayed: {device} answers there now, not {was}. Look again.",
   "app_connected_anew": "Belayed: {device} has come alongside anew. Look again.",

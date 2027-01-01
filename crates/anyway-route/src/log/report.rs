@@ -13,23 +13,26 @@ use super::blank::Blank;
 use super::{crash, crash_file, entry, names};
 
 /// So much of the log goes into a report.
-const MOST: u64 = 1 << 20;
+pub const MOST: u64 = 1 << 20;
 /// What begins an entry that sums up how things stood (the program says them).
 pub const SUMMARY: &str = "the state now: ";
 
 /// The newest entries, and what is to be known of them.
 pub struct Entries {
     pub text: String,
+    /// Older ones are left out.
+    pub cut: bool,
     /// Lines that are no entries: cut short, or damaged.
     pub skipped: usize,
     /// When the last summary was made, as its entry says it.
     pub summed_up: Option<String>,
 }
 
-pub fn entries(folder: &Path, stem: &str, blank: &mut Blank) -> Entries {
+/// Of the newest `most` bytes.
+pub fn entries(folder: &Path, stem: &str, blank: &mut Blank, most: u64) -> Entries {
     let n = names(folder, stem);
-    let now = tail(&n.log, MOST).unwrap_or_default();
-    let before = MOST.saturating_sub(now.len() as u64);
+    let now = tail(&n.log, most).unwrap_or_default();
+    let before = most.saturating_sub(now.len() as u64);
     let before = Some(before)
         .filter(|b| *b > 0)
         .and_then(|b| tail(&n.old, b).ok());
@@ -43,6 +46,7 @@ pub fn entries(folder: &Path, stem: &str, blank: &mut Blank) -> Entries {
     let cut = usize::from(whole > all.len() as u64);
     let mut e = Entries {
         text: String::new(),
+        cut: cut > 0,
         skipped: 0,
         summed_up: None,
     };

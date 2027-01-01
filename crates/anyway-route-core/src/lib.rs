@@ -34,6 +34,7 @@ pub mod profile;
 pub mod reach;
 pub mod read;
 pub mod replace;
+pub mod report;
 pub mod resolve;
 pub mod running;
 #[cfg(test)]

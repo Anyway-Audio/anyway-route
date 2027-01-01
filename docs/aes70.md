@@ -186,6 +186,7 @@ announce a stream and send one (see the README).
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 | 4101 | Version Check | OcaBooleanActuator | The system's switch "Look for new versions"; on a pinned engine it goes back |
 | 4102 | Newest Version | OcaStringSensor | What is known of a newer version, a line `key=value` each: `look` (`on`, `off`), `asks` (`yes`; why never: `set` by option, no `curl`, `build` of no release), `newest`, `day` (of that answer, since 1970-01-01), `by` (who asked), `update` (what to type on this computer) |
+| 4103 | Dante Devices | OcaStringSensor | What the Dante devices found say of themselves in their DNS-SD records, word for word: a line for each kind, with its maker (`mf=`), model (`model=`), firmware version (`router_vers=`) and the addresses of its devices, as DevicesFound gives them; tabs between the four, spaces between the addresses. Empty where a device does not say; a device that says none of them is left out |
 | 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | A channel map changed by what is to differ, several outputs at once, sets of routes, and the place of a computer |
 
 The objects, roles and numbers are the device core's register: anyway-control's
@@ -790,9 +791,21 @@ and the next label set replaces it.
 | Property 3.5 | Clock | Raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) |
 | Property 3.6 | PowerLossRestore | Raised whole when it changes; never on the engine |
 | Method 3.17 | GetChecks() | Class version 3. What the engine looked at of itself (below): one check of each kind |
+| Method 3.18 | GetReport() | Operate. Class version 3. The engine's report (below). ProcessingFailed while it is being made: ask again |
 | Property 3.7 | Instance | Never raised: it changes only as the engine starts |
 | Property 3.8 | Checks | Raised whole, at most once a second, when a result or a text changes; never for an age |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
+
+A report (GetReport) is Format (u8, 1), Cut (boolean: older log entries were left out), Text (OcaLongBlob,
+UTF-8) and Codes (a list of Code and Value, strings). The text is that of `anyway-route report`, with the state of the clock,
+the routes, the Dante output blocks and the alerts from the running engine, and at most 256 KiB (64 KiB with `--profile small`): of
+the log the newest entries. The first call has it made, on a thread of its own, and is refused with
+ProcessingFailed, as is each call until it is there, mostly within a second; it is then given for 20 s, and a later call
+has a new one made. Names, addresses and identities in the text are codes (`name-1`, `addr-3`, `id-2`), numbered anew in each
+report, so two engines' codes do not agree by themselves. Codes gives the value of each code whose value AES70 shows anyway
+(names, addresses, identities; at most 64 KiB), so that a controller can give a value one code in the reports of several engines, as the
+page does. Persons, folders, sound cards and a computer's own name that is not the device's name have a code in the text and
+none in Codes.
 
 A check (GetChecks, and the Checks property) is Kind (u16), Result (u8), Endpoint (u32, always 0 here), Age
 (u32, seconds since it was looked at), Text (string, English, with what to do) and Parts (empty here).
@@ -1071,7 +1084,8 @@ A device found (one entry of GetDevicesFound):
   its PTP clock takes as its identity; the two were not compared on the bench) then 8 zero
   bytes, all zero when it gives none. One found on two interfaces, or by both services, is
   one entry; two of one name with different `id=`s are two. A device announcing bit 16 in
-  its own TXT does not keep it: the bit is the engine's. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the engine says
+  its own TXT does not keep it: the bit is the engine's. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the object
+  `Dante Devices` has them, and the engine says
   them in its history line when it finds the device (`found by DNS-SD: Dante device "Name"
   (Audinate DIOUSBC, version 4.0.2) at a.b.c.d`). A controller that does not know bit 16 sees a
   device with no way to open it, as the register's rule (unknown bits ignored) has it. The
@@ -1109,7 +1123,7 @@ the WebURL is never raised: a controller reads it again when it connects again.
 
 A class of the register (class index 7, class ID `1.2.65535.0.0.7`, class version 2, under
 OcaAgent). Version 2 added Take (3.2), the sets (3.3 to 3.5) and the place of a computer (3.6 to 3.9).
-AnywayDevice's GetReport and AnywayEngine's GetClocksHeard answer NotImplemented in this version. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
+AnywayEngine's GetClocksHeard answers NotImplemented in this version. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
 whole, so of two controllers that change one stream's outputs at the same instant, the later takes
 the earlier one's change back, and both are told OK. That method stays as the standard has it. An
 engine without this object has only that one.
@@ -1541,7 +1555,7 @@ The block `Meters` holds, by role:
 | Role | Class | What it tells |
 |---|---|---|
 | `Input Levels` | OcaNumericObserverList | The card's inputs, by input |
-| `Output Levels` | OcaNumericObserverList | What the card's outputs play, by output (a virtual card's; a sound device's own are not measured) |
+| `Output Levels` | OcaNumericObserverList | What the card's outputs play, by output |
 | `Receive Levels` | OcaNumericObserverList | The received channel routed to each output, by output, before the card |
 | `Send Levels` | OcaNumericObserverList | What each send's channels send: the sends in the order of GetEndpoints' output endpoints, each with its channels in order |
 | `Input 1 Peak`, `Input 1 RMS`, `Send 2 Channel 1 Peak`, ... | OcaAudioLevelSensor | One value each: law Peak or law RMS, range -144 to 0 dBFS |

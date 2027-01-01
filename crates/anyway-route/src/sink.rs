@@ -11,7 +11,7 @@ use anyway_stream_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, Output, PlayerStats};
 
 use crate::declick::{Guard, GuardHandle};
-use crate::levels::{Levels, Tap};
+use crate::levels::{Levels, SinkLevels, Tap};
 
 /// One sound device playing up to [`MAX_FEEDS`] feeds, each by its map.
 pub trait Sink: Send {
@@ -44,9 +44,8 @@ pub trait Sink: Send {
     /// Feeds added and not yet retired (fading ones included), as of the last collect.
     fn feeds(&self) -> usize;
     /// The levels of what the device is given, measured as it is rendered; None for a sink
-    /// that does not measure (a device opened directly: Anyway Stream's `Output` renders in a
-    /// callback of its own).
-    fn levels(&self) -> Option<Arc<Levels>> {
+    /// that does not measure.
+    fn levels(&self) -> Option<SinkLevels> {
         None
     }
 }
@@ -103,6 +102,9 @@ impl Sink for DeviceSink {
     }
     fn feeds(&self) -> usize {
         self.0.feeds()
+    }
+    fn levels(&self) -> Option<SinkLevels> {
+        Some(SinkLevels::Device(self.0.levels()))
     }
 }
 
@@ -326,8 +328,8 @@ impl Sink for TestSink {
         self.inner().held.len()
     }
 
-    fn levels(&self) -> Option<Arc<Levels>> {
-        Some(self.inner().levels.clone())
+    fn levels(&self) -> Option<SinkLevels> {
+        Some(self.inner().levels.clone().into())
     }
 }
 

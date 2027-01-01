@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What the engine says of its own health over AES70: its checks, its report, and the PTP clocks it
-//! heard. Only the checks are done yet (`core/checks.rs`). These are called with the core held: they answer what is known,
+//! What the engine says of its own health over AES70: its checks (`core/checks.rs`), its report
+//! (made by the program, [`Core::reports`]), and the PTP clocks it heard, which are not done yet. These are called with the core held: they answer what is known,
 //! and start nothing.
 
 use anyway_control_face::wire::{CheckEntry, ClockHeardEntry, ReportEntry};
@@ -15,9 +15,10 @@ pub(super) fn checks(core: &Core, now_ms: u64) -> Option<Vec<CheckEntry>> {
     Some(core.checks(now_ms))
 }
 
-/// The report, blanked.
-pub(super) fn report(_core: &Core) -> Result<ReportEntry, FaceRefused> {
-    Err(FaceRefused::NotImplemented)
+/// The report, blanked; NotYet while it is made.
+pub(super) fn report(core: &Core) -> Result<ReportEntry, FaceRefused> {
+    let reports = core.reports.as_ref();
+    reports.ok_or(FaceRefused::NotImplemented)?()
 }
 
 /// The clocks heard, `count` of them from `start` on; `None`: not implemented.

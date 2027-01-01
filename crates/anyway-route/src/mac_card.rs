@@ -43,7 +43,7 @@ use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::card::{Count, NO_OUTPUTS};
 use crate::declick::Guard;
-use crate::levels::{InputPoint, Levels};
+use crate::levels::{InputPoint, SinkLevels};
 use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
@@ -796,8 +796,8 @@ impl Sink for MacSink {
     fn feeds(&self) -> usize {
         self.front.feeds()
     }
-    fn levels(&self) -> Option<Arc<Levels>> {
-        Some(self.front.levels())
+    fn levels(&self) -> Option<SinkLevels> {
+        Some(self.front.levels().into())
     }
 }
 

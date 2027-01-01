@@ -21,7 +21,7 @@ use anyway_control_discovery::net::{
 };
 pub use anyway_control_discovery::AnywayKeys;
 use anyway_control_discovery::{DeviceRecord, Transport};
-use anyway_route::core::network::FoundEngine;
+use anyway_route::core::network::{FoundEngine, Product};
 use anyway_route::core::profile::Profile;
 use anyway_route::core::versions::Word;
 use tokio::sync::watch;
@@ -183,10 +183,12 @@ impl Dnssd {
     }
 
     /// Browses for AES70 devices, and for Dante devices (`crate::dante`); `told` gets the list
-    /// each time it changes (this engine left out), and it is said who comes and goes.
+    /// each time it changes (this engine left out), and it is said who comes and goes; `products`, what
+    /// the Dante devices say of themselves.
     pub fn browse(
         &self,
         told: impl FnMut(Vec<FoundEngine>, Origins) + Send + 'static,
+        products: impl FnMut(Vec<Product>) + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
         // Room for more than are listed, so that the alert can say how many are not.
         let mut options = BrowseOptions::default();
@@ -198,6 +200,7 @@ impl Dnssd {
             self.profile,
             *self.near.lock().unwrap_or_else(|p| p.into_inner()),
             self.say.clone(),
+            products,
         );
         let words = self.words.clone();
         let told_words = move |now| *words.lock().unwrap_or_else(|p| p.into_inner()) = now;
