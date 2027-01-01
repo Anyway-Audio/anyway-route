@@ -370,6 +370,11 @@ pub(super) struct Run {
     /// --discovery)
     #[arg(long)]
     pub(super) no_announce: bool,
+    /// Never ask anyway.audio for the newest version from this computer, whatever the switch on
+    /// the page says. (Otherwise one engine of a system asks once a day, with curl. It sends
+    /// nothing about you, and nothing is downloaded or installed)
+    #[arg(long)]
+    pub(super) no_version_check: bool,
     /// How streams are looked for. `all`: SAP announcements, and RAVENNA sessions over multicast
     /// DNS. `sap`: SAP announcements only, and nothing on multicast DNS at all (UDP 5353 is
     /// never opened): no RAVENNA sessions found, no sends listed the RAVENNA way, no DNS-SD

@@ -31,6 +31,16 @@ listed at its end.
 - **With no login at all:** a cloud-init file for Ubuntu Server, on a Raspberry Pi or any computer: it installs Anyway Route at the
   first start and names the box `anyway-` and four digits. Tested in containers, not yet on a Raspberry Pi.
 
+### Added: is there a newer version?
+
+- **One computer of a system asks anyway.audio once a day** which version is the newest, through the system's `curl`. It sends
+  nothing about you, and nothing is downloaded or installed. The page then says "0.1.0-beta.6 is out. This system runs
+  0.1.0-beta.5." Off for the whole system: Settings on the page, "Look for new versions". Off for one computer:
+  `--no-version-check`. A program you built yourself never asks. (docs/service.md)
+- **Which computer first:** the details at the page's header give the order of updating and what to type on each: the
+  engine that sends the Dante lines last.
+- AES70: two objects, `Version Check` and `Newest Version`; the announcement has the keys `look=` and `newest=`.
+
 ### Added: Ready check
 
 - **"Ready check"**, beside "Sets" on the page, answers "Ready for the show?" from what all devices say: every route plays,

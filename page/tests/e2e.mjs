@@ -36,6 +36,7 @@ import { hands } from "./e2e-hands.mjs";
 import { clearPictures, danteOut, onDemand } from "./e2e-lines.mjs";
 import { takePictures, takes, undoes, savedSets } from "./e2e-take.mjs";
 import { readyCheck } from "./e2e-ready.mjs";
+import { versionsKnown } from "./e2e-updates.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -3797,7 +3798,7 @@ const lines = (browser, scene) => scene(browser, { ok, until, startEngine, check
 const take = (browser, scene = takes) =>
   scene(browser, {
     ok, until, startEngine, checker, freePort, PAGE, SHOTS, glue, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
-    touch: Boolean(browser.touchDown),
+    temp, touch: Boolean(browser.touchDown),
     startSecond: () => (CHROME ? startChrome("second") : browser.second()),
   });
 
@@ -3805,7 +3806,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), updates: (b) => take(b, versionsKnown), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3838,6 +3839,9 @@ try {
   }, browser);
   await played(function ready(b) {
     return take(b, readyCheck);
+  }, browser);
+  await played(function updates(b) {
+    return take(b, versionsKnown);
   }, browser);
   await played(function undo(b) {
     return take(b, undoes);

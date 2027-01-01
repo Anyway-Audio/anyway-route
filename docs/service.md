@@ -191,6 +191,24 @@ Imager writes, with the user and the Wi-Fi set there.
 Tested in containers only (`packaging/linux/test-headless.sh`), not yet on a Raspberry Pi: in a container there is no
 hardware watchdog.
 
+## Is there a newer version?
+
+**One computer of a system asks anyway.audio once a day. It sends nothing about you. Nothing is installed.** The site sees an
+internet address and the time, as with any web page. The page then says "0.1.0-beta.6 is out. This system runs 0.1.0-beta.5.",
+with **Show** for the order of updating and what to type on each computer ([routing-page.md](routing-page.md)).
+
+- **Who asks:** one engine, the first by its device ID that can; the others take its answer from its announcement (DNS-SD), and
+  ask themselves only where none came, ten minutes after each other. Engines that do not find each other (another network,
+  `--no-announce`) ask each for itself. Never in the first ten minutes, and an engine at most once in 24 hours, with or
+  without an answer, also when it is started again.
+- **Off:** the page's Settings, "Look for new versions", for the whole system. `--no-version-check` keeps one computer from
+  asking whatever the page says. A program you built yourself never asks, nor one run with the variable `CI` set.
+- **How:** `curl` of the system, started as `curl --disable --silent --fail --include --proto =https --max-redirs 0 --max-time 5
+  --max-filesize 4096 --noproxy '*' --user-agent anyway-route https://anyway.audio/versions.json`, without the engine's rights
+  and with an empty environment. Without `curl` the computer cannot ask. Without internet: one try, and nothing is said.
+- **Kept** in the file `versions` beside the patch file: the switch, the last answer, when it was asked. An engine with
+  `--read-only` or `--pinned` does not write it, so it may ask once after each start.
+
 ## systemd, as a user service (Linux desktop)
 
 [`dist/systemd/user/anyway-route.service`](../dist/systemd/user/anyway-route.service): the

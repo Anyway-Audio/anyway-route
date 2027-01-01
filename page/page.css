@@ -275,6 +275,38 @@ header.top .right > button {
   margin-left: calc(2 * var(--u));
 }
 
+/* The order of updating, with what to type. */
+.updates {
+  margin-top: var(--u);
+  border-top: 1px solid var(--fg);
+  padding-top: var(--u);
+}
+
+#newer-hide {
+  margin-left: var(--u);
+}
+
+.link-panel .updates p {
+  font-weight: 400;
+}
+
+.updates ol {
+  margin: 0;
+  padding-left: calc(3 * var(--u));
+}
+
+.link-panel .updates li {
+  display: list-item;
+  margin-top: var(--u);
+  white-space: normal;
+}
+
+.updates code {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 /* A device's own text reads in its own direction, and turns none of ours. */
 .link .who,
 .fold-name,

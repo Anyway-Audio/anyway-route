@@ -73,6 +73,7 @@ mod sound_ends;
 mod sound_watch;
 mod summary;
 mod supervise;
+mod versions;
 
 use interface::InterfaceArg;
 use output::{Lines, To};

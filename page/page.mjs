@@ -1792,7 +1792,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "routeview_updates", "locationParse", "locationQuestion", "locationSuggest"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -3092,6 +3092,17 @@ export class Peer {
     return this.raw(this.identify, 4, 2, 1, Uint8Array.of(1));
   }
 
+  /** What is known of a newer version, a line for each fact; "": it does not say (OcaStringSensor GetReading, 5.1). */
+  versionFacts() {
+    const ono = this.findRole("Newest Version");
+    return ono === null ? Promise.resolve("") : this.raw(ono, 5, 1, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
+  }
+
+  /** The system's switch "Look for new versions" (OcaBooleanActuator SetSetting, 5.2). */
+  lookForVersions(on) {
+    return this.raw(this.findRole("Version Check"), 5, 2, 1, Uint8Array.of(on ? 1 : 0));
+  }
+
   /**
    * A method of AnywayEngine (ENGINE_CALLS) with raw inputs; resolves when the engine has done
    * it, after `then` (what to read again).
@@ -4032,6 +4043,10 @@ function start() {
     behind: $("behind"),
     behindText: $("behind-text"),
     behindShow: $("behind-show"),
+    settings: $("settings"),
+    look: $("look"),
+    newer: $("newer"),
+    newerShow: $("newer-show"),
     dante: $("dante-out"),
     danteBody: $("dante-body"),
     danteGo: $("dante-go"),
@@ -8780,7 +8795,77 @@ function start() {
       }
     } else linkLive = false;
     linkSum = sum;
+    drawUpdates(v);
     if (!ui.linkPanel.hidden) drawLinkPanel(sum);
+  }
+
+  // --- is there a newer version, and the order of updating (docs/service.md; the words are the core's)
+
+  const VERSIONS_MS = 60_000;
+  /** What each engine says, by key, and when all were last asked. */
+  const versionsOf = new Map();
+  let versionsAt = -Infinity;
+  /** The switch as a person just pressed it, until the engine has said what became of it. */
+  let lookPressed = null;
+  let updates = null;
+  let settingsSig = "";
+  async function readVersions() {
+    versionsAt = now();
+    const all = [...network.peers.values()].filter((p) => p.reachable && p.device !== null);
+    await Promise.all(all.map((p) => p.versionFacts().then((t) => versionsOf.set(p.key, t), () => versionsOf.delete(p.key))));
+  }
+  function drawUpdates(v) {
+    if (!needRest(queueDraw)) return;
+    if (now() - versionsAt >= VERSIONS_MS || ![...versionsOf.keys()].includes(network.homeKey)) {
+      if (now() - versionsAt >= 2000) readVersions().then(queueDraw);
+    }
+    const facts = [...versionsOf].map(([k, t]) => `${k}\u001f${t}\u001e`).join("");
+    updates = JSON.parse(v.core.updates(network.homeKey, Math.floor(Date.now() / 86_400_000), facts));
+    const u = updates;
+    ui.newer.hidden = !u.out || kept("anyway-route-newer-hidden") === u.newest;
+    text($("newer-text"), u.out);
+    ui.settings.hidden = u.on === null;
+    ui.look.checked = lookPressed ?? u.on === true;
+    ui.look.disabled = mode === "locked" || lookPressed !== null;
+    attr(ui.look.parentElement, "title", mode === "locked" ? LOCKED_WHY : u.title);
+    const sig = JSON.stringify([u.label, u.said]);
+    if (sig === settingsSig) return;
+    settingsSig = sig;
+    text($("look-label"), u.label);
+    $("look-said").replaceChildren(...u.said.map((s) => el("p", "quiet", s)));
+  }
+  ui.settings.addEventListener("toggle", () => {
+    versionsAt = -Infinity;
+    queueDraw();
+  });
+  ui.look.addEventListener("change", () => {
+    const on = ui.look.checked;
+    const home = network.peer(network.homeKey);
+    if (!home) return;
+    lookPressed = on;
+    const pressed = home.lookForVersions(on).then(async () => {
+      // The engine looks at its switch twice a second.
+      await new Promise((r) => setTimeout(r, 1200));
+      await readVersions();
+      if (!versionsOf.get(home.key)?.startsWith(on ? "look=on" : "look=off")) throw new Error("the engine is pinned");
+    });
+    act(`${updates.label}: ${on ? "on" : "off"}`, pressed, () => (lookPressed = null));
+  });
+  $("newer-hide").addEventListener("click", () => {
+    keep("anyway-route-newer-hidden", updates.newest);
+    ui.newer.hidden = true;
+  });
+  /** Which computer first, and what to type there. */
+  function updateOrder(u) {
+    const box = el("div", "updates");
+    const list = el("ol");
+    for (const [name, runs, command, note] of u.steps) {
+      const li = el("li");
+      li.append(el("bdi", "", name), ` \u00b7 ${runs}`, command ? el("code", "", command) : el("div", "", note));
+      list.append(li);
+    }
+    box.append(el("p", "", u.order), list);
+    return box;
   }
 
   let linkSum = null;
@@ -8789,7 +8874,7 @@ function start() {
   let linkBuiltAt = -Infinity;
   let linkKeys = "";
   function drawLinkPanel(sum) {
-    const sig = JSON.stringify([sum.count, sum.devices]);
+    const sig = JSON.stringify([sum.count, sum.devices, updates?.steps]);
     const keys = JSON.stringify(sum.devices.map((d) => [d.name, d.gone]));
     if (sig === linkSig && ui.linkPanel.childElementCount) return;
     // Another line, not only another word in one: what stood under the pointer may be another now.
@@ -8808,7 +8893,7 @@ function start() {
     }
     const head = el("p", "", sum.count);
     if (sum.removeAll) head.append(removeButton(sum.removeAll, sum.removeAll, null));
-    ui.linkPanel.replaceChildren(head, list);
+    ui.linkPanel.replaceChildren(head, list, ...(updates?.steps.length ? [updateOrder(updates)] : []));
   }
   /** Takes a device that is gone off the list, or all of them; the words are the core's. */
   function removeButton(words, label, id) {
@@ -8831,11 +8916,12 @@ function start() {
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
   let shownAt = -Infinity;
-  ui.behindShow.addEventListener("click", () => {
-    shownAt = performance.now();
-    openLinkPanel(true);
-    ui.linkSign.focus();
-  });
+  for (const b of [ui.behindShow, ui.newerShow])
+    b.addEventListener("click", () => {
+      shownAt = performance.now();
+      openLinkPanel(true);
+      ui.linkSign.focus();
+    });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !ui.linkPanel.hidden) {
       openLinkPanel(false);
@@ -8848,7 +8934,7 @@ function start() {
     "pointerdown",
     (ev) => {
       linkSwallow = false;
-      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target) || ui.newerShow.contains(ev.target)) return;
       // The second press of a double one on Show, which has scrolled away, closes nothing.
       if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;

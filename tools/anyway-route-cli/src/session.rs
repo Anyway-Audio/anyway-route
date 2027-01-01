@@ -456,6 +456,10 @@ pub(super) fn session(
         // The watchdog has its own: it may be off.
         let (mut sound, mut sound_at) = (sound_watch::SoundWatch::default(), 0);
         let mut control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
+        let pinned = mode == Mode::Pinned;
+        let folder = path.parent().filter(|_| mode == Mode::Normal);
+        let mut asker =
+            versions::Asker::start(&core, run.no_version_check, folder, pinned, clock.now_ms());
         let mut sum_up = summary::Due::new(clock.now_ms());
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
@@ -485,6 +489,7 @@ pub(super) fn session(
                     lock(&core).sound_goes_round(now, goes);
                 }
             }
+            asker.look(&core, dnssd.as_deref(), clock.now_ms());
             // The control network object's interface, as it is now (its link, its speed).
             if clock.now_ms() >= control_at {
                 control_at = clock.now_ms() + CONTROL_INTERFACE_MS;

@@ -1919,3 +1919,29 @@ jobs:
             [ "$PRERELEASE" = true ] && args+=(--prerelease)
             gh release create "$TAG" "${args[@]}" "${files[@]}"
           fi
+
+  # The site's versions.json with this release in it, which the engines ask for once a day
+  # (docs/service.md, "Is there a newer version?"), as a file of this run. Nothing is published here:
+  # putting it on the site is a step of its own (docs/RELEASING.md).
+  versions-json:
+    name: The site's versions.json
+    needs: [version, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # the checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Write it
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          scripts/test-versions-json.sh
+          scripts/versions-json.sh "$VERSION" >versions.json
+          cat versions.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: versions-json
+          path: versions.json

@@ -23,15 +23,18 @@ pub use anyway_control_discovery::AnywayKeys;
 use anyway_control_discovery::{DeviceRecord, Transport};
 use anyway_route::core::network::FoundEngine;
 use anyway_route::core::profile::Profile;
+use anyway_route::core::versions::Word;
 use tokio::sync::watch;
 
 mod found;
 mod origins;
 mod room;
+mod word;
 
 pub use found::*;
 pub use origins::*;
 pub use room::*;
+use word::Worded;
 
 /// How often the names announced are read again.
 const NAME_POLL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -55,7 +58,13 @@ pub struct Dnssd {
     pub profile: Profile,
     own: Arc<watch::Sender<Own>>,
     say: Say,
+    /// What this engine and the others say of a newer version, in the announcements.
+    worded: Worded,
+    words: Words,
 }
+
+/// What the devices found say of a newer version, by device ID, as the browse last saw them.
+type Words = Arc<std::sync::Mutex<Vec<([u8; 16], Word)>>>;
 
 impl Dnssd {
     /// Starts multicast DNS (anyway-dns, beside the system's responder) on the interface holding
@@ -73,12 +82,24 @@ impl Dnssd {
     /// On a multicast DNS engine already started (a test's, on loopback).
     pub fn on(engine: AnywayEngine, say: Say) -> Dnssd {
         Dnssd {
+            worded: Worded::new(engine.clone()),
+            words: Words::default(),
             engine,
             near: std::sync::Mutex::new(None),
             profile: Profile::default(),
             own: Arc::new(watch::channel(None).0),
             say,
         }
+    }
+
+    /// What the engines found say of a newer version.
+    pub fn words(&self) -> Vec<([u8; 16], Word)> {
+        self.words.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Announces this engine's own word of it. Called again and again.
+    pub fn say_word(&self, word: &Word) {
+        self.worded.say(word);
     }
 
     /// Announces `listeners` (the server's OCP.1 TCP listener and the device core's WebSocket
@@ -103,11 +124,11 @@ impl Dnssd {
         // are not the engine's, as last told.
         let mut given: Option<String> = None;
         let announcement =
-            match Announcement::start_with(&self.engine, &name, &model, listeners, Some(&told)) {
+            match Announcement::start_with(&self.worded, &name, &model, listeners, Some(&told)) {
                 Ok(a) => a,
                 Err(e) => {
                     given = Some(format!("{e}"));
-                    Announcement::start(&self.engine, &name, &model, listeners)
+                    Announcement::start(&self.worded, &name, &model, listeners)
                 }
             };
         let mut refused = given.clone();
@@ -178,13 +199,15 @@ impl Dnssd {
             *self.near.lock().unwrap_or_else(|p| p.into_inner()),
             self.say.clone(),
         );
+        let words = self.words.clone();
+        let told_words = move |now| *words.lock().unwrap_or_else(|p| p.into_inner()) = now;
         tokio::spawn(browse(
             Room::new("AES70 devices", self.profile),
             browser,
             self.own.subscribe(),
             dante,
             self.say.clone(),
-            told,
+            (told, told_words),
         ))
     }
 }
@@ -345,7 +368,10 @@ async fn browse(
     mut own: watch::Receiver<Own>,
     mut dante: watch::Receiver<Vec<FoundEngine>>,
     say: Say,
-    mut told: impl FnMut(Vec<FoundEngine>, Origins),
+    (mut told, mut words): (
+        impl FnMut(Vec<FoundEngine>, Origins),
+        impl FnMut(Vec<([u8; 16], Word)>),
+    ),
 ) {
     let mut held: BTreeMap<String, DeviceRecord> = BTreeMap::new();
     // The AES70 devices last told (what is said of comings and goings), and the whole list.
@@ -403,6 +429,7 @@ async fn browse(
         let Some(me) = own.borrow().clone() else {
             continue;
         };
+        words(word::words(&held, me.as_deref()));
         let list = engines(&held, me.as_deref());
         let found_origins = origins(&held, me.as_deref());
         let mut whole = list.clone();
