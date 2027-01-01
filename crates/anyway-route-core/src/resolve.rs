@@ -4354,7 +4354,7 @@ fn weigh_unit(
         } else {
             By::Announcement
         }),
-        accepted: Some(first).filter(|_| sub.accept_next && sub.asked),
+        accepted: (sub.accept_next && sub.asked).then_some(first),
         against: match sub.accept_next && sub.asked {
             true => sub.answers(),
             false => Vec::new(),

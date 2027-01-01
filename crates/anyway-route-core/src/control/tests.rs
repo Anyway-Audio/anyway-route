@@ -3760,11 +3760,11 @@ fn two_that_send_are_named_and_a_press_changes_over_and_back() {
     let at = |n: u8| Ipv4Addr::new(192, 0, 2, n);
     let from = |n: u8| StreamInfo {
         origin: at(n),
-        source: Some(at(n)),
+        source: None, // a source filter would admit no other
         ..stream("Pulpit")
     };
-    let on_air = |c: &mut Core, ms: u64, secs: u64, all: &[u8]| {
-        let mut last = None;
+    let mut last = None;
+    let mut on_air = |c: &mut Core, ms: u64, secs: u64, all: &[u8]| {
         for now in (ms..ms + secs * 1_000).step_by(100) {
             let plays = |n: &u8| c.resolver_takes(1).contains(&Some(at(*n)));
             let playing = all.iter().any(plays);
@@ -3811,7 +3811,8 @@ fn two_that_send_are_named_and_a_press_changes_over_and_back() {
         },
     );
     assert_eq!(on_air(&mut c, 100, 5, &[1]), Some(at(1)));
-    on_air(&mut c, 6_000, 4, &[4]);
+    on_air(&mut c, 5_100, 3, &[]);
+    on_air(&mut c, 8_100, 1, &[4]);
     c.set_source(10_000, 10_000, 1, "Pulpit".into(), None)
         .unwrap();
     assert_eq!(on_air(&mut c, 10_100, 5, &[4]), Some(at(4)));
@@ -3831,7 +3832,8 @@ fn two_that_send_are_named_and_a_press_changes_over_and_back() {
     assert_eq!(on_air(&mut c, ms, 10, &[1, 4]), Some(at(1)));
     assert_eq!(told(&c), None);
     // Accepted once more while the announced one is silent; then that one plays, and back again.
-    on_air(&mut c, ms + 10_000, 4, &[4]);
+    on_air(&mut c, ms + 10_000, 3, &[]);
+    on_air(&mut c, ms + 13_000, 1, &[4]);
     ms += 14_000;
     c.set_source(ms, ms, 1, "Pulpit".into(), None).unwrap();
     assert_eq!(on_air(&mut c, ms + 100, 3, &[4]), Some(at(4)));
