@@ -174,7 +174,8 @@ impl StreamsSeen {
         true
     }
 
-    /// The announcement under `key` went (its own withdrawal or time-out). One waiting takes
+    /// The announcement under `key` went (its own withdrawal or time-out). Of those waiting,
+    /// the one with the lowest key (not the one that came first) takes
     /// the room it leaves. Returns whether the list changed.
     pub fn withdrawn(&mut self, key: &str) -> bool {
         self.waiting.remove(key);
@@ -523,7 +524,7 @@ mod tests {
             )],
         );
         assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 10, false));
-        // A held one goes: the first waiting takes its room, without being told again
+        // A held one goes: the waiting one with the lowest key takes its room, without being told again
         // (discovery tells an announcement once); the others keep waiting.
         assert!(seen.withdrawn("k0"));
         assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 9, false));
