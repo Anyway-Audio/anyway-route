@@ -65,7 +65,7 @@ fn endpoint_json(e: &OcaMediaStreamEndpoint) -> Value {
 }
 
 /// A plan as the page's `{ops: [{method, args, kept?}]}` or `{error}`.
-fn plan_value(plan: &Plan) -> Value {
+pub(crate) fn plan_value(plan: &Plan) -> Value {
     match plan {
         Err(why) => json!({ "error": why }),
         Ok(calls) => {
@@ -107,7 +107,7 @@ fn plan_value(plan: &Plan) -> Value {
     }
 }
 
-fn with_peer(peer: &str, f: impl FnOnce(&Device) -> Value) -> String {
+pub(crate) fn with_peer(peer: &str, f: impl FnOnce(&Device) -> Value) -> String {
     match peer::device(peer) {
         Ok(d) => f(&d).to_string(),
         Err(e) => error(e),

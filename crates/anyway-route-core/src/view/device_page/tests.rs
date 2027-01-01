@@ -9,7 +9,8 @@ use crate::view::fixtures::*;
 use crate::view::lock::{Target, ValueOf};
 use crate::view::matrix::{matrix, MatrixOptions};
 use crate::view::{to_output, Access};
-use anyway_control_device::model::{OcaIODirection, OcaPort};
+use anyway_control_device::model::{OcaIODirection, OcaMediaStreamEndpoint, OcaPort};
+use anyway_control_face::adaptation;
 use anyway_control_face::wire::{DeviceInfoEntry, DeviceStateEntry, StateEntry};
 
 const AID: [u8; 16] = [
@@ -152,6 +153,7 @@ fn an_engine_opened_shows_its_facts_channels_sends_and_receives() {
                 },
             ],
             destination: "239.69.1.2:5004".into(),
+            sdp: String::new(),
             on: true,
             silent: false,
             words: "Sending".into(),
@@ -1224,4 +1226,21 @@ fn a_devices_page_says_its_inputs_delay() {
     let d = with(latency_kind::LINK_OFFSET, 12_000);
     assert!(fact(&d, "Input delay").is_none());
     assert!(fact(&page(desk()), "Input delay").is_none());
+}
+
+/// A send's description is the engine's, to the letter, and nothing while the send is not open.
+#[test]
+fn a_send_has_its_description_while_it_is_open() {
+    let mut e = send(1, "Console mix", &[1]);
+    let sdp = "v=0\r\ns=Console mix\r\n";
+    let of = |e: &OcaMediaStreamEndpoint| {
+        let mut d = engine("ws://192.0.2.10:8080/", "Console");
+        d.endpoints = Some(vec![e.clone()]);
+        page(d).sends[0].sdp.clone()
+    };
+    let to = "239.69.1.2:5004";
+    e.adaptation_data = adaptation::write_send("Console mix", "1", to, Some(sdp));
+    assert_eq!(of(&e), sdp);
+    e.adaptation_data = adaptation::write_send("Console mix", "1", to, None);
+    assert_eq!(of(&e), "");
 }

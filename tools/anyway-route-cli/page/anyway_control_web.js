@@ -925,6 +925,25 @@ export class RouteView {
         }
     }
     /**
+     * [`text`] of the steps for the Dante device at address `host`; "" where none was found.
+     * @param {string} host
+     * @returns {string}
+     */
+    danteSource(host) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(host, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_danteSource(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.
      * @param {string} id
      * @returns {string}
@@ -1724,6 +1743,36 @@ export function parseAdaptation(bytes) {
 }
 
 /**
+ * What `text` becomes on engine `peer`: `{ops, said}`, or `{error}`.
+ * @param {string} peer
+ * @param {string} text
+ * @returns {string}
+ */
+export function pastePlan(peer, text) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.pastePlan(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * @param {string} peer
  * @param {number} send
  * @param {number} k
@@ -2350,4 +2399,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "2f3b533b107d083b";
+export const PAGE_ID = "edb4b1135fa2c238";
