@@ -9,6 +9,18 @@ listed at its end.
 
 ## Unreleased
 
+### Added: two networks joined by one computer (Linux)
+
+- **"Join two networks"** under "Sets": a computer with a cable in each of two networks gives the other network the time of
+  its own, and brings chosen streams over, 8 ms later, sample for sample. The names, addresses and session numbers may be
+  the same in both; control and discovery stay apart.
+- **Nothing is joined unasked.** Before a join the page shows both networks, their clocks, how far the other network's time
+  moves, and why a join is not possible. A network that is not recognised gets nothing until a person said yes.
+- **A stream brought over keeps its address and numbers**, also over a restart. Without a join, nothing of it runs and no
+  file is made. The file is `networks.toml` ([docs/networks-file.md](docs/networks-file.md)).
+- **Not yet:** a second computer that stands by, macOS and Windows, alerts of its own. Tried between simulated networks
+  only, not with real switches or other makers' devices.
+
 ### Added: a Dante source in steps
 
 - **"Receive steps"** on a Dante device's page: what to set in Dante Controller so that it can be received, and the route,

@@ -186,13 +186,15 @@ announce a stream and send one (see the README).
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 | 4101 | Version Check | OcaBooleanActuator | The system's switch "Look for new versions"; on a pinned engine it goes back |
 | 4102 | Newest Version | OcaStringSensor | What is known of a newer version, a line `key=value` each: `look` (`on`, `off`), `asks` (`yes`; why never: `set` by option, no `curl`, `build` of no release), `newest`, `day` (of that answer, since 1970-01-01), `by` (who asked), `update` (what to type on this computer) |
+| 4103 | Networks Order | OcaStringActuator | What a person orders for joining two networks, as JSON; empty again once it was taken ([networks-file.md](networks-file.md)) |
+| 4104 | Networks | OcaStringSensor | What is known of the two networks, as JSON, with the answer to the last order; empty until something was ordered or is joined |
 | 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | A channel map changed by what is to differ, several outputs at once, sets of routes, and the place of a computer |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
 `numbers.json` generated from them. [aes70-numbers.md](aes70-numbers.md) says where the members
 of Anyway Route's own class, AnywayRouteSubscriptions (role `Anyway Route`, object 4097), went:
-that class is withdrawn. The object numbers of the last seven are those a new engine gives
+that class is withdrawn. The object numbers of the last nine are those a new engine gives
 them; a controller should find them by role in the root block (object 100).
 
 **The control network (object 4099, role `Control Network`) says how the engine is controlled.**
