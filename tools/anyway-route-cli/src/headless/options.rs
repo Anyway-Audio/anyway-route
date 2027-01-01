@@ -117,6 +117,8 @@ pub fn without_places(args: &str, card: &str) -> String {
 
 /// The file with these options in place of those it gives, every other line as it is.
 pub fn file_with(file: &str, args: &str) -> String {
+    // One line, whatever stands in them: a second one would be a variable of its own.
+    let args = &args.replace(|c: char| c.is_control(), " ");
     let value = if args.contains(['"', '\'', '\\']) {
         format!("\"{}\"", args.replace('\\', "\\\\").replace('"', "\\\""))
     } else {

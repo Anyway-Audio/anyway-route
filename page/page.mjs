@@ -9000,7 +9000,8 @@ function start() {
     if (now() - versionsAt >= VERSIONS_MS || ![...versionsOf.keys()].includes(network.homeKey)) {
       if (now() - versionsAt >= 2000) readVersions().then(queueDraw);
     }
-    const facts = [...versionsOf].map(([k, t]) => `${k}\u001f${t}\u001e`).join("");
+    // What another computer says cannot hold the two characters that part it from the next one's.
+    const facts = [...versionsOf].map(([k, t]) => `${k}\u001f${t.replace(/[\u001e\u001f]/g, "")}\u001e`).join("");
     updates = JSON.parse(v.core.updates(network.homeKey, Math.floor(Date.now() / 86_400_000), facts));
     const u = updates;
     ui.newer.hidden = !u.out || kept("anyway-route-newer-hidden") === u.newest;

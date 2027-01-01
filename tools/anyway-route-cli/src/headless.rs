@@ -397,27 +397,21 @@ impl<'a, S: System> Headless<'a, S> {
         again: bool,
     ) -> Result<bool, String> {
         let now = fs::read_to_string(self.at(OPTIONS)).unwrap_or_default();
-        let (text, from) = match (given(&now), source) {
-            (Some(_), _) => (now, None),
-            (None, Some(p)) => {
-                let theirs = self.options_of(p);
-                let none = given(&theirs).is_none();
-                // What else stands there is the system's own; only a file without options is filled.
-                (
-                    if none { now } else { now + &theirs },
-                    (!none).then(|| p.name.clone()),
-                )
-            }
-            (None, None) => (now, None),
+        // Of a person's file the options alone: what else stands there (LD_PRELOAD, say) is theirs,
+        // and not for a service of the system.
+        let theirs = source.and_then(|p| Some((given(&self.options_of(p))?, p.name.clone())));
+        let (args, from) = match (given(&now), theirs) {
+            (Some(args), _) => (args, None),
+            (None, Some((args, who))) => (args, Some(who)),
+            (None, None) => Default::default(),
         };
-        let args = given(&text).unwrap_or_default();
         let card = match (card, again) {
             (Some(card), _) => card.to_string(),
             (None, true) => card_of(&args).unwrap_or_else(|| "null".into()),
             (None, false) => "null".into(),
         };
         let args = without_places(&args, &card);
-        let text = file_with(&text, &args);
+        let text = file_with(&now, &args);
         let changed = self.put(before, OPTIONS, &text)?;
         let from = from.map_or(String::new(), |who| format!("; taken from {who}'s service"));
         self.say("Options", format!("{args} (/{OPTIONS}{from})"));

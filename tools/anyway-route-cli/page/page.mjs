@@ -1199,7 +1199,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "1ca312bc3fb368e6";
+export const PAGE_ID = "966d10c6207b2aa0";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -7226,7 +7226,7 @@ function start() {
     if (now() - versionsAt >= VERSIONS_MS || ![...versionsOf.keys()].includes(network.homeKey)) {
       if (now() - versionsAt >= 2000) readVersions().then(queueDraw);
     }
-    const facts = [...versionsOf].map(([k, t]) => `${k}\u001f${t}\u001e`).join("");
+    const facts = [...versionsOf].map(([k, t]) => `${k}\u001f${t.replace(/[\u001e\u001f]/g, "")}\u001e`).join("");
     updates = JSON.parse(v.core.updates(network.homeKey, Math.floor(Date.now() / 86_400_000), facts));
     const u = updates;
     ui.newer.hidden = !u.out || kept("anyway-route-newer-hidden") === u.newest;
