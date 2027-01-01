@@ -461,7 +461,7 @@ fn among_clocks_alike_the_true_quality_decides_then_the_identity() {
     );
     let r = ranking(&[&following]);
     assert_eq!(r.ranked[0].identity, appliance.0);
-    assert!(r.others()[0].hint.contains("PTP_PRIORITY1 in its site.env"));
+    assert!(r.others()[0].hint.contains("[aes70] enabled = true in its clock.toml"));
 }
 
 #[test]
@@ -803,7 +803,7 @@ fn the_clocks_tab_is_each_engines_clock_by_name_its_settable_role_and_rows() {
         path_delay_ns: 900,
         ..HealthEntry::default()
     });
-    // An AnywayDevice without the engine object: no health rows.
+    // An AnywayDevice without the engine object (Anyway Clock): no health rows, a role to set.
     let mut amp = clocked(
         "ws://amp/",
         "Amp rack",
@@ -820,7 +820,7 @@ fn the_clocks_tab_is_each_engines_clock_by_name_its_settable_role_and_rows() {
             .map(|x| (x.key.as_str(), x.name.as_str(), x.settable, x.role))
             .collect::<Vec<_>>(),
         [
-            ("ws://amp/", "Amp rack", false, "auto"),
+            ("ws://amp/", "Amp rack", true, "auto"),
             ("ws://c/", "Console", false, "auto"),
             ("ws://l/", "Laptop", false, "auto"),
             ("ws://a/", "Stagebox A", true, "backup"),

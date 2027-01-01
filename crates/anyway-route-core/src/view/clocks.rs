@@ -175,7 +175,7 @@ pub fn hand_set_hint(identity: &str) -> String {
     if identity.to_ascii_uppercase().starts_with("00-1D-C1") {
         "a Dante device: Anyway cannot set it. To pin it, make it Preferred Leader in Dante Controller."
     } else {
-        "not an Anyway engine: Anyway cannot set it. Set its priority1 by hand (the Anyway grandmaster appliance: PTP_PRIORITY1 in its site.env, 1 for primary, 2 for backup)."
+        "not an Anyway engine: Anyway cannot set it. Set its priority1 by hand (Anyway Clock: [aes70] enabled = true in its clock.toml puts it on this page)."
     }
     .to_string()
 }
@@ -718,9 +718,10 @@ fn health_rows(d: &Device) -> Vec<Row> {
     clock_health_rows(d.health.as_ref(), d.reachable, d.reported("health"))
 }
 
-/// Its clock can be set: read, and on a device with the engine object.
+/// Its clock can be set: every device that gives its clock takes a role for it (an engine, and
+/// Anyway Clock, which has no engine object).
 fn clock_settable(d: &Device) -> bool {
-    d.clock.is_some() && d.has_engine != Some(false)
+    d.clock.is_some()
 }
 
 /// The Clocks tab's engines, by name (page.mjs `buildView`'s clocks, without the clocks no
