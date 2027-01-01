@@ -7811,7 +7811,7 @@ function start() {
         }
         pick.append(dup);
       });
-      if (x.inputs.some((i) => !i.index)) pick.append(el("span", "dup", WORDS.page_numbers_stay));
+      if (x.inputs.some((i) => !i.index)) pick.append(el("span", "dup gap", WORDS.page_numbers_stay));
       return [
         field(x.name, `${x.name} name`, "send-name", { id: String(x.id) }, admin),
         ch,

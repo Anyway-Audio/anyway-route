@@ -210,9 +210,9 @@ export async function descriptions(browser, t) {
       await until(`${name} is there`, () => subscriptionsOf(a.snapshot()).length === i + 2, 10000);
     }
     await browser.evaluate(`location.hash = '#'`);
-    const lines = () => browser.evaluate(`[...document.querySelectorAll('#orphans li span')].map((x) => x.textContent).join(' | ')`);
-    await until("a line each", async () => (await lines()).split(" | ").length === 6, 20000).catch(() => {});
-    ok((await lines()) === "Console · Organ loft | Console · Bells | Console · Vestry | Console · Porch | Console · Crypt | Console · 5 subscriptions on no output", `SDP: a line and a Remove for each stream, and one for all (${await lines()})`);
+    const lineTexts = () => browser.evaluate(`[...document.querySelectorAll('#orphans li span')].map((x) => x.textContent).join(' | ')`);
+    await until("a line each", async () => (await lineTexts()).split(" | ").length === 6, 20000).catch(() => {});
+    ok((await lineTexts()) === "Console · Organ loft | Console · Bells | Console · Vestry | Console · Porch | Console · Crypt | Console · 5 subscriptions on no output", `SDP: a line and a Remove for each stream, and one for all (${await lineTexts()})`);
     await browser.evaluate(`document.querySelector('#orphans').scrollIntoView({ block: 'center' })`);
     await pictures(browser, t, "sdp-remove-lines");
     const remove = async (of) => {
@@ -224,8 +224,8 @@ export async function descriptions(browser, t) {
     await remove("Remove Vestry on Console");
     ok(await until("Vestry gone", () => held() === "Organ loft,Bells,Porch,Crypt", 10000).catch(() => false), `SDP: Remove takes away that one stream (${held()})`);
     await remove("Remove Organ loft on Console");
-    await until("three lines", async () => (await lines()) === "Console · Bells | Console · Porch | Console · Crypt", 10000).catch(() => {});
-    ok((await lines()) === "Console · Bells | Console · Porch | Console · Crypt", `SDP: with three there is no line for all (${await lines()})`);
+    await until("three lines", async () => (await lineTexts()) === "Console · Bells | Console · Porch | Console · Crypt", 10000).catch(() => {});
+    ok((await lineTexts()) === "Console · Bells | Console · Porch | Console · Crypt", `SDP: with three there is no line for all (${await lineTexts()})`);
     for (const name of ["Bells", "Porch", "Crypt"]) await remove(`Remove ${name} on Console`);
     ok(await until("all gone", () => subscriptionsOf(a.snapshot()).length === 0, 10000).catch(() => false), "SDP: Remove takes the last away");
   } finally {

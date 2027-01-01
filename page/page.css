@@ -2363,6 +2363,13 @@ p.new-send select:disabled {
   min-height: calc(5.5 * var(--u));
 }
 
+/* What a channel with no input means: it wraps, and does not widen its column. */
+.picks-inline .gap {
+  width: 13em;
+  min-width: 100%;
+  white-space: normal;
+}
+
 table.grid select.problem {
   color: var(--red);
 }

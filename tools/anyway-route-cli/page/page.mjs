@@ -1210,7 +1210,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "ca1fb51698330dd7";
+export const PAGE_ID = "b2c1c6ff4ae76564";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -6142,7 +6142,7 @@ function start() {
         }
         pick.append(dup);
       });
-      if (x.inputs.some((i) => !i.index)) pick.append(el("span", "dup", WORDS.page_numbers_stay));
+      if (x.inputs.some((i) => !i.index)) pick.append(el("span", "dup gap", WORDS.page_numbers_stay));
       return [
         field(x.name, `${x.name} name`, "send-name", { id: String(x.id) }, admin),
         ch,

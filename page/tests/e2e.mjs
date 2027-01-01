@@ -1560,6 +1560,11 @@ async function main() {
   await until("it is said", () => browser.evaluate(`document.querySelector('#device .picks-inline .dup')?.textContent === "No input: silent, channel numbers stay"`));
   ok(await browser.evaluate(`!document.querySelector(${JSON.stringify(PICK1)}).classList.contains("problem") && ![...document.querySelector('#device select[data-edit="send-pick"][data-id="1"][data-k="2"]').options].some((o) => o.value === "0")`), "it is no fault, and the only channel with an input cannot lose it");
   if (SHOTS) await screenshot(browser, join(SHOTS, "no-input-device.png"));
+  await viewport(browser, true, 390, 844);
+  await sleep(600);
+  ok(await browser.evaluate(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), "No input: nothing stands out at the side on a phone");
+  if (SHOTS) await screenshot(browser, join(SHOTS, "no-input-device-phone.png"));
+  await viewport(browser, false);
   await browser.evaluate(`location.hash = '#'`);
   await until("the matrix says it", () => browser.evaluate(`[...document.querySelectorAll('#matrix th.rh')].some((h) => /No input/.test(h.innerText))`));
   ok(true, "the matrix: the send's channel is \"No input\"");
