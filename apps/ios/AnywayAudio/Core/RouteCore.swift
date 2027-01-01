@@ -246,6 +246,19 @@ protocol RouteCore: AnyObject, Sendable {
     func setLocation(device: String, text: String) throws(CoreError)
     /// Output (`output` true) or input `index`, from 1.
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError)
+    /// A route's delay in µs (0: automatic), a send's address ("a.b.c.d:port"), and "Identify":
+    /// how the computer shows itself ("Screen", "Tone", "Nothing to show"), and doing it. All
+    /// wait for the engine: not on the main thread.
+    func setDelay(device: String, receive: UInt32, us: UInt32) throws(CoreError)
+    func setSendAddress(device: String, send: UInt32, address: String) throws(CoreError)
+    func identifyBy(device: String) throws(CoreError) -> String
+    func identify(device: String) throws(CoreError)
+    /// Another computer has this one's place, which is silent: its web page's address, or "";
+    /// nil when its place is its own.
+    func placeTaken(device: String) -> String?
+    /// "Ready check", as its lines ([`ReadyCheck`]); `set`: the set opened last, or "". Waits
+    /// for every engine: not on the main thread.
+    func readyCheck(set: String) -> String
     /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
     /// The line for the foot of the device list when the engines found more devices than the
@@ -320,6 +333,12 @@ extension RouteCore {
     func changeSets(_ what: String, _ arg: String) -> String { "{}" }
     func undo() -> String { "" }
     func shownList(_ list: LockList?) -> LockList? { list }
+    func setDelay(device: String, receive: UInt32, us: UInt32) throws(CoreError) { throw .notFound }
+    func setSendAddress(device: String, send: UInt32, address: String) throws(CoreError) { throw .notFound }
+    func identifyBy(device: String) throws(CoreError) -> String { throw .notFound }
+    func identify(device: String) throws(CoreError) { throw .notFound }
+    func placeTaken(device: String) -> String? { nil }
+    func readyCheck(set: String) -> String { "" }
     func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem] { alerts }
     func shownPage(_ page: DevicePage?) -> DevicePage? { page }
     func undoOffered(_ lock: LockState) -> Bool { lock.undo }

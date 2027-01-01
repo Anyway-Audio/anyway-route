@@ -230,6 +230,48 @@ impl MobileCore {
         self.0.set_port_name(device, output, index, name)
     }
 
+    /// The delay of receive `receive` of engine `device`, in µs; 0: automatic. Waits for the
+    /// engine: call it off the main thread.
+    pub fn set_delay(&self, device: String, receive: u32, us: u32) -> Result<(), CoreError> {
+        self.0.set_delay(device, receive, us)
+    }
+
+    /// Send `send` of engine `device` sends to `address`, "a.b.c.d:port" as it was typed. Waits
+    /// for the engine: call it off the main thread.
+    pub fn set_send_address(
+        &self,
+        device: String,
+        send: u32,
+        address: String,
+    ) -> Result<(), CoreError> {
+        self.0.set_send_address(device, send, address)
+    }
+
+    /// Another computer has engine `device`'s place, which is silent for it: the address of its
+    /// web page, or "".
+    pub fn place_taken(&self, device: String) -> Option<String> {
+        self.0.place_taken(device)
+    }
+
+    /// How engine `device` shows which computer it is ("Screen", "Tone", "Nothing to show");
+    /// an error where it cannot be asked to. Waits for the engine: call it off the main thread.
+    pub fn identify_by(&self, device: String) -> Result<String, CoreError> {
+        self.0.identify_by(device)
+    }
+
+    /// Engine `device` shows which computer it is, for 10 s. Waits for the engine: call it off
+    /// the main thread.
+    pub fn identify(&self, device: String) -> Result<(), CoreError> {
+        self.0.identify(device)
+    }
+
+    /// "Ready check": the verdict, the devices seen, the Dante devices, then "level\tdevices\tfact"
+    /// lines. `set`: the ID of the set opened last, or "". Waits for every engine: call it off the
+    /// main thread.
+    pub fn ready_check(&self, set: String) -> String {
+        self.0.ready_check(set)
+    }
+
     /// Mirrors the AES70 device at `host`:`port`, which **the person chose** (typed it, say):
     /// `host` an IPv4 or IPv6 address or a name, which is looked up again at each connection.
     /// It is theirs from then on: saved at once, whether or not it answers, as they typed it,

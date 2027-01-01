@@ -892,6 +892,8 @@ struct PageReceive: Decodable, Equatable, Sendable {
     let path2: Path2?
     let inSet: Bool
     let delay: String
+    /// The delay a person chose, in ms ("2.5"); "" when it is automatic.
+    let delaySet: String
     let on: Bool
     let words: String
     let problem: Bool
@@ -987,4 +989,37 @@ struct Question: Decodable, Equatable, Sendable {
     let take: String
     let keep: String
     let text: String
+}
+
+/// The core's "Ready check": the verdict, the devices seen, the Dante devices, then
+/// "level\tdevices\tfact" lines (3 a fault, 0 not checked, 2 a warning), read as the page does.
+struct ReadyCheck: Equatable, Sendable {
+    struct Line: Equatable, Sendable {
+        let who: String
+        let fact: String
+    }
+    struct Group: Equatable, Sendable {
+        let title: String
+        let fault: Bool
+        let lines: [Line]
+    }
+    let verdict: String
+    let seen: String
+    let notSeen: String
+    let groups: [Group]
+
+    init(_ text: String) {
+        let d = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        func at(_ i: Int) -> String { i < d.count ? d[i] : "" }
+        verdict = at(0)
+        seen = at(1)
+        let dante = at(2)
+        notSeen = (dante.isEmpty || dante == "—" ? "" : "Dante: \(dante) · ")
+            + "Dante receivers, receivers of other makers, loudspeakers"
+        let lines = d.dropFirst(3).map { $0.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init) }
+        groups = [("3", "Faults"), ("0", "Not checked"), ("2", "Warnings")].compactMap { level, heading in
+            let of = lines.filter { $0.count == 3 && $0[0] == level }.map { Line(who: $0[1], fact: $0[2]) }
+            return of.isEmpty ? nil : Group(title: "\(heading) \(of.count)", fault: level == "3", lines: of)
+        }
+    }
 }

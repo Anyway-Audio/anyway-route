@@ -44,11 +44,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use anyway_control_client::generated::calls::oca_device_manager;
+use anyway_control_client::generated::calls::{
+    oca_device_manager, oca_identification_actuator, oca_worker,
+};
 use anyway_control_client::generated::events::oca_root::PROPERTY_CHANGED;
 use anyway_control_client::generated::OcaMediaTransportApplicationProxy;
 use anyway_control_client::model::{
@@ -59,18 +61,20 @@ use anyway_control_client::ocp1::{from_bytes, Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
 use anyway_control_face::numbers::{device as dv, engine as en, objects, roles, routes};
 use anyway_control_face::wire::{
-    AccessEntry, AlertEntry, DanteBlockEntry, DanteBlocksEntry, DanteSourceEntry, DeviceClockEntry,
-    DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry, LatencyEntry,
-    OutputGroupEntry, SendStateEntry, SetEntry, SetHeadEntry, StateEntry, StreamSeenEntry,
-    TakeAnswerEntry, TakeEntry,
+    AccessEntry, AlertEntry, CheckEntry, DanteBlockEntry, DanteBlocksEntry, DanteSourceEntry,
+    DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
+    LatencyEntry, OutputGroupEntry, SendStateEntry, SetEntry, SetHeadEntry, StateEntry,
+    StreamSeenEntry, TakeAnswerEntry, TakeEntry,
 };
 use anyway_control_net::controller::connect_tcp;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::api::CoreError;
+use anyway_route_core::health::AlertKind;
 use anyway_route_core::reach::Reach;
 use anyway_route_core::view::location::Location;
+use anyway_route_core::view::ready::{self, Checks};
 use anyway_route_core::view::{self as model, Device};
 
 use crate::known::{given, unix_s};
@@ -3321,6 +3325,109 @@ impl Control {
         self.edit(id, name, Part::Transport, |client| async move {
             let app: OcaMediaTransportApplicationProxy<Link> = client.object(objects::STREAMS);
             app.set_port_name(port, role).await
+        })
+    }
+
+    /// The delay of engine `id`'s receive `endpoint`, in microseconds; 0 automatic
+    /// (AnywayDevice SetLinkOffset).
+    pub fn set_delay(&self, id: &str, endpoint: u32, us: u32) -> Result<(), CoreError> {
+        self.edit(id, "", Part::Device, |client| async move {
+            let what = (endpoint, us);
+            let call = Call::new(objects::DEVICE, dv::SET_LINK_OFFSET, &what, |n, bytes| {
+                <() as Params>::decode_params(n, bytes)
+            });
+            client.call(call).await
+        })
+    }
+
+    /// Engine `id`'s send `send` to `group` and `port`; its session and name stay.
+    pub fn set_send_address(
+        &self,
+        id: &str,
+        send: u32,
+        group: Ipv4Addr,
+        port: u16,
+    ) -> Result<(), CoreError> {
+        let devices = self.mirrors();
+        let device = devices.iter().find(|d| d.id == id);
+        let endpoint =
+            device.and_then(|d| d.endpoints.iter().flatten().find(|e| e.id_internal == send));
+        let name = &endpoint.ok_or(CoreError::NotFound)?.user_label;
+        let text = format!("anyway-route-send 1\nname: {name}\ngroup: {group}\nport: {port}\n");
+        self.edit(id, "", Part::Transport, |client| async move {
+            let app: OcaMediaTransportApplicationProxy<Link> = client.object(objects::STREAMS);
+            app.set_endpoint_adaptation_data(send, text.into_bytes())
+                .await
+        })
+    }
+
+    /// What shows which computer engine `id` is: "Screen", "Lamp", "Tone" or "Nothing to
+    /// show" (the Identify object's label).
+    pub fn identify_by(&self, id: &str) -> Result<String, CoreError> {
+        self.not_dante(id)?;
+        let (client, _) = self.engine(id)?;
+        self.block(async move {
+            let said = answered(
+                &client,
+                client.call(oca_worker::get_label(objects::IDENTIFY)),
+            );
+            said.await.map_err(refusal)
+        })
+    }
+
+    /// Another computer has the place of engine `id`, which is silent for it (alert 53): where
+    /// its web page is, for the choices made there ("" when it says none).
+    pub fn place_taken(&self, id: &str) -> Option<String> {
+        let d = self.snapshot().into_iter().find(|d| d.id == id)?;
+        let taken = AlertKind::PlaceTaken.number();
+        d.alerts
+            .iter()
+            .any(|a| a.kind == taken)
+            .then(|| anyway_route_core::view::device_page::web_href(&d.web_url).unwrap_or_default())
+    }
+
+    /// "Ready check": every engine that answers is asked for its checks now, and the core's
+    /// answer from those and all devices ([`ready::ready`], as its text). `waiting`: the lines
+    /// that wait for TAKE; `set`: the set last opened.
+    pub fn ready(&self, waiting: usize, set: Option<&SetEntry>) -> String {
+        let devices = self.mirrors();
+        let asked: Vec<(String, Link)> = {
+            let inner = lock(&self.inner);
+            let there = inner
+                .devices
+                .iter()
+                .filter(|d| d.reachable && d.engine.is_some());
+            let linked = there.filter_map(|d| Some((d.id.clone(), inner.clients.get(&d.id)?)));
+            linked.map(|(id, link)| (id, link.clone())).collect()
+        };
+        let asked_all = self.block(async {
+            let mut all = Vec::new();
+            for (id, client) in asked {
+                let call = get::<Vec<CheckEntry>>(objects::DEVICE, dv::GET_CHECKS);
+                match answered(&client, client.call(call)).await {
+                    Ok(Some(said)) => all.push((id, Checks::Said(said, 0))),
+                    Ok(None) => {}
+                    Err(Error::Status(OcaStatus::BadMethod | OcaStatus::NotImplemented)) => {
+                        all.push((id, Checks::TooOld));
+                    }
+                    Err(_) => {}
+                }
+            }
+            Ok(all)
+        });
+        let checks: Vec<(String, Checks)> = asked_all.unwrap_or_default();
+        ready::ready(&devices, &[], &checks, waiting, set).text()
+    }
+
+    /// Engine `id` shows which computer it is, for 10 s.
+    pub fn identify_now(&self, id: &str) -> Result<(), CoreError> {
+        self.edit(id, "", Part::Manager, |client| async move {
+            client
+                .call(oca_identification_actuator::set_active(
+                    objects::IDENTIFY,
+                    true,
+                ))
+                .await
         })
     }
 

@@ -23,6 +23,7 @@ struct SetsSheet: View {
                 case .list: list
                 case .one: if let one = sets.one { opened(one) }
                 case .save: if let making = sets.making { save(making) }
+                case .ready: ready
                 }
             }
             .padding(.horizontal, Style.margin)
@@ -47,6 +48,7 @@ struct SetsSheet: View {
         case .list: "Sets"
         case .one: sets.one?.name ?? "Sets"
         case .save: "Save set"
+        case .ready: "Ready check"
         }
     }
 
@@ -78,8 +80,28 @@ struct SetsSheet: View {
         tools {
             box("Save set", off: list.kept.isEmpty || !sets.off.isEmpty) { sets.startSave() }
             if let undo = list.undo { word("Undo: \(undo)", off: !sets.off.isEmpty) { sets.undoChange() } }
+            word("Ready check") { sets.startReady() }
         }
         if !sets.off.isEmpty { quiet(sets.off) }
+    }
+
+    // MARK: Ready check
+
+    @ViewBuilder private var ready: some View {
+        if let check = sets.ready {
+            Text(verbatim: check.verdict).pageText(weight: .bold).padding(.top, Style.unit * 2)
+            ForEach(Array(check.groups.enumerated()), id: \.offset) { _, group in
+                section(group.title)
+                ForEach(Array(group.lines.enumerated()), id: \.offset) { _, one in
+                    line("", one.fact, one.who)
+                }
+            }
+            section("Devices")
+            line("Seen", check.seen, column: 104)
+            line("Not seen", check.notSeen, column: 104)
+        } else {
+            quiet("Loading …")
+        }
     }
 
     // MARK: One set
@@ -177,9 +199,9 @@ struct SetsSheet: View {
         }
     }
 
-    @ViewBuilder private func line(_ kind: String, _ what: String, _ more: String...) -> some View {
+    @ViewBuilder private func line(_ kind: String, _ what: String, _ more: String..., column: CGFloat = 64) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(verbatim: kind).smallCaps().foregroundStyle(Style.mute).frame(width: 64, alignment: .leading)
+            Text(verbatim: kind).smallCaps().foregroundStyle(Style.mute).frame(width: column, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: what).pageText()
                 ForEach(more.filter { !$0.isEmpty }, id: \.self) { Text(verbatim: $0).pageText().foregroundStyle(Style.mute) }
