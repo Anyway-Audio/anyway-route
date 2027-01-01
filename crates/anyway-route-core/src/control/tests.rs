@@ -47,6 +47,7 @@ mod not_yet;
 mod routes;
 mod sets;
 mod sound;
+mod versions;
 
 struct Dir(PathBuf);
 impl Dir {

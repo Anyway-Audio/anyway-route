@@ -18,6 +18,7 @@ pub mod peer;
 pub mod ready;
 pub mod route;
 pub mod sets;
+pub mod updates;
 
 #[cfg(test)]
 mod tests;

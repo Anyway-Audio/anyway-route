@@ -336,6 +336,8 @@ pub struct Core {
     identity: Identity,
     /// The place of this computer (`Core::set_place`).
     place: Place,
+    /// Whether there is a newer version (`core/versions.rs`).
+    versions: crate::versions::Versions,
     /// Which run of the program this is, as the program set it (`Core::set_instance`).
     instance: Option<[u8; 16]>,
     /// When the core was opened (now_ms), for the device's uptime.
@@ -959,6 +961,7 @@ impl Core {
             face_states: Vec::new(),
             own_address: None,
             place: Place::default(),
+            versions: Default::default(),
             identity: Identity {
                 aid: [0; 16],
                 caps: ENGINE_CAPS,
@@ -4634,6 +4637,7 @@ pub mod outputs;
 mod place;
 mod send_at;
 pub mod takes;
+mod versions;
 pub use send_at::AddressTaken;
 #[cfg(test)]
 mod tests;

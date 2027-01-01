@@ -58,6 +58,7 @@ pub mod take;
 pub mod trace;
 pub mod trace_view;
 pub mod tree;
+pub mod updates;
 pub mod version;
 
 /// `collect` into a `BTreeMap` or `BTreeSet` by inserting each item in turn (`Extend`): the same

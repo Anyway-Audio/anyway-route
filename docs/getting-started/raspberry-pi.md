@@ -76,6 +76,8 @@ curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scri
 
 On the desktop *Raspberry Pi OS*, whose sound runs on PipeWire, it gets the Anyway Route sound card, as on a Linux desktop ([Linux: the Anyway Route sound card](linux.md#the-anyway-route-sound-card)). An update of a Pi installed before the sound card changes no card when PipeWire is not running.
 
+**A box nobody logs in to.** In a rack, say: with the apt package, `sudo anyway-route headless` makes it run from the Pi's start, starts a frozen Pi again, and spares the SD card; `--undo` takes it back. With Ubuntu Server a file on the card does all of it, the install too: [A headless box](../service.md#a-headless-box).
+
 ## 4. Check it is running
 
 On a phone or computer on the same network, open the address it printed (`http://192.0.2.10:8080/` in the example), or `http://studio-pi.local:8080/` (your Pi's hostname). You should see the routing page, with your Pi's name on it.

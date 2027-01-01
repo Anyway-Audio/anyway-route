@@ -43,5 +43,6 @@ pub mod speakers;
 pub mod store;
 pub mod system;
 pub mod unit;
+pub mod versions;
 pub mod view;
 pub mod words;

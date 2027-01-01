@@ -19,6 +19,7 @@ pub mod host;
 mod levels;
 mod routes;
 mod sound;
+mod versions;
 
 use std::io;
 use std::net::SocketAddr;
@@ -224,13 +225,15 @@ pub fn send_sdp(core: &Shared, endpoint: &str) -> Option<String> {
 /// The page's listener is bound first.
 pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
     let Face {
-        device,
+        mut device,
         objects,
         cell,
         levels,
         mut refused,
     } = face;
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+    // After the meters, which keep the number docs/aes70.md gives.
+    let versions = versions::build(&mut device, &cell.core);
     // Open to everyone the peer filter lets in: secure control (`Server::secured`) is not
     // turned on yet, and the program's start line and docs/aes70.md say so.
     let mut builder = Server::open_to_everyone(device)
@@ -279,6 +282,9 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
     // Identify: what a controller switches on is said to the core, and ended after 10 s (lane C, sound.rs).
     if let Some(identify) = objects.identify {
         tokio::spawn(sound::identify_task(handle.clone(), identify, cell.clone()));
+    }
+    if let Some(versions) = versions {
+        tokio::spawn(versions::task(handle.clone(), versions, cell.clone()));
     }
     let woken = wake.clone();
     let announcer = handle.clone();

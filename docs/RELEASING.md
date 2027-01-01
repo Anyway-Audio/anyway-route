@@ -56,6 +56,11 @@ systemd applies some settings of a running service as soon as it reads them (`Me
 engine of the release before cannot keep. The job "An update on ..." runs that release under them
 (`packaging/linux/test-upgrade.sh`).
 
+**The site's `versions.json`, last.** The engines ask `https://anyway.audio/versions.json` once a day, so it names a version only
+when its packages can be had. The job "The site's versions.json" writes it as a file of the run and publishes nothing. By hand,
+keeping the other products' versions: `scripts/versions-json.sh <version> <the site's file>`; the result goes into the site's
+repository. It has to come without a redirect, with the answer's date (every web server sends it), under 4 KB.
+
 ## The privacy scan
 
 `scripts/privacy-scan.sh` fails on private addresses (10/8, 172.16/12,

@@ -95,7 +95,10 @@ Who may connect:
 
 The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
 TCP as `_oca._tcp` and the core listener as `_ocaws._tcp` (path `/`), under its device name,
-followed when the name changes. Both carry the device core's TXT keys (see the register):
+followed when the name changes. Both carry two keys of Anyway Route's own ([service.md](service.md), "Is there a newer version?"):
+`look=`, the switch "Look for new versions" as `1,3,1` (on; how often it was changed, the highest holds; this engine asks), and
+`newest=`, the last answer as `0.1.0-beta.6,20820,<device ID>` (the version; the site's day since 1970-01-01; who asked).
+And the device core's TXT keys (see the register):
 `anyway=1`; `aid=`, the device ID (the `device-id` file); `caps=`, the capability bits
 GetDeviceInfo gives; `st=`, the state bits GetDeviceInfo gives (bit 1, locked, while the
 engine is pinned; bit 3, the store fell back, while the patch file was read from its previous
@@ -181,13 +184,15 @@ announce a stream and send one (see the README).
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
 | 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
+| 4101 | Version Check | OcaBooleanActuator | The system's switch "Look for new versions"; on a pinned engine it goes back |
+| 4102 | Newest Version | OcaStringSensor | What is known of a newer version, a line `key=value` each: `look` (`on`, `off`), `asks` (`yes`; why never: `set` by option, no `curl`, `build` of no release), `newest`, `day` (of that answer, since 1970-01-01), `by` (who asked), `update` (what to type on this computer) |
 | 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | A channel map changed by what is to differ; several outputs at once, sets of routes and the place of a computer are not implemented yet |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
 `numbers.json` generated from them. [aes70-numbers.md](aes70-numbers.md) says where the members
 of Anyway Route's own class, AnywayRouteSubscriptions (role `Anyway Route`, object 4097), went:
-that class is withdrawn. The object numbers of the last five are those a new engine gives
+that class is withdrawn. The object numbers of the last seven are those a new engine gives
 them; a controller should find them by role in the root block (object 100).
 
 **The control network (object 4099, role `Control Network`) says how the engine is controlled.**
