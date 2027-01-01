@@ -11,6 +11,7 @@
 //! It follows the stream the matrix draws a route on, so that a trace and the matrix agree on
 //! which of two streams of one name a receive plays.
 
+use crate::words::screen;
 use serde::{Deserialize, Serialize};
 
 use super::matrix::{
@@ -251,6 +252,11 @@ pub(super) fn input_step(devices: &[Device], row: &RowAt) -> Option<Step> {
     let (_, inputs) = ports_of(d);
     let port = inputs.iter().find(|p| p.index == index);
     let (label, words, mark) = match port {
+        None if index == 0 => (
+            screen::PAGE_NO_INPUT.to_string(),
+            screen::PAGE_SENDS_SILENCE,
+            Mark::NotMeasured,
+        ),
         Some(p) => (p.name.clone(), "—", Mark::NotMeasured),
         None => (
             format!("In {index}"),

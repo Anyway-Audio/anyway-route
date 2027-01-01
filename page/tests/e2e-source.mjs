@@ -202,10 +202,32 @@ export async function descriptions(browser, t) {
     ok(subscriptionsOf(a.snapshot()).length === 1 && subscriptionsOf(a.snapshot())[0].map.length === 0, `SDP: with its last route off it is still there (${JSON.stringify(a.states)})`);
     ok((await crosses()) === 4 && /Added by description/.test(await head()), "SDP: and can be routed again");
     await pictures(browser, t, "sdp-no-outputs");
-    await browser.evaluate(`document.querySelector('#orphans button').click()`);
-    await until("the question", () => browser.evaluate(`document.querySelector('dialog')?.open ?? false`));
-    await browser.evaluate(`[...document.querySelectorAll('dialog button')].find((b) => b.textContent === 'Remove').click()`);
-    ok(await until("it is gone", () => subscriptionsOf(a.snapshot()).length === 0, 10000).catch(() => false), "SDP: Remove takes it away");
+    // Four more, each with no output: one line a stream, and one for all of them.
+    await browser.evaluate(`location.hash = [...document.querySelectorAll('#matrix a')].find((x) => x.textContent === 'Console').getAttribute('href')`);
+    await until("the field again", () => browser.evaluate(`Boolean(${text}) && !${text}.readOnly`), 10000);
+    for (const [i, name] of ["Bells", "Vestry", "Porch", "Crypt"].entries()) {
+      await paste(described(name, "192.0.2.50", `239.69.31.${10 + i}`));
+      await until(`${name} is there`, () => subscriptionsOf(a.snapshot()).length === i + 2, 10000);
+    }
+    await browser.evaluate(`location.hash = '#'`);
+    const lines = () => browser.evaluate(`[...document.querySelectorAll('#orphans li span')].map((x) => x.textContent).join(' | ')`);
+    await until("a line each", async () => (await lines()).split(" | ").length === 6, 20000).catch(() => {});
+    ok((await lines()) === "Console · Organ loft | Console · Bells | Console · Vestry | Console · Porch | Console · Crypt | Console · 5 subscriptions on no output", `SDP: a line and a Remove for each stream, and one for all (${await lines()})`);
+    await browser.evaluate(`document.querySelector('#orphans').scrollIntoView({ block: 'center' })`);
+    await pictures(browser, t, "sdp-remove-lines");
+    const remove = async (of) => {
+      await browser.evaluate(`[...document.querySelectorAll('#orphans button')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(of)}).click()`);
+      await until("the question", () => browser.evaluate(`document.querySelector('dialog')?.open ?? false`));
+      await browser.evaluate(`[...document.querySelectorAll('dialog button')].find((b) => b.textContent === 'Remove').click()`);
+    };
+    const held = () => subscriptionsOf(a.snapshot()).map((s) => s.name).join(",");
+    await remove("Remove Vestry on Console");
+    ok(await until("Vestry gone", () => held() === "Organ loft,Bells,Porch,Crypt", 10000).catch(() => false), `SDP: Remove takes away that one stream (${held()})`);
+    await remove("Remove Organ loft on Console");
+    await until("three lines", async () => (await lines()) === "Console · Bells | Console · Porch | Console · Crypt", 10000).catch(() => {});
+    ok((await lines()) === "Console · Bells | Console · Porch | Console · Crypt", `SDP: with three there is no line for all (${await lines()})`);
+    for (const name of ["Bells", "Porch", "Crypt"]) await remove(`Remove ${name} on Console`);
+    ok(await until("all gone", () => subscriptionsOf(a.snapshot()).length === 0, 10000).catch(() => false), "SDP: Remove takes the last away");
   } finally {
     silent();
   }

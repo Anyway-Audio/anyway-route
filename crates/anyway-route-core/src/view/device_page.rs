@@ -597,7 +597,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
                 .iter()
                 .map(|&index| InputPick {
                     index,
-                    missing: !has_in(index),
+                    missing: index != 0 && !has_in(index),
                 })
                 .collect(),
             destination: or_none(&s.destination),
@@ -710,7 +710,13 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
                 words: format!(
                     "{} ch · {k} {} · {}",
                     s.inputs.len(),
-                    channel_ranges(&s.inputs),
+                    channel_ranges(
+                        &s.inputs
+                            .iter()
+                            .copied()
+                            .filter(|i| *i != 0)
+                            .collect::<Vec<_>>()
+                    ),
                     p.words
                 ),
                 mark: s.fine.map(|f| match f {

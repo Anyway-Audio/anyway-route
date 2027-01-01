@@ -53,6 +53,9 @@ pub const PAGE_APPS: &str = "Apps";
 pub const PAGE_NOT_FOUND: &str = "Not found";
 pub const PAGE_DESCRIBED: &str = "Added by description";
 pub const PAGE_STREAM_NOT_FOUND: &str = "the stream is not found on the network";
+pub const PAGE_NO_INPUT: &str = "No input";
+pub const PAGE_SENDS_SILENCE: &str = "sends silence";
+pub const PAGE_NUMBERS_STAY: &str = "No input: silent, channel numbers stay";
 pub const APP_OTHER_NOW: &str = "Not done: {device} answers there now, not {was}. Look again.";
 pub const APP_CONNECTED_ANEW: &str = "Not done: {device} has connected again since. Look again.";
 pub const APP_ELSEWHERE_NOW: &str = "A device with the same ID is now at another address: {address}. If it is the same, plan again.";
@@ -187,6 +190,9 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_not_found", "Lost at sea"),
         ("page_described", "Charted by hand"),
         ("page_stream_not_found", "the stream be nowhere on the horizon"),
+        ("page_no_input", "Nobody aboard"),
+        ("page_sends_silence", "sends but the hush"),
+        ("page_numbers_stay", "Nobody aboard: naught but hush, the channels keep their berths"),
         ("app_other_now", "Belayed: {device} answers there now, not {was}. Look again."),
         ("app_connected_anew", "Belayed: {device} has come alongside anew. Look again."),
         ("app_elsewhere_now", "A ship with the same ID now lies at another berth: {address}. If she be the same, plan again."),

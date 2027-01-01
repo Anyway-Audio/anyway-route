@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Added: on the page, a send's channel without an input, and one Remove a stream
+
+- **"No input"** in the choice of a send's channel, on the device's page: the channel sends silence and those who receive
+  it keep their channel numbers. Not for the only channel that has an input; on the last channel it drops the channel, asked first.
+- **A Remove for each stream on no output** under the matrix ("Console · Organ loft"), and one for all where there are more than
+  three on an engine. Asked first, as before; Undo does not bring a removed stream back.
+
 ### Changed: clocks are leader and follower
 
 - **Every word of ours says leader and follower:** the page, alerts, the event log, error messages and documents.

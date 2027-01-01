@@ -404,6 +404,18 @@
     "note": "Why nothing plays. It may stand in brackets after another sentence, so it begins with a small letter.",
     "places": []
   },
+  "page_no_input": {
+    "note": "In the choice of what a channel of a send carries, and as that channel’s name: it takes no input. No fault.",
+    "places": []
+  },
+  "page_sends_silence": {
+    "note": "Beside a channel that takes no input. No fault.",
+    "places": []
+  },
+  "page_numbers_stay": {
+    "note": "Under a send’s choices when a channel takes no input: what those who receive it get.",
+    "places": []
+  },
   "app_other_now": {
     "note": "The device a person was asked about has been replaced by another meanwhile.",
     "places": [

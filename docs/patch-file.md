@@ -163,7 +163,7 @@ Version 7 is version 6 with three choices of a person added: `delay_us` on a sub
 send's `sources` (that channel has no input, is silent, and the others keep their numbers), and the
 table `[message]`. It is written only by a patch that has one of them, and every other rule stands as
 it was. (This Anyway Route reads and writes all three; it does not act on `delay_us` or `[message]`
-yet, and does not send a stream that has a channel with no input: the send says so.) In an older file
+yet.) In an older file
 the two keys are read past, and a 0 in `sources` refuses the file, as it always did. The first save as
 version 7 keeps the older file's exact bytes as `patch.toml.v3` to `.v6`; once none of the three is
 left, the next save writes version 3 to 6 again.
