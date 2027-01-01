@@ -789,7 +789,7 @@ const tap = async (b, p) => {
 /** A press on what `selector` finds, where it stands once the page is at rest (a place taken before may be another's then). */
 const pressOn = async (b, selector) => {
   await settled(b);
-  const p = await b.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(selector)}); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const p = await b.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(selector)}); if (!n) return null; n.scrollIntoView({ block: "nearest", behavior: "instant" }); const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   if (!p) throw new Error(`nothing to press: ${selector}`);
   await b.click(p);
 };
