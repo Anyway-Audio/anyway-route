@@ -366,6 +366,8 @@ pub struct Core {
     source_acts: Vec<Action>,
     /// The Takes answered lately, and what puts back what each changed.
     takes: takes::Takes,
+    /// When what the checks go by was last seen.
+    looked: checks::Looked,
 }
 
 /// The capability bits of an engine: sends and receives AES67, follows streams by name, has
@@ -917,6 +919,7 @@ impl Core {
             actions: Vec::new(),
             send_actions: Vec::new(),
             save_failing: false,
+            looked: Default::default(),
             remember_saved: BTreeMap::new(),
             held_back: None,
             set_again: BTreeMap::new(),
@@ -1337,6 +1340,7 @@ impl Core {
 
     /// A save worked: if the last ones had failed, say the file is being written again.
     fn note_saved(&mut self, unix_ms: u64) {
+        self.looked.saved();
         self.not_saved(unix_ms, None);
         if self.save_failing {
             self.save_failing = false;
@@ -3438,6 +3442,7 @@ impl Core {
         if !self.health.due(now_ms) {
             return;
         }
+        self.look_at_checks(now_ms);
         let links: Vec<LinkInput> = self
             .patch
             .subscriptions
@@ -3962,6 +3967,7 @@ impl Core {
         &mut self,
         interfaces: Vec<anyway_control_face::SystemInterface>,
     ) {
+        self.looked.cable();
         self.control_network.interfaces = interfaces;
     }
 
@@ -3977,6 +3983,7 @@ impl Core {
             self.notices.push(Notice::Clock);
         }
         self.clock = clock;
+        self.looked.clock();
     }
 
     pub fn clock(&self) -> &ClockState {
@@ -4189,6 +4196,7 @@ impl Core {
         counts: Option<crate::network::PtpCounts>,
     ) {
         self.ptp_counts = counts;
+        self.looked.ptp(now_ms, counts.as_ref());
         let before = self.health.alerts().to_vec();
         let changes = self.health.ptp(now_ms, unix_ms, counts.as_ref());
         // A standing alert that says something new is news too.
@@ -4619,6 +4627,7 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
     })
 }
 
+mod checks;
 pub mod delay;
 pub mod identify;
 pub mod outputs;

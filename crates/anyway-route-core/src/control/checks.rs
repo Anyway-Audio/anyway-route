@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! What the engine says of its own health over AES70: its checks, its report, and the PTP clocks it
-//! heard. Nothing of it is done yet. These are called with the core held: they answer what is known,
+//! heard. Only the checks are done yet (`core/checks.rs`). These are called with the core held: they answer what is known,
 //! and start nothing.
 
 use anyway_control_face::wire::{CheckEntry, ClockHeardEntry, ReportEntry};
@@ -10,9 +10,9 @@ use anyway_control_face::{Page, Refused as FaceRefused};
 
 use crate::core::Core;
 
-/// The checks, at most 64; `None`: not implemented.
-pub(super) fn checks(_core: &Core) -> Option<Vec<CheckEntry>> {
-    None
+/// The checks, one of each kind, with their ages at `now_ms`.
+pub(super) fn checks(core: &Core, now_ms: u64) -> Option<Vec<CheckEntry>> {
+    Some(core.checks(now_ms))
 }
 
 /// The report, blanked.

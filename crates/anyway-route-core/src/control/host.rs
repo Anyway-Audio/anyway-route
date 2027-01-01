@@ -230,7 +230,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
     }
 
     fn checks(&self) -> Option<Vec<CheckEntry>> {
-        checks::checks(self.core)
+        checks::checks(self.core, self.now.mono_ms)
     }
 
     fn report(&self) -> Result<ReportEntry, FaceRefused> {

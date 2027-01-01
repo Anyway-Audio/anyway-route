@@ -700,8 +700,8 @@ OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation 
 IEEE Company ID is registered), and the class index: AnywayDevice `1.2.65535.0.0.2`,
 AnywayEngine `1.2.65535.0.0.3`. Anyway Route built with anyway-control 0.1.0-beta.2 or earlier
 served the placeholder `FF FF FF` (`1.2.65535.255.65535.<index>`); a controller that finds the
-objects by role, as the routing page does, is not affected. AnywayDevice is class version 2
-(which added GetInstance), AnywayEngine class version 7 (version 2 added AcknowledgeAlert,
+objects by role, as the routing page does, is not affected. AnywayDevice is class version 3
+(version 2 added GetInstance, 3 the checks and the report), AnywayEngine class version 7 (version 2 added AcknowledgeAlert,
 ClearEvents and the metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16;
 version 4 added the groups of outputs, GetOutputGroups and MoveSpeakers, methods 3.17 and 3.18;
 version 5 the Dante lines, methods 3.19 to 3.27, and GetAlertDetails, 3.40, which this engine
@@ -785,8 +785,33 @@ and the next label set replaces it.
 | Property 3.4 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
 | Property 3.5 | Clock | Raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) |
 | Property 3.6 | PowerLossRestore | Raised whole when it changes; never on the engine |
+| Method 3.17 | GetChecks() | Class version 3. What the engine looked at of itself (below): one check of each kind |
 | Property 3.7 | Instance | Never raised: it changes only as the engine starts |
+| Property 3.8 | Checks | Raised whole, at most once a second, when a result or a text changes; never for an age |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
+
+A check (GetChecks, and the Checks property) is Kind (u16), Result (u8), Endpoint (u32, always 0 here), Age
+(u32, seconds since it was looked at), Text (string, English, with what to do) and Parts (empty here).
+Result: 0 not checked, 1 good, 2 warning, 3 fault. Asking starts nothing and sends nothing: the engine
+answers what it has seen anyway, and says "not checked" of the rest.
+
+| Kind | Good | Warning or fault | Not checked | Old after |
+|---|---|---|---|---|
+| 256 multicast | PTP of another clock was received | | none came yet | 60 s |
+| 257 IGMP querier | | | always: nothing looks for it | 300 s |
+| 258 cable | | fault: no link; warning: Wi-Fi, or under 1 Gbit/s | always else: energy saving (EEE) is not read; outside Linux the speed is not either | 60 s |
+| 259 PTP clock | leads, or is locked to the leader | fault: not locked; warning: free-running | no clock runs | 10 s |
+| 260 sound | the sound card's thread goes round | fault: it stands still, or a route has no output device | nothing plays, or the card is opened directly (`--card device`) | 10 s |
+| 261 patch file | saved since the start, or `--pinned` | fault: a save failed, or the file cannot be read; warning: `--read-only` | no save since the start | 1 h |
+| 262 discovery | another device is found by DNS-SD | warning: this engine is not announced | none is found | 60 s |
+| 263 message address | none is set | | one is set: nothing tries it yet | 24 h |
+
+**For a controller:** a result above 3, one older than its kind allows, a kind that is missing, a list of 64
+(it may be cut) and an engine without the member (BadMethod, NotImplemented) are all "not checked". The
+engine's alerts are in GetAlerts, not here. The page's "Ready check" makes one answer of these and of what
+every device says (`view::ready`): "Not ready" with a fault, "Ready, N things not checked" with anything nobody
+looked at, and "Ready: N devices seen" only with neither. It compares the devices with the set last opened in
+Sets; with none opened, that is a thing not checked.
 
 The device info (GetDeviceInfo, and the DeviceInfo property):
 
@@ -1080,7 +1105,7 @@ the WebURL is never raised: a controller reads it again when it connects again.
 
 A class of the register (class index 7, class ID `1.2.65535.0.0.7`, class version 2, under
 OcaAgent). What version 2 added (Take, the sets, the place of a computer: 3.2 to 3.9) answers
-NotImplemented in this version, and so do AnywayDevice's GetChecks and GetReport and AnywayEngine's
+NotImplemented in this version, and so do AnywayDevice's GetReport and AnywayEngine's
 GetClocksHeard. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
 whole, so of two controllers that change one stream's outputs at the same instant, the later takes
 the earlier one's change back, and both are told OK. That method stays as the standard has it. An
