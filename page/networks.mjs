@@ -158,7 +158,11 @@ export function networksScreen(page) {
       i.value = value;
       i.disabled = v.off !== "";
       i.setAttribute("aria-label", label);
-      i.addEventListener("input", () => input(i.value));
+      i.addEventListener("input", () => {
+        input(i.value);
+        // What was refused is being changed: the refusal no longer holds.
+        if (error) [error] = ["", queueDraw()];
+      });
       return i;
     };
     const pick = (label, all, value, change, no = why) => {

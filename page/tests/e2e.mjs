@@ -1258,7 +1258,7 @@ async function main() {
   // the sound device, opened directly, plays of it.
   const stepLevels = await until("the trace's levels", async () => {
     const l = await browser.evaluate(`[...document.querySelectorAll('#trace [data-level-of]')].map((n) => [n.dataset.levelOf[0], n.textContent])`);
-    return l.some(([k, t]) => k === "s" && t === "level silent") && l.some(([k, t]) => k === "i" && t === "level silent") && l;
+    return l.some(([k, t]) => k === "s" && t === "level silent") && l.some(([k, t]) => k === "i" && t === "level silent") && l.some(([k]) => k === "p") && l;
   });
   ok(
     stepLevels.filter(([k]) => k === "p").every(([, t]) => t === "level silent") && stepLevels.some(([k]) => k === "p") && stepLevels.some(([k, t]) => k === "o" && t === "level silent"),

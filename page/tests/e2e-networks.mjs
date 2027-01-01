@@ -29,7 +29,7 @@ export async function joinNetworks(browser, t) {
   const choir = await startEngine("JC", more, 8080, { name: "Choir desk", at: CHOIR, host: "choir", wire: "e2e2" });
   const cb = await checker(booth);
   const at = ["Version Check", "Networks Order", "Networks"].map((r) => cb.findRole(r));
-  ok(at[1] === at[0] + 2 && at[2] === at[0] + 3, `networks: the two objects are where docs/aes70.md has them (${at})`);
+  ok(at[1] === at[0] + 3 && at[2] === at[0] + 4, `networks: the two objects are where docs/aes70.md has them (${at})`);
   ok(choir.child.exitCode === null, "networks: three computers run, in two networks");
 
   await viewport(browser, false);
@@ -68,6 +68,7 @@ export async function joinNetworks(browser, t) {
   await type("The other network: name", "Theatre");
   await sleep(2500);
   ok((await browser.evaluate(`document.querySelector('#trace input[aria-label="The other network: name"]').value`)) === "Theatre", "networks: a typed name stays while the facts are read anew");
+  ok(!/A network needs a name/.test(await panel()), "networks: with the names typed the refusal is gone");
   await shot("question");
   await viewport(browser, true);
   await shot("question-phone");
