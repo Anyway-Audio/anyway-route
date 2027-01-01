@@ -32,9 +32,9 @@ final class PageControlsUITests: XCTestCase {
     }
 
     private func type(_ text: String, into field: XCUIElement) {
-        field.tap()
         let was = field.value as? String ?? ""
-        // The caret at the end, then the old text goes.
+        // One tap, at the end, where the caret goes: a second one can land on the keyboard as it
+        // rises over the field.
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: was.count) + text + "\n")
     }
