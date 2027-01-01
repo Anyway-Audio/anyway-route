@@ -339,6 +339,31 @@ pub fn stop(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|w| w.inner().stop_loading())
 }
 
+/// Where the person says to save a file offered as `name`; None: not at all. Blocks, on the main
+/// thread.
+pub fn save_as(
+    window: &WebviewWindow,
+    folder: Option<&std::path::Path>,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    let parent = window.gtk_window().ok()?;
+    let dialog = gtk::FileChooserNative::new(
+        None,
+        Some(&parent),
+        gtk::FileChooserAction::Save,
+        None,
+        None,
+    );
+    dialog.set_do_overwrite_confirmation(true);
+    if let Some(folder) = folder {
+        dialog.set_current_folder(folder);
+    }
+    dialog.set_current_name(name);
+    (dialog.run() == gtk::ResponseType::Accept)
+        .then(|| dialog.filename())
+        .flatten()
+}
+
 pub fn ask(window: &WebviewWindow, q: Question, answer: impl FnOnce(bool) + Send + 'static) {
     let answer = Answer(Some(Box::new(answer)));
     let Ok(parent) = window.gtk_window() else {

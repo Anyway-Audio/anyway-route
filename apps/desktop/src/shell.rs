@@ -4,7 +4,7 @@
 //! The window, the menus, the tray and the notifications, drawn with Tauri from what the core says.
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use tauri::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuBuilder, MenuItem, PredefinedMenuItem, Submenu,
 };
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
 use tauri::{
     AppHandle, Manager, RunEvent, Url, Webview, WebviewUrl, WebviewWindow, WindowEvent, Wry,
 };
@@ -377,6 +377,7 @@ fn screens(app: &AppHandle) -> Vec<place::Screen> {
 fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Result<()> {
     let to = format!("index.html#{}", own.fragment().unwrap_or_default());
     let goes = app.clone();
+    let saves = app.clone();
     let shell = app.state::<Shell>();
     shell.ruled.store(false, Ordering::SeqCst);
     shell.unruled.store(false, Ordering::SeqCst);
@@ -393,7 +394,11 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
         // A page's window.open or target=_blank: never a second window. Whether it was a press on a
         // link is heard in src/system.
         .on_new_window(|_, _| NewWindowResponse::Deny)
-        .on_download(|_, _| false)
+        // Only the report's files, through a save dialog (see [`save`]).
+        .on_download(move |_, event| match event {
+            DownloadEvent::Requested { url, destination } => save(&saves, &url, destination),
+            _ => true,
+        })
         // Microphone, camera, place, clipboard, notifications: none is an engine's page's.
         .on_permission_request(|_, _| PermissionResponse::Deny)
         .on_page_load(|window, load| {
@@ -411,6 +416,33 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
     system::set_up(&window)?;
     said("zoom", window.set_zoom(place.zoom));
     Ok(())
+}
+
+/// A page's download: kept only if the guard says so ([`Guard::may_save`]), and then where the
+/// person says. Nothing is ever written without their word.
+fn save(app: &AppHandle, from: &Url, destination: &mut PathBuf) -> bool {
+    let shell = app.state::<Shell>();
+    let suggested = destination.file_name().and_then(|n| n.to_str());
+    let name = suggested.and_then(|n| lock(&shell.guard).may_save(from, n));
+    let Some(to) = name.and_then(|name| where_to(app, destination.parent(), &name)) else {
+        return false;
+    };
+    // The dialog has asked about a file that is there; the web engine writes none over one.
+    if to.exists() && std::fs::remove_file(&to).is_err() {
+        return false;
+    }
+    *destination = to;
+    true
+}
+
+fn where_to(app: &AppHandle, folder: Option<&Path>, name: &str) -> Option<PathBuf> {
+    // In the shell's own tests, the folder the person would pick.
+    #[cfg(feature = "fake-core")]
+    if let Some(picked) = std::env::var_os("ANYWAY_FAKE_SAVE") {
+        return Some(PathBuf::from(picked).join(name));
+    }
+    let window = app.get_webview_window(WINDOW)?;
+    system::save_as(&window, folder, name)
 }
 
 /// Looks after the window on its way number `way` (see [`WAY`]). An engine that is lost never stays

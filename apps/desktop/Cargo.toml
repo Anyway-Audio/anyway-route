@@ -43,6 +43,10 @@ gtk = "0.19"
 libc = "0.2"
 webkit2gtk = { version = "3", features = ["v2_40"] }
 
+# The save dialog for a report the page hands over (src/system/mod.rs); on Linux GTK's own.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.16", default-features = false }
+
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2.5.5"
 

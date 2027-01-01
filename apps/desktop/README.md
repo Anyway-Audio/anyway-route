@@ -11,6 +11,9 @@ It is a Tauri 2 shell and holds no rule about engines. Which there are, which on
 is lost and since when, what is notified, and the words for it come from `crates/anyway-route-app`,
 the one core of the phone's and the desktops' apps.
 
+The one thing a page may save is its report: "Save report" and "Save code list" open a save
+dialog. Every other download is refused (`src/guard.rs`).
+
 ## Build
 
 A workspace of its own, so that building an engine never builds this:

@@ -134,6 +134,14 @@ impl Guard {
         self.to.as_ref().is_some_and(|p| same_origin(url, p))
     }
 
+    /// The name to offer, if the page shown may have the bytes at `from`, suggested as `name`,
+    /// saved where the person says: its report's two files, and nothing else.
+    pub fn may_save(&self, from: &Url, name: &str) -> Option<String> {
+        let of = Url::parse(from.path()).ok()?;
+        let own = self.at == At::Page && from.scheme() == "blob" && self.is_page(&of);
+        own.then(|| report_name(name)).flatten()
+    }
+
     /// What becomes of the shown page's wish to go to `to`.
     pub fn judge(&self, to: &Url) -> Go {
         if same_origin(to, &self.own) {
@@ -180,6 +188,21 @@ fn engine_page(url: &str) -> Option<Url> {
 
 /// The same scheme, host and port. Written out, since a scheme of the app's own (`tauri:`) has an
 /// opaque origin, equal to none.
+/// `name` if it is one of the report's (page/report.mjs), less the number the web engine adds
+/// to a name that is taken.
+fn report_name(name: &str) -> Option<String> {
+    let name = name.strip_suffix(".txt")?;
+    let numbered = name.strip_suffix(')').and_then(|n| n.rsplit_once(" ("));
+    let name = match numbered {
+        Some((name, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => name,
+    };
+    let rest = name.strip_prefix("anyway-route-report-")?;
+    let time = rest.strip_suffix("-names-KEEP-PRIVATE").unwrap_or(rest);
+    let whole = time.len() == 14 && time.bytes().all(|b| b.is_ascii_digit());
+    whole.then(|| format!("{name}.txt"))
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
@@ -284,6 +307,44 @@ mod tests {
             ] {
                 let to = url(other);
                 assert_eq!(g.judge(&to), Go::Out(to.clone()), "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_reports_two_files_of_the_page_shown_are_saved() {
+        const REPORT: &str = "anyway-route-report-20270101212000.txt";
+        const LIST: &str = "anyway-route-report-20270101212000-names-KEEP-PRIVATE.txt";
+        let blob = url("blob:http://192.0.2.10:8080/0f0f");
+        for own in OWN {
+            let mut g = guard(own);
+            // Over the app's own page nothing is saved.
+            assert_eq!(g.may_save(&blob, REPORT), None);
+            at_page(&mut g);
+            assert_eq!(g.may_save(&blob, REPORT).as_deref(), Some(REPORT));
+            assert_eq!(g.may_save(&blob, LIST).as_deref(), Some(LIST));
+            // The web engine numbers a name that the Downloads folder has already.
+            let again = REPORT.replace(".txt", " (2).txt");
+            assert_eq!(g.may_save(&blob, &again).as_deref(), Some(REPORT));
+            for other in [
+                "blob:http://192.0.2.11:8080/0f0f",
+                "blob:https://192.0.2.10:8080/0f0f",
+                "blob:null/0f0f",
+                "http://192.0.2.10:8080/anyway-route-report-20270101212000.txt",
+                "data:text/plain,x",
+            ] {
+                assert_eq!(g.may_save(&url(other), REPORT), None, "{other}");
+            }
+            for name in [
+                "report.txt",
+                "anyway-route-report-.txt",
+                "anyway-route-report-2027.txt",
+                "anyway-route-report-20270101212000.command",
+                "anyway-route-report-20270101212000.txt.command",
+                "anyway-route-report-2027010121200x.txt",
+                "../anyway-route-report-20270101212000.txt",
+            ] {
+                assert_eq!(g.may_save(&blob, name), None, "{name}");
             }
         }
     }
