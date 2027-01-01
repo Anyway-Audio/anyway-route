@@ -1622,6 +1622,10 @@ jobs:
           mv "anyway-route-${before#v}-$FILE" "before-$FILE"
       - name: An update over it stops nothing
         run: sh packaging/linux/test-upgrade.sh "$IMAGE" "/tmp/before/before-$FILE" "/tmp/release/anyway-route-$VERSION-$FILE" "$VERSION"
+      # `anyway-route headless`, its undo, and the cloud-init file (docs/service.md, "A headless box").
+      - name: A headless box
+        if: startsWith(matrix.image, 'ubuntu:')
+        run: sh packaging/linux/test-headless.sh "$IMAGE" "/tmp/release/anyway-route-$VERSION-$FILE"
 
   # The AUR package anyway-route-bin (packaging/aur/), as its users build it, in a clean Arch
   # Linux container: PKGBUILD and .SRCINFO written by packaging/aur/bump.sh for this run's

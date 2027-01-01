@@ -153,6 +153,44 @@ again, and goes on. It then uses the old library until it is started again. A us
 is left alone by needrestart itself. With an engine installed by hand as a system service, copy
 the file: [`packaging/linux/needrestart.conf`](../packaging/linux/needrestart.conf).
 
+## A headless box
+
+A computer nobody logs in to: a Raspberry Pi, a small server. One command sets it up, on Linux with systemd, once the
+package is installed ([getting-started/raspberry-pi.md](getting-started/raspberry-pi.md)):
+
+```sh
+sudo anyway-route headless                 # the setup; safe to run again
+sudo anyway-route headless --card device   # with the computer's sound device; without --card: none (--card null)
+sudo anyway-route headless --undo          # everything back as it was
+```
+
+It says each thing it did, and the page's address. What it does:
+
+| | |
+|---|---|
+| Service | `anyway-route.service` of the system: it runs from the computer's start, with nobody logged in. A system service that runs already is not stopped: the line to type for the new options is printed. |
+| Patch | If the engine ran as a person's own service until now, that one is stopped and switched off, and its routes, device ID and options are taken along: the other engines see the same one. Its sound stops for a few seconds. |
+| Options | `/etc/default/anyway-route` gets `--card null`, unless a card was asked for; the other options stay. |
+| Frozen computer | The hardware watchdog starts it again, where there is one (`/dev/watchdog`; each Raspberry Pi has one): `/etc/systemd/system.conf.d/50-anyway-route.conf`. |
+| Journal | In memory only, at most 32 MB, so that an SD card is not worn: `/etc/systemd/journald.conf.d/50-anyway-route.conf`. It is empty after a restart; the engine's own history is not in it and stays. |
+| Security updates | On, and never a restart by themselves, where `unattended-upgrades` is installed (Debian, Ubuntu): `/etc/apt/apt.conf.d/61anyway-route-headless`. The engine goes on through them ("The system's own updates", above). |
+| Forwarding | Only looked at: a computer that forwards between its networks is said. |
+
+**Undo** puts back each file as it was, and the service as it was: a person's own engine runs again, with the routes it had.
+The box's own patch is kept in `/var/lib/anyway-route.headless/state`, and a file you edited since stands beside it. What was
+there before is kept in `/var/lib/anyway-route-headless`; do not delete that while the box is set up.
+
+**With no screen and no login at all:** [`packaging/linux/headless/user-data`](../packaging/linux/headless/user-data) is a
+cloud-init file for Ubuntu Server 24.04 or later, on a Raspberry Pi or any computer. Write Ubuntu Server to the card, copy the
+file over `user-data` on its small first partition (`system-boot`), and start the computer on a cable with internet. It adds our
+package source, installs the package, runs the command, and names the box `anyway-` and the last four digits of its cable port's
+MAC address: open `http://anyway-XXXX.local:8080/`. With no internet it tries again every 30 s until it has it. Nobody can log
+in to such a box unless you put your SSH key in the file (the line is there). The file takes the place of the one Raspberry Pi
+Imager writes, with the user and the Wi-Fi set there.
+
+Tested in containers only (`packaging/linux/test-headless.sh`), not yet on a Raspberry Pi: in a container there is no
+hardware watchdog.
+
 ## systemd, as a user service (Linux desktop)
 
 [`dist/systemd/user/anyway-route.service`](../dist/systemd/user/anyway-route.service): the

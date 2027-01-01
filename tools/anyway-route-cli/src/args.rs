@@ -40,6 +40,22 @@ pub(super) enum Command {
     /// Says which version runs, and, when a newer one is installed and ready, the command that
     /// changes over to it
     Status,
+    /// Sets this computer up as a box nobody logs in to: the engine as the system service, from
+    /// boot, with the patch of the service so far; a hardware watchdog, the system's log in
+    /// memory, security updates by themselves. Needs root and the package. Safe to run again
+    #[cfg(target_os = "linux")]
+    Headless(Headless),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Args)]
+pub(super) struct Headless {
+    /// The sound card, as `run --card` [default: null, none; on a second run, as it is]
+    #[arg(long, value_enum, conflicts_with = "undo")]
+    pub(super) card: Option<CardArg>,
+    /// Puts back what was there before the first run
+    #[arg(long)]
+    pub(super) undo: bool,
 }
 
 #[derive(Args)]

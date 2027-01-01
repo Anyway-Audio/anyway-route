@@ -56,6 +56,8 @@ mod dante;
 mod dnssd;
 #[cfg(target_os = "linux")]
 mod firewall;
+#[cfg(target_os = "linux")]
+mod headless;
 mod heads;
 mod interface;
 mod journal;
@@ -196,6 +198,24 @@ fn pair_command(p: &Pair) -> ExitCode {
     }
     println!("{link}");
     ExitCode::SUCCESS
+}
+
+/// `anyway-route headless`, and its `--undo`.
+#[cfg(target_os = "linux")]
+#[allow(clippy::print_stdout, clippy::print_stderr)] // Not the engine.
+fn headless_command(h: &args::Headless) -> ExitCode {
+    use clap::ValueEnum as _;
+    let card = h.card.and_then(|c| c.to_possible_value());
+    match headless::command(card.as_ref().map(|c| c.get_name()), h.undo) {
+        Ok(said) => {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("anyway-route headless: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The routing page's files with the pairing code added at [`pair::SVG_PATH`], for an engine
@@ -446,6 +466,8 @@ fn main() -> ExitCode {
         }
         Command::Report(r) => report::command(&r, host_name()),
         Command::Pair(p) => pair_command(&p),
+        #[cfg(target_os = "linux")]
+        Command::Headless(h) => headless_command(&h),
         Command::Run(r) => {
             output::catch_panics();
             let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(*r)));

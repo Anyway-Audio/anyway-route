@@ -22,6 +22,15 @@ listed at its end.
 - **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until
   now. The device's page shows it: "Input delay", "12 ms".
 
+### Added: a headless box in one command
+
+- **`sudo anyway-route headless`** sets up a computer nobody logs in to (Linux with systemd): the engine runs from the
+  computer's start, a frozen computer is started again by its hardware watchdog, the journal stays in memory, security updates
+  come in and stop nothing. An engine that ran as your own service is taken along with its routes, name and device ID. No
+  sound card unless you ask (`--card`). `--undo` puts back what was there. (docs/service.md, "A headless box")
+- **With no login at all:** a cloud-init file for Ubuntu Server, on a Raspberry Pi or any computer: it installs Anyway Route at the
+  first start and names the box `anyway-` and four digits. Tested in containers, not yet on a Raspberry Pi.
+
 ### Added: Ready check
 
 - **"Ready check"**, beside "Sets" on the page, answers "Ready for the show?" from what all devices say: every route plays,
