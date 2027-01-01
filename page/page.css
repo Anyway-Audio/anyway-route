@@ -3022,3 +3022,20 @@ ul.suggest .lvl {
   font-weight: 700;
   text-decoration: underline;
 }
+
+/* Identify: the engine that serves the page is asked which computer it is. Presses go through. */
+#identify {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  margin: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  font-size: min(18vw, 12rem);
+  line-height: 1;
+  overflow-wrap: anywhere;
+  color: var(--bg, #fff);
+  background: var(--fg, #000);
+  pointer-events: none;
+}

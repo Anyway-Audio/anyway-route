@@ -19,6 +19,8 @@ export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
 /** The engine's object that changes a channel map by what differs (AnywayRoutes, docs/aes70.md). */
 export const ROUTES_ROLE = "Anyway Routes";
+/** The standard OcaIdentificationActuator of an engine that can show which computer it is (docs/aes70.md). */
+export const IDENTIFY_ROLE = "Identify";
 
 /** The device manager: AES70's fixed object 1 (the device's name, its operational state). */
 export const DEVICE_MANAGER = 1;
@@ -696,6 +698,18 @@ export function listenSends(peer) {
     .filter((s) => s.own && s.origin && s.sessionId !== undefined)
     .map((s) => ({ name: s.name, path: `/listen/${s.origin}/${String(s.sessionId)}` }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** While another screen asks which computer this is: its name over the whole page. */
+function drawIdentify(peer) {
+  const was = document.getElementById("identify");
+  if (!peer?.identifying) return was?.remove();
+  if (was) return;
+  const p = document.createElement("p");
+  p.id = "identify";
+  p.setAttribute("role", "status");
+  p.textContent = peer.identity?.name ?? "";
+  document.body.append(p);
 }
 
 /**
@@ -2209,6 +2223,9 @@ export class Peer {
     this.device = null;
     this.engineObject = null;
     this.routes = null;
+    this.identify = null;
+    /** It is asked to show which computer it is, now. */
+    this.identifying = false;
     this.ports = null;
     this.outputGroups = null;
     this.endpoints = null;
@@ -2426,6 +2443,12 @@ export class Peer {
           if (this.onLevels) this.onLevels(this, this.levelLists.get(c.ono), readLevels(c.value));
           return false;
         }
+        if (c.event === "1.1" && this.identify !== null && c.ono === this.identify) {
+          // A standard class: the module has read the change (4.1, Active).
+          if (c.id !== "4.1") return false;
+          this.identifying = c.value === true;
+          return true;
+        }
         if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
         if (this.routes !== null && c.ono === this.routes) {
           // AnywayRoutes' Sets went up: its list of sets is read again when it is needed.
@@ -2534,6 +2557,8 @@ export class Peer {
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
     this.routes = this.device === null ? null : this.findRole(ROUTES_ROLE);
+    this.identify = this.device === null ? null : this.findRole(IDENTIFY_ROLE);
+    this.identifying = false;
     // An Anyway device has AnywayDevice; any other AES70 device is listed by name and closed.
     this.isAnyway = this.device !== null;
     // Every AES70 device is asked where it is: one not ours is placed by the location it
@@ -2551,6 +2576,8 @@ export class Peer {
       [this.device, "1.1"],
       [this.engineObject, "1.1"],
       [this.routes, "1.1"],
+      // Only the page's own engine shows itself on the page.
+      [this.served ? this.identify : null, "1.1"],
       [this.device, "3.1"],
       [DEVICE_MANAGER, "1.1"],
     ]) {
@@ -3026,6 +3053,41 @@ export class Peer {
       });
       this.kick();
     });
+  }
+
+  /** Method `level`.`method` of object `ono` with `count` inputs in `bytes`: the answer's bytes. */
+  raw(ono, level, method, count, bytes) {
+    return new Promise((resolve, reject) => {
+      if (ono === null || !this.reachable) return reject(new Error("the page cannot reach that engine now"));
+      const r = this.engine.callRaw(ono, level, method, count, bytes, this.now());
+      this.answers.set(r, { resolve: (c) => resolve(Uint8Array.from(c.bytes ?? [])), reject });
+      this.kick();
+    });
+  }
+
+  /** AnywayDevice SetLinkOffset (3.11): the delay of subscription `id` in microseconds, 0 automatic. */
+  async setDelay(id, us) {
+    await this.raw(this.device, 3, 11, 2, inputBytes(["h", id >>> 16], ["h", id & 0xffff], ["h", us >>> 16], ["h", us & 0xffff]));
+    this.readMember("latencies");
+    this.readMember("states");
+  }
+
+  /** Send `id` to address `{group, port}`: its session and name stay (the text names it as it is). */
+  async setSendAddress(id, { group, port }) {
+    const { e, error } = endpointOf(this.snapshot(), id, 2);
+    if (error) throw new Error(error);
+    await this.call("SetEndpointAdaptationData", [id, Array.from(ENCODER.encode(`anyway-route-send 1\nname: ${e.UserLabel}\ngroup: ${group}\nport: ${port}\n`))]);
+    this.readMember("sendStates");
+  }
+
+  /** What shows which computer it is: "Screen", "Lamp", "Tone" or "Nothing to show" (OcaWorker GetLabel, 2.8). */
+  identifyBy() {
+    return this.raw(this.identify, 2, 8, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
+  }
+
+  /** It shows itself for 10 s (OcaIdentificationActuator SetActive, 4.2). */
+  identifyNow() {
+    return this.raw(this.identify, 4, 2, 1, Uint8Array.of(1));
   }
 
   /**
@@ -3724,6 +3786,16 @@ export class Network {
     const peer = this.reach(key);
     try {
       await peer.clearEvents();
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Peer method `what` of engine `key`, drawn when it is done. */
+  async on(key, what, ...args) {
+    const peer = this.reach(key);
+    try {
+      return await peer[what](...args);
     } finally {
       this.onChange();
     }
@@ -7396,6 +7468,8 @@ function start() {
     const held = mode === "locked" ? LOCKED_WHY : "";
     const op = held || d.whyReason;
     const admin = held || d.adminWhyReason;
+    // What an engine has from 0.1.0-beta.10 on.
+    const able = network.peer(d.id);
     const parts = [];
     const head = [
       { label: "Name", node: field(d.name, "Engine name", "name", {}, admin) },
@@ -7404,6 +7478,14 @@ function start() {
     ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    if (able?.identify) {
+      const b = el("button", "text", "Identify");
+      b.type = "button";
+      b.dataset.edit = "identify";
+      b.title = op || "shows which computer this is, for 10 s";
+      b.disabled = Boolean(op);
+      intro.push(b);
+    }
     parts.push(block("Device", ...intro));
 
     const sendRows = d.sends.map((x) => {
@@ -7419,7 +7501,8 @@ function start() {
         ch.title = op;
       }
       const addr = el("span", "");
-      addr.append(el("span", "", x.destination), document.createTextNode(" "));
+      const to = able?.routes && x.destination !== NONE ? field(x.destination, `${x.name} address`, "send-address", { id: String(x.id), name: x.name }, op) : el("span", "", x.destination);
+      addr.append(to, document.createTextNode(" "));
       const again = el("button", "text", "New");
       again.type = "button";
       again.dataset.edit = "repick";
@@ -7528,12 +7611,20 @@ function start() {
       if (!op) f.title = "a second path (ST 2022-7): its address, a.b.c.d:port";
       return f;
     };
+    // The delay: the one chosen, or none and what it plays at now in grey.
+    const delayField = (x) => {
+      const f = field(x.delaySet, `${x.name} delay in milliseconds`, "sub-delay", { id: String(x.id), name: x.name }, op);
+      f.placeholder = x.delay;
+      f.inputMode = "decimal";
+      if (!op) f.title = `plays at ${x.delay} · 1 to 250 ms, empty: automatic`;
+      return f;
+    };
     const recRows = d.receives.map((x) => [
       x.name,
       field(x.label, `${x.name} label`, "sub-label", { id: String(x.id) }, admin),
       { text: x.outputs, wrap: true },
       path2(x),
-      { text: x.delay },
+      able?.routes ? delayField(x) : { text: x.delay },
       checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
       { text: x.words, problem: x.problem },
     ]);
@@ -7764,6 +7855,39 @@ function start() {
             t.value = t.dataset.was;
             t.blur();
           },
+        );
+        return;
+      }
+      case "sub-delay": {
+        const typed = t.value.trim().replace(/\s*ms$/, "").replace(",", ".");
+        if (typed === t.dataset.was) return;
+        const ms = typed === "" ? 0 : Number(typed);
+        if (typed !== "" && !(ms >= 1 && ms <= 250)) {
+          t.value = t.dataset.was;
+          say(`${t.dataset.name} delay · not done: 1 to 250 ms, or empty for automatic`);
+          return;
+        }
+        act(`${t.dataset.name} delay ${typed === "" ? "automatic" : `${typed} ms`}`, network.on(key, "setDelay", id, Math.round(ms * 1000)), done);
+        return;
+      }
+      case "send-address": {
+        if (t.value.trim() === t.dataset.was) return;
+        const back = () => {
+          t.value = t.dataset.was;
+          t.blur();
+        };
+        const at = parseAddress(t.value);
+        if (!at) {
+          back();
+          say(`${t.dataset.name} address · not done: a.b.c.d:port`);
+          return;
+        }
+        const address = `${at.group}:${at.port}`;
+        ask(
+          `Send ${t.dataset.name} to ${address}? What receives it goes silent until it follows the new address.`,
+          () => act(`${t.dataset.name} address ${address}`, network.on(key, "setSendAddress", id, at), done),
+          "Change",
+          back,
         );
         return;
       }
@@ -8038,6 +8162,15 @@ function start() {
         `Remove the second path of ${rm.dataset.name}? It joins the stream again on one path: a short fade.`,
         () => act(`${rm.dataset.name}: second path removed`, network.edit(key, (p) => removePathPlan(p, id), "removing a second path"), () => draw()),
         "Remove",
+      );
+      return;
+    }
+    if (ev.target.closest("button[data-edit='identify']")) {
+      const on = openEngine();
+      const go = () => act("Identify, 10 s", network.on(on, "identifyNow"));
+      network.on(on, "identifyBy").then(
+        (by) => (by === "Tone" ? ask("A quiet tone for 10 s, on the outputs with no route?", go, "Play the tone") : by === "Nothing to show" ? say("Identify · not done: that computer has no screen or free output") : go()),
+        (err) => say(`Identify · not done: ${refusalText(err && err.message)}`),
       );
       return;
     }
@@ -8431,6 +8564,7 @@ function start() {
     if (!network) return;
     // Where everything stands before this draw, and after it: what it moved is the draw's.
     look();
+    drawIdentify(network.peer(network.homeKey));
     drawAll();
     look(true);
     drawnAt = performance.now();

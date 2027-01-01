@@ -168,6 +168,7 @@ fn an_engine_opened_shows_its_facts_channels_sends_and_receives() {
             path2: None,
             in_set: false,
             delay: "3.3 ms".into(),
+            delay_set: String::new(),
             on: true,
             words: "Playing".into(),
             problem: false,

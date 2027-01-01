@@ -6,6 +6,7 @@ export const DEVICE_ROLE = "Anyway Device";
 export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
 export const ROUTES_ROLE = "Anyway Routes";
+export const IDENTIFY_ROLE = "Identify";
 export const DEVICE_MANAGER = 1;
 export const LEVEL_LISTS = Object.freeze({
   sends: "Meters/Send Levels",
@@ -404,6 +405,69 @@ export function subscriptionsOf(peer) {
     status: statuses.get(s.id) ?? null,
     rise: rises.get(s.id) ?? null,
   }));
+}
+export function listenSends(peer) {
+  return (peer?.streamsSeen ?? [])
+    .filter((s) => s.own && s.origin && s.sessionId !== undefined)
+    .map((s) => ({ name: s.name, path: `/listen/${s.origin}/${String(s.sessionId)}` }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+function drawIdentify(peer) {
+  const was = document.getElementById("identify");
+  if (!peer?.identifying) return was?.remove();
+  if (was) return;
+  const p = document.createElement("p");
+  p.id = "identify";
+  p.setAttribute("role", "status");
+  p.textContent = peer.identity?.name ?? "";
+  document.body.append(p);
+}
+function drawListen(peer) {
+  const box = document.getElementById("listen");
+  const list = document.getElementById("listen-sends");
+  const audio = document.getElementById("listen-audio");
+  const said = document.getElementById("listen-said");
+  if (!box || !list || !audio) return;
+  const sends = listenSends(peer);
+  box.hidden = sends.length === 0;
+  const sig = JSON.stringify(sends);
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  const stop = () => {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    for (const b of list.querySelectorAll("button")) b.setAttribute("aria-pressed", "false");
+    said.textContent = "";
+  };
+  if (!audio.dataset.wired) {
+    audio.dataset.wired = "1";
+    audio.addEventListener("error", () => {
+      if (!audio.getAttribute("src")) return;
+      stop();
+      said.textContent = "Not heard: another page listens, or the send is gone.";
+    });
+    audio.addEventListener("playing", () => (said.textContent = ""));
+  }
+  if (audio.getAttribute("src") && !sends.some((s) => s.path === audio.getAttribute("src"))) stop();
+  list.replaceChildren(
+    ...sends.map((s) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "text";
+      b.textContent = s.name;
+      b.setAttribute("aria-pressed", String(audio.getAttribute("src") === s.path));
+      b.addEventListener("click", () => {
+        const on = audio.getAttribute("src") === s.path;
+        stop();
+        if (on) return;
+        audio.src = s.path;
+        b.setAttribute("aria-pressed", "true");
+        audio.play().catch(() => (said.textContent = "Press again to play."));
+      });
+      return b;
+    }),
+  );
 }
 export function sendsOf(peer) {
   return JSON.parse(core.sendsOf(asCore(peer)));
@@ -1129,7 +1193,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "ba1485b2f05a0587";
+export const PAGE_ID = "e175bd970d9929da";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -1391,6 +1455,8 @@ export class Peer {
     this.device = null;
     this.engineObject = null;
     this.routes = null;
+    this.identify = null;
+    this.identifying = false;
     this.ports = null;
     this.outputGroups = null;
     this.endpoints = null;
@@ -1575,6 +1641,11 @@ export class Peer {
           if (this.onLevels) this.onLevels(this, this.levelLists.get(c.ono), readLevels(c.value));
           return false;
         }
+        if (c.event === "1.1" && this.identify !== null && c.ono === this.identify) {
+          if (c.id !== "4.1") return false;
+          this.identifying = c.value === true;
+          return true;
+        }
         if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
         if (this.routes !== null && c.ono === this.routes) {
           this.setsStale = true;
@@ -1663,6 +1734,8 @@ export class Peer {
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
     this.routes = this.device === null ? null : this.findRole(ROUTES_ROLE);
+    this.identify = this.device === null ? null : this.findRole(IDENTIFY_ROLE);
+    this.identifying = false;
     this.isAnyway = this.device !== null;
     this.readRole();
     if (!this.isAnyway) return;
@@ -1677,6 +1750,7 @@ export class Peer {
       [this.device, "1.1"],
       [this.engineObject, "1.1"],
       [this.routes, "1.1"],
+      [this.served ? this.identify : null, "1.1"],
       [this.device, "3.1"],
       [DEVICE_MANAGER, "1.1"],
     ]) {
@@ -2065,6 +2139,31 @@ export class Peer {
       });
       this.kick();
     });
+  }
+  raw(ono, level, method, count, bytes) {
+    return new Promise((resolve, reject) => {
+      if (ono === null || !this.reachable) return reject(new Error("the page cannot reach that engine now"));
+      const r = this.engine.callRaw(ono, level, method, count, bytes, this.now());
+      this.answers.set(r, { resolve: (c) => resolve(Uint8Array.from(c.bytes ?? [])), reject });
+      this.kick();
+    });
+  }
+  async setDelay(id, us) {
+    await this.raw(this.device, 3, 11, 2, inputBytes(["h", id >>> 16], ["h", id & 0xffff], ["h", us >>> 16], ["h", us & 0xffff]));
+    this.readMember("latencies");
+    this.readMember("states");
+  }
+  async setSendAddress(id, { group, port }) {
+    const { e, error } = endpointOf(this.snapshot(), id, 2);
+    if (error) throw new Error(error);
+    await this.call("SetEndpointAdaptationData", [id, Array.from(ENCODER.encode(`anyway-route-send 1\nname: ${e.UserLabel}\ngroup: ${group}\nport: ${port}\n`))]);
+    this.readMember("sendStates");
+  }
+  identifyBy() {
+    return this.raw(this.identify, 2, 8, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
+  }
+  identifyNow() {
+    return this.raw(this.identify, 4, 2, 1, Uint8Array.of(1));
   }
   callEngine(m, count, bytes, then, kept) {
     return new Promise((resolve, reject) => {
@@ -2596,6 +2695,14 @@ export class Network {
     const peer = this.reach(key);
     try {
       await peer.clearEvents();
+    } finally {
+      this.onChange();
+    }
+  }
+  async on(key, what, ...args) {
+    const peer = this.reach(key);
+    try {
+      return await peer[what](...args);
     } finally {
       this.onChange();
     }
@@ -5737,6 +5844,7 @@ function start() {
     const held = mode === "locked" ? LOCKED_WHY : "";
     const op = held || d.whyReason;
     const admin = held || d.adminWhyReason;
+    const able = network.peer(d.id);
     const parts = [];
     const head = [
       { label: "Name", node: field(d.name, "Engine name", "name", {}, admin) },
@@ -5745,6 +5853,14 @@ function start() {
     ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    if (able?.identify) {
+      const b = el("button", "text", "Identify");
+      b.type = "button";
+      b.dataset.edit = "identify";
+      b.title = op || "shows which computer this is, for 10 s";
+      b.disabled = Boolean(op);
+      intro.push(b);
+    }
     parts.push(block("Device", ...intro));
     const sendRows = d.sends.map((x) => {
       const ch = el("select");
@@ -5759,7 +5875,8 @@ function start() {
         ch.title = op;
       }
       const addr = el("span", "");
-      addr.append(el("span", "", x.destination), document.createTextNode(" "));
+      const to = able?.routes && x.destination !== NONE ? field(x.destination, `${x.name} address`, "send-address", { id: String(x.id), name: x.name }, op) : el("span", "", x.destination);
+      addr.append(to, document.createTextNode(" "));
       const again = el("button", "text", "New");
       again.type = "button";
       again.dataset.edit = "repick";
@@ -5863,12 +5980,19 @@ function start() {
       if (!op) f.title = "a second path (ST 2022-7): its address, a.b.c.d:port";
       return f;
     };
+    const delayField = (x) => {
+      const f = field(x.delaySet, `${x.name} delay in milliseconds`, "sub-delay", { id: String(x.id), name: x.name }, op);
+      f.placeholder = x.delay;
+      f.inputMode = "decimal";
+      if (!op) f.title = `plays at ${x.delay} · 1 to 250 ms, empty: automatic`;
+      return f;
+    };
     const recRows = d.receives.map((x) => [
       x.name,
       field(x.label, `${x.name} label`, "sub-label", { id: String(x.id) }, admin),
       { text: x.outputs, wrap: true },
       path2(x),
-      { text: x.delay },
+      able?.routes ? delayField(x) : { text: x.delay },
       checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
       { text: x.words, problem: x.problem },
     ]);
@@ -6071,6 +6195,39 @@ function start() {
             t.value = t.dataset.was;
             t.blur();
           },
+        );
+        return;
+      }
+      case "sub-delay": {
+        const typed = t.value.trim().replace(/\s*ms$/, "").replace(",", ".");
+        if (typed === t.dataset.was) return;
+        const ms = typed === "" ? 0 : Number(typed);
+        if (typed !== "" && !(ms >= 1 && ms <= 250)) {
+          t.value = t.dataset.was;
+          say(`${t.dataset.name} delay · not done: 1 to 250 ms, or empty for automatic`);
+          return;
+        }
+        act(`${t.dataset.name} delay ${typed === "" ? "automatic" : `${typed} ms`}`, network.on(key, "setDelay", id, Math.round(ms * 1000)), done);
+        return;
+      }
+      case "send-address": {
+        if (t.value.trim() === t.dataset.was) return;
+        const back = () => {
+          t.value = t.dataset.was;
+          t.blur();
+        };
+        const at = parseAddress(t.value);
+        if (!at) {
+          back();
+          say(`${t.dataset.name} address · not done: a.b.c.d:port`);
+          return;
+        }
+        const address = `${at.group}:${at.port}`;
+        ask(
+          `Send ${t.dataset.name} to ${address}? What receives it goes silent until it follows the new address.`,
+          () => act(`${t.dataset.name} address ${address}`, network.on(key, "setSendAddress", id, at), done),
+          "Change",
+          back,
         );
         return;
       }
@@ -6327,6 +6484,15 @@ function start() {
         `Remove the second path of ${rm.dataset.name}? It joins the stream again on one path: a short fade.`,
         () => act(`${rm.dataset.name}: second path removed`, network.edit(key, (p) => removePathPlan(p, id), "removing a second path"), () => draw()),
         "Remove",
+      );
+      return;
+    }
+    if (ev.target.closest("button[data-edit='identify']")) {
+      const on = openEngine();
+      const go = () => act("Identify, 10 s", network.on(on, "identifyNow"));
+      network.on(on, "identifyBy").then(
+        (by) => (by === "Tone" ? ask("A quiet tone for 10 s, on the outputs with no route?", go, "Play the tone") : by === "Nothing to show" ? say("Identify · not done: that computer has no screen or free output") : go()),
+        (err) => say(`Identify · not done: ${refusalText(err && err.message)}`),
       );
       return;
     }
@@ -6690,6 +6856,7 @@ function start() {
   function draw() {
     if (!network) return;
     look();
+    drawIdentify(network.peer(network.homeKey));
     drawAll();
     look(true);
     drawnAt = performance.now();
@@ -6721,6 +6888,7 @@ function start() {
     const columns = columnsOf(view);
     const rowList = rowsOf(view);
     const own = network.peer(network.homeKey);
+    drawListen(own);
     homeSeen ||= !own || own.isAnyway === false || ["waiting", "closed"].includes(own.link.state) || view.receives.some((d) => d.key === network.homeKey && d.ready);
     const empty = view.receives.length === 0 || !homeSeen;
     ui.emptyRouting.hidden = !empty;

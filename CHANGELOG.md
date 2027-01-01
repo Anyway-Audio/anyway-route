@@ -22,6 +22,19 @@ listed at its end.
 - **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until
   now. The device's page shows it: "Input delay", "12 ms".
 
+### Added: the delay, the address, and which computer it is
+
+- **A delay for each route.** On a device's page, "Delay" of a receive takes 1 to 250 ms; empty is automatic, as before. In grey
+  stands what it plays at now. It is kept over a restart, and a change is heard without a gap. Where the sound output or the
+  network needs more, it plays at that, and the history says so. Over AES70: SetLinkOffset and GetLatencies.
+- **A send's address can be typed** on its device's page, beside "New". It is asked first: what receives it is silent until it
+  follows. An address another device announces, or one of the engine's own, is refused.
+- **Identify**, a button on a device's page: for 10 s the page which that computer serves shows its name large. A computer
+  with no page sounds a quiet tone, only on outputs with no route, and only after a question. It is the standard AES70 object.
+- **A computer's own input on its own output** goes there directly, and no longer by the network.
+- **A channel can be taken out of a send** over AES70; the others keep their numbers, and that one is silent.
+- **Listen in the browser** to the sends of the computer that serves the page: one at a time, one press starts and stops it.
+
 ### Changed: a device you accepted plays on
 
 - **Changed:** when a spare device stands in for a stream's own and you press "Accept this unit", it plays on when the old

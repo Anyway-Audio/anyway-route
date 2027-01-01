@@ -144,6 +144,8 @@ pub struct PageReceive {
     pub path2: Option<Path2>,
     pub in_set: bool,
     pub delay: String,
+    /// The delay a person chose, in milliseconds ("20", "2.5"); "" when it is automatic.
+    pub delay_set: String,
     pub on: bool,
     pub words: String,
     pub problem: bool,
@@ -619,6 +621,10 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
             Some(x) if x.delay_ms > 0.0 => format!("{} ms", fixed1(f64::from(x.delay_ms))),
             _ => NONE.to_string(),
         };
+        let chosen =
+            |l: &&super::LatencyEntry| l.kind == latency_kind::LINK_OFFSET && l.endpoint == s.id;
+        let delay_set = d.latencies.iter().find(chosen);
+        let delay_set = delay_set.map_or(String::new(), |l| (f64::from(l.us) / 1000.0).to_string());
         let flags = st.map_or(0, |x| x.flags);
         let path2 = s.second.as_ref().map(|two| {
             let words: Vec<&str> = [
@@ -672,6 +678,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
             path2,
             in_set: s.set_id != 0,
             delay,
+            delay_set,
             on: s.on,
             words: status.words,
             problem: status.kind.is_problem(),

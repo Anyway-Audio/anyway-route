@@ -1306,6 +1306,40 @@ test("a new address for a send is asked of AnywayDevice and answered", async () 
   peer.close();
 });
 
+test("a delay, a send's address and Identify are asked of the engine as docs/aes70.md says", async () => {
+  const { peer, fake } = livePeer();
+  const last = () => fake.raw.at(-1);
+  const done = (bytes = []) => {
+    fake.push({ type: "answer", request: last().id, ok: true, bytes });
+    peer.drive();
+  };
+  const delay = peer.setDelay(258, 70000);
+  assert.deepEqual([last().ono, last().level, last().index, last().count, last().bytes], [DEVICE, 3, 11, 2, [0, 0, 1, 2, 0, 1, 0x11, 0x70]]);
+  done();
+  await delay;
+  // An engine with no such object: refused here, and nothing is sent.
+  const sent = fake.raw.length;
+  await assert.rejects(peer.identifyNow());
+  assert.equal(fake.raw.length, sent);
+  peer.identify = 64002;
+  const by = peer.identifyBy();
+  assert.deepEqual([last().ono, last().level, last().index, last().bytes], [64002, 2, 8, []]);
+  done([0, 4, ...new TextEncoder().encode("Tone")]);
+  assert.equal(await by, "Tone");
+  const now = peer.identifyNow();
+  assert.deepEqual([last().ono, last().level, last().index, last().count, last().bytes], [64002, 4, 2, 1, [1]]);
+  done();
+  await now;
+  // Its Active, as it is raised: shown while it is on.
+  const active = (v) => {
+    fake.push({ type: "notification", ono: 64002, event: "1.1", name: "PropertyChanged", property: "Active", id: "4.1", value: v });
+    peer.drive();
+    return peer.identifying;
+  };
+  assert.deepEqual([active(true), active(false)], [true, false]);
+  peer.close();
+});
+
 test("the clock's last points and the operational state are read only while a view shows the engine", () => {
   const { peer, fake } = livePeer();
   assert.equal(rawOf(fake, [ENGINE, 6]).length, 0);

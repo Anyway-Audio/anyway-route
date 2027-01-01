@@ -1531,6 +1531,16 @@ async function main() {
     await until("A's subscription labelled", () => (ca.snapshot().endpoints ?? []).find((e) => e.IDInternal === subId)?.UserLabel === "Monitor"),
     "a subscription's label is set (SetEndpointUserLabel)",
   );
+  // Its delay, in milliseconds: chosen, refused outside 1 to 250, and automatic again.
+  const DELAY = `#device input[data-edit="sub-delay"][data-id="${subId}"]`;
+  const delayIs = (v) => browser.evaluate(`document.querySelector(${JSON.stringify(DELAY)})?.dataset.was === ${JSON.stringify(v)}`);
+  await until("the delay automatic", () => delayIs(""));
+  await setField(DELAY, "40,5 ms");
+  ok(await until("the delay chosen", () => delayIs("40.5")), "a delay is chosen for a subscription (SetLinkOffset), and read back");
+  await setField(DELAY, "400");
+  ok(await browser.evaluate(`document.querySelector(${JSON.stringify(DELAY)}).value === "40.5"`), "one out of range is not taken");
+  await setField(DELAY, "");
+  ok(await until("the delay automatic again", () => delayIs("")), "an empty field makes it automatic again");
   // A new channel count asks first: what receives the send joins it again.
   await until("the send's row drawn anew", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '3'`));
   await setField('#device select[data-edit="send-ch"][data-id="1"]', "2");
@@ -1549,6 +1559,19 @@ async function main() {
     return d && d !== before ? d : null;
   });
   ok(moved, "a send is given a new address, once asked (RepickSendGroup)");
+  // One of a person's choice; what is no address changes nothing.
+  const addressField = '#device input[data-edit="send-address"][data-id="1"]';
+  await until("the address drawn", () => browser.evaluate(`document.querySelector('${addressField}')?.value === ${JSON.stringify(moved)}`));
+  await setField(addressField, "239.69.77.7");
+  ok(await until("the field as it was", () => browser.evaluate(`document.querySelector('${addressField}')?.value === ${JSON.stringify(moved)}`)), "an address with no port is not taken");
+  await setField(addressField, "239.69.77.7:5010");
+  await confirmYes();
+  ok(await until("A's send at the address given", () => sendsOf(ca.snapshot()).find((x) => x.id === 1).destination === "239.69.77.7:5010"), "a send goes to the address given, once asked");
+  // Identify: the page that A serves shows A's name, and no longer than 10 s.
+  await browser.evaluate(`document.querySelector('#device button[data-edit="identify"]').click()`);
+  ok(await until("the name over the page", () => browser.evaluate(`(document.getElementById("identify")?.textContent ?? "") !== ""`)), "Identify shows the computer's name on the page it serves");
+  await sleep(10_500);
+  ok(await until("the name gone", () => browser.evaluate(`document.getElementById("identify") === null`)), "and ends by itself");
   // Off, once asked; on again without a question.
   await until("the switch drawn", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === true`));
   await browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]').click()`);
@@ -1646,7 +1669,12 @@ async function main() {
     await until("the cutoff on the engines", () => [ca, cb, cc].every((c) => Number(c.snapshot().eventsCleared?.seq ?? 0) > 0)),
     "the events' cutoff is kept by each engine (ClearEvents): another controller reads it",
   );
-  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  // Pressed again where the page says so: a row that came at that moment had moved the cell.
+  for (let n = 0; n < 5; n++) {
+    await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+    await sleep(500);
+    if (!(await browser.evaluate(`document.body.innerText.includes("The matrix moved as you pressed")`))) break;
+  }
   ok(
     await until("a newer event shows", () => browser.evaluate(`document.querySelectorAll('#events li').length > 0`)),
     "an event after the clear is shown",
