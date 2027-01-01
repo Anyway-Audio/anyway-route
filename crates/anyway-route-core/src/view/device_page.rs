@@ -114,6 +114,8 @@ pub struct PageSend {
     pub channels: u16,
     pub inputs: Vec<InputPick>,
     pub destination: String,
+    /// Its description (SDP), as the engine gives it while the send is open; else "".
+    pub sdp: String,
     pub on: bool,
     /// It is off and no engine receives it, all of them read: for sure nobody hears a change of it.
     pub silent: bool,
@@ -222,6 +224,15 @@ pub struct HistoryItem {
     pub about: String,
     pub text: String,
     pub who: String,
+}
+
+/// The description kept with endpoint `id`: what stands after the first blank line of its adaptation data.
+fn sdp_of(d: &Device, id: u32) -> String {
+    let mut all = d.endpoints.iter().flatten();
+    let its = all.find(|e| e.id_internal == id);
+    let text = its.and_then(|e| std::str::from_utf8(&e.adaptation_data).ok());
+    let sdp = text.and_then(|t| t.split_once("\n\n"));
+    sdp.map_or(String::new(), |x| x.1.to_string())
 }
 
 /// Who made a change, as the page says it: its name; else "NMOS" or its kind in words (the
@@ -590,6 +601,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
                 })
                 .collect(),
             destination: or_none(&s.destination),
+            sdp: sdp_of(d, s.id),
             on: s.fine.is_none_or(|f| f != 0),
             silent: s.fine == Some(0) && received.as_ref().is_some_and(|r| !r.contains(&s.name)),
             words: s.fine.map_or(NONE.to_string(), |f| capital(&send_text(f))),

@@ -45,6 +45,7 @@ pub mod listen_page;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+pub mod paste;
 pub mod ready;
 pub mod replaced;
 #[cfg(any(test, feature = "phone"))]
@@ -560,6 +561,16 @@ fn sdp_destination(lines: &[&str]) -> String {
     } else {
         format!("{group}:{port}")
     }
+}
+
+/// How many channels the description in a receiver's adaptation data gives its first stream; none
+/// where it does not say, or says more than an engine takes.
+fn described_channels(adaptation: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(adaptation).ok()?;
+    let (_, format) = text.split_once("\na=rtpmap:")?;
+    let mut parts = format.lines().next()?.split('/').skip(2);
+    let n = parts.next().map_or(Some(1), |n| n.trim().parse().ok())?;
+    (1..=MAX_STREAM_CHANNEL).contains(&n).then_some(n)
 }
 
 /// One subscription of an engine (the page's `subscriptionsOf`): the first path of a redundant
@@ -1362,6 +1373,9 @@ pub fn routing(engines: &[&Device]) -> Routing {
             if matched.is_empty() {
                 let at = stream(&mut streams, &sub.name, "");
                 streams[at].missing = true;
+                // All it has, by its description: one that was pasted is routed from here.
+                let of = described_channels(&sub.adaptation);
+                streams[at].channels = streams[at].channels.max(of);
                 matched = vec![at];
             }
             sort_with(&mut matched, |&a, &b| {

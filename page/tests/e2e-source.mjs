@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-// A scene of e2e.mjs, on a cable of its own. "dantesource": a Dante device to be received, in steps; each
-// is done only once the engine has seen it. The device is made up here: what it announces (multicast
-// DNS, SAP) and the packets it sends.
+// Two scenes of e2e.mjs, each on a cable of its own. "dantesource": a Dante device to be received, in
+// steps; each is done only once the engine has seen it. "sdp": a send's description seen and copied, and
+// one pasted for a stream that nobody announces, then routed. The Dante device and the senders are made
+// up here: what they announce (multicast DNS, SAP) and the packets they send.
 import dgram from "node:dgram";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { newSendPlan, portCountPlan, portsOf, routePlan, sendsOf } from "../page.mjs";
+import { newSendPlan, portCountPlan, portsOf, routePlan, sendsOf, subscriptionsOf } from "../page.mjs";
 import { announced, cable, HERE } from "./e2e-lines.mjs";
 
 const BOX = ["Stagebox A", "020000fffe00000a", "192.0.2.31"];
@@ -65,7 +66,8 @@ async function one(browser, t, label, send) {
   const { until, startEngine, checker, freePort, viewport, PAGE, temp } = t;
   cable([HERE, BOX[2]], temp);
   const web = await freePort(HERE);
-  const A = await startEngine(label, ["--page", PAGE, "--domain", "42", "--card", "null"], web, { name: "Console", at: HERE });
+  const core = 65001; // (The network is this scene's own.)
+  const A = await startEngine(label, ["--page", PAGE, "--ws-port", String(core), "--domain", "42", "--card", "null"], web, { name: "Console", at: HERE });
   const a = await checker(A);
   for (const output of [true, false]) for (const op of portCountPlan(a, output, 2).ops) await a.call(op.method, op.args);
   await until("its channels", () => portsOf(a.snapshot()).inputs.length === 2 && portsOf(a.snapshot()).outputs.length === 2);
@@ -74,7 +76,7 @@ async function one(browser, t, label, send) {
   await viewport(browser, false);
   await browser.navigate(`http://${HERE}:${web}/`);
   await until("the matrix", () => browser.evaluate(`document.querySelectorAll('#matrix button.x').length > 0`), 30000);
-  return { a };
+  return { a, core };
 }
 
 const view = (browser) => browser.evaluate(`document.getElementById('device').innerText.replace(/\\s+/g, ' ')`);
@@ -126,5 +128,70 @@ export async function danteSource(browser, t) {
     ok(true, `Dante source: silent again, it is not done ("${(await steps())[4]}")`);
   } finally {
     for (const f of stop) f();
+  }
+}
+
+export async function descriptions(browser, t) {
+  const { ok, until, lockTo } = t;
+  const pressOn = async (b, of) => {
+    await b.evaluate(`document.querySelector(${JSON.stringify(of)})?.scrollIntoView({ block: 'center' })`);
+    await t.pressOn(b, of);
+  };
+  const { a, core } = await one(browser, t, "SD", "Choir mix");
+  const group = "239.69.31.2";
+  const silent = await sound(HERE, group);
+  try {
+    const send = sendsOf(a.snapshot()).find((s) => s.name === "Choir mix");
+    await browser.evaluate(`location.hash = [...document.querySelectorAll('#matrix a')].find((x) => x.textContent === 'Console').getAttribute('href')`);
+    const button = `#device button[data-focus="sdp"][data-id="${send.id}"]`;
+    await until("the button SDP", () => browser.evaluate(`Boolean(document.querySelector('${button}'))`), 30000);
+    await pressOn(browser, button);
+    const own = `document.querySelector('#device textarea[data-focus="sdp-own"]')`;
+    await until("the description", () => browser.evaluate(`Boolean(${own})`));
+    const lines = (s) => s.trim().split(/\r?\n/).join("|");
+    const shown = lines(await browser.evaluate(`${own}.value`));
+    const served = lines(await (await fetch(`http://${HERE}:${core}/sdp/${send.id}`)).text());
+    ok(shown.startsWith("v=0|") && shown.includes("s=Choir mix") && shown === served, `SDP: a send's description is shown as the engine serves it (${shown === served ? shown : `${shown} / ${served}`})`);
+    await browser.evaluate(`window.__copied = ''; document.addEventListener('copy', () => { const f = document.activeElement; window.__copied = f.value.slice(f.selectionStart, f.selectionEnd); })`);
+    await pressOn(browser, `#device button[data-focus="sdp-copy"]`);
+    await until("it is copied", async () => lines(await browser.evaluate("window.__copied")) === shown);
+    ok(/Stream description copied/.test(await browser.evaluate("document.body.innerText")), "SDP: Copy copies all of it, on a page of plain http");
+
+    const text = `document.querySelector('#device textarea[data-edit="sdp-text"]')`;
+    ok(await browser.evaluate(`document.querySelector('#device button[data-edit="sdp-add"]').disabled && ${text}.readOnly`), "SDP: Locked, none can be added");
+    await browser.evaluate(`location.hash = '#'`);
+    await lockTo(browser, "direct");
+    await browser.evaluate("history.back()");
+    await until("the field", () => browser.evaluate(`Boolean(${text}) && !${text}.readOnly`), 10000);
+    const paste = async (s) => {
+      await browser.evaluate(`(() => { const f = ${text}; f.focus(); f.value = ${JSON.stringify(s)}; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await pressOn(browser, `#device button[data-edit="sdp-add"]`);
+    };
+    const why = (re) => until(String(re), async () => re.test(await browser.evaluate(`document.querySelector('#device .sdp .problem')?.textContent ?? ''`)), 10000);
+    const good = described("Organ loft", "192.0.2.50", group);
+    await paste(good.replace("239.69.31.2", "<img src=x onerror=window.__bad=1>"));
+    await why(/^line 4: .*<img src=x/);
+    ok((await browser.evaluate(`document.querySelectorAll('#device img').length + (window.__bad ?? 0)`)) === 0, "SDP: a refusal names the line, and what was pasted is never part of the page");
+    await pictures(browser, t, "sdp-refused");
+    await paste(`${good}${"a=x\r\n".repeat(2000)}`);
+    await why(/^4096 bytes at most$/);
+    ok(subscriptionsOf(a.snapshot()).length === 0, "SDP: what is refused is not sent to the engine");
+
+    await paste(good);
+    const sub = await until("the engine has it", () => subscriptionsOf(a.snapshot())[0], 10000);
+    ok(sub.name === "Organ loft" && sub.destination === "239.69.31.2:5004" && sub.map.length === 0, `SDP: pasted, the engine has the stream (${sub.name}, ${sub.destination})`);
+    await until("the field is empty", () => browser.evaluate(`${text}.value === ''`), 10000);
+    await pictures(browser, t, "sdp");
+    await browser.evaluate(`location.hash = '#'`);
+    const row = `[...document.querySelectorAll('#matrix tr')].filter((r) => r.querySelector('button.x'))`;
+    const crosses = () => browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].filter((b) => /Organ loft/.test(b.getAttribute('aria-label') ?? b.title)).length`);
+    await until("its crosspoints", async () => (await crosses()) === 4, 20000).catch(async () => console.log(await browser.evaluate(`JSON.stringify(${row}.map((r) => r.outerHTML.slice(0, 600)))`)));
+    ok((await crosses()) === 4, `SDP: it has a row for each of its channels (${await crosses()} crosspoints)`);
+    await browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].find((b) => /Organ loft/.test(b.getAttribute('aria-label') ?? b.title)).click()`);
+    await until("it is routed and plays", () => subscriptionsOf(a.snapshot()).length === 1 && subscriptionsOf(a.snapshot())[0].map.length === 1 && a.states?.some((s) => s.fine === 3), 60000);
+    ok(true, "SDP: pressed in the matrix, the stream that nobody announces plays");
+    await pictures(browser, t, "sdp-matrix");
+  } finally {
+    silent();
   }
 }

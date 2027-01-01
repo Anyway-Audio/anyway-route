@@ -34,7 +34,7 @@ import { crossings } from "./e2e-crossing.mjs";
 import { latency } from "./e2e-latency.mjs";
 import { hands } from "./e2e-hands.mjs";
 import { clearPictures, danteOut, onDemand } from "./e2e-lines.mjs";
-import { danteSource } from "./e2e-source.mjs";
+import { danteSource, descriptions } from "./e2e-source.mjs";
 import { takePictures, takes, undoes, savedSets } from "./e2e-take.mjs";
 import { readyCheck } from "./e2e-ready.mjs";
 
@@ -3806,7 +3806,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), dantesource: (b) => lines(b, danteSource), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), dantesource: (b) => lines(b, danteSource), sdp: (b) => lines(b, descriptions), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3827,6 +3827,9 @@ try {
     }, browser);
     await played(function danteIn(b) {
       return lines(b, danteSource);
+    }, browser);
+    await played(function sdp(b) {
+      return lines(b, descriptions);
     }, browser);
   }
   await played(virtualCard, browser);

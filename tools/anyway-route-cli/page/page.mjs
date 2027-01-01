@@ -676,6 +676,9 @@ const STALE = "this engine's state is being read again; try again in a moment";
 export function routePlan(peer, { name, destination, shared, channel, output }, on) {
   return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", Boolean(shared), u16(channel), u16(output), Boolean(on)));
 }
+export function pastePlan(peer, text) {
+  return JSON.parse(core.pastePlan(asCore(peer), String(text ?? "").slice(0, 8192)));
+}
 export function pickPlan(peer, sendId, k, input) {
   return JSON.parse(core.pickPlan(asCore(peer), Number.isInteger(sendId) && sendId >= 0 ? sendId : 0, u16(k), u16(input)));
 }
@@ -1189,12 +1192,12 @@ export function nameOnEnd(name, columns) {
   return room < 120 && [...name].length * 9 > room;
 }
 let core = null;
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest", "pastePlan"]);
 export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "090d060df773094c";
+export const PAGE_ID = "edb4b1135fa2c238";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -5940,6 +5943,12 @@ function start() {
         again.title = op;
       }
       addr.append(again);
+      const sdp = el("button", "text", "SDP");
+      sdp.type = "button";
+      sdp.dataset.focus = "sdp";
+      sdp.dataset.id = String(x.id);
+      sdp.setAttribute("aria-label", `Stream description of ${x.name}`);
+      sdp.setAttribute("aria-expanded", String(sdpOf === `${d.id} ${x.id}`));
       const pick = el("span", "picks-inline");
       x.inputs.forEach((input, i) => {
         const k = i + 1;
@@ -5978,9 +5987,17 @@ function start() {
         addr,
         checkbox(x.on, `${x.name} on`, "send-on", { id: String(x.id), name: x.name }, op),
         { text: x.words, problem: x.problem },
+        x.sdp ? sdp : NONE,
       ];
     });
-    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)];
+    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State", "Description"], sendRows) : el("p", "empty", NONE)];
+    const open = d.sends.find((x) => x.sdp && sdpOf === `${d.id} ${x.id}`);
+    if (open) {
+      const copy = el("button", "text", "Copy");
+      copy.type = "button";
+      copy.dataset.focus = "sdp-copy";
+      sendParts.push(sdpForm(`Stream description (SDP) of ${open.name}`, open.sdp, true, copy));
+    }
     if (d.inputs.length) {
       const form = el("p", "new-send");
       const name = field(newSend.name, "New send name", "new-send-name", {}, op);
@@ -6055,11 +6072,20 @@ function start() {
         if (!op) p.append(...settleNodes(d.id, x.id, x.name, x.settle));
         return p;
       });
+    const add = el("button", "text", "Add");
+    add.type = "button";
+    add.dataset.edit = "sdp-add";
+    add.setAttribute("aria-label", "Add the stream described");
+    add.disabled = Boolean(op);
+    const its = pasted.key === d.id ? pasted : { text: "", why: "" };
+    const paste = sdpForm("Paste a stream description (SDP)", its.text, Boolean(op), add, its.why);
+    if (op) add.title = paste.firstChild.title = op;
     parts.push(
       block(
         "Receives",
         d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
         ...replaced,
+        paste,
       ),
     );
     const ports = (all, dir) => {
@@ -6115,6 +6141,45 @@ function start() {
     }
     parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
     return parts;
+  }
+  let sdpOf = "";
+  let pasted = { key: "", text: "", why: "" };
+  function sdpForm(label, text, fixed, button, why = "") {
+    const form = el("div", "sdp");
+    const field = el("textarea");
+    Object.assign(field, { value: text, readOnly: fixed, placeholder: label, spellcheck: false, rows: text ? 8 : 2 });
+    field.setAttribute("aria-label", label);
+    if (button.dataset.edit) field.dataset.edit = "sdp-text";
+    else field.dataset.focus = "sdp-own";
+    form.append(field, button);
+    if (why) form.append(el("p", "problem", why));
+    return form;
+  }
+  function sdpPress(b) {
+    const key = openEngine();
+    const field = b.parentElement.querySelector("textarea");
+    if (b.dataset.focus === "sdp") {
+      const its = `${key} ${b.dataset.id}`;
+      sdpOf = sdpOf === its ? "" : its;
+    } else if (b.dataset.focus === "sdp-copy") {
+      field.select();
+      const copied = document.execCommand("copy");
+      say(copied ? "Stream description copied" : "Copy · not done: refused by the browser");
+      if (copied) field.blur();
+    } else {
+      if (!needRest()) return;
+      const peer = network.peer(key)?.snapshot();
+      if (!peer) return;
+      const { text } = pasted.key === key ? pasted : { text: "" };
+      const plan = pastePlan(peer, text);
+      pasted = { key, text, why: plan.error ?? "" };
+      if (plan.ops) {
+        act(`${plan.said}: added to the matrix`, network.edit(key, (p) => pastePlan(p, text), "a stream description").then(() => {
+          if (pasted.text === text) pasted = { key: "", text: "", why: "" };
+        }));
+      }
+    }
+    queueDraw();
   }
   function danteGuide() {
     const guide = el("a", "help", "Help");
@@ -6174,7 +6239,7 @@ function start() {
     if (!moved && down?.held && down.at.closest("#device :is(button, a, label, [type=checkbox])")) return;
     const active = document.activeElement;
     if (moved && active && ui.device.contains(active)) active.blur();
-    else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
+    else if (active && ui.device.contains(active) && ((active.tagName === "INPUT" && active.type === "text") || active.tagName === "TEXTAREA")) return;
     let name = route.id;
     let parts;
     if (route.kind === "engine" && !needRest(queueDraw)) {
@@ -6430,6 +6495,7 @@ function start() {
   });
   ui.device.addEventListener("input", (ev) => {
     const t = ev.target;
+    if (t.dataset.edit === "sdp-text") pasted = { key: openEngine(), text: t.value, why: "" };
     if (!(t instanceof HTMLInputElement) || t.dataset.edit !== "location") return;
     delete t.dataset.done;
     if (locEdit && locEdit.question) {
@@ -6547,6 +6613,8 @@ function start() {
       });
       return;
     }
+    const sdp = ev.target.closest("button[data-edit='sdp-add'], button[data-focus^='sdp']");
+    if (sdp) return sdpPress(sdp);
     const rm = ev.target.closest("button[data-edit='path2-remove']");
     if (rm) {
       const key = openEngine();
@@ -6591,7 +6659,7 @@ function start() {
     window.scrollTo(0, 0);
   });
   document.addEventListener("keydown", (ev) => {
-    const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    const typing = ev.target instanceof HTMLTextAreaElement || (ev.target instanceof HTMLInputElement && ev.target.type === "text");
     if (ev.key !== "Escape" || typing || (ui.dialog && ui.dialog.open)) return;
     if (traced !== null || listOpen) closeTrace();
     else if (deviceRoute(location.hash)) location.hash = "";

@@ -1065,6 +1065,15 @@ export function routePlan(peer, { name, destination, shared, channel, output }, 
 }
 
 /**
+ * What a stream's description (SDP) pasted for an engine becomes: `{ops, said}` or `{error}`, which
+ * names the line (view::paste). In the module's second part. No more of it is read than shows that
+ * it is too long.
+ */
+export function pastePlan(peer, text) {
+  return JSON.parse(core.pastePlan(asCore(peer), String(text ?? "").slice(0, 8192)));
+}
+
+/**
  * The calls that make send `sendId`'s channel `k` carry input `input`: `{ops}` or `{error}`.
  * `k` one past its last channel adds a channel (at most 8).
  */
@@ -1792,7 +1801,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest", "pastePlan"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -7574,6 +7583,12 @@ function start() {
         again.title = op;
       }
       addr.append(again);
+      const sdp = el("button", "text", "SDP");
+      sdp.type = "button";
+      sdp.dataset.focus = "sdp";
+      sdp.dataset.id = String(x.id);
+      sdp.setAttribute("aria-label", `Stream description of ${x.name}`);
+      sdp.setAttribute("aria-expanded", String(sdpOf === `${d.id} ${x.id}`));
       // Its pick: the input each of its channels carries, one select a channel.
       const pick = el("span", "picks-inline");
       x.inputs.forEach((input, i) => {
@@ -7613,9 +7628,18 @@ function start() {
         addr,
         checkbox(x.on, `${x.name} on`, "send-on", { id: String(x.id), name: x.name }, op),
         { text: x.words, problem: x.problem },
+        // Only while the send is open.
+        x.sdp ? sdp : NONE,
       ];
     });
-    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)];
+    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State", "Description"], sendRows) : el("p", "empty", NONE)];
+    const open = d.sends.find((x) => x.sdp && sdpOf === `${d.id} ${x.id}`);
+    if (open) {
+      const copy = el("button", "text", "Copy");
+      copy.type = "button";
+      copy.dataset.focus = "sdp-copy";
+      sendParts.push(sdpForm(`Stream description (SDP) of ${open.name}`, open.sdp, true, copy));
+    }
     // A new send, of channels picked from the inputs: its name, how many, and the first input
     // (the rest follow it; each is picked again above).
     if (d.inputs.length) {
@@ -7697,11 +7721,20 @@ function start() {
         if (!op) p.append(...settleNodes(d.id, x.id, x.name, x.settle));
         return p;
       });
+    const add = el("button", "text", "Add");
+    add.type = "button";
+    add.dataset.edit = "sdp-add";
+    add.setAttribute("aria-label", "Add the stream described");
+    add.disabled = Boolean(op);
+    const its = pasted.key === d.id ? pasted : { text: "", why: "" };
+    const paste = sdpForm("Paste a stream description (SDP)", its.text, Boolean(op), add, its.why);
+    if (op) add.title = paste.firstChild.title = op;
     parts.push(
       block(
         "Receives",
         d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
         ...replaced,
+        paste,
       ),
     );
 
@@ -7765,6 +7798,52 @@ function start() {
     }
     parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
     return parts;
+  }
+
+  /** The send whose description is open, "engine id", and the one pasted for an engine, kept across draws. */
+  let sdpOf = "";
+  let pasted = { key: "", text: "", why: "" };
+
+  /** A description as text in a field of its own, never as part of the page; a button, and why it is refused. */
+  function sdpForm(label, text, fixed, button, why = "") {
+    const form = el("div", "sdp");
+    const field = el("textarea");
+    Object.assign(field, { value: text, readOnly: fixed, placeholder: label, spellcheck: false, rows: text ? 8 : 2 });
+    field.setAttribute("aria-label", label);
+    if (button.dataset.edit) field.dataset.edit = "sdp-text";
+    else field.dataset.focus = "sdp-own";
+    form.append(field, button);
+    if (why) form.append(el("p", "problem", why));
+    return form;
+  }
+
+  /** The press of one of the buttons beside a description. */
+  function sdpPress(b) {
+    const key = openEngine();
+    const field = b.parentElement.querySelector("textarea");
+    if (b.dataset.focus === "sdp") {
+      const its = `${key} ${b.dataset.id}`;
+      sdpOf = sdpOf === its ? "" : its;
+    } else if (b.dataset.focus === "sdp-copy") {
+      // (navigator.clipboard is not there on a page of plain http.)
+      field.select();
+      const copied = document.execCommand("copy");
+      say(copied ? "Stream description copied" : "Copy · not done: refused by the browser");
+      if (copied) field.blur();
+    } else {
+      if (!needRest()) return;
+      const peer = network.peer(key)?.snapshot();
+      if (!peer) return;
+      const { text } = pasted.key === key ? pasted : { text: "" };
+      const plan = pastePlan(peer, text);
+      pasted = { key, text, why: plan.error ?? "" };
+      if (plan.ops) {
+        act(`${plan.said}: added to the matrix`, network.edit(key, (p) => pastePlan(p, text), "a stream description").then(() => {
+          if (pasted.text === text) pasted = { key: "", text: "", why: "" };
+        }));
+      }
+    }
+    queueDraw();
   }
 
   /** What to do in Dante Controller, and a way to read more. */
@@ -7834,7 +7913,7 @@ function start() {
     // A field being edited is not replaced under the person.
     const active = document.activeElement;
     if (moved && active && ui.device.contains(active)) active.blur();
-    else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
+    else if (active && ui.device.contains(active) && ((active.tagName === "INPUT" && active.type === "text") || active.tagName === "TEXTAREA")) return;
     let name = route.id;
     let parts;
     if (route.kind === "engine" && !needRest(queueDraw)) {
@@ -8107,6 +8186,7 @@ function start() {
   });
   ui.device.addEventListener("input", (ev) => {
     const t = ev.target;
+    if (t.dataset.edit === "sdp-text") pasted = { key: openEngine(), text: t.value, why: "" };
     if (!(t instanceof HTMLInputElement) || t.dataset.edit !== "location") return;
     delete t.dataset.done;
     // Typed again: the question asked of the last text goes.
@@ -8237,6 +8317,8 @@ function start() {
       });
       return;
     }
+    const sdp = ev.target.closest("button[data-edit='sdp-add'], button[data-focus^='sdp']");
+    if (sdp) return sdpPress(sdp);
     const rm = ev.target.closest("button[data-edit='path2-remove']");
     if (rm) {
       const key = openEngine();
@@ -8281,7 +8363,7 @@ function start() {
     window.scrollTo(0, 0);
   });
   document.addEventListener("keydown", (ev) => {
-    const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    const typing = ev.target instanceof HTMLTextAreaElement || (ev.target instanceof HTMLInputElement && ev.target.type === "text");
     if (ev.key !== "Escape" || typing || (ui.dialog && ui.dialog.open)) return;
     if (traced !== null || listOpen) closeTrace();
     else if (deviceRoute(location.hash)) location.hash = "";

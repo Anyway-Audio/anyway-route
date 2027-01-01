@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 190af6a6f106269b scripts/page.sh
+fnv64 5287d1041a962587 scripts/page.sh
 fnv64 c270c657828180a9 scripts/page-rustc.sh
 fnv64 46ca0574fc8a3b35 tools/anyway-route-page/Cargo.toml
 fnv64 59ee7374beb0eae7 crates/anyway-route-core/Cargo.toml
@@ -117,7 +117,7 @@ fnv64 dbf3f16804669088 crates/anyway-route-core/src/store.rs
 fnv64 d8258e86eb7054e9 crates/anyway-route-core/src/system.rs
 fnv64 1ed0000ceda1f46a crates/anyway-route-core/src/system/tests.rs
 fnv64 079b592b2331a4cb crates/anyway-route-core/src/unit.rs
-fnv64 594a621e5b0f1063 crates/anyway-route-core/src/view.rs
+fnv64 d46498a895103976 crates/anyway-route-core/src/view.rs
 fnv64 df083828b05ea637 crates/anyway-route-core/src/view/alerts.rs
 fnv64 de4547781bbbe37f crates/anyway-route-core/src/view/alerts/facts.rs
 fnv64 052e940e19be2557 crates/anyway-route-core/src/view/alerts/facts_tests.rs
@@ -129,9 +129,9 @@ fnv64 f50b17f0a81662c1 crates/anyway-route-core/src/view/clock_page/tests.rs
 fnv64 981d71c0cfdca6b2 crates/anyway-route-core/src/view/clocks.rs
 fnv64 a3537bffe4c32844 crates/anyway-route-core/src/view/clocks/tests.rs
 fnv64 ce0e2e6118665ccc crates/anyway-route-core/src/view/dante_source.rs
-fnv64 bd041cba2be8194f crates/anyway-route-core/src/view/device_page.rs
+fnv64 9ac47e216817c3d2 crates/anyway-route-core/src/view/device_page.rs
 fnv64 3a197982435f4d95 crates/anyway-route-core/src/view/device_page/channels.rs
-fnv64 82cabd78d18ef884 crates/anyway-route-core/src/view/device_page/tests.rs
+fnv64 d765d7e52d6d6aad crates/anyway-route-core/src/view/device_page/tests.rs
 fnv64 3bf1a9c055d34cda crates/anyway-route-core/src/view/fixtures.rs
 fnv64 097a5a05f96c158a crates/anyway-route-core/src/view/fold.rs
 fnv64 bba2b7764de74309 crates/anyway-route-core/src/view/fold/tests.rs
@@ -145,6 +145,7 @@ fnv64 72cd52d2efc6d1ee crates/anyway-route-core/src/view/lock.rs
 fnv64 43385aa37a8f4684 crates/anyway-route-core/src/view/lock/tests.rs
 fnv64 f76728c86e62426c crates/anyway-route-core/src/view/matrix.rs
 fnv64 b27d9810a91f03fb crates/anyway-route-core/src/view/matrix/tests.rs
+fnv64 c59380c470962ee6 crates/anyway-route-core/src/view/paste.rs
 fnv64 788da4cc02372257 crates/anyway-route-core/src/view/ready.rs
 fnv64 cb222e3da7e717f9 crates/anyway-route-core/src/view/ready/tests.rs
 fnv64 1229ddd70b57173e crates/anyway-route-core/src/view/replaced.rs
@@ -177,11 +178,12 @@ fnv64 d5f84b294b518583 crates/anyway-route-core/src/words/tests.rs
 fnv64 98b397f048b71259 tools/anyway-route-page/src/answers.rs
 fnv64 e7d8c01eb8302bcf tools/anyway-route-page/src/dante_source.rs
 fnv64 234e091e94247941 tools/anyway-route-page/src/input.rs
-fnv64 79be4d93fdfa7cbe tools/anyway-route-page/src/lib.rs
+fnv64 20cd4fab78fe3e53 tools/anyway-route-page/src/lib.rs
 fnv64 170450c2f26dcfb4 tools/anyway-route-page/src/out.rs
+fnv64 6525542d4a4696fa tools/anyway-route-page/src/paste.rs
 fnv64 095e61b3a866eafb tools/anyway-route-page/src/peer.rs
 fnv64 d85e3ed86be4a5d8 tools/anyway-route-page/src/ready.rs
-fnv64 3c2465b25b674752 tools/anyway-route-page/src/route.rs
+fnv64 312482494d09dd10 tools/anyway-route-page/src/route.rs
 fnv64 fade15140cdde2ff tools/anyway-route-page/src/sets.rs
 fnv64 416b7b8cf48865bf tools/anyway-route-page/src/tests.rs
 lock ahash 0.8.17
@@ -310,17 +312,17 @@ lock zerotrie 0.2.5
 lock zerovec 0.11.9
 lock zerovec-derive 0.11.7
 lock zmij 1.0.23
-built 2846c7c496d53105 anyway_control_web.js
-built 370a1d1c297b190f anyway_control_web.js.gz
-built bb62ad5814f14768 anyway_control_web_bg.wasm
-built 5f1448950e8e0fd1 anyway_control_web_bg.wasm.gz
-built 283dbb2a2a7d2040 anyway_control_web_rest.wasm
-built 7ba1888cd207e2b8 anyway_control_web_rest.wasm.gz
+built 45d3fb4b47a80d4f anyway_control_web.js
+built e89ddd5cac3e633e anyway_control_web.js.gz
+built dec3031a967950a0 anyway_control_web_bg.wasm
+built f814d138a90a2f0f anyway_control_web_bg.wasm.gz
+built fbaefb33711175d9 anyway_control_web_rest.wasm
+built 381f45e38b85e862 anyway_control_web_rest.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built a0c390b54f19b1c5 favicon.svg.gz
-built f69ef1b1dfa68da3 index.html
-built 393e5510e31fa677 index.html.gz
-built 37d6161e473918f5 page.css
-built 283d56dd3ceb30a5 page.css.gz
-built 03e1a0bf202d7c2a page.mjs
-built df21996c4470bf06 page.mjs.gz
+built e5349f5945cba2d1 index.html
+built 3db1c4bd10d7d6a4 index.html.gz
+built 3a08d7d05b9e8226 page.css
+built 5a6dcf368a6a0ad6 page.css.gz
+built 1af0081c472ec3c6 page.mjs
+built cf3e79b4ae2b6a8b page.mjs.gz

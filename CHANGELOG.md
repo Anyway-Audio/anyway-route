@@ -16,6 +16,15 @@ listed at its end.
   its route playing. AES67 mode and the restart say "Not visible from here".
 - **No real Dante device has been tried** with these steps.
 
+### Added: a stream's description (SDP), copied and pasted
+
+- **"SDP"** at a send on its device's page shows its description, and "Copy" copies it: for devices that do not find the send
+  by themselves.
+- **A description can be pasted** under "Receives" of a device: the stream is then in the matrix with all its channels,
+  though nobody announces it, for that device alone. A text that cannot be read is refused with the line and the fault.
+- **Changed:** a stream under "Not found" shows all the channels its description has, not only those routed. A pasted one
+  stands there too, also while it plays: nobody announces it.
+
 ### Changed: a USB card's inputs are sent sooner on Linux
 
 - **Changed:** the inputs of a USB sound card that is opened directly (`--card device --input-device hw:...`) are sent 12 ms
