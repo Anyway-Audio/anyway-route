@@ -16,6 +16,7 @@ mod checks;
 mod dante;
 pub use dante::{presence_entry, presence_of};
 pub mod host;
+mod join;
 mod levels;
 mod products;
 mod routes;
@@ -236,6 +237,7 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
     // After the meters, which keep the number docs/aes70.md gives.
     let versions = versions::build(&mut device, &cell.core);
     let products = products::build(&mut device, &cell.core);
+    let join = join::build(&mut device);
     // Open to everyone the peer filter lets in: secure control (`Server::secured`) is not
     // turned on yet, and the program's start line and docs/aes70.md say so.
     let mut builder = Server::open_to_everyone(device)
@@ -290,6 +292,9 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
     }
     if let Some(products) = products {
         tokio::spawn(products::task(handle.clone(), products, cell.clone()));
+    }
+    if let Some(join) = join {
+        tokio::spawn(join::task(handle.clone(), join, cell.clone()));
     }
     let woken = wake.clone();
     let announcer = handle.clone();

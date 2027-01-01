@@ -342,6 +342,8 @@ pub struct Core {
     place: Place,
     /// Whether there is a newer version (`core/versions.rs`).
     versions: crate::versions::Versions,
+    /// Two networks joined by this computer (`core/join.rs`).
+    join: crate::join::Desk,
     places: place::Places,
     /// Which run of the program this is, as the program set it (`Core::set_instance`).
     instance: Option<[u8; 16]>,
@@ -968,6 +970,7 @@ impl Core {
             own_address: None,
             place: Place::default(),
             versions: Default::default(),
+            join: Default::default(),
             places: place::Places::default(),
             identity: Identity {
                 aid: [0; 16],
@@ -4651,6 +4654,7 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
 mod checks;
 pub mod delay;
 pub mod identify;
+mod join;
 pub mod outputs;
 pub mod place;
 mod send_at;

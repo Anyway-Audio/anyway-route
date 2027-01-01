@@ -91,6 +91,12 @@ Open `http://<interface address>:8080/` in a browser on a laptop or a phone on t
   computer, network, state, patch) with names, addresses and identities replaced by codes; the page gives the same device the same
   code in all parts, shows the text, and saves it (**Save report**). Engines that did not answer, or whose version gives no
   report, are named in it. **Save code list** saves what the codes stand for, for you alone. The page sends nothing anywhere.
+- **Join two networks** (in **Sets**): for a Linux computer with a cable in each of two networks ([networks-file.md](networks-file.md)).
+  1. Unlock the page, open Sets, Join two networks. At the other port, press **Look at this network**: both networks and their clocks
+     are shown, and what a join does. Where the other clock would win, **Make ... the primary clock** comes first.
+  2. Give both networks a name and press **Join**. The other network then has the time of this one.
+  3. At a stream of the other network press **Bring over**: it is in the matrix as `Mic 1 (Theatre)`, 8 ms later than there.
+  4. **End join** takes them apart again. What was brought over is kept for the next time.
 - **Replace a computer** (in **Sets**): for a computer that is broken. The page has the state of each computer from the copies
   that the engine serving the page keeps, or from a file (**Load system**); "State of" says how old it is.
   1. Switch the broken computer off. Start Anyway Route on the new one, in the same network, with its own sound device.

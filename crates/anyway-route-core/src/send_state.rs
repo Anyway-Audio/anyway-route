@@ -278,6 +278,9 @@ pub enum Feed {
         /// What its description calls each channel (`i=`), as [`channel_names`] makes them; none
         /// where they are not written.
         channel_names: Vec<String>,
+        /// The network it was brought over from, by its ID ([`crate::join`]): a mark in its description, so that
+        /// nobody brings it over again. Empty: it is a Dante output block.
+        passed_on: String,
     },
 }
 
@@ -1724,6 +1727,7 @@ impl SendMachine {
             ssrc: line.ssrc(),
             origin: line.origin,
             channel_names: channel_names(line),
+            passed_on: String::new(),
         };
         let stream = SendStream {
             id,

@@ -48,6 +48,7 @@ use anyway_route_core::line::{self, Area, Line};
 use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec, LEFT_LATE_NS};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net::{local_now_ns, system_tai_ns};
+use anyway_stream::passed_on::PassedOn;
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
@@ -808,13 +809,17 @@ impl SendPath for SessionSends {
             ssrc,
             origin,
             channel_names,
+            passed_on,
             ..
         } = &spec.feed
         {
             // The same packets, whichever computer sends the line, and after every start.
             (config.numbered, config.origin) = (Some(*ssrc), Some(*origin));
-            // A block is told by its description, whatever its name.
-            config.keywords = Some(BLOCK_KEYWORDS.to_string());
+            config.passed_on = PassedOn::from_network(passed_on);
+            if passed_on.is_empty() {
+                // A block is told by its description, whatever its name.
+                config.keywords = Some(BLOCK_KEYWORDS.to_string());
+            }
             config.channel_names = channel_names.clone();
             // What is late after a standstill is of no use to a Dante receiver, which plays 2 ms after:
             // a hundred packets of every line at once would only fill its port.
@@ -2387,6 +2392,7 @@ mod tests {
                 ssrc: line.ssrc(),
                 origin: interface,
                 channel_names: anyway_route_core::send_state::channel_names(line),
+                passed_on: String::new(),
             },
             ..spec(1, 4_000_040 + u64::from(last), last, 1)
         };

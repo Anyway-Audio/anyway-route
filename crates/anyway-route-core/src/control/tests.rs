@@ -43,6 +43,7 @@ use crate::store::{Loaded, Store};
 
 mod checks;
 mod dante;
+mod join;
 mod not_yet;
 mod place;
 mod routes;

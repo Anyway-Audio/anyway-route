@@ -128,6 +128,20 @@ pub(super) fn session(
         if stored_mode == Mode::Normal && store_held.is_some() {
             c.keep_places_in(dir.to_path_buf());
         }
+        let desk = c.join_mut();
+        let said = if !cfg!(target_os = "linux") {
+            desk.refuse("Joining networks works on Linux so far".into());
+            None
+        } else if taken_by.is_some() {
+            desk.refuse("Another computer has this one's place".into());
+            None
+        } else {
+            let writes = stored_mode == Mode::Normal && store_held.is_some();
+            desk.open(dir.to_path_buf(), aid, writes)
+        };
+        if let Some(said) = said {
+            c.say(unix, 0, entry!(Warn, File, "{}", line::other(said)));
+        }
     }
     lock(&core).set_instance(anyway_route::core::ident::instance());
     // What is said at start waits until the AES70 address is known, so that the lines naming
@@ -556,7 +570,8 @@ pub(super) fn session(
             if let Some((name, f)) = follow.as_mut().filter(|_| clock.now_ms() >= look_at) {
                 look_at = clock.now_ms() + interface::CHECK_MS;
                 let listing = interfaces();
-                if auto {
+                // With two networks joined, the best port may be the other network's: home stays home.
+                if auto && !lock(&core).join().is_joined() {
                     let held = interface::pick(Some(address), &interface::addresses_of(name, &listing));
                     let best = interface::choose(&listing, wired, default_route_address());
                     let best_wired = best.as_ref().is_some_and(|(_, a)| wired(*a));

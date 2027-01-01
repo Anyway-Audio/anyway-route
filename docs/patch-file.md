@@ -51,7 +51,8 @@ trusted-leader list a controller set over AES70, there only once one was set
 ([aes70.md](aes70.md), "The PTP guards"). `firewall-noted` (Linux) keeps the one line about
 the firewall that the engine cannot settle by itself and so says only once (ufw's rules,
 which only root reads); delete it to have the line said again. `dante.toml` holds the Dante
-lines, there only once one was made ([dante-lines-file.md](dante-lines-file.md)). None changes the patch
+lines, there only once one was made ([dante-lines-file.md](dante-lines-file.md)). `networks.toml` holds two networks that this
+computer joins, there only once it did ([networks-file.md](networks-file.md)). None changes the patch
 file's format or version.
 
 Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; Linux

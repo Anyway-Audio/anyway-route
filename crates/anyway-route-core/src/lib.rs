@@ -22,6 +22,7 @@ pub mod guards;
 pub mod health;
 pub mod history;
 pub mod ident;
+pub mod join;
 pub mod labels;
 pub mod levels;
 pub mod line;

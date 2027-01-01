@@ -1208,7 +1208,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "4e6f78eb01731687";
+export const PAGE_ID = "8fafad6c98b9539a";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -4580,6 +4580,7 @@ function start() {
   }
   const OWN = {
     replace: ["Replace a computer", () => import("./replace.mjs").then((m) => m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length }))],
+    networks: ["Join two networks", () => import("./networks.mjs").then((m) => m.networksScreen({ el, network, inputBytes, refusalText, queueDraw }))],
     report: ["Report", () => import("./report.mjs").then((m) => m.reportScreen({ el, network, refusalText, queueDraw }))],
   };
   const own = {};
@@ -4709,7 +4710,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
-      tools(button("Replace a computer", () => openOwn("replace"), "text", ""));
+      tools(button("Replace a computer", () => openOwn("replace"), "text", ""), button("Join two networks", () => openOwn("networks"), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
