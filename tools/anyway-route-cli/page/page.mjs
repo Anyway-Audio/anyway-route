@@ -672,9 +672,14 @@ export function nameProblem(name) {
 }
 const NOT_READ = "this engine has not been read yet; try again in a moment";
 const NOT_SENT = "no answer: nothing was sent";
+const PLACE_TAKEN = 53;
+const AWAY_MS = 30000;
 const STALE = "this engine's state is being read again; try again in a moment";
 export function routePlan(peer, { name, destination, shared, channel, output }, on) {
   return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", Boolean(shared), u16(channel), u16(output), Boolean(on)));
+}
+export function pastePlan(peer, text) {
+  return JSON.parse(core.pastePlan(asCore(peer), String(text ?? "").slice(0, 8192)));
 }
 export function pickPlan(peer, sendId, k, input) {
   return JSON.parse(core.pickPlan(asCore(peer), Number.isInteger(sendId) && sendId >= 0 ? sendId : 0, u16(k), u16(input)));
@@ -1189,12 +1194,12 @@ export function nameOnEnd(name, columns) {
   return room < 120 && [...name].length * 9 > room;
 }
 let core = null;
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "routeview_updates", "locationParse", "locationQuestion", "locationSuggest", "pastePlan"]);
 export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "2f3b533b107d083b";
+export const PAGE_ID = "1ca312bc3fb368e6";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2166,6 +2171,13 @@ export class Peer {
   identifyNow() {
     return this.raw(this.identify, 4, 2, 1, Uint8Array.of(1));
   }
+  versionFacts() {
+    const ono = this.findRole("Newest Version");
+    return ono === null ? Promise.resolve("") : this.raw(ono, 5, 1, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
+  }
+  lookForVersions(on) {
+    return this.raw(this.findRole("Version Check"), 5, 2, 1, Uint8Array.of(on ? 1 : 0));
+  }
   callEngine(m, count, bytes, then, kept) {
     return new Promise((resolve, reject) => {
       if (this.engineObject === null || !this.reachable) {
@@ -2866,6 +2878,10 @@ function start() {
     behind: $("behind"),
     behindText: $("behind-text"),
     behindShow: $("behind-show"),
+    settings: $("settings"),
+    look: $("look"),
+    newer: $("newer"),
+    newerShow: $("newer-show"),
     dante: $("dante-out"),
     danteBody: $("dante-body"),
     danteGo: $("dante-go"),
@@ -2881,6 +2897,7 @@ function start() {
     device: $("device"),
     alertsResolved: $("alerts-resolved"),
     alertsTools: $("alerts-tools"),
+    alertsAway: $("alerts-away"),
     alertsClear: $("alerts-clear"),
     alertsAcked: $("alerts-acked"),
     alertsAckedList: $("alerts-acked-list"),
@@ -4547,8 +4564,28 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
+  let replacing = null;
+  let replaceWords = "";
+  function openReplace(broken = "") {
+    traced = null;
+    setsAt = { at: "replace" };
+    replaceWords = "Loading …";
+    drawTrace();
+    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
+      () => replacing.open(broken),
+      () => {
+        replaceWords = "Not loaded: no connection to the engine of this page.";
+        queueDraw();
+      },
+    );
+  }
+  function replaceView() {
+    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  }
   function setsView() {
     if (setsAt.at === "ready") return readyView();
+    if (setsAt.at === "replace") return replaceView();
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     const there = setsPeers();
     lock.sets("only", view.core, there.map((p) => p.key).join("\n"));
@@ -4621,6 +4658,11 @@ function start() {
       return sel;
     };
     const s = setsAt;
+    if (at === "replace") {
+      if (d) replacing.nodes(d, { steps, button, tools, out });
+      else out.push(el("p", "sub", replaceWords));
+      return out;
+    }
     if (s.error) out.push(el("p", "problem", s.error));
     if (at === "ready") {
       const [verdict, seen, dante, ...lines] = d;
@@ -4649,6 +4691,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
+      tools(button("Replace a computer", () => openReplace(), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
@@ -5107,6 +5150,44 @@ function start() {
     };
     return [...button(settle.words, settle.says, false), ...(settle.right ? button(settle.right, "", true) : [])];
   }
+  function toReplace(words, name, broken) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.dataset.replace = broken;
+    b.setAttribute("aria-label", `${words}: ${name}`);
+    b.addEventListener("click", () => {
+      location.hash = "#";
+      openReplace(broken);
+    });
+    return b;
+  }
+  const awaySince = new Map();
+  let awaySig = "";
+  function away() {
+    const gone = [...network.peers.values()].filter((p) => !p.reachable && p.deviceInfo && p.identity?.name && p.routes != null);
+    const here = new Set([...network.peers.values()].filter((p) => p.reachable).map(engineId));
+    for (const k of awaySince.keys()) if (!gone.some((p) => p.key === k)) awaySince.delete(k);
+    for (const p of gone) if (!awaySince.has(p.key)) awaySince.set(p.key, Date.now());
+    return gone.filter((p) => !here.has(engineId(p)) && Date.now() - awaySince.get(p.key) >= AWAY_MS).map((p) => ({ id: engineId(p), name: p.identity.name, since: awaySince.get(p.key) }));
+  }
+  function drawAway() {
+    const list = away();
+    const sig = JSON.stringify(list);
+    if (sig === awaySig) return list.length;
+    awaySig = sig;
+    const at = document.activeElement?.dataset?.replace;
+    ui.alertsAway.replaceChildren(
+      ...list.map((d) => {
+        const li = el("li", "alert");
+        const what = el("span", "what", "No answer ");
+        what.append(toReplace("Replace", d.name, d.id));
+        li.append(el("span", "level", "AWAY"), el("span", "who", d.name), what, el("span", "when", formatHeard(d.since)));
+        return li;
+      }),
+    );
+    if (at) byData(ui.alertsAway, "button[data-replace]", { replace: at })?.focus();
+    return list.length;
+  }
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -5124,6 +5205,7 @@ function start() {
       what.append(link);
     } else what.textContent = a.text;
     if (a.settle && !ended && mode !== "locked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
+    if (!ended && (network.peer(a.engineKey)?.alerts ?? []).some((x) => x.kind === PLACE_TAKEN && x.text === a.text)) what.append(" ", toReplace("Play here or new identity", a.engine, ""));
     if (a.movesSpeakers && !ended && mode !== "locked") {
       const { id, ops, words } = a.movesSpeakers;
       const b = el("button", "text", words);
@@ -5161,7 +5243,7 @@ function start() {
         if (back) back.focus();
       }
     }
-    const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
+    const any = drawAway() + s.standing.length + s.resolved.length + s.acknowledged.length > 0;
     const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
     ui.emptyAlerts.hidden = note === "";
     text(ui.emptyAlerts, note);
@@ -5562,8 +5644,6 @@ function start() {
       if (more) b.append(" ", el("i", "", more));
       steps.append(el("span", "mute", where), el("span", "", what), b);
     }
-    const guide = el("a", "help", "Help");
-    Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
     const right = d.right.map((s) => {
       const b = danteButton("It is the right one", `right ${s.channel}`, !held, () => change("accepted", "setDanteRoute", ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
       b.title = `${s.stream}: the device that sends it now is the right one, for every channel that has it`;
@@ -5591,7 +5671,7 @@ function start() {
         remove,
       ),
       block("Labels", facts(d.labels.map((l, i) => ({ label: String(i + 1), node: field(l, `Channel ${i + 1}`, "block-label", { ...its, id: i + 1 }, held) })))),
-      block("Once, in Dante Controller", steps, el("p", "quiet", d.help), guide),
+      block("Once, in Dante Controller", steps, el("p", "quiet", d.help), danteGuide()),
     ];
   }
   function blockEdit(t) {
@@ -5907,6 +5987,7 @@ function start() {
     ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    if (able && !able.reachable && able.deviceInfo && able.routes != null) intro.push(toReplace("Replace this computer", d.name, engineId(able)));
     if (able?.identify) {
       const b = el("button", "text", "Identify");
       b.type = "button";
@@ -5928,7 +6009,7 @@ function start() {
         ch.disabled = true;
         ch.title = op;
       }
-      const addr = el("span", "");
+      const addr = el("span", "send-to");
       const to = able?.routes && x.destination !== NONE ? field(x.destination, `${x.name} address`, "send-address", { id: String(x.id), name: x.name }, op) : el("span", "", x.destination);
       addr.append(to, document.createTextNode(" "));
       const again = el("button", "text", "New");
@@ -5942,6 +6023,12 @@ function start() {
         again.title = op;
       }
       addr.append(again);
+      const sdp = el("button", "text", "SDP");
+      sdp.type = "button";
+      sdp.dataset.focus = "sdp";
+      sdp.dataset.id = String(x.id);
+      sdp.setAttribute("aria-label", `Stream description of ${x.name}`);
+      sdp.setAttribute("aria-expanded", String(sdpOf === `${d.id} ${x.id}`));
       const pick = el("span", "picks-inline");
       x.inputs.forEach((input, i) => {
         const k = i + 1;
@@ -5980,9 +6067,17 @@ function start() {
         addr,
         checkbox(x.on, `${x.name} on`, "send-on", { id: String(x.id), name: x.name }, op),
         { text: x.words, problem: x.problem },
+        x.sdp ? sdp : NONE,
       ];
     });
-    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)];
+    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State", "Description"], sendRows) : el("p", "empty", NONE)];
+    const open = d.sends.find((x) => x.sdp && sdpOf === `${d.id} ${x.id}`);
+    if (open) {
+      const copy = el("button", "text", "Copy");
+      copy.type = "button";
+      copy.dataset.focus = "sdp-copy";
+      sendParts.push(sdpForm(`Stream description (SDP) of ${open.name}`, open.sdp, true, copy));
+    }
     if (d.inputs.length) {
       const form = el("p", "new-send");
       const name = field(newSend.name, "New send name", "new-send-name", {}, op);
@@ -6057,11 +6152,20 @@ function start() {
         if (!op) p.append(...settleNodes(d.id, x.id, x.name, x.settle));
         return p;
       });
+    const add = el("button", "text", "Add");
+    add.type = "button";
+    add.dataset.edit = "sdp-add";
+    add.setAttribute("aria-label", "Add the stream described");
+    add.disabled = Boolean(op);
+    const its = pasted.key === d.id ? pasted : { text: "", why: "" };
+    const paste = sdpForm("Paste a stream description (SDP)", its.text, Boolean(op), add, its.why);
+    if (op) add.title = paste.firstChild.title = op;
     parts.push(
       block(
         "Receives",
         d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
         ...replaced,
+        paste,
       ),
     );
     const ports = (all, dir) => {
@@ -6118,11 +6222,69 @@ function start() {
     parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
     return parts;
   }
-  function hostView(d) {
+  let sdpOf = "";
+  let pasted = { key: "", text: "", why: "" };
+  function sdpForm(label, text, fixed, button, why = "") {
+    const form = el("div", "sdp");
+    const field = el("textarea");
+    Object.assign(field, { value: text, readOnly: fixed, placeholder: label, spellcheck: false, rows: text ? 8 : 2 });
+    field.setAttribute("aria-label", label);
+    if (button.dataset.edit) field.dataset.edit = "sdp-text";
+    else field.dataset.focus = "sdp-own";
+    form.append(field, button);
+    if (why) form.append(el("p", "problem", why));
+    return form;
+  }
+  function sdpPress(b) {
+    const key = openEngine();
+    const field = b.parentElement.querySelector("textarea");
+    if (b.dataset.focus === "sdp") {
+      const its = `${key} ${b.dataset.id}`;
+      sdpOf = sdpOf === its ? "" : its;
+    } else if (b.dataset.focus === "sdp-copy") {
+      field.select();
+      const copied = document.execCommand("copy");
+      say(copied ? "Stream description copied" : "Copy · not done: refused by the browser");
+      if (copied) field.blur();
+    } else {
+      if (!needRest()) return;
+      const peer = network.peer(key)?.snapshot();
+      if (!peer) return;
+      const { text } = pasted.key === key ? pasted : { text: "" };
+      const plan = pastePlan(peer, text);
+      pasted = { key, text, why: plan.error ?? "" };
+      if (plan.ops) {
+        act(`${plan.said}: added to the matrix`, network.edit(key, (p) => pastePlan(p, text), "a stream description").then(() => {
+          if (pasted.text === text) pasted = { key: "", text: "", why: "" };
+        }));
+      }
+    }
+    queueDraw();
+  }
+  function danteGuide() {
+    const guide = el("a", "help", "Help");
+    return Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
+  }
+  function danteSteps(v, host) {
+    if (!needRest(queueDraw)) return el("p", "empty", restWords("view"));
+    const list = el("ol", "do src");
+    for (const line of v.core.danteSource(host).split("\n").slice(0, -1)) {
+      const [mark, where, what, value, more, state] = line.split("\t");
+      const li = el("li");
+      const b = el("b", "", value);
+      if (more) b.append(" ", el("i", "", more));
+      const says = el("span", ["mute", "done", "", "bad"][mark], mark === "1" ? `Done · ${state}` : state);
+      li.append(el("span", "mute", where), el("span", "", what), b, says);
+      list.append(li);
+    }
+    return list;
+  }
+  function hostView(v, d) {
     const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
-    const none = el("p", "empty", d.dante ? DANTE_ONLY : NONE);
+    const none = el("p", "empty", d.dante ? DANTE_ONLY_SHORT : NONE);
     return [
       block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts(d.facts)),
+      ...(d.dante ? [block("Receive steps", danteSteps(v, d.key.slice(5)), danteGuide())] : []),
       block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : none),
     ];
   }
@@ -6157,7 +6319,7 @@ function start() {
     if (!moved && down?.held && down.at.closest("#device :is(button, a, label, [type=checkbox])")) return;
     const active = document.activeElement;
     if (moved && active && ui.device.contains(active)) active.blur();
-    else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
+    else if (active && ui.device.contains(active) && ((active.tagName === "INPUT" && active.type === "text") || active.tagName === "TEXTAREA")) return;
     let name = route.id;
     let parts;
     if (route.kind === "engine" && !needRest(queueDraw)) {
@@ -6172,7 +6334,7 @@ function start() {
       name = d?.name || DANTE_OUT;
     } else if (route.kind === "host") {
       const d = hostDetail(network.snapshots(), route.id);
-      parts = hostView(d);
+      parts = hostView(v, d);
       name = d.name;
     } else {
       parts = clockView(v, route.id);
@@ -6413,6 +6575,7 @@ function start() {
   });
   ui.device.addEventListener("input", (ev) => {
     const t = ev.target;
+    if (t.dataset.edit === "sdp-text") pasted = { key: openEngine(), text: t.value, why: "" };
     if (!(t instanceof HTMLInputElement) || t.dataset.edit !== "location") return;
     delete t.dataset.done;
     if (locEdit && locEdit.question) {
@@ -6530,6 +6693,8 @@ function start() {
       });
       return;
     }
+    const sdp = ev.target.closest("button[data-edit='sdp-add'], button[data-focus^='sdp']");
+    if (sdp) return sdpPress(sdp);
     const rm = ev.target.closest("button[data-edit='path2-remove']");
     if (rm) {
       const key = openEngine();
@@ -6574,7 +6739,7 @@ function start() {
     window.scrollTo(0, 0);
   });
   document.addEventListener("keydown", (ev) => {
-    const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    const typing = ev.target instanceof HTMLTextAreaElement || (ev.target instanceof HTMLInputElement && ev.target.type === "text");
     if (ev.key !== "Escape" || typing || (ui.dialog && ui.dialog.open)) return;
     if (traced !== null || listOpen) closeTrace();
     else if (deviceRoute(location.hash)) location.hash = "";
@@ -7042,14 +7207,77 @@ function start() {
       }
     } else linkLive = false;
     linkSum = sum;
+    drawUpdates(v);
     if (!ui.linkPanel.hidden) drawLinkPanel(sum);
+  }
+  const VERSIONS_MS = 60_000;
+  const versionsOf = new Map();
+  let versionsAt = -Infinity;
+  let lookPressed = null;
+  let updates = null;
+  let settingsSig = "";
+  async function readVersions() {
+    versionsAt = now();
+    const all = [...network.peers.values()].filter((p) => p.reachable && p.device !== null);
+    await Promise.all(all.map((p) => p.versionFacts().then((t) => versionsOf.set(p.key, t), () => versionsOf.delete(p.key))));
+  }
+  function drawUpdates(v) {
+    if (!needRest(queueDraw)) return;
+    if (now() - versionsAt >= VERSIONS_MS || ![...versionsOf.keys()].includes(network.homeKey)) {
+      if (now() - versionsAt >= 2000) readVersions().then(queueDraw);
+    }
+    const facts = [...versionsOf].map(([k, t]) => `${k}\u001f${t}\u001e`).join("");
+    updates = JSON.parse(v.core.updates(network.homeKey, Math.floor(Date.now() / 86_400_000), facts));
+    const u = updates;
+    ui.newer.hidden = !u.out || kept("anyway-route-newer-hidden") === u.newest;
+    text($("newer-text"), u.out);
+    ui.settings.hidden = u.on === null;
+    ui.look.checked = lookPressed ?? u.on === true;
+    ui.look.disabled = mode === "locked" || lookPressed !== null;
+    attr(ui.look.parentElement, "title", mode === "locked" ? LOCKED_WHY : u.title);
+    const sig = JSON.stringify([u.label, u.said]);
+    if (sig === settingsSig) return;
+    settingsSig = sig;
+    text($("look-label"), u.label);
+    $("look-said").replaceChildren(...u.said.map((s) => el("p", "quiet", s)));
+  }
+  ui.settings.addEventListener("toggle", () => {
+    versionsAt = -Infinity;
+    queueDraw();
+  });
+  ui.look.addEventListener("change", () => {
+    const on = ui.look.checked;
+    const home = network.peer(network.homeKey);
+    if (!home) return;
+    lookPressed = on;
+    const pressed = home.lookForVersions(on).then(async () => {
+      await new Promise((r) => setTimeout(r, 1200));
+      await readVersions();
+      if (!versionsOf.get(home.key)?.startsWith(on ? "look=on" : "look=off")) throw new Error("the engine is pinned");
+    });
+    act(`${updates.label}: ${on ? "on" : "off"}`, pressed, () => (lookPressed = null));
+  });
+  $("newer-hide").addEventListener("click", () => {
+    keep("anyway-route-newer-hidden", updates.newest);
+    ui.newer.hidden = true;
+  });
+  function updateOrder(u) {
+    const box = el("div", "updates");
+    const list = el("ol");
+    for (const [name, runs, command, note] of u.steps) {
+      const li = el("li");
+      li.append(el("bdi", "", name), ` \u00b7 ${runs}`, command ? el("code", "", command) : el("div", "", note));
+      list.append(li);
+    }
+    box.append(el("p", "", u.order), list);
+    return box;
   }
   let linkSum = null;
   let linkSig = "";
   let linkBuiltAt = -Infinity;
   let linkKeys = "";
   function drawLinkPanel(sum) {
-    const sig = JSON.stringify([sum.count, sum.devices]);
+    const sig = JSON.stringify([sum.count, sum.devices, updates?.steps]);
     const keys = JSON.stringify(sum.devices.map((d) => [d.name, d.gone]));
     if (sig === linkSig && ui.linkPanel.childElementCount) return;
     if (keys !== linkKeys) linkBuiltAt = performance.now();
@@ -7066,7 +7294,7 @@ function start() {
     }
     const head = el("p", "", sum.count);
     if (sum.removeAll) head.append(removeButton(sum.removeAll, sum.removeAll, null));
-    ui.linkPanel.replaceChildren(head, list);
+    ui.linkPanel.replaceChildren(head, list, ...(updates?.steps.length ? [updateOrder(updates)] : []));
   }
   function removeButton(words, label, id) {
     const b = el("button", "text", words);
@@ -7086,11 +7314,12 @@ function start() {
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
   let shownAt = -Infinity;
-  ui.behindShow.addEventListener("click", () => {
-    shownAt = performance.now();
-    openLinkPanel(true);
-    ui.linkSign.focus();
-  });
+  for (const b of [ui.behindShow, ui.newerShow])
+    b.addEventListener("click", () => {
+      shownAt = performance.now();
+      openLinkPanel(true);
+      ui.linkSign.focus();
+    });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !ui.linkPanel.hidden) {
       openLinkPanel(false);
@@ -7102,7 +7331,7 @@ function start() {
     "pointerdown",
     (ev) => {
       linkSwallow = false;
-      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target) || ui.newerShow.contains(ev.target)) return;
       if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;
       ev.preventDefault();

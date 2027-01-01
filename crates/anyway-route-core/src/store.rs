@@ -656,39 +656,8 @@ impl Store {
                 "the patch file could not be read, so it is left alone",
             ));
         }
-        // Written as the version its fields need: 5 with a location, 4 with a virtual card,
-        // else 3. A send to a unicast address is a controller session's, gone with it: never
-        // written.
-        let fixed;
-        let unicast = patch.sends.iter().any(|s| s.is_unicast());
-        let patch = if patch.version == patch.file_version() && !unicast {
-            patch
-        } else {
-            fixed = Patch {
-                version: patch.file_version(),
-                sends: patch
-                    .sends
-                    .iter()
-                    .filter(|s| !s.is_unicast())
-                    .cloned()
-                    .collect(),
-                ..patch.clone()
-            };
-            &fixed
-        };
-        let mut text = toml::to_string_pretty(patch).map_err(io::Error::other)?;
-        text.push_str(&checksum_line(&text));
-        // What the next start would refuse is never written: the last good file stays.
-        if let Err(e) = Patch::parse_file(&text) {
-            let why = match e {
-                ReadError::Contradicts(why) | ReadError::Syntax(why) => why,
-                ReadError::Newer(v) => format!("version {v}"),
-            };
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("it would not be read again ({why}); the last good file is kept"),
-            ));
-        }
+        let text = text_of(patch)?;
+        let as_version = patch.file_version();
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -729,7 +698,7 @@ impl Store {
         // version can be gone back to.
         let mut raised = None;
         if let Some((version, bytes)) = self.frozen_bytes.borrow().as_ref() {
-            if patch.version > *version {
+            if as_version > *version {
                 // One kept before (the file was gone back to, and changed there) is never
                 // touched: this one is kept beside it.
                 let first = with_suffix(&self.path, &format!(".v{version}"));
@@ -743,7 +712,7 @@ impl Store {
                         return Err(e);
                     }
                 }
-                raised = Some((patch.version, old));
+                raised = Some((as_version, old));
             }
         }
         // A second name, not a rename: the patch file must exist at every moment once it has
@@ -791,10 +760,48 @@ impl Store {
             *self.raised.borrow_mut() = raised;
         }
         *self.frozen_bytes.borrow_mut() = (PATCH_VERSION..NEWEST_VERSION)
-            .contains(&patch.version)
-            .then(|| (patch.version, text.into_bytes()));
+            .contains(&as_version)
+            .then(|| (as_version, text.into_bytes()));
         Ok(())
     }
+}
+
+/// The text of a patch file: the patch, and its checksum line. Err: the next start would refuse it.
+pub(crate) fn text_of(patch: &Patch) -> io::Result<String> {
+    // Written as the version its fields need: 5 with a location, 4 with a virtual card,
+    // else 3. A send to a unicast address is a controller session's, gone with it: never
+    // written.
+    let fixed;
+    let unicast = patch.sends.iter().any(|s| s.is_unicast());
+    let patch = if patch.version == patch.file_version() && !unicast {
+        patch
+    } else {
+        fixed = Patch {
+            version: patch.file_version(),
+            sends: patch
+                .sends
+                .iter()
+                .filter(|s| !s.is_unicast())
+                .cloned()
+                .collect(),
+            ..patch.clone()
+        };
+        &fixed
+    };
+    let mut text = toml::to_string_pretty(patch).map_err(io::Error::other)?;
+    text.push_str(&checksum_line(&text));
+    // What the next start would refuse is never written: the last good file stays.
+    if let Err(e) = Patch::parse_file(&text) {
+        let why = match e {
+            ReadError::Contradicts(why) | ReadError::Syntax(why) => why,
+            ReadError::Newer(v) => format!("version {v}"),
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("it would not be read again ({why}); the last good file is kept"),
+        ));
+    }
+    Ok(text)
 }
 
 /// Writes `bytes` to `path` through `<path>.tmp` (synced, then renamed), so the file is whole or

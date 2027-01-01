@@ -5,7 +5,7 @@
 //! changes nothing. Whoever builds one takes its line out here.
 
 use super::*;
-use anyway_control_face::numbers::{device, engine, objects, routes as rt};
+use anyway_control_face::numbers::{device, engine};
 
 #[test]
 fn what_is_not_built_yet_says_so_and_changes_nothing() {
@@ -16,12 +16,8 @@ fn what_is_not_built_yet_says_so_and_changes_nothing() {
     add(&mut p, &mut dev, t, &ep, EpState::Running).unwrap();
     let before = saved(&d);
     let e = engine_ono(&h);
-    let r = objects::ROUTES;
 
     let not = Err::<(), _>(OcaStatus::NotImplemented);
-    assert_eq!(p.call(&mut dev, r, rt::GET_PLACE, &()), not);
-    assert_eq!(p.call(&mut dev, r, rt::GET_PLACE_STATE, &()), not);
-    assert_eq!(p.call(&mut dev, r, rt::SET_PLACE_PLAYS, &(true,)), not);
     assert_eq!(p.call(&mut dev, x, device::GET_REPORT, &()), not);
     let page = (0u32, 10u16);
     assert_eq!(p.call(&mut dev, e, engine::GET_CLOCKS_HEARD, &page), not);

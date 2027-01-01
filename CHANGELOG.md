@@ -9,6 +9,22 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a Dante source in steps
+
+- **"Receive steps"** on a Dante device's page: what to set in Dante Controller so that it can be received, and the route,
+  one step after the other. A step is done only when an engine has seen it: the device found, its AES67 flow announced,
+  its route playing. AES67 mode and the restart say "Not visible from here".
+- **No real Dante device has been tried** with these steps.
+
+### Added: a stream's description (SDP), copied and pasted
+
+- **"SDP"** at a send on its device's page shows its description, and "Copy" copies it: for devices that do not find the send
+  by themselves.
+- **A description can be pasted** under "Receives" of a device: the stream is then in the matrix with all its channels,
+  though nobody announces it, for that device alone. A text that cannot be read is refused with the line and the fault.
+- **Changed:** a stream under "Not found" shows all the channels its description has, not only those routed. A pasted one
+  stands there too, also while it plays: nobody announces it.
+
 ### Changed: a USB card's inputs are sent sooner on Linux
 
 - **Changed:** the inputs of a USB sound card that is opened directly (`--card device --input-device hw:...`) are sent 12 ms
@@ -21,6 +37,41 @@ listed at its end.
   had. An engine of an older version plays 4 ms later than one of this: update those that play together.
 - **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until
   now. The device's page shows it: "Input delay", "12 ms".
+
+### Added: a headless box in one command
+
+- **`sudo anyway-route headless`** sets up a computer nobody logs in to (Linux with systemd): the engine runs from the
+  computer's start, a frozen computer is started again by its hardware watchdog, the journal stays in memory, security updates
+  come in and stop nothing. An engine that ran as your own service is taken along with its routes, name and device ID. No
+  sound card unless you ask (`--card`). `--undo` puts back what was there. (docs/service.md, "A headless box")
+- **With no login at all:** a cloud-init file for Ubuntu Server, on a Raspberry Pi or any computer: it installs Anyway Route at the
+  first start and names the box `anyway-` and four characters of its hardware address. Tested in containers, not yet on a Raspberry Pi.
+
+### Added: is there a newer version?
+
+- **One computer of a system asks anyway.audio once a day** which version is the newest, through the system's `curl`. It sends
+  nothing about you, and nothing is downloaded or installed. The page then says "0.1.0-beta.6 is out. This system runs
+  0.1.0-beta.5." Off for the whole system: Settings on the page, "Look for new versions". Off for one computer:
+  `--no-version-check`. A program you built yourself never asks. (docs/service.md)
+- **Which computer first:** the details at the page's header give the order of updating and what to type on each: the
+  engine that sends the Dante lines last.
+- AES70: two objects, `Version Check` and `Newest Version`; the announcement has the keys `look=` and `newest=`.
+
+### Added: replace a broken computer
+
+- **"Replace a computer"**, in Sets on the page: choose the broken computer and a new one, press Replace. The new one gets the
+  name, location, sends with their addresses, routes, channel names, PTP role and Dante output blocks' place of the old
+  one, and its device ID, so the routes of all others go on. It keeps its own sound device and start options.
+- **Nobody has to have saved anything:** every engine keeps a copy of every other one, a minute old at most. "Save system" puts
+  the whole system in one file, and "Load system" reads it.
+- **Nothing that plays is stopped:** a computer with a route or more than one send is not taken as the new one, and the place of a computer
+  that still answers or sends is not given away.
+- **When the old computer comes back** it stays silent, sends nothing, and says so (alert 53, with the address of the one that
+  has its place). A person chooses "Play here" or "New identity" on it.
+- **Changed:** an engine looks for 1.5 s, at each start, whether another computer has its place, before it sends or plays. Not with
+  `--no-announce` or without DNS-SD.
+- **Not changed by it:** a list of trusted PTP leaders that names the old computer's clock. Change it by hand.
+- **New over AES70:** GetPlace, TakePlace, GetPlaceState and SetPlacePlays (AnywayRoutes 3.6 to 3.9), device states 5 to 7, alert 53.
 
 ### Added: Ready check
 

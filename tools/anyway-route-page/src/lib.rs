@@ -10,12 +10,15 @@
 pub use anyway_control_web::*;
 
 pub mod answers;
+pub mod dante_source;
 pub mod input;
 mod out;
+pub mod paste;
 pub mod peer;
 pub mod ready;
 pub mod route;
 pub mod sets;
+pub mod updates;
 
 #[cfg(test)]
 mod tests;

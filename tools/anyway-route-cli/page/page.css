@@ -275,6 +275,38 @@ header.top .right > button {
   margin-left: calc(2 * var(--u));
 }
 
+/* The order of updating, with what to type. */
+.updates {
+  margin-top: var(--u);
+  border-top: 1px solid var(--fg);
+  padding-top: var(--u);
+}
+
+#newer-hide {
+  margin-left: var(--u);
+}
+
+.link-panel .updates p {
+  font-weight: 400;
+}
+
+.updates ol {
+  margin: 0;
+  padding-left: calc(3 * var(--u));
+}
+
+.link-panel .updates li {
+  display: list-item;
+  margin-top: var(--u);
+  white-space: normal;
+}
+
+.updates code {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 /* A device's own text reads in its own direction, and turns none of ours. */
 .link .who,
 .fold-name,
@@ -1863,6 +1895,36 @@ button.grip {
   color: var(--mute);
 }
 
+/* The steps of a Dante source: numbered, each with what an engine sees of it under it. */
+.do.src {
+  display: block;
+  list-style: none;
+  padding: 0;
+  counter-reset: step;
+}
+
+.do.src li {
+  display: grid;
+  grid-template-columns: calc(3 * var(--u)) calc(25 * var(--u)) calc(27 * var(--u)) minmax(0, 1fr);
+  column-gap: calc(2 * var(--u));
+  padding: var(--u) 0;
+  border-bottom: 1px solid var(--line);
+  counter-increment: step;
+  overflow-wrap: anywhere;
+}
+
+.do.src li::before {
+  content: counter(step);
+}
+
+.do.src li > :last-child {
+  grid-column: 3 / -1;
+}
+
+.do.src .bad {
+  color: var(--red);
+}
+
 .blk-row select,
 .callout.form select {
   border: 0;
@@ -1928,6 +1990,16 @@ button.grip {
 
   .do > b {
     margin-bottom: 12px;
+  }
+
+  .do.src li {
+    grid-template-columns: calc(3 * var(--u)) minmax(0, 1fr);
+    column-gap: 0;
+  }
+
+  .do.src li > *,
+  .do.src li > :last-child {
+    grid-column: 2 / -1;
   }
 
   #dante-body button,
@@ -2247,6 +2319,17 @@ table.grid select.problem {
   color: var(--red);
 }
 
+/* A send's address and New: the address gives way, New stays clear of the column after it. */
+.send-to {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.send-to input {
+  min-width: 0;
+}
+
 /* A new send: name, channels, first input, Add, on one line under the sends. */
 p.new-send {
   margin: var(--u) 0 0;
@@ -2259,6 +2342,30 @@ p.new-send {
 
 p.new-send input.edit {
   width: calc(24 * var(--u));
+}
+
+/* A stream's description: as it is, in a field, with its button and what refuses it under it. */
+.sdp {
+  margin: var(--u) 0 0;
+  max-width: calc(80 * var(--u));
+}
+
+.sdp textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--line);
+  padding: var(--u);
+  background: none;
+  color: var(--fg);
+  font: 13px/20px ui-monospace, monospace;
+  resize: vertical;
+}
+
+.sdp .problem {
+  margin: 0;
+  color: var(--red);
+  overflow-wrap: anywhere;
 }
 
 input[type="checkbox"] {

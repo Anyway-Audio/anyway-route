@@ -33,6 +33,7 @@ pub mod place;
 pub mod profile;
 pub mod reach;
 pub mod read;
+pub mod replace;
 pub mod resolve;
 pub mod running;
 #[cfg(test)]
@@ -43,5 +44,6 @@ pub mod speakers;
 pub mod store;
 pub mod system;
 pub mod unit;
+pub mod versions;
 pub mod view;
 pub mod words;

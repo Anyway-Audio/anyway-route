@@ -4,7 +4,7 @@
 #
 # Builds the routing page into one directory, for
 #   anyway-route run --interface <address> --web <port> --page DIR
-# The page's own index.html, page.css, page.mjs and favicon.svg (page/), and beside them
+# The page's own index.html, page.css, page.mjs, replace.mjs and favicon.svg (page/), and beside them
 # anyway-control-web's WebAssembly module and its wasm-bindgen glue
 # (anyway_control_web_bg.wasm, anyway_control_web.js; --target web), built
 # from tools/anyway-route-page; and a gzipped copy of each (name.gz,
@@ -46,7 +46,7 @@
 # laptop, another Linux machine, and a build host of another kind, Alpine's musl; a Mac is to
 # be checked).
 #
-# Only the fourteen names it writes are removed and written in DIR; a DIR holding
+# Only the sixteen names it writes are removed and written in DIR; a DIR holding
 # anything else is refused, and so is a symbolic link. Needs the target
 # wasm32-unknown-unknown (rustup target add wasm32-unknown-unknown), the
 # wasm-bindgen CLI of the version in Cargo.lock
@@ -58,13 +58,13 @@ set -euo pipefail
 here="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
-NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
+NAMES=(index.html page.css page.mjs replace.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
 # The module's exports that are not part of the first load: the device page, the trace, the signal
 # tree, the Dante output blocks (the list, one opened, a new order), the
 # list of what waits for TAKE, a take as one call and its answer, and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
 # calling one before the page has loaded that part traps (page.mjs: REST_EXPORTS, needRest).
 # Moving a name here is a change to the page as well: page.mjs must load the rest before it.
-REST_EXPORTS=(lock_list lock_ready lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_blockView routeview_blockOrder routeview_traceView routeview_tree locationParse locationQuestion locationSuggest)
+REST_EXPORTS=(lock_list lock_ready lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_danteSource routeview_blockView routeview_blockOrder routeview_traceView routeview_tree routeview_updates locationParse locationQuestion locationSuggest pastePlan)
 # The Binaryen release the module is split with: another version gives other bytes.
 binaryen_version=133
 # The toolchain the page is built with: the workspace's rust-version, so that
@@ -82,8 +82,9 @@ embedded="$root/tools/anyway-route-cli/page"
 #   2026-12-25: the reading of the device core's answers moved here from page.mjs (330,767 before,
 #   332,838 with it), and room for the next. 346,000 since 2026-12-26: a computer's sound outputs
 #   in the matrix (339,166 before, 342,647 with them). 348,500 since 2027-01-01: "Ready check"
-#   (345,708 before, 346,545 with it).
-wasm_gzip_max=348500
+#   (345,708 before, 346,545 with it). 349,300 since 2027-01-01: Dante source, SDP and the newest
+#   version (348,527 with them). The owner's limit is 350,000: the next one moves something out first.
+wasm_gzip_max=349300
 # The most both parts may weigh together, gzipped (the first load and
 # anyway_control_web_rest.wasm.gz): what an engine's binary carries and a browser that opens
 # every screen fetches. Splitting must not hide growth in the part loaded later.
@@ -95,8 +96,10 @@ wasm_gzip_max=348500
 # 400,000 since 2026-12-29: Dante output blocks (390,860 before, 391,227 with them); set to the
 # measured total when the page task ends. 432,000 since 2026-12-31: the saved sets, and a take as one
 # call (396,474 before the sets, 427,457 with them, all of it in the part loaded later). 440,000 since
-# 2027-01-01: "Ready check" (429,036 before, 434,730 with it).
-wasm_total_gzip_max=440000
+# 2027-01-01: "Ready check" (429,036 before, 434,730 with it). 446,000 since 2027-01-01: a Dante
+# source in steps, and a stream's description pasted, whose reader comes along (442,843 with them).
+# 452,000 since 2027-01-01: the newest version and the order of updating (446,832 with them).
+wasm_total_gzip_max=452000
 # The most page.mjs may weigh, gzipped (page.mjs.gz as built into the program): it is in the
 # first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
 # so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when
@@ -370,7 +373,7 @@ sha() {
 }
 # How it is split is part of it (the tool's release, and the functions moved): the same source
 # split otherwise is another build.
-page_id="$( (cd page && sha index.html page.css page.mjs favicon.svg) | cat - <(cd "$pkg" && sha anyway_control_web.js anyway_control_web_bg.wasm) <(printf 'binaryen %s\n' "$binaryen_version") <(cd "$split" && sha rest.names) | sha | cut -c1-16)"
+page_id="$( (cd page && sha index.html page.css page.mjs replace.mjs favicon.svg) | cat - <(cd "$pkg" && sha anyway_control_web.js anyway_control_web_bg.wasm) <(printf 'binaryen %s\n' "$binaryen_version") <(cd "$split" && sha rest.names) | sha | cut -c1-16)"
 case "$page_id" in
     *[!0-9a-f]* | "") echo "error: the page's ID could not be worked out" >&2; exit 1 ;;
 esac
@@ -396,6 +399,8 @@ cp -- page/page.css page/favicon.svg "$out/"
 CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
 "$target_dir/release/page-gzip" --no-comments page/page.mjs |
     sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" >"$out/page.mjs"
+# A screen of its own, fetched when it is opened: not in the first load.
+"$target_dir/release/page-gzip" --no-comments page/replace.mjs >"$out/replace.mjs"
 sed "s/^<meta name=\"anyway-page\" content=\"\">\$/<meta name=\"anyway-page\" content=\"$page_id\">/" page/index.html >"$out/index.html"
 cp -- "$split/first.wasm" "$out/anyway_control_web_bg.wasm"
 cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"

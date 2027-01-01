@@ -59,7 +59,7 @@ pub const SHOW: &str = "Show";
 
 /// The most characters of a version the list shows: it is the device's own text, and the name
 /// beside it has to keep its room.
-const VERSION_SHOWN: usize = 32;
+pub(super) const VERSION_SHOWN: usize = 32;
 
 /// The button that takes one gone device away, and the one for all of them.
 pub const REMOVE: &str = "Remove";

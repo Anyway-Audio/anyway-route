@@ -1053,6 +1053,10 @@ export function nameProblem(name) {
 
 const NOT_READ = "this engine has not been read yet; try again in a moment";
 const NOT_SENT = "no answer: nothing was sent";
+/** The alert of a computer whose place another one has (docs/aes70.md). */
+const PLACE_TAKEN = 53;
+/** How long a computer has not answered before the alerts say so: one that only starts again is back by then. */
+const AWAY_MS = 30000;
 const STALE = "this engine's state is being read again; try again in a moment";
 
 /**
@@ -1062,6 +1066,15 @@ const STALE = "this engine's state is being read again; try again in a moment";
  */
 export function routePlan(peer, { name, destination, shared, channel, output }, on) {
   return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", Boolean(shared), u16(channel), u16(output), Boolean(on)));
+}
+
+/**
+ * What a stream's description (SDP) pasted for an engine becomes: `{ops, said}` or `{error}`, which
+ * names the line (view::paste). In the module's second part. No more of it is read than shows that
+ * it is too long.
+ */
+export function pastePlan(peer, text) {
+  return JSON.parse(core.pastePlan(asCore(peer), String(text ?? "").slice(0, 8192)));
 }
 
 /**
@@ -1792,7 +1805,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "routeview_updates", "locationParse", "locationQuestion", "locationSuggest", "pastePlan"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -3092,6 +3105,17 @@ export class Peer {
     return this.raw(this.identify, 4, 2, 1, Uint8Array.of(1));
   }
 
+  /** What is known of a newer version, a line for each fact; "": it does not say (OcaStringSensor GetReading, 5.1). */
+  versionFacts() {
+    const ono = this.findRole("Newest Version");
+    return ono === null ? Promise.resolve("") : this.raw(ono, 5, 1, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
+  }
+
+  /** The system's switch "Look for new versions" (OcaBooleanActuator SetSetting, 5.2). */
+  lookForVersions(on) {
+    return this.raw(this.findRole("Version Check"), 5, 2, 1, Uint8Array.of(on ? 1 : 0));
+  }
+
   /**
    * A method of AnywayEngine (ENGINE_CALLS) with raw inputs; resolves when the engine has done
    * it, after `then` (what to read again).
@@ -4032,6 +4056,10 @@ function start() {
     behind: $("behind"),
     behindText: $("behind-text"),
     behindShow: $("behind-show"),
+    settings: $("settings"),
+    look: $("look"),
+    newer: $("newer"),
+    newerShow: $("newer-show"),
     dante: $("dante-out"),
     danteBody: $("dante-body"),
     danteGo: $("dante-go"),
@@ -4047,6 +4075,7 @@ function start() {
     device: $("device"),
     alertsResolved: $("alerts-resolved"),
     alertsTools: $("alerts-tools"),
+    alertsAway: $("alerts-away"),
     alertsClear: $("alerts-clear"),
     alertsAcked: $("alerts-acked"),
     alertsAckedList: $("alerts-acked-list"),
@@ -6012,9 +6041,31 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
+  // Replace a computer: a module of its own (replace.mjs), fetched when it is first opened.
+  let replacing = null;
+  let replaceWords = "";
+  /** `broken`: the device ID of the computer that is chosen as the broken one. */
+  function openReplace(broken = "") {
+    traced = null;
+    setsAt = { at: "replace" };
+    replaceWords = "Loading …";
+    drawTrace();
+    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
+      () => replacing.open(broken),
+      () => {
+        replaceWords = "Not loaded: no connection to the engine of this page.";
+        queueDraw();
+      },
+    );
+  }
+  function replaceView() {
+    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  }
   /** What the panel shows of the sets, and how it is drawn (`nodes`). */
   function setsView() {
     if (setsAt.at === "ready") return readyView();
+    if (setsAt.at === "replace") return replaceView();
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     // One that went away keeps none for now; back again, its list is read anew.
     const there = setsPeers();
@@ -6088,6 +6139,11 @@ function start() {
       return sel;
     };
     const s = setsAt;
+    if (at === "replace") {
+      if (d) replacing.nodes(d, { steps, button, tools, out });
+      else out.push(el("p", "sub", replaceWords));
+      return out;
+    }
     if (s.error) out.push(el("p", "problem", s.error));
     if (at === "ready") {
       const [verdict, seen, dante, ...lines] = d;
@@ -6117,6 +6173,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
+      tools(button("Replace a computer", () => openReplace(), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
@@ -6641,6 +6698,49 @@ function start() {
     return [...button(settle.words, settle.says, false), ...(settle.right ? button(settle.right, "", true) : [])];
   }
 
+  /** A button that leads to "Replace a computer", beside the matrix. */
+  function toReplace(words, name, broken) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.dataset.replace = broken;
+    b.setAttribute("aria-label", `${words}: ${name}`);
+    b.addEventListener("click", () => {
+      location.hash = "#";
+      openReplace(broken);
+    });
+    return b;
+  }
+
+  /** The computers this page has read and that have not answered for `AWAY_MS`: `[{id, name, since}]`. */
+  const awaySince = new Map();
+  let awaySig = "";
+  function away() {
+    const gone = [...network.peers.values()].filter((p) => !p.reachable && p.deviceInfo && p.identity?.name && p.routes != null);
+    const here = new Set([...network.peers.values()].filter((p) => p.reachable).map(engineId));
+    for (const k of awaySince.keys()) if (!gone.some((p) => p.key === k)) awaySince.delete(k);
+    for (const p of gone) if (!awaySince.has(p.key)) awaySince.set(p.key, Date.now());
+    // One whose place another computer has now is replaced already.
+    return gone.filter((p) => !here.has(engineId(p)) && Date.now() - awaySince.get(p.key) >= AWAY_MS).map((p) => ({ id: engineId(p), name: p.identity.name, since: awaySince.get(p.key) }));
+  }
+  function drawAway() {
+    const list = away();
+    const sig = JSON.stringify(list);
+    if (sig === awaySig) return list.length;
+    awaySig = sig;
+    const at = document.activeElement?.dataset?.replace;
+    ui.alertsAway.replaceChildren(
+      ...list.map((d) => {
+        const li = el("li", "alert");
+        const what = el("span", "what", "No answer ");
+        what.append(toReplace("Replace", d.name, d.id));
+        li.append(el("span", "level", "AWAY"), el("span", "who", d.name), what, el("span", "when", formatHeard(d.since)));
+        return li;
+      }),
+    );
+    if (at) byData(ui.alertsAway, "button[data-replace]", { replace: at })?.focus();
+    return list.length;
+  }
+
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -6659,6 +6759,7 @@ function start() {
     } else what.textContent = a.text;
     // It changes the engine: not in Locked.
     if (a.settle && !ended && mode !== "locked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
+    if (!ended && (network.peer(a.engineKey)?.alerts ?? []).some((x) => x.kind === PLACE_TAKEN && x.text === a.text)) what.append(" ", toReplace("Play here or new identity", a.engine, ""));
     if (a.movesSpeakers && !ended && mode !== "locked") {
       const { id, ops, words } = a.movesSpeakers;
       const b = el("button", "text", words);
@@ -6703,7 +6804,7 @@ function start() {
         if (back) back.focus();
       }
     }
-    const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
+    const any = drawAway() + s.standing.length + s.resolved.length + s.acknowledged.length > 0;
     // A note (an engine that does not report alerts) is said whatever is listed.
     const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
     ui.emptyAlerts.hidden = note === "";
@@ -7148,8 +7249,6 @@ function start() {
       if (more) b.append(" ", el("i", "", more));
       steps.append(el("span", "mute", where), el("span", "", what), b);
     }
-    const guide = el("a", "help", "Help");
-    Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
     // Another device in a source's place: the source given again as it is.
     const right = d.right.map((s) => {
       const b = danteButton("It is the right one", `right ${s.channel}`, !held, () => change("accepted", "setDanteRoute", ["h", s.channel], ["s", s.stream], ["s", s.origin], ["Q", s.session], ["h", s.from]));
@@ -7178,7 +7277,7 @@ function start() {
         remove,
       ),
       block("Labels", facts(d.labels.map((l, i) => ({ label: String(i + 1), node: field(l, `Channel ${i + 1}`, "block-label", { ...its, id: i + 1 }, held) })))),
-      block("Once, in Dante Controller", steps, el("p", "quiet", d.help), guide),
+      block("Once, in Dante Controller", steps, el("p", "quiet", d.help), danteGuide()),
     ];
   }
 
@@ -7540,6 +7639,7 @@ function start() {
     ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    if (able && !able.reachable && able.deviceInfo && able.routes != null) intro.push(toReplace("Replace this computer", d.name, engineId(able)));
     if (able?.identify) {
       const b = el("button", "text", "Identify");
       b.type = "button";
@@ -7562,7 +7662,7 @@ function start() {
         ch.disabled = true;
         ch.title = op;
       }
-      const addr = el("span", "");
+      const addr = el("span", "send-to");
       const to = able?.routes && x.destination !== NONE ? field(x.destination, `${x.name} address`, "send-address", { id: String(x.id), name: x.name }, op) : el("span", "", x.destination);
       addr.append(to, document.createTextNode(" "));
       const again = el("button", "text", "New");
@@ -7576,6 +7676,12 @@ function start() {
         again.title = op;
       }
       addr.append(again);
+      const sdp = el("button", "text", "SDP");
+      sdp.type = "button";
+      sdp.dataset.focus = "sdp";
+      sdp.dataset.id = String(x.id);
+      sdp.setAttribute("aria-label", `Stream description of ${x.name}`);
+      sdp.setAttribute("aria-expanded", String(sdpOf === `${d.id} ${x.id}`));
       // Its pick: the input each of its channels carries, one select a channel.
       const pick = el("span", "picks-inline");
       x.inputs.forEach((input, i) => {
@@ -7615,9 +7721,18 @@ function start() {
         addr,
         checkbox(x.on, `${x.name} on`, "send-on", { id: String(x.id), name: x.name }, op),
         { text: x.words, problem: x.problem },
+        // Only while the send is open.
+        x.sdp ? sdp : NONE,
       ];
     });
-    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)];
+    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State", "Description"], sendRows) : el("p", "empty", NONE)];
+    const open = d.sends.find((x) => x.sdp && sdpOf === `${d.id} ${x.id}`);
+    if (open) {
+      const copy = el("button", "text", "Copy");
+      copy.type = "button";
+      copy.dataset.focus = "sdp-copy";
+      sendParts.push(sdpForm(`Stream description (SDP) of ${open.name}`, open.sdp, true, copy));
+    }
     // A new send, of channels picked from the inputs: its name, how many, and the first input
     // (the rest follow it; each is picked again above).
     if (d.inputs.length) {
@@ -7699,11 +7814,20 @@ function start() {
         if (!op) p.append(...settleNodes(d.id, x.id, x.name, x.settle));
         return p;
       });
+    const add = el("button", "text", "Add");
+    add.type = "button";
+    add.dataset.edit = "sdp-add";
+    add.setAttribute("aria-label", "Add the stream described");
+    add.disabled = Boolean(op);
+    const its = pasted.key === d.id ? pasted : { text: "", why: "" };
+    const paste = sdpForm("Paste a stream description (SDP)", its.text, Boolean(op), add, its.why);
+    if (op) add.title = paste.firstChild.title = op;
     parts.push(
       block(
         "Receives",
         d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
         ...replaced,
+        paste,
       ),
     );
 
@@ -7769,11 +7893,80 @@ function start() {
     return parts;
   }
 
-  function hostView(d) {
+  /** The send whose description is open, "engine id", and the one pasted for an engine, kept across draws. */
+  let sdpOf = "";
+  let pasted = { key: "", text: "", why: "" };
+
+  /** A description as text in a field of its own, never as part of the page; a button, and why it is refused. */
+  function sdpForm(label, text, fixed, button, why = "") {
+    const form = el("div", "sdp");
+    const field = el("textarea");
+    Object.assign(field, { value: text, readOnly: fixed, placeholder: label, spellcheck: false, rows: text ? 8 : 2 });
+    field.setAttribute("aria-label", label);
+    if (button.dataset.edit) field.dataset.edit = "sdp-text";
+    else field.dataset.focus = "sdp-own";
+    form.append(field, button);
+    if (why) form.append(el("p", "problem", why));
+    return form;
+  }
+
+  /** The press of one of the buttons beside a description. */
+  function sdpPress(b) {
+    const key = openEngine();
+    const field = b.parentElement.querySelector("textarea");
+    if (b.dataset.focus === "sdp") {
+      const its = `${key} ${b.dataset.id}`;
+      sdpOf = sdpOf === its ? "" : its;
+    } else if (b.dataset.focus === "sdp-copy") {
+      // (navigator.clipboard is not there on a page of plain http.)
+      field.select();
+      const copied = document.execCommand("copy");
+      say(copied ? "Stream description copied" : "Copy · not done: refused by the browser");
+      if (copied) field.blur();
+    } else {
+      if (!needRest()) return;
+      const peer = network.peer(key)?.snapshot();
+      if (!peer) return;
+      const { text } = pasted.key === key ? pasted : { text: "" };
+      const plan = pastePlan(peer, text);
+      pasted = { key, text, why: plan.error ?? "" };
+      if (plan.ops) {
+        act(`${plan.said}: added to the matrix`, network.edit(key, (p) => pastePlan(p, text), "a stream description").then(() => {
+          if (pasted.text === text) pasted = { key: "", text: "", why: "" };
+        }));
+      }
+    }
+    queueDraw();
+  }
+
+  /** What to do in Dante Controller, and a way to read more. */
+  function danteGuide() {
+    const guide = el("a", "help", "Help");
+    return Object.assign(guide, { href: DANTE_HELP, target: "_blank", rel: "noopener" });
+  }
+
+  /** A Dante device to be received, in steps (view::dante_source): what is done, an engine reports. */
+  function danteSteps(v, host) {
+    if (!needRest(queueDraw)) return el("p", "empty", restWords("view"));
+    const list = el("ol", "do src");
+    for (const line of v.core.danteSource(host).split("\n").slice(0, -1)) {
+      const [mark, where, what, value, more, state] = line.split("\t");
+      const li = el("li");
+      const b = el("b", "", value);
+      if (more) b.append(" ", el("i", "", more));
+      const says = el("span", ["mute", "done", "", "bad"][mark], mark === "1" ? `Done · ${state}` : state);
+      li.append(el("span", "mute", where), el("span", "", what), b, says);
+      list.append(li);
+    }
+    return list;
+  }
+
+  function hostView(v, d) {
     const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
-    const none = el("p", "empty", d.dante ? DANTE_ONLY : NONE);
+    const none = el("p", "empty", d.dante ? DANTE_ONLY_SHORT : NONE);
     return [
       block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts(d.facts)),
+      ...(d.dante ? [block("Receive steps", danteSteps(v, d.key.slice(5)), danteGuide())] : []),
       block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : none),
     ];
   }
@@ -7813,7 +8006,7 @@ function start() {
     // A field being edited is not replaced under the person.
     const active = document.activeElement;
     if (moved && active && ui.device.contains(active)) active.blur();
-    else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
+    else if (active && ui.device.contains(active) && ((active.tagName === "INPUT" && active.type === "text") || active.tagName === "TEXTAREA")) return;
     let name = route.id;
     let parts;
     if (route.kind === "engine" && !needRest(queueDraw)) {
@@ -7829,7 +8022,7 @@ function start() {
       name = d?.name || DANTE_OUT;
     } else if (route.kind === "host") {
       const d = hostDetail(network.snapshots(), route.id);
-      parts = hostView(d);
+      parts = hostView(v, d);
       name = d.name;
     } else {
       parts = clockView(v, route.id);
@@ -8086,6 +8279,7 @@ function start() {
   });
   ui.device.addEventListener("input", (ev) => {
     const t = ev.target;
+    if (t.dataset.edit === "sdp-text") pasted = { key: openEngine(), text: t.value, why: "" };
     if (!(t instanceof HTMLInputElement) || t.dataset.edit !== "location") return;
     delete t.dataset.done;
     // Typed again: the question asked of the last text goes.
@@ -8216,6 +8410,8 @@ function start() {
       });
       return;
     }
+    const sdp = ev.target.closest("button[data-edit='sdp-add'], button[data-focus^='sdp']");
+    if (sdp) return sdpPress(sdp);
     const rm = ev.target.closest("button[data-edit='path2-remove']");
     if (rm) {
       const key = openEngine();
@@ -8260,7 +8456,7 @@ function start() {
     window.scrollTo(0, 0);
   });
   document.addEventListener("keydown", (ev) => {
-    const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    const typing = ev.target instanceof HTMLTextAreaElement || (ev.target instanceof HTMLInputElement && ev.target.type === "text");
     if (ev.key !== "Escape" || typing || (ui.dialog && ui.dialog.open)) return;
     if (traced !== null || listOpen) closeTrace();
     else if (deviceRoute(location.hash)) location.hash = "";
@@ -8780,7 +8976,77 @@ function start() {
       }
     } else linkLive = false;
     linkSum = sum;
+    drawUpdates(v);
     if (!ui.linkPanel.hidden) drawLinkPanel(sum);
+  }
+
+  // --- is there a newer version, and the order of updating (docs/service.md; the words are the core's)
+
+  const VERSIONS_MS = 60_000;
+  /** What each engine says, by key, and when all were last asked. */
+  const versionsOf = new Map();
+  let versionsAt = -Infinity;
+  /** The switch as a person just pressed it, until the engine has said what became of it. */
+  let lookPressed = null;
+  let updates = null;
+  let settingsSig = "";
+  async function readVersions() {
+    versionsAt = now();
+    const all = [...network.peers.values()].filter((p) => p.reachable && p.device !== null);
+    await Promise.all(all.map((p) => p.versionFacts().then((t) => versionsOf.set(p.key, t), () => versionsOf.delete(p.key))));
+  }
+  function drawUpdates(v) {
+    if (!needRest(queueDraw)) return;
+    if (now() - versionsAt >= VERSIONS_MS || ![...versionsOf.keys()].includes(network.homeKey)) {
+      if (now() - versionsAt >= 2000) readVersions().then(queueDraw);
+    }
+    const facts = [...versionsOf].map(([k, t]) => `${k}\u001f${t}\u001e`).join("");
+    updates = JSON.parse(v.core.updates(network.homeKey, Math.floor(Date.now() / 86_400_000), facts));
+    const u = updates;
+    ui.newer.hidden = !u.out || kept("anyway-route-newer-hidden") === u.newest;
+    text($("newer-text"), u.out);
+    ui.settings.hidden = u.on === null;
+    ui.look.checked = lookPressed ?? u.on === true;
+    ui.look.disabled = mode === "locked" || lookPressed !== null;
+    attr(ui.look.parentElement, "title", mode === "locked" ? LOCKED_WHY : u.title);
+    const sig = JSON.stringify([u.label, u.said]);
+    if (sig === settingsSig) return;
+    settingsSig = sig;
+    text($("look-label"), u.label);
+    $("look-said").replaceChildren(...u.said.map((s) => el("p", "quiet", s)));
+  }
+  ui.settings.addEventListener("toggle", () => {
+    versionsAt = -Infinity;
+    queueDraw();
+  });
+  ui.look.addEventListener("change", () => {
+    const on = ui.look.checked;
+    const home = network.peer(network.homeKey);
+    if (!home) return;
+    lookPressed = on;
+    const pressed = home.lookForVersions(on).then(async () => {
+      // The engine looks at its switch twice a second.
+      await new Promise((r) => setTimeout(r, 1200));
+      await readVersions();
+      if (!versionsOf.get(home.key)?.startsWith(on ? "look=on" : "look=off")) throw new Error("the engine is pinned");
+    });
+    act(`${updates.label}: ${on ? "on" : "off"}`, pressed, () => (lookPressed = null));
+  });
+  $("newer-hide").addEventListener("click", () => {
+    keep("anyway-route-newer-hidden", updates.newest);
+    ui.newer.hidden = true;
+  });
+  /** Which computer first, and what to type there. */
+  function updateOrder(u) {
+    const box = el("div", "updates");
+    const list = el("ol");
+    for (const [name, runs, command, note] of u.steps) {
+      const li = el("li");
+      li.append(el("bdi", "", name), ` \u00b7 ${runs}`, command ? el("code", "", command) : el("div", "", note));
+      list.append(li);
+    }
+    box.append(el("p", "", u.order), list);
+    return box;
   }
 
   let linkSum = null;
@@ -8789,7 +9055,7 @@ function start() {
   let linkBuiltAt = -Infinity;
   let linkKeys = "";
   function drawLinkPanel(sum) {
-    const sig = JSON.stringify([sum.count, sum.devices]);
+    const sig = JSON.stringify([sum.count, sum.devices, updates?.steps]);
     const keys = JSON.stringify(sum.devices.map((d) => [d.name, d.gone]));
     if (sig === linkSig && ui.linkPanel.childElementCount) return;
     // Another line, not only another word in one: what stood under the pointer may be another now.
@@ -8808,7 +9074,7 @@ function start() {
     }
     const head = el("p", "", sum.count);
     if (sum.removeAll) head.append(removeButton(sum.removeAll, sum.removeAll, null));
-    ui.linkPanel.replaceChildren(head, list);
+    ui.linkPanel.replaceChildren(head, list, ...(updates?.steps.length ? [updateOrder(updates)] : []));
   }
   /** Takes a device that is gone off the list, or all of them; the words are the core's. */
   function removeButton(words, label, id) {
@@ -8831,11 +9097,12 @@ function start() {
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
   let shownAt = -Infinity;
-  ui.behindShow.addEventListener("click", () => {
-    shownAt = performance.now();
-    openLinkPanel(true);
-    ui.linkSign.focus();
-  });
+  for (const b of [ui.behindShow, ui.newerShow])
+    b.addEventListener("click", () => {
+      shownAt = performance.now();
+      openLinkPanel(true);
+      ui.linkSign.focus();
+    });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !ui.linkPanel.hidden) {
       openLinkPanel(false);
@@ -8848,7 +9115,7 @@ function start() {
     "pointerdown",
     (ev) => {
       linkSwallow = false;
-      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target) || ui.newerShow.contains(ev.target)) return;
       // The second press of a double one on Show, which has scrolled away, closes nothing.
       if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;

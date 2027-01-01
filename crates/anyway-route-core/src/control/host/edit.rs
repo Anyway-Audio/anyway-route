@@ -226,7 +226,7 @@ pub(crate) fn edit(
             // Whether it is protected matters to who may: the face has asked.
             Change::PutSet { set, .. } => return routes::put_set(core, unix_ms, set),
             Change::TakePlace { place, known } => {
-                return routes::take_place(core, now_ms, unix_ms, place, known)
+                return routes::take_place(core, unix_ms, place, known)
             }
             Change::SetPlacePlays(on) => return routes::set_place_plays(core, unix_ms, on),
             Change::SetLinkOffset { id, us } => {

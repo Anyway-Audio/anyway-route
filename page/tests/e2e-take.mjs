@@ -1194,6 +1194,7 @@ export async function undoes(browser, t) {
   await take();
   await other(ca, "Stand", 1, 2);
   await sleep(900);
+  ok(await button(), "undo: still offered when somebody changed one of them");
   await t.pressOn(browser, "#undo");
   await said(["Stand 1", "Stand 1", "off", "off"], "what somebody changed since stays");
   await until("the word", async () => /^Undone · 1 changed since$/.test((await page.lock()).line)).catch(() => {});

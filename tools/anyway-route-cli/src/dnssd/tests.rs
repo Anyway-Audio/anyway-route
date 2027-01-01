@@ -415,7 +415,7 @@ async fn the_dante_devices_are_told_in_the_same_list_in_the_order_of_name() {
         own_rx,
         dante_rx,
         say,
-        move |list, _| l.lock().unwrap().push(list),
+        (move |list, _| l.lock().unwrap().push(list), |_| ()),
     ));
     events.send(DeviceEvent::Found(tcp("Kitchen", 11))).unwrap();
     settle().await;
@@ -487,7 +487,7 @@ async fn many_devices_at_once_are_told_together() {
         own_rx,
         no_dante(),
         say,
-        move |list, _| t.lock().unwrap().push(list.len()),
+        (move |list, _| t.lock().unwrap().push(list.len()), |_| ()),
     ));
     for i in 0..200u8 {
         let e = DeviceEvent::Found(tcp(&format!("Device {i:03}"), i));
@@ -556,11 +556,14 @@ async fn the_browse_holds_its_list_until_its_own_name_is_known_and_empties_it_wh
         own_rx,
         no_dante(),
         say,
-        move |list, _| {
-            l.lock()
-                .unwrap()
-                .push(list.into_iter().map(|e| e.name).collect())
-        },
+        (
+            move |list, _| {
+                l.lock()
+                    .unwrap()
+                    .push(list.into_iter().map(|e| e.name).collect())
+            },
+            |_| (),
+        ),
     ));
     let names = || lists.lock().unwrap().clone();
 
@@ -733,11 +736,14 @@ async fn an_announcement_whose_thread_panicked_leaves_the_list_free_to_go_on() {
         own_rx,
         no_dante(),
         say,
-        move |list, _| {
-            l.lock()
-                .unwrap()
-                .push(list.into_iter().map(|e| e.name).collect())
-        },
+        (
+            move |list, _| {
+                l.lock()
+                    .unwrap()
+                    .push(list.into_iter().map(|e| e.name).collect())
+            },
+            |_| (),
+        ),
     ));
     events.send(DeviceEvent::Found(tcp("Kitchen", 11))).unwrap();
     settle().await;
@@ -1025,6 +1031,24 @@ async fn two_engines_find_each_others_device_id_and_capabilities() {
     assert_eq!(b_seen.address, "127.0.0.1:42000");
     assert_eq!(b_seen.ws_url, "ws://127.0.0.1:42001/");
 
+    // What B knows of a newer version goes around the same way, and B's own keys stand.
+    let word = Word {
+        asks: true,
+        newest: Some(anyway_route::core::versions::Newest {
+            version: "0.1.0-beta.11".into(),
+            day: 20_819,
+            by: [0xb2; 16],
+        }),
+        ..Word::default()
+    };
+    b.0.say_word(&word);
+    let said = vec![([0xb2; 16], word.clone())];
+    until("A hears B's word", || a.0.words() == said, [&a.3, &b.3]).await;
+    assert!(
+        b.0.words().is_empty(),
+        "A says nothing of it: an older version"
+    );
+
     // B's capabilities change (it serves the page now): updated in place, found by A.
     b_keys.lock().unwrap().caps |= 1 << 3;
     until(
@@ -1034,6 +1058,7 @@ async fn two_engines_find_each_others_device_id_and_capabilities() {
     )
     .await;
     assert_eq!(*b.4.lock().unwrap(), Some(None), "announced as given");
+    assert_eq!(a.0.words(), said, "and B's word is still beside them");
 
     // Keys that cannot be announced (a firmware version not major.minor.build): told, and
     // told again when good keys go out.

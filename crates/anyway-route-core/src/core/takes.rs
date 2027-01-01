@@ -33,7 +33,7 @@ use crate::unit::Unit;
 /// The Takes answered lately, the newest last.
 #[derive(Debug, Default)]
 pub struct Takes {
-    sets: crate::sets::Kept,
+    pub(super) sets: crate::sets::Kept,
     /// Goes up whenever the list of sets changes, the Undos' among them.
     number: u32,
     answers: VecDeque<([u8; 8], TakeAnswerEntry)>,

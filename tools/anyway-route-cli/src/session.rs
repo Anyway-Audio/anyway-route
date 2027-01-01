@@ -36,7 +36,13 @@ pub(super) fn session(
     let clock = program.clock;
     let stop = program.stop.clone();
     let legacy_note = std::mem::take(&mut program.first_lines);
-    let mode = program.storage.mode;
+    // Another computer has this one's place: nothing is played, sent, led or written.
+    let taken_by = program.here.taken_by.clone();
+    let stored_mode = program.storage.mode;
+    let (mode, carried) = match &taken_by {
+        Some(_) => (Mode::Pinned, Some(places::silent_patch(&path))),
+        None => (stored_mode, carried),
+    };
     // The program's hold on the store (taken before anything else, in `run`), shared with
     // this session's engine; where it could not be taken then, tried again now.
     if program.store_held.is_none() {
@@ -74,7 +80,9 @@ pub(super) fn session(
         (&sound, &input),
         clock,
     )?;
-    adopt_card(&core, run.card, clock.now());
+    if taken_by.is_none() {
+        adopt_card(&core, run.card, clock.now());
+    }
     // A card the patch refused (a pinned patch keeps its own): the patch's is the one run, so
     // the engine's count checks and the openers agree.
     let in_force = lock(&core).patch().card.map(|c| c.kind);
@@ -83,13 +91,17 @@ pub(super) fn session(
     }
     // With a virtual card the devices named are not opened, nor kept: those the patch names
     // stay for a return to the device (`--card device`).
-    if card.is_none() {
+    if card.is_none() && taken_by.is_none() {
         adopt_device(&core, run.device.as_deref(), clock.now().1);
         adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
     }
     // The device ID, beside the patch file (written only when the store may write there).
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
-    let (aid, id_line) = anyway_route::core::ident::device_id(dir, mode == Mode::Normal);
+    let (aid, id_line) = match &taken_by {
+        // For this run alone: its own is the other computer's now.
+        Some(_) => (anyway_route::core::ident::instance(), None),
+        None => anyway_route::core::ident::device_id(dir, mode == Mode::Normal),
+    };
     let page_host = if run.serves_page() {
         1 << control::face::numbers::caps::PAGE_HOST
     } else {
@@ -102,7 +114,21 @@ pub(super) fn session(
     // With no lines beside the patch file (dante.toml) nothing comes of it.
     let (now, unix) = clock.now();
     lock(&core).set_engine_kind(engine_kind(run.kind, run.profile));
-    lock(&core).carry_lines(now, unix, identity, address);
+    {
+        let mut c = lock(&core);
+        c.set_place(program.here.place);
+        match &taken_by {
+            Some(other) => {
+                c.set_identity(identity);
+                c.set_own_address(address);
+                c.silent_place(unix, &other.at);
+            }
+            None => c.carry_lines(now, unix, identity, address),
+        }
+        if stored_mode == Mode::Normal && store_held.is_some() {
+            c.keep_places_in(dir.to_path_buf());
+        }
+    }
     lock(&core).set_instance(anyway_route::core::ident::instance());
     // What is said at start waits until the AES70 address is known, so that the lines naming
     // the devices, the patch file and the address come before the history lines.
@@ -146,7 +172,13 @@ pub(super) fn session(
     )?;
     // Listen in the browser, on the page's listener (lane C): the runner tells it of the sends.
     let listen = anyway_route::listen::Listen::new();
-    let web = web.map(|o| o.with_stream(listen_source(listen.clone())));
+    let places_kept = anyway_route::core::replace::folder(&path);
+    let web = web.map(|o| {
+        o.with_stream(listen_source(
+            listen.clone(),
+            (core.clone(), clock, places_kept.clone()),
+        ))
+    });
     described.extend(page_lines.into_iter().map(|l| l.of(Area::Control)));
     // Said in the history, so printed at start (with the history made so far) and kept.
     if web.is_some() {
@@ -201,6 +233,8 @@ pub(super) fn session(
     let from = program.interfaces_from.clone();
     let interfaces = move || interfaces_listed(from.as_deref());
     let auto = program.auto;
+    let store_held_here = store_held.is_some();
+    let here = &mut program.here;
     let mut rechosen: Option<String> = None;
     let ended = rt.block_on(async {
         let addr = SocketAddr::from((address, run.port));
@@ -300,11 +334,12 @@ pub(super) fn session(
             None => None,
         };
         let nmos = match run.nmos {
-            Some(port) => {
+            // Another computer is registered with this one's place.
+            Some(port) if taken_by.is_none() => {
                 let shared = dnssd.as_ref().map(|d| d.engine.mdns().clone());
                 Some(start_nmos(run, &core, clock, address, port, &bound, shared).await?)
             }
-            None => None,
+            _ => None,
         };
         let held = {
             let (admit, say_all) = (admit.clone(), say_all.clone());
@@ -391,7 +426,7 @@ pub(super) fn session(
         let mut runner = Runner::new(address, sink_open);
         runner.set_listen(listen.clone());
         runner.set_domain(run.domain);
-        runner.set_may_serve(run.may_serve());
+        runner.set_may_serve(run.may_serve() && taken_by.is_none());
         runner.set_ptp_policy(run.ptp_policy());
         runner.set_ptp_max_step(run.ptp_max_step_ns());
         if let Some(note) = run.ptp_max_step_note() {
@@ -409,7 +444,9 @@ pub(super) fn session(
             );
         }
         // A pinned clock role is refused when no clock may serve.
-        lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
+        lock(&core).set_clock_servable(
+            run.may_serve() && !run.own_clock() && taken_by.is_none(),
+        );
         runner.set_second_interface(run.second_interface);
         runner.set_level_hub(level_hub.clone());
         if run.no_speakers {
@@ -456,10 +493,25 @@ pub(super) fn session(
         // The watchdog has its own: it may be off.
         let (mut sound, mut sound_at) = (sound_watch::SoundWatch::default(), 0);
         let mut control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
+        let pinned = mode == Mode::Pinned;
+        let folder = path.parent().filter(|_| mode == Mode::Normal);
+        let mut asker =
+            versions::Asker::start(&core, run.no_version_check, folder, pinned, clock.now_ms());
         let mut sum_up = summary::Due::new(clock.now_ms());
+        let writes = stored_mode == Mode::Normal && store_held_here;
+        let mut looks = places::Looks::new(core.clone(), address, clock);
+        let mut replaced = false;
+        // The places of the others, kept: not by a small device, nor one that writes nothing.
+        let keeping = places_kept
+            .filter(|_| writes && run.profile != ProfileArg::Small)
+            .map(|dir| tokio::spawn(places::keep(core.clone(), clock, address, dir)));
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
+            if looks.turn(dir, here, writes).await {
+                replaced = true;
+                break;
+            }
             if let Some(log) = journal::log() {
                 let lines = {
                     let core = lock(&core);
@@ -485,6 +537,7 @@ pub(super) fn session(
                     lock(&core).sound_goes_round(now, goes);
                 }
             }
+            asker.look(&core, dnssd.as_deref(), clock.now_ms());
             // The control network object's interface, as it is now (its link, its speed).
             if clock.now_ms() >= control_at {
                 control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
@@ -528,7 +581,7 @@ pub(super) fn session(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         watchdog.disarm();
-        if moved.is_none() {
+        if moved.is_none() && !replaced {
             journal::tell("stopping".into());
             sd.send("STOPPING=1");
         }
@@ -538,6 +591,10 @@ pub(super) fn session(
         // The announcement is withdrawn as the server's future is dropped. Both tasks are
         // awaited once aborted, so that their futures, and the clones of the multicast DNS
         // engine they hold (the Dnssd, the announcement, the browser), are dropped now.
+        if let Some(keeping) = keeping {
+            keeping.abort();
+            let _ = keeping.await;
+        }
         serving.abort();
         let _ = serving.await;
         if let Some(metrics) = metrics {
@@ -551,7 +608,7 @@ pub(super) fn session(
             browsing.abort();
             let _ = browsing.await;
         }
-        Ok::<Option<Ipv4Addr>, Line>(moved)
+        Ok::<(Option<Ipv4Addr>, bool), Line>((moved, replaced))
     })?;
     program.rechosen = rechosen;
     if let Some(c) = claimer.take() {
@@ -563,10 +620,11 @@ pub(super) fn session(
     // after it, first, with every task's handle.
     drop(dnssd);
     Ok(match ended {
-        None => Ended::Stopped,
+        (_, true) => Ended::Replaced,
+        (None, _) => Ended::Stopped,
         // Only a read-only engine's patch is carried: any other is in its file, or (a file
         // that could not be read) must be read again, never saved over.
-        Some(to) => Ended::Readdressed(
+        (Some(to), _) => Ended::Readdressed(
             to,
             (mode == Mode::ReadOnly).then(|| Box::new(lock(&core).patch().clone())),
         ),

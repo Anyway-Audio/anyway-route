@@ -1,0 +1,76 @@
+#cloud-config
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+#
+# Anyway Route on a box without a screen: a Raspberry Pi 4 or 5, or a server, with Ubuntu Server
+# 24.04 or later. At the first start it names the computer anyway- and four characters of its own
+# hardware address, adds Anyway Route's package source, installs the package and runs
+# `anyway-route headless` (docs/service.md, "A headless box"). Nobody has to log in. It needs the
+# internet once; without it, it tries again every 30 s.
+#
+# Raspberry Pi: write Ubuntu Server (64-bit) to the card with Raspberry Pi Imager, without its
+# custom settings, then copy this file onto the card's partition `system-boot` in place of the
+# file `user-data` there.
+#
+# To log in later, put your public SSH key here (without one nobody can log in):
+#ssh_authorized_keys:
+#  - ssh-ed25519 AAAA... you@your-computer
+
+preserve_hostname: true
+
+write_files:
+  - path: /usr/local/sbin/anyway-first-start
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      # Written by Anyway Route's user-data. Run by anyway-first-start.service until it went well.
+      set -eu
+      source=https://anyway-audio.github.io/apt
+      export DEBIAN_FRONTEND=noninteractive
+
+      # The name: of the first wired port that is a device, else of the first port there is.
+      mac=""
+      for n in /sys/class/net/*; do
+        [ "$(cat "$n/type")" = 1 ] || continue
+        if [ -e "$n/device" ] && [ ! -e "$n/wireless" ]; then mac=$(cat "$n/address"); break; fi
+        [ -n "$mac" ] || mac=$(cat "$n/address")
+      done
+      short=$(printf %s "$mac" | tr -d : | tail -c 4)
+      if [ -n "$short" ] && [ "$(hostname)" != "anyway-$short" ]; then
+        if hostnamectl set-hostname "anyway-$short"; then
+          sed -i '/^127\.0\.1\.1[[:space:]]/d' /etc/hosts
+          echo "127.0.1.1 anyway-$short" >>/etc/hosts
+        fi
+      fi
+
+      install -d -m 0755 /etc/apt/keyrings
+      curl -fsSL -o /etc/apt/keyrings/anyway-archive-keyring.gpg "$source/anyway-archive-keyring.gpg"
+      printf 'Types: deb\nURIs: %s\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/anyway-archive-keyring.gpg\n' \
+        "$source" >/etc/apt/sources.list.d/anyway.sources
+      # Ubuntu's own first updates may hold apt for some minutes.
+      apt-get -q -o DPkg::Lock::Timeout=900 update
+      apt-get -q -y -o DPkg::Lock::Timeout=900 install anyway-route unattended-upgrades
+      anyway-route headless
+      systemctl disable anyway-first-start.service
+  - path: /etc/systemd/system/anyway-first-start.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Anyway Route, set up at the first start
+      Wants=network-online.target
+      After=network-online.target
+      StartLimitIntervalSec=0
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/anyway-first-start
+      Restart=on-failure
+      RestartSec=30
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, anyway-first-start.service]
+  - [systemctl, start, --no-block, anyway-first-start.service]

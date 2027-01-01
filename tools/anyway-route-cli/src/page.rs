@@ -74,6 +74,12 @@ pub static EMBEDDED: &[File] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../page/page.mjs.gz"),
     ),
+    // A screen of its own, which page.mjs imports when it is opened.
+    File::gzip(
+        "/replace.mjs",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/replace.mjs.gz"),
+    ),
 ];
 
 /// No page is built into this program (built without the feature `page`).
@@ -735,7 +741,7 @@ mod tests {
             EMBEDDED.iter().filter(|f| f.gzip).count(),
             "a gzip copy of every file"
         );
-        assert_eq!(seen, 7, "a gzip copy of every file page.sh builds");
+        assert_eq!(seen, 8, "a gzip copy of every file page.sh builds");
         // The walk itself: two members, an empty member first, and bytes after the end are
         // each told from one member.
         let empty = [
@@ -837,6 +843,7 @@ version = "9.0.0"
         .expect("the page built has its build's ID");
         // As scripts/page.sh builds it: without its comments.
         let module = page_gzip::without_comments(include_str!("../../../page/page.mjs"));
+        let replace = page_gzip::without_comments(include_str!("../../../page/replace.mjs"));
         let with_id = |source: &[u8]| {
             std::str::from_utf8(source)
                 .unwrap()
@@ -867,6 +874,11 @@ version = "9.0.0"
                 module.as_bytes(),
             ),
             (
+                "replace.mjs",
+                include_bytes!("../page/replace.mjs"),
+                replace.as_bytes(),
+            ),
+            (
                 "favicon.svg",
                 include_bytes!("../page/favicon.svg"),
                 include_bytes!("../../../page/favicon.svg"),
@@ -894,6 +906,7 @@ version = "9.0.0"
             "/index.html",
             "/page.css",
             "/page.mjs",
+            "/replace.mjs",
         ];
         assert_eq!(EMBEDDED.len(), paths.len() + 1);
         for path in paths {
@@ -907,7 +920,9 @@ version = "9.0.0"
         // What the plain copies would add to the program (about 1.4 MB) is not in it.
         let built_in: usize = EMBEDDED.iter().map(|f| f.bytes.len()).sum();
         // 560,000 since 2026-12-31: the saved sets, and a take as one call (540,576 with them).
-        assert!(built_in < 560_000, "{built_in} bytes of page built in");
+        // 580,000 since 2027-01-01: Ready check, a Dante source in steps, SDP, the newest version and
+        // replacing a computer (570,746 with them).
+        assert!(built_in < 580_000, "{built_in} bytes of page built in");
     }
 
     #[cfg(not(feature = "page"))]

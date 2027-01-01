@@ -40,6 +40,22 @@ pub(super) enum Command {
     /// Says which version runs, and, when a newer one is installed and ready, the command that
     /// changes over to it
     Status,
+    /// Sets this computer up as a box nobody logs in to: the engine as the system service, from
+    /// boot, with the patch of the service so far; a hardware watchdog, the system's log in
+    /// memory, security updates by themselves. Needs root and the package. Safe to run again
+    #[cfg(target_os = "linux")]
+    Headless(Headless),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Args)]
+pub(super) struct Headless {
+    /// The sound card, as `run --card` [default: null, none; on a second run, as it is]
+    #[arg(long, value_enum, conflicts_with = "undo")]
+    pub(super) card: Option<CardArg>,
+    /// Puts back what was there before the first run
+    #[arg(long)]
+    pub(super) undo: bool,
 }
 
 #[derive(Args)]
@@ -354,6 +370,11 @@ pub(super) struct Run {
     /// --discovery)
     #[arg(long)]
     pub(super) no_announce: bool,
+    /// Never ask anyway.audio for the newest version from this computer, whatever the switch on
+    /// the page says. (Otherwise one engine of a system asks once a day, with curl. It sends
+    /// nothing about you, and nothing is downloaded or installed)
+    #[arg(long)]
+    pub(super) no_version_check: bool,
     /// How streams are looked for. `all`: SAP announcements, and RAVENNA sessions over multicast
     /// DNS. `sap`: SAP announcements only, and nothing on multicast DNS at all (UDP 5353 is
     /// never opened): no RAVENNA sessions found, no sends listed the RAVENNA way, no DNS-SD

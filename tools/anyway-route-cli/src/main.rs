@@ -56,6 +56,8 @@ mod dante;
 mod dnssd;
 #[cfg(target_os = "linux")]
 mod firewall;
+#[cfg(target_os = "linux")]
+mod headless;
 mod heads;
 mod interface;
 mod journal;
@@ -71,6 +73,7 @@ mod sound_ends;
 mod sound_watch;
 mod summary;
 mod supervise;
+mod versions;
 
 use interface::InterfaceArg;
 use output::{Lines, To};
@@ -90,6 +93,7 @@ mod args;
 mod names;
 mod nmos_start;
 mod paths;
+mod places;
 mod serve;
 mod session;
 mod sound;
@@ -198,6 +202,24 @@ fn pair_command(p: &Pair) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `anyway-route headless`, and its `--undo`.
+#[cfg(target_os = "linux")]
+#[allow(clippy::print_stdout, clippy::print_stderr)] // Not the engine.
+fn headless_command(h: &args::Headless) -> ExitCode {
+    use clap::ValueEnum as _;
+    let card = h.card.and_then(|c| c.to_possible_value());
+    match headless::command(card.as_ref().map(|c| c.get_name()), h.undo) {
+        Ok(said) => {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("anyway-route headless: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The routing page's files with the pairing code added at [`pair::SVG_PATH`], for an engine
 /// named `name` whose AES70 listener is bound to `bound`. Made once for each start of the engine
 /// (on a new address, say) and kept for the program's life: a few kilobytes each time. None
@@ -266,6 +288,8 @@ enum Ended {
     /// The named interface's address changed to this: the engine is started again on it. In
     /// read-only mode, with the patch it held, which no file keeps.
     Readdressed(Ipv4Addr, Option<Box<Patch>>),
+    /// The place of this computer changed: the engine is started again, in it or silent.
+    Replaced,
 }
 
 /// What carries from one engine's run to the next, within one program.
@@ -290,6 +314,8 @@ struct Program {
     auto: bool,
     /// Chosen again by the session that ended (auto): the interface to follow from now on.
     rechosen: Option<String>,
+    /// The place of this computer, and who else has it.
+    here: places::Here,
 }
 
 impl Program {
@@ -399,6 +425,7 @@ fn run(mut run: Run) -> Result<(), Line> {
         interfaces_from: run.interfaces_from.clone(),
         auto: run.interface == InterfaceArg::Auto,
         rechosen: None,
+        here: places::Here::default(),
     };
     if run.interface == InterfaceArg::Auto {
         match choose_interface(run.wait_interface, &program)? {
@@ -416,8 +443,17 @@ fn run(mut run: Run) -> Result<(), Line> {
                 None => return Ok(()),
             },
         };
+        places::before_start(&run, &mut program, at);
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
+            Ended::Replaced => {
+                output::line(
+                    To::Out,
+                    "the place of this computer changed; starting the engine again",
+                );
+                program.notify.status("starting again: its place changed");
+                address = Some(at);
+            }
             Ended::Readdressed(to, patch) => {
                 if let Some(name) = program.rechosen.take() {
                     run.interface = InterfaceArg::Name(name);
@@ -446,6 +482,8 @@ fn main() -> ExitCode {
         }
         Command::Report(r) => report::command(&r, host_name()),
         Command::Pair(p) => pair_command(&p),
+        #[cfg(target_os = "linux")]
+        Command::Headless(h) => headless_command(&h),
         Command::Run(r) => {
             output::catch_panics();
             let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(*r)));

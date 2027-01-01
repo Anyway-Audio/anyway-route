@@ -106,7 +106,7 @@ pub fn found_engine(record: &DeviceRecord) -> FoundEngine {
 }
 
 /// The number of a device's place, from its `place=`; 0: it announces none, or no number.
-#[cfg_attr(not(test), allow(dead_code))] // Its caller comes with the place of a computer.
+#[cfg_attr(not(test), allow(dead_code))] // An engine is asked for it (GetPlaceState); a record alone decides nothing.
 pub fn found_place(record: &DeviceRecord) -> u64 {
     let ways = record.ways().iter();
     let numbers = ways.filter_map(|w| w.txt().anyway()).map(|k| k.place);

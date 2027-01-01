@@ -336,6 +336,9 @@ pub struct Core {
     identity: Identity,
     /// The place of this computer (`Core::set_place`).
     place: Place,
+    /// Whether there is a newer version (`core/versions.rs`).
+    versions: crate::versions::Versions,
+    places: place::Places,
     /// Which run of the program this is, as the program set it (`Core::set_instance`).
     instance: Option<[u8; 16]>,
     /// When the core was opened (now_ms), for the device's uptime.
@@ -959,6 +962,8 @@ impl Core {
             face_states: Vec::new(),
             own_address: None,
             place: Place::default(),
+            versions: Default::default(),
+            places: place::Places::default(),
             identity: Identity {
                 aid: [0; 16],
                 caps: ENGINE_CAPS,
@@ -1060,7 +1065,7 @@ impl Core {
                 },
                 SendAction::Say { id, line } => self.say(unix_ms, id, line),
                 SendAction::Device { .. } => {
-                    self.face_states = face_states(self.sends.device_states());
+                    self.face_states = self.all_states();
                     self.notices.push(Notice::Device);
                 }
                 SendAction::Open { spec } => {
@@ -4631,9 +4636,10 @@ mod checks;
 pub mod delay;
 pub mod identify;
 pub mod outputs;
-mod place;
+pub mod place;
 mod send_at;
 pub mod takes;
+mod versions;
 pub use send_at::AddressTaken;
 #[cfg(test)]
 mod tests;

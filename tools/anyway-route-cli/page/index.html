@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="anyway-page" content="2f3b533b107d083b">
+<meta name="anyway-page" content="1ca312bc3fb368e6">
 <title>Anyway Route</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="page.css">
@@ -73,6 +73,11 @@
     <summary><h2>Listen</h2></summary>
     <div class="body"><p id="listen-sends"></p><p class="quiet" id="listen-said" role="status"></p><audio id="listen-audio" preload="none"></audio></div>
   </details>
+  <details class="block" id="settings" hidden>
+    <summary><h2>Settings</h2></summary>
+    <div class="body"><label><input type="checkbox" id="look"> <span id="look-label"></span></label><div id="look-said"></div></div>
+  </details>
+  <p class="quiet" id="newer" hidden><span id="newer-text"></span> <button type="button" class="text" id="newer-show" aria-label="Show the update order" aria-controls="link-panel">Show</button> <button type="button" class="text" id="newer-hide" aria-label="Hide this version">Hide</button></p>
   <p class="quiet" id="behind" hidden><span id="behind-text"></span> <button type="button" class="text" id="behind-show" aria-label="Show versions" aria-controls="link-panel"></button></p>
   <p class="quiet" id="others" hidden></p>
   <p class="quiet" id="skipped" role="status" hidden></p>
@@ -112,6 +117,7 @@
     <h2 id="alerts-heading">Alerts</h2>
     <div class="body">
       <ul class="alerts" id="alerts" aria-live="polite"></ul>
+      <ul class="alerts" id="alerts-away" aria-label="Computers that do not answer"></ul>
       <ul class="alerts resolved" id="alerts-resolved" aria-label="Alerts ended"></ul>
       <p class="empty" id="empty-alerts">—</p>
       <p class="tools" id="alerts-tools" hidden><button type="button" class="text" id="alerts-clear">Clear</button><button type="button" class="text" id="alerts-acked" aria-expanded="false" aria-controls="alerts-acked-list"></button></p>

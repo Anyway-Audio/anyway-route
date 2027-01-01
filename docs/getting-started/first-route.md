@@ -11,6 +11,8 @@ Anyway Route plays **AES67** streams. Any of these will do:
   2. In the **Routing** view, choose **Device**, **Create Multicast Flow**, select the device, tick **AES67 Flow**, tick the channels to send, and click **Create**.
 
   The device now announces an AES67 stream on the network. Play something into it.
+
+  The page has the same steps: click the device's name, under **Receive steps**. A step says "Done" once an Anyway Route computer has seen it: the device, its flow's announcement, its route playing. AES67 mode and the restart say "Not visible from here": no computer but Dante Controller can see them. On some devices the tab is called **RTP Config**.
 - **Another computer running Anyway Route with `--card virtual`.** Each one sends what programs play to its virtual card (the card's inputs 1 and 2) as a stream named after the computer, once it is wired and has a clock. Without a virtual card nothing is sent until you make a send: a microphone is never sent unasked.
 - **Any other AES67 device** that announces its streams (SAP).
 
