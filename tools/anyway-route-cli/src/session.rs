@@ -354,11 +354,15 @@ pub(super) fn session(
         let browsing = dnssd.as_ref().map(|d| {
             let core = core.clone();
             let (admit, say_all) = (admit.clone(), say_all.clone());
-            d.browse(move |found, origins| {
-                lock(&core).set_engines(clock.now().1, found);
-                let said = lock_admit(&admit).set_found(origins);
-                say_all(said);
-            })
+            let of_dante = core.clone();
+            d.browse(
+                move |found, origins| {
+                    lock(&core).set_engines(clock.now().1, found);
+                    let said = lock_admit(&admit).set_found(origins);
+                    say_all(said);
+                },
+                move |products| lock(&of_dante).set_dante_products(&products),
+            )
         });
         let notify = {
             let slot = slot.clone();

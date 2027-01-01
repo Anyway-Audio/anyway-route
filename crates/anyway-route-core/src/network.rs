@@ -26,6 +26,45 @@ pub const MAX_ENGINES_COUNTED: usize = 2 * MAX_ENGINES;
 /// port). Never announced in TXT.
 pub const CAP_DANTE_FOUND: u32 = 1 << anyway_control_face::numbers::caps::DANTE_FOUND;
 
+/// What a Dante device says of itself in its DNS-SD records, word for word; empty: it does not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Product {
+    pub maker: String,
+    pub model: String,
+    /// Of its Dante firmware (`router_vers=`).
+    pub version: String,
+    /// As [`FoundEngine::address`] gives it.
+    pub address: String,
+}
+
+/// The products as a controller reads them: a line for each kind, its maker, model, version and the
+/// addresses of its devices, tabs between them and spaces between the addresses. No more than an OCA
+/// string holds: what is over is left out.
+pub fn product_lines(products: &[Product]) -> String {
+    const MOST: usize = 60_000;
+    let mut sorted: Vec<&Product> = products.iter().collect();
+    sorted.sort();
+    let mut out = String::new();
+    let mut before: Option<&Product> = None;
+    for p in sorted {
+        let of = |p: &Product| (p.maker.clone(), p.model.clone(), p.version.clone());
+        let more = match before.is_some_and(|b| of(b) == of(p)) {
+            true => format!(" {}", p.address),
+            false => {
+                let line = [&*p.maker, &p.model, &p.version, &p.address].join("\t");
+                let end = if out.is_empty() { "" } else { "\n" };
+                format!("{end}{line}")
+            }
+        };
+        if out.len() + more.len() > MOST {
+            break;
+        }
+        out.push_str(&more);
+        before = Some(p);
+    }
+    out
+}
+
 /// One AES70 device found by DNS-SD: where a controller reaches it. DNS-SD does not say which is
 /// an Anyway Route engine; a controller tells them by the device manager's model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -363,6 +402,33 @@ impl ClockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_products_are_a_line_for_each_kind_and_never_too_long() {
+        let of = |model: &str, version: &str, address: &str| Product {
+            maker: "Audinate".into(),
+            model: model.into(),
+            version: version.into(),
+            address: address.into(),
+        };
+        let all = [
+            of("DIOUSBC", "4.3.0", "192.0.2.3"),
+            of("DAO2", "", "192.0.2.2"),
+            of("DIOUSBC", "4.3.0", "192.0.2.1"),
+        ];
+        let lines = "Audinate\tDAO2\t\t192.0.2.2\nAudinate\tDIOUSBC\t4.3.0\t192.0.2.1 192.0.2.3";
+        assert_eq!(product_lines(&all), lines);
+        assert_eq!(product_lines(&[]), "");
+        let many: Vec<Product> = (0..2_000)
+            .map(|n| of(&"M".repeat(64), "", &n.to_string()))
+            .collect();
+        assert!(product_lines(&many).len() < 60_000);
+        let many: Vec<Product> = (0..2_000)
+            .map(|n| of(&format!("{n:064}"), "", "192.0.2.1"))
+            .collect();
+        let text = product_lines(&many);
+        assert!((59_000..=60_000).contains(&text.len()) && text.ends_with("\t192.0.2.1"));
+    }
 
     #[test]
     fn a_clock_is_told_of_when_more_than_its_measured_values_change() {

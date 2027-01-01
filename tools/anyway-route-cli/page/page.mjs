@@ -78,6 +78,13 @@ export const CAPS = Object.freeze({ danteFound: 16, settablePorts: 17 });
 export const MAX_SETTABLE_PORTS = 64;
 export const portsSettable = (peer) =>
   Boolean(peer && peer.deviceInfo) && ((Number(peer.deviceInfo.caps) >>> CAPS.settablePorts) & 1) === 1;
+export function productFacts(answers, host) {
+  for (const line of answers.flatMap((t) => t.split("\n"))) {
+    const [maker, model, version, at = ""] = line.split("\t");
+    if (at.split(" ").includes(host)) return [["Maker", maker], ["Model", model], ["Firmware", version]].filter((f) => f[1]).map(([label, value]) => ({ label, value }));
+  }
+  return [];
+}
 export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
 export const DANTE_ONLY = "To hear it here, turn on AES67 and create a multicast flow in Dante Controller";
 export const DANTE_ONLY_SHORT = "no AES67 flow";
@@ -1201,7 +1208,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "97ede1c5f0a2944e";
+export const PAGE_ID = "15b4b7d7180aa4a3";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2175,6 +2182,10 @@ export class Peer {
   }
   versionFacts() {
     const ono = this.findRole("Newest Version");
+    return ono === null ? Promise.resolve("") : this.raw(ono, 5, 1, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
+  }
+  danteProducts() {
+    const ono = this.findRole("Dante Devices");
     return ono === null ? Promise.resolve("") : this.raw(ono, 5, 1, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
   }
   lookForVersions(on) {
@@ -6287,11 +6298,24 @@ function start() {
     }
     return list;
   }
+  let products = [];
+  let productsAt = -Infinity;
+  function readProducts() {
+    if (now() - productsAt < 5000) return;
+    productsAt = now();
+    const all = [...network.peers.values()].filter((p) => p.reachable && p.device !== null);
+    Promise.all(all.map((p) => p.danteProducts().catch(() => ""))).then((t) => {
+      if (t.join("\0") === products.join("\0")) return;
+      products = t;
+      queueDraw();
+    });
+  }
   function hostView(v, d) {
+    if (d.dante) readProducts();
     const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
     const none = el("p", "empty", d.dante ? DANTE_ONLY_SHORT : NONE);
     return [
-      block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts(d.facts)),
+      block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts([...d.facts, ...(d.dante ? productFacts(products, d.key.slice(5)) : [])])),
       ...(d.dante ? [block("Receive steps", danteSteps(v, d.key.slice(5)), danteGuide())] : []),
       block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : none),
     ];

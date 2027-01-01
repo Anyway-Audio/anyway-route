@@ -164,6 +164,15 @@ export const MAX_SETTABLE_PORTS = 64;
 export const portsSettable = (peer) =>
   Boolean(peer && peer.deviceInfo) && ((Number(peer.deviceInfo.caps) >>> CAPS.settablePorts) & 1) === 1;
 
+/** What the Dante device at `host` says of itself, as facts, by engines' answers (`danteProducts`): only what it does say. */
+export function productFacts(answers, host) {
+  for (const line of answers.flatMap((t) => t.split("\n"))) {
+    const [maker, model, version, at = ""] = line.split("\t");
+    if (at.split(" ").includes(host)) return [["Maker", maker], ["Model", model], ["Firmware", version]].filter((f) => f[1]).map(([label, value]) => ({ label, value }));
+  }
+  return [];
+}
+
 /** Whether a device found is a Dante device (capability bit 16). */
 export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
 
@@ -3112,6 +3121,12 @@ export class Peer {
   /** What is known of a newer version, a line for each fact; "": it does not say (OcaStringSensor GetReading, 5.1). */
   versionFacts() {
     const ono = this.findRole("Newest Version");
+    return ono === null ? Promise.resolve("") : this.raw(ono, 5, 1, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
+  }
+
+  /** What the Dante devices it found say of their maker, model and version (network::product_lines); "": nothing, or it does not say. */
+  danteProducts() {
+    const ono = this.findRole("Dante Devices");
     return ono === null ? Promise.resolve("") : this.raw(ono, 5, 1, 0, new Uint8Array(0)).then((b) => decodeAnswer(b, "text"));
   }
 
@@ -7971,11 +7986,26 @@ function start() {
     return list;
   }
 
+  /** The engines' answers about Dante devices, read while the page of one is open. */
+  let products = [];
+  let productsAt = -Infinity;
+  function readProducts() {
+    if (now() - productsAt < 5000) return;
+    productsAt = now();
+    const all = [...network.peers.values()].filter((p) => p.reachable && p.device !== null);
+    Promise.all(all.map((p) => p.danteProducts().catch(() => ""))).then((t) => {
+      if (t.join("\0") === products.join("\0")) return;
+      products = t;
+      queueDraw();
+    });
+  }
+
   function hostView(v, d) {
+    if (d.dante) readProducts();
     const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
     const none = el("p", "empty", d.dante ? DANTE_ONLY_SHORT : NONE);
     return [
-      block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts(d.facts)),
+      block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts([...d.facts, ...(d.dante ? productFacts(products, d.key.slice(5)) : [])])),
       ...(d.dante ? [block("Receive steps", danteSteps(v, d.key.slice(5)), danteGuide())] : []),
       block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : none),
     ];

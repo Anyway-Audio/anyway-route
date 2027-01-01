@@ -13,8 +13,9 @@
 //! bench): from either service `mf=` (the maker, `Audinate`) and `model=` (a model code,
 //! `DIOUSBC` for an AVIO USB-C adapter, `DAO2` for an AVIO two-channel analogue output); from
 //! arc `router_vers=` (the firmware's version); from cmc `id=` (16 hex digits, an EUI-64: the
-//! device's identity, which its PTP clock takes). The maker, model and version have no place on
-//! the wire, so they are said in the engine's history line when a device is found. Every other
+//! device's identity, which its PTP clock takes). The maker, model and version have no place in
+//! DevicesFound, so they are said in the engine's history line when a device is found, and by the object "Dante
+//! Devices" ([`products`]). Every other
 //! key (`router_info`, `arcp_vers`, `arcp_min`, `channels`, `server_vers`, `cmcp_vers`,
 //! `cmcp_min`, `process`) is left alone.
 
@@ -26,7 +27,7 @@ use anyway_control_discovery::net::anyway_dns::browser::{BrowseEvent, ServiceInf
 use anyway_control_discovery::net::anyway_dns::driver::{BrowseHandle, Mdns};
 use anyway_control_discovery::net::anyway_dns::sd::ServiceType;
 use anyway_control_discovery::net::anyway_dns::Txt;
-use anyway_route::core::network::{FoundEngine, CAP_DANTE_FOUND};
+use anyway_route::core::network::{FoundEngine, Product, CAP_DANTE_FOUND};
 use anyway_route::core::profile::Profile;
 use tokio::sync::watch;
 
@@ -276,6 +277,21 @@ pub fn found(d: &Seen) -> Option<FoundEngine> {
     })
 }
 
+/// What each device says of its maker, model and version, as it says it; one that says nothing is left out.
+pub fn products(devices: &[Seen]) -> Vec<Product> {
+    let each = devices.iter().filter_map(|d| {
+        let silent = d.maker.is_empty() && d.model.is_empty() && d.version.is_empty();
+        let address = d.addresses.first().filter(|_| !silent)?;
+        Some(Product {
+            maker: d.maker.clone(),
+            model: d.model.clone(),
+            version: d.version.clone(),
+            address: address.to_string(),
+        })
+    });
+    each.collect()
+}
+
 /// What is said when a Dante device is found, moves or goes.
 pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
     let by_name = |list: &[Seen]| -> BTreeMap<String, String> {
@@ -341,12 +357,13 @@ pub fn start(
     profile: Profile,
     near: Option<Ipv4Addr>,
     say: Say,
+    told: impl FnMut(Vec<Product>) + Send + 'static,
 ) -> watch::Receiver<Vec<FoundEngine>> {
     let (tx, rx) = watch::channel(Vec::new());
     match mdns.browse(vec![service_type(), cmc_type()]) {
         Ok(handle) => {
             let room = Room::new("Dante devices", profile);
-            tokio::spawn(follow(handle, room, near, tx, say));
+            tokio::spawn(follow(handle, room, near, (tx, told), say));
         }
         Err(e) => say(format!("DNS-SD: not browsing for Dante devices: {e}")),
     }
@@ -361,7 +378,7 @@ async fn follow(
     handle: BrowseHandle,
     mut room: Room,
     near: Option<Ipv4Addr>,
-    tx: watch::Sender<Vec<FoundEngine>>,
+    (tx, mut told): (watch::Sender<Vec<FoundEngine>>, impl FnMut(Vec<Product>)),
     say: Say,
 ) {
     let mut held = Held {
@@ -403,6 +420,10 @@ async fn follow(
                 let found = held.found();
                 (*list != found).then(|| *list = found).is_some()
             });
+            let (were, are) = (products(&last), products(&now));
+            if were != are {
+                told(are);
+            }
             last = now;
         }
         tokio::time::sleep(POLL).await;

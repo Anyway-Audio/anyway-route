@@ -107,6 +107,9 @@ export async function danteSource(browser, t) {
     await until("the device with no flow", () => browser.evaluate(`Boolean(${link})`), 60000);
     await browser.evaluate(`${link}.click()`);
     await step(0, "the device is found, by whom", /^Done · Found by Console$/);
+    const facts = () => browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent + ' ' + x.nextElementSibling.textContent).join(', ')`);
+    await until("its maker", async () => /Maker Example/.test(await facts()), 20000).catch(() => {});
+    ok(/Maker Example/.test(await facts()) && !/Model|Firmware/.test(await facts()), `Dante source: what the device says of itself, and only that (${await facts()})`);
     const before = await steps();
     ok(before.length === 5 && before.slice(1).every((s) => !s.startsWith("Done")), `Dante source: nothing else is done (${JSON.stringify(before)})`);
     ok(before[1] === "Not visible from here" && before[2] === "Not visible from here", "Dante source: what no engine sees is said");

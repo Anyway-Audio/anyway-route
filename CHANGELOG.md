@@ -35,6 +35,8 @@ listed at its end.
   one step after the other. A step is done only when an engine has seen it: the device found, its AES67 flow announced,
   its route playing. AES67 mode and the restart say "Not visible from here".
 - **No real Dante device has been tried** with these steps.
+- **Maker, model and firmware** of a Dante device stand on its page, as far as the device announces them by DNS-SD and word for
+  word ("Audinate", "DIOUSBC", "4.3.0"). Over AES70: the object `Dante Devices`.
 
 ### Added: a stream's description (SDP), copied and pasted
 

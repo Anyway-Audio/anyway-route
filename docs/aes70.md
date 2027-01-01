@@ -186,6 +186,7 @@ announce a stream and send one (see the README).
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 | 4101 | Version Check | OcaBooleanActuator | The system's switch "Look for new versions"; on a pinned engine it goes back |
 | 4102 | Newest Version | OcaStringSensor | What is known of a newer version, a line `key=value` each: `look` (`on`, `off`), `asks` (`yes`; why never: `set` by option, no `curl`, `build` of no release), `newest`, `day` (of that answer, since 1970-01-01), `by` (who asked), `update` (what to type on this computer) |
+| 4103 | Dante Devices | OcaStringSensor | What the Dante devices found say of themselves in their DNS-SD records, word for word: a line for each kind, with its maker (`mf=`), model (`model=`), firmware version (`router_vers=`) and the addresses of its devices, as DevicesFound gives them; tabs between the four, spaces between the addresses. Empty where a device does not say; a device that says none of them is left out |
 | 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | A channel map changed by what is to differ, several outputs at once, sets of routes, and the place of a computer |
 
 The objects, roles and numbers are the device core's register: anyway-control's
@@ -1083,7 +1084,8 @@ A device found (one entry of GetDevicesFound):
   its PTP clock takes as its identity; the two were not compared on the bench) then 8 zero
   bytes, all zero when it gives none. One found on two interfaces, or by both services, is
   one entry; two of one name with different `id=`s are two. A device announcing bit 16 in
-  its own TXT does not keep it: the bit is the engine's. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the engine says
+  its own TXT does not keep it: the bit is the engine's. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the object
+  `Dante Devices` has them, and the engine says
   them in its history line when it finds the device (`found by DNS-SD: Dante device "Name"
   (Audinate DIOUSBC, version 4.0.2) at a.b.c.d`). A controller that does not know bit 16 sees a
   device with no way to open it, as the register's rule (unknown bits ignored) has it. The
