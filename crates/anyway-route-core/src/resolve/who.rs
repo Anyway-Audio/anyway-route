@@ -25,6 +25,10 @@
 //! in every row, unless the other name is tied to it: the other announcement gives its address and
 //! none of its own does, or it is of the origin and session its own was (renamed in place).
 //!
+//! One that a person was asked about and accepted ([`Group::accepted`]) plays before the one the
+//! announcements give, where no other name is announced. While it is silent the announced one plays,
+//! and plays on.
+//!
 //! A bare entry (an address, with no name to go by) takes whoever sends there. A source filter is
 //! the sender. The second path's sender is the one that sends the first path's packets (SMPTE ST
 //! 2022-7); while nobody is heard on the first, it is decided as the first's would be, but an
@@ -118,6 +122,10 @@ pub struct Group {
     pub certain: bool,
     /// A person routed it, and who sends now, or next, is what they mean.
     pub vouched: bool,
+    /// Whom a person was asked about and accepted there (rule 29).
+    pub accepted: Option<Ipv4Addr>,
+    /// That one may still be heard: it has been listened for only for a moment.
+    pub accepted_waits: bool,
     /// The addresses where DNS-SD finds the device it is known by.
     pub device: Vec<Ipv4Addr>,
     /// The addresses the device it is known by had, and has left: nobody there is it.
@@ -230,6 +238,11 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
             None if heard.is_empty() => Who::Nobody,
             None => Who::Anothers(o.name.clone()),
         };
+    }
+    match g.accepted {
+        Some(a) if has(a) => return Who::Play(a),
+        Some(_) if g.accepted_waits => return Who::Nobody,
+        _ => {}
     }
     let known = || g.known.filter(|k| has(*k)).or_else(|| of(&g.device));
     if let Some(a) = of(own).or_else(known) {

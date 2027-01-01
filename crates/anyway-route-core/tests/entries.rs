@@ -575,11 +575,23 @@ impl W {
             [self.said_yes, self.pressed].contains(&there)
                 && (self.told_beside || self.alerts().contains("24"))
         };
+        // Nor one that a person was asked about and accepted, wherever it plays there: rule 29.
+        let word = self.word(at);
         let wrong = |i: usize, r: &U| {
             let u = &self.units[i];
-            u.from != r.from && !other(u) && !known(u) && !accepted(i)
+            let stands_in = word == Some(host(u.from));
+            u.from != r.from && !other(u) && !known(u) && !accepted(i) && !stands_in
         };
         right.is_some_and(|r| self.plays.is_some_and(|i| wrong(i, r)))
+    }
+    /// Rule 29: whom the patch says that a person was asked about and accepted, where the stream is
+    /// sent to `at`.
+    fn word(&self, at: Ipv4Addr) -> Option<Ipv4Addr> {
+        let c = lock(&self.core);
+        let known = c.patch().get(self.id)?.identity.clone()?;
+        let says = known.contains(&format!("accepted={at}:")) && !known.contains("disputed");
+        let from = known.split(';').find_map(|p| p.strip_prefix("from="));
+        from.filter(|_| says)?.parse().ok()
     }
     /// Who has played on the second path alone for long enough to be known to do so, and from where.
     fn alone_now(&self) -> Option<(usize, Ipv4Addr, usize)> {
@@ -1985,6 +1997,7 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
     let (mut wrong, mut mute): (Since, Since) = (None, None);
     let mut kept = None;
     let mut holds = [0; 2];
+    let (mut stood, mut displaced) = (None::<usize>, 0);
     let mut lone: Option<u64> = None;
     let end = w.now + secs * 1_000;
     let mut at_last = w.now;
@@ -2219,6 +2232,29 @@ fn network(seed: u64, secs: u64, ports: bool, t: &mut Tally) {
             if holds[n] > limit {
                 t.add(what.into(), 100, seed, w.now, &w.log, &tail);
             }
+        }
+        // Rule 29: whom a person was asked about and accepted plays on for as long as it sends, over
+        // a start of the engine too. (Not where another name is announced there.)
+        let word = at.and_then(|at| w.word(at)).filter(|_| by_name);
+        let here = |s: &StreamInfo| Some(s.destination) == at;
+        let another = (w.held.values()).any(|(s, _)| here(s) && s.name != "Pulpit");
+        let sends = |i: &usize| {
+            let u = &w.units[*i];
+            u.sends(0) && Some(group(u.group, false)) == at && word == Some(host(u.from))
+        };
+        stood = stood.filter(|i| sends(i) && !another && state.fine != Fine::Disabled);
+        if let Some(i) = w.plays.filter(|i| sends(i) && !another) {
+            stood = Some(i);
+        }
+        let other = |i: usize| w.plays.is_some_and(|p| w.units[p].from != w.units[i].from);
+        displaced = if stood.is_some_and(other) {
+            displaced + 1
+        } else {
+            0
+        };
+        if displaced > 2 {
+            let what = "DISPLACED: a person accepted it, it sends on, and another plays";
+            t.add(what.into(), 100, seed, w.now, &w.log, &tail);
         }
         let second = w.at.as_ref().and_then(|(_, b)| b.as_ref());
         let second = second.map(|s| s.destination);

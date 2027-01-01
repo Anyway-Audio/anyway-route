@@ -26,6 +26,9 @@ pub enum By {
     Person,
 }
 
+/// Of how many senders heard beside an accepted one the patch keeps that they were not meant.
+pub const MOST_AGAINST: usize = 4;
+
 /// What is known of the unit a stream comes from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unit {
@@ -46,6 +49,11 @@ pub struct Unit {
     pub refused: bool,
     /// What it is known by.
     pub by: Option<By>,
+    /// A person was asked about it, and said that it is right, while the stream was sent to this
+    /// group and port: there it plays before the one that is announced (rule 29 of the resolver).
+    pub accepted: Option<(Ipv4Addr, u16)>,
+    /// Who sent beside it when they said so: not asked again, also after a start of the engine.
+    pub against: Vec<Ipv4Addr>,
 }
 
 /// The senders last played, and the group and port of the first path then.
@@ -99,10 +107,15 @@ impl Unit {
             disputed: now.disputed,
             refused: now.refused,
             by: now.by.or(self.by),
+            accepted: now.accepted.or(self.accepted),
+            against: match now.accepted {
+                Some(_) => now.against.clone(),
+                None => self.against.clone(),
+            },
         }
     }
 
-    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>;by=<announcement|person>;disputed;refused`,
+    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>;by=<announcement|person>;accepted=<group>:<port>;against=<address>[,<address>...];disputed;refused`,
     /// each part only when known.
     pub fn to_text(&self) -> String {
         let mut parts = Vec::new();
@@ -126,6 +139,13 @@ impl Unit {
             Some(By::Announcement) => parts.push("by=announcement".to_string()),
             Some(By::Person) => parts.push("by=person".to_string()),
             None => {}
+        }
+        if let Some((group, port)) = self.accepted {
+            parts.push(format!("accepted={group}:{port}"));
+            if !self.against.is_empty() {
+                let all: Vec<String> = self.against.iter().map(Ipv4Addr::to_string).collect();
+                parts.push(format!("against={}", all.join(",")));
+            }
         }
         if self.disputed {
             parts.push("disputed".to_string());
@@ -153,6 +173,15 @@ impl Unit {
                 }
                 Some(("by", "announcement")) => unit.by = Some(By::Announcement),
                 Some(("by", "person")) => unit.by = Some(By::Person),
+                Some(("accepted", at)) => {
+                    unit.accepted = at
+                        .split_once(':')
+                        .and_then(|(group, port)| Some((group.parse().ok()?, port.parse().ok()?)));
+                }
+                Some(("against", all)) => {
+                    let all = all.split(',').filter_map(|a| a.parse().ok());
+                    unit.against = all.take(MOST_AGAINST).collect();
+                }
                 None if part == "paired" => paired = true,
                 None if part == "disputed" => unit.disputed = true,
                 None if part == "refused" => unit.refused = true,
@@ -164,6 +193,7 @@ impl Unit {
         }
         if unit.by.is_none() {
             (unit.from, unit.session, unit.last) = (None, None, None);
+            (unit.accepted, unit.against) = (None, Vec::new());
         }
         (unit != Unit::default()).then_some(unit)
     }
@@ -224,6 +254,8 @@ mod tests {
             disputed: false,
             refused: false,
             by: Some(By::Announcement),
+            accepted: None,
+            against: Vec::new(),
         }
     }
 

@@ -2566,7 +2566,10 @@ impl Core {
         }
         // Alert 33 answered: a description sent from where its device is found says that this is the
         // one meant. The patch keeps its stream; its name alone says that what plays is right.
-        let found = self.state(id).and_then(|s| s.elsewhere).map(|(_, to)| to);
+        let found = self
+            .state(id)
+            .and_then(|s| s.elsewhere.or(s.beside))
+            .map(|(_, to)| to);
         let same = self.patch.get(id).is_some_and(|s| s.name == name);
         let meant = sdp.as_deref().filter(|_| found.is_some() && same);
         let meant = meant.and_then(|t| {
