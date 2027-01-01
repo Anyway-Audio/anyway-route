@@ -946,7 +946,9 @@ version = "9.0.0"
         // 560,000 since 2026-12-31: the saved sets, and a take as one call (540,576 with them).
         // 580,000 since 2027-01-01: Ready check, a Dante source in steps, SDP, the newest version and
         // replacing a computer (570,746 with them).
-        assert!(built_in < 580_000, "{built_in} bytes of page built in");
+        // 585,000 since 2027-01-01: what two joined networks are in the matrix, a trace and a tab of
+        // their own (581,950 with them).
+        assert!(built_in < 585_000, "{built_in} bytes of page built in");
     }
 
     #[cfg(not(feature = "page"))]
