@@ -217,7 +217,7 @@ fn a_persons_patch_and_options_are_taken_along_and_given_back() {
     has(&said, "copied from /home/ada/.config/anyway-route");
     assert_eq!(
         root.read(OPTIONS),
-        "# the system's own\nRUST_LOG=info\nANYWAY_ROUTE_ARGS=\"--name \\\"Rack Pi\\\" --interface eth1 --card null\"\n"
+        "# the system's own\nANYWAY_ROUTE_ARGS=\"--name \\\"Rack Pi\\\" --interface eth1 --card null\"\n"
     );
     let state = root.0.join(STATE);
     let mut names: Vec<_> = fs::read_dir(&state)
@@ -238,6 +238,35 @@ fn a_persons_patch_and_options_are_taken_along_and_given_back() {
     let mut after = root.all();
     after.retain(|name, _| !name.starts_with(KEPT));
     assert_eq!(after, before);
+}
+
+#[test]
+fn of_a_persons_variables_the_options_alone_reach_the_system_service() {
+    let root = Root::new("variables");
+    let theirs = "LD_PRELOAD=/tmp/x.so\nANYWAY_ROUTE_ARGS=--interface eth0\nRUST_LOG=trace\n";
+    root.person(1000, "ada", theirs, "");
+    root.put(OPTIONS, "# The system's own\nTZ=UTC\n");
+    set_up(
+        &root,
+        &mut Fake::with(&["ada"]).on("ada"),
+        Some("ada"),
+        None,
+    );
+    let now = root.read(OPTIONS);
+    has(
+        &now,
+        "# The system's own\nTZ=UTC\nANYWAY_ROUTE_ARGS=--interface eth0",
+    );
+    assert!(
+        !now.contains("LD_PRELOAD") && !now.contains("RUST_LOG"),
+        "{now}"
+    );
+    assert_eq!(
+        options::file_with("", "--name a\nLD_PRELOAD=x")
+            .lines()
+            .count(),
+        1
+    );
 }
 
 #[test]
