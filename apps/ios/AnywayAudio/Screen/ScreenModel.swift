@@ -784,13 +784,21 @@ final class ScreenModel {
     // MARK: Saved sets and Undo
 
     /// The Sets sheet; nil: it is shut.
-    private(set) var sets: SetsModel?
+    private(set) var sets: SetsModel? {
+        didSet {
+            guard let oldValue, oldValue !== sets else { return }
+            lastSet = oldValue.showSet
+            oldValue.stopReady()
+        }
+    }
+    /// The set opened last: "Ready check" holds the show against it.
+    @ObservationIgnored private var lastSet = ""
     /// The last take can be undone: the line offers it.
     private(set) var undoOffered = false
 
     func openSets() {
         closeTrace()
-        let sets = SetsModel(core: core,
+        let sets = SetsModel(core: core, showSet: lastSet,
                              mode: { [weak self] in self?.lockState.mode ?? .locked },
                              planned: { [weak self] in self?.lockState.planned ?? false },
                              say: { [weak self] in
@@ -988,6 +996,24 @@ final class ScreenModel {
 
     /// A device's field is typed in.
     func typedInField() { lock.pressed() }
+
+    /// Why something was not done, said where a refusal stands.
+    func refuse(_ words: String) {
+        lastSaid = ""
+        lastProblem = words
+    }
+
+    /// What was done, for the line.
+    func say(_ words: String) {
+        lastProblem = nil
+        lastSaid = words
+    }
+
+    /// How engine `id` shows which computer it is; nil where it cannot be asked to.
+    func identifyBy(_ id: String) async -> String? {
+        let core = core
+        return await Task.detached { try? core.identifyBy(device: id) }.value
+    }
 
     func toggleFold(_ key: String) {
         folds.formSymmetricDifference([key])

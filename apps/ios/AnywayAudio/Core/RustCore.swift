@@ -119,6 +119,26 @@ final class RustCore: RouteCore, @unchecked Sendable {
         try mapped { try core.setPortName(device: device, output: output, index: index, name: name) }
     }
 
+    func setDelay(device: String, receive: UInt32, us: UInt32) throws(CoreError) {
+        try mapped { try core.setDelay(device: device, receive: receive, us: us) }
+    }
+
+    func setSendAddress(device: String, send: UInt32, address: String) throws(CoreError) {
+        try mapped { try core.setSendAddress(device: device, send: send, address: address) }
+    }
+
+    func identifyBy(device: String) throws(CoreError) -> String {
+        var by = ""
+        try mapped { by = try core.identifyBy(device: device) }
+        return by
+    }
+
+    func identify(device: String) throws(CoreError) {
+        try mapped { try core.identify(device: device) }
+    }
+
+    func readyCheck(set: String) -> String { core.readyCheck(set: set) }
+
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
     func devicesNote() -> String? { core.devicesNote() }
 

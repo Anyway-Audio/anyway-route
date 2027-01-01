@@ -83,6 +83,14 @@ struct DevicePageView: View {
         .padding(.horizontal, Style.margin)
         .padding(.top, Style.unit)
         .toolbar(.hidden, for: .navigationBar)
+        .alert(Text(verbatim: state.ask?.title ?? ""),
+               isPresented: Binding(get: { state.ask != nil }, set: { if !$0 { state.cancelAsk() } }),
+               presenting: state.ask) { ask in
+            Button(ask.button) { state.confirm(ask) }
+            Button("Cancel", role: .cancel) { state.cancelAsk() }
+        } message: { ask in
+            Text(verbatim: ask.message)
+        }
         // Leaving a field saves it; locked while it is edited, its value is the device's again.
         .onChange(of: focus) { old, _ in
             if let old { state.submit(old) }
@@ -161,8 +169,14 @@ struct DevicePageView: View {
     @ViewBuilder
     private func content(_ page: DevicePage) -> some View {
         head(page)
-        section("Sends") { channels(page.sent) }
-        section("Receives") { channels(page.played) }
+        section("Sends") {
+            channels(page.sent)
+            addresses(page)
+        }
+        section("Receives") {
+            channels(page.played)
+            delays(page)
+        }
         VStack(alignment: .leading, spacing: 0) {
             hairline
             fold(.name, [page.name, page.location]) { naming(page) }
@@ -187,8 +201,41 @@ struct DevicePageView: View {
             if !page.why.isEmpty {
                 Text(verbatim: "Read only · \(page.why)").pageText().foregroundStyle(Style.mute)
             }
+            if state.canIdentify {
+                trustButton("Identify") {
+                    if state.operable { Task { await state.identify() } } else if !state.unlocked { model.pointToLock() }
+                }
+                .opacity(state.operable ? 1 : 0.4)
+            }
         }
         .padding(.top, Style.unit)
+    }
+
+    /// Where each send goes, to be changed.
+    @ViewBuilder private func addresses(_ page: DevicePage) -> some View {
+        let sends = page.sends.filter { $0.destination.contains(":") }
+        if !sends.isEmpty {
+            block("Address") {
+                ForEach(sends, id: \.id) { one in
+                    row(one.name, typed: state.operable) { field(.address(one.id), "\(one.name) address") }
+                        .accessibilityElement(children: state.operable ? .contain : .combine)
+                    hairline
+                }
+            }
+        }
+    }
+
+    /// Each receive's delay: the one chosen, or what it plays at now in grey.
+    @ViewBuilder private func delays(_ page: DevicePage) -> some View {
+        if !page.receives.isEmpty {
+            block("Delay, ms") {
+                ForEach(page.receives, id: \.id) { one in
+                    row(one.name, typed: state.operable) { field(.delay(one.id), "\(one.name) delay in milliseconds", prompt: one.delay) }
+                        .accessibilityElement(children: state.operable ? .contain : .combine)
+                    hairline
+                }
+            }
+        }
     }
 
     private func section(_ title: String, @ViewBuilder _ inside: () -> some View) -> some View {
@@ -283,12 +330,14 @@ struct DevicePageView: View {
     }
 
     /// A quiet label and what it labels, in two columns.
-    private func row(_ label: String, @ViewBuilder _ value: () -> some View) -> some View {
+    private func row(_ label: String, typed: Bool = false, @ViewBuilder _ value: () -> some View) -> some View {
         HStack(alignment: .top, spacing: Style.unit) {
             Text(label).pageText().foregroundStyle(Style.mute)
                 .padding(.vertical, Style.unit / 2)
                 .frame(width: labelWidth, alignment: .leading)
-                .frame(minHeight: state.editable && (label == "Name" || label == "Location") ? Style.target : nil)
+                // Level with the text of a field that can be typed in.
+                .frame(minHeight: typed || state.editable && (label == "Name" || label == "Location")
+                    ? Style.target : nil)
             value().frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: Style.cell)
@@ -311,14 +360,18 @@ struct DevicePageView: View {
     /// is dark whether or not the field has the focus (what is offered under it hangs from it).
     /// `doubled`: it is 2 pt, as the field's line and the top of the list under it read together.
     @ViewBuilder
-    private func field(_ field: PageField, _ label: String, dark: Bool = false, doubled: Bool = false) -> some View {
+    private func field(_ field: PageField, _ label: String, prompt: String = "", dark: Bool = false,
+                       doubled: Bool = false) -> some View {
         // Locked, the row is read as one: its label (or number), then the text.
-        if state.editable {
-            TextField("", text: Binding(get: { state.text(field) }, set: { state.type(field, $0) }))
+        if state.canType(field) {
+            TextField("", text: Binding(get: { state.text(field) }, set: { state.type(field, $0) }),
+                      prompt: prompt.isEmpty ? nil : Text(verbatim: prompt))
                 .pageText()
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
+                // Digits with a return key, for a delay and an address.
+                .keyboardType(field.isNumber ? .numbersAndPunctuation : .default)
                 .focused($focus, equals: field)
                 .onSubmit { state.submit(field) }
                 .accessibilityLabel(label)
@@ -333,13 +386,15 @@ struct DevicePageView: View {
                         .padding(.bottom, Style.unit / 2)
                 }
         } else {
-            Text(state.text(field)).pageText()
+            let text = state.text(field)
+            Text(verbatim: text.isEmpty ? prompt : text).pageText()
+                .foregroundStyle(text.isEmpty ? Style.mute : Color.primary)
                 .padding(.vertical, Style.unit / 2)
                 .frame(maxWidth: .infinity, minHeight: Style.cell, alignment: .leading)
                 .contentShape(Rectangle())
                 // Held back by the lock alone: it is pointed to.
-                .onTapGesture { if state.waitsForLock { model.pointToLock() } }
-                .accessibilityHint(state.waitsForLock ? model.pageLock?.hint ?? "" : "")
+                .onTapGesture { if state.waitsForLock(field) { model.pointToLock() } }
+                .accessibilityHint(state.waitsForLock(field) ? model.pageLock?.hint ?? "" : "")
         }
     }
 
@@ -498,5 +553,14 @@ struct DevicePageView: View {
         }
         .padding(.vertical, Style.unit)
         .frame(maxWidth: .infinity, minHeight: Style.cell, alignment: .leading)
+    }
+}
+
+private extension PageField {
+    var isNumber: Bool {
+        switch self {
+        case .delay, .address: true
+        case .name, .location, .port: false
+        }
     }
 }

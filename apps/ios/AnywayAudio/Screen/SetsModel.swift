@@ -98,7 +98,7 @@ struct SetMaking: Equatable, Sendable {
 @MainActor
 @Observable
 final class SetsModel {
-    enum Page: Equatable { case list, one(String), save }
+    enum Page: Equatable { case list, one(String), save, ready }
 
     /// A question to say yes to once more, with its words.
     enum Ask: Equatable {
@@ -118,6 +118,10 @@ final class SetsModel {
     private(set) var ask: Ask?
     private(set) var error = ""
     private(set) var reading = false
+    /// "Ready check" as last asked; nil until the engines have answered.
+    private(set) var ready: ReadyCheck?
+    private(set) var showSet: String
+    @ObservationIgnored private var readying: Task<Void, Never>?
     /// Which part of the set is recalled, or saved.
     var scope = "" { didSet { if scope != oldValue { ask = nil; error = ""; reload() } } }
     /// The name typed for a save; nil: the one offered.
@@ -137,8 +141,9 @@ final class SetsModel {
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var again = false
 
-    init(core: RouteCore, mode: @escaping () -> Mode, planned: @escaping () -> Bool, say: @escaping (String) -> Void) {
+    init(core: RouteCore, showSet: String = "", mode: @escaping () -> Mode, planned: @escaping () -> Bool, say: @escaping (String) -> Void) {
         (self.core, self.mode, self.planned, self.say) = (core, mode, planned, say)
+        self.showSet = showSet
     }
 
     /// Why nothing can be changed; "" when it can.
@@ -173,13 +178,32 @@ final class SetsModel {
         while !tasks.isEmpty { await tasks.removeFirst().value }
     }
 
+    /// "Ready check", asked of every engine again every 4 s while it is shown, as the page does.
+    func startReady() {
+        (page, ask, error, ready) = (.ready, nil, "", nil)
+        readying?.cancel()
+        let (core, set) = (core, showSet)
+        readying = Task { [weak self] in
+            while !Task.isCancelled {
+                let said = await Task.detached { core.readyCheck(set: set) }.value
+                guard !Task.isCancelled, self?.page == .ready else { return }
+                self?.ready = ReadyCheck(said)
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
+    }
+
+    func stopReady() { readying?.cancel() }
+
     func showList() {
+        stopReady()
         (page, ask, error) = (.list, nil, "")
         reload()
     }
 
     func open(_ row: SetsList.Row) {
         (page, ask, error, one) = (.one(row.id), nil, "", nil)
+        showSet = row.id
         scope = ""
         reload()
     }
@@ -259,7 +283,7 @@ final class SetsModel {
     private func reload() {
         list = SetsList(Self.object(core.sets("list", "{}")))
         switch page {
-        case .list: break
+        case .list, .ready: break
         case .one(let id):
             let r = Self.object(core.sets("one", Self.text(["id": id, "scope": scope])))
             one = SetOne(r)

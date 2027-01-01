@@ -6132,3 +6132,39 @@ fn ready_check_reads_what_the_devices_say() {
     assert!(lost.starts_with("Not ready"), "{lost}");
     assert!(lost.contains("Not reachable"), "{lost}");
 }
+
+#[test]
+fn the_phone_sets_a_delay_and_an_address_identifies_and_checks() {
+    let dir = Folder::new("phone-four");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    lock(&face.core)
+        .add(5_000, 6_000, playing(41, "Aa", 1))
+        .unwrap();
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.identify_by(id.clone()).is_ok()
+    });
+    until("its endpoints are read", || {
+        core.set_delay(id.clone(), 41, 20_000).is_ok()
+    });
+    let send = lock(&face.core).patch().sends[0].id;
+    // An address as it is typed; one that is none is said so and nothing is changed.
+    let no = core.set_send_address(id.clone(), send, "239.69.1.2".into());
+    let want = CoreError::Refused {
+        reason: "a.b.c.d:port".into(),
+    };
+    assert_eq!(no, Err(want));
+    assert_eq!(
+        core.set_send_address(id.clone(), send, " 239.69.1.2:5010 ".into()),
+        Ok(())
+    );
+    assert_eq!(lock(&face.core).patch().sends[0].port, 5010);
+    assert_eq!(core.identify(id.clone()), Ok(()));
+    until("it identifies", || lock(&face.core).identifying());
+    // Nothing waits for TAKE and no set was opened.
+    let said = core.ready_check(String::new());
+    assert_eq!(said.lines().nth(1), Some("Desk"), "{said}");
+    assert!(!said.contains("TAKE"), "{said}");
+}

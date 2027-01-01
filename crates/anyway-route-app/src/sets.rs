@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use anyway_control_face::wire::SetEntry;
 use anyway_route_core::ident::{hex, random_u64};
 use anyway_route_core::view::sets::panel::Panel;
 use serde_json::Value;
@@ -52,6 +53,11 @@ impl Sets {
         let all = all.filter(|(id, conn, _)| without.get(id) != Some(conn));
         all.map(|(id, conn, news)| (id, ReadAt { conn, news }))
             .collect()
+    }
+
+    /// The set of ID `hex`, where it was read.
+    pub fn set(&self, hex: &str) -> Option<SetEntry> {
+        held(&self.panel).set(hex).cloned()
     }
 
     /// What the screen draws, or a recall: the panel's `list`, `one`, `making`, `loading` and

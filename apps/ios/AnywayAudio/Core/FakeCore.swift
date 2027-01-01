@@ -454,6 +454,35 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         try record("setLocation \(device) \(text)")
     }
 
+    func setDelay(device: String, receive: UInt32, us: UInt32) throws(CoreError) {
+        try record("setDelay \(device) \(receive) \(us)")
+    }
+
+    func setSendAddress(device: String, send: UInt32, address: String) throws(CoreError) {
+        try record("setSendAddress \(device) \(send) \(address)")
+    }
+
+    /// How every device of the sample shows which computer it is.
+    var identifiesBy: String {
+        get { lock.withLock { identifying } }
+        set { lock.withLock { identifying = newValue } }
+    }
+    private var identifying = UserDefaults.standard.string(forKey: "fake-identify") ?? "Screen"
+
+    func identifyBy(device: String) throws(CoreError) -> String { identifiesBy }
+
+    func identify(device: String) throws(CoreError) { try record("identify \(device)") }
+
+    func readyCheck(set: String) -> String {
+        lock.withLock { calls.append("readyCheck \(set)") }
+        return """
+        Ready: 2 devices seen
+        Front of house, Stage box
+        —
+        2\tStage box\tPlays late
+        """
+    }
+
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
         try record("setPortName \(device) \(output ? "out" : "in") \(index) \(name)")
     }

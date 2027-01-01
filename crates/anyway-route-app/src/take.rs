@@ -667,6 +667,11 @@ impl Lock {
         .to_string()
     }
 
+    /// How many changes wait for TAKE.
+    pub(crate) fn waiting(&self) -> usize {
+        self.take().planned().len()
+    }
+
     /// The devices of the take under way that have not answered yet.
     pub fn devices(&self) -> Vec<String> {
         self.take().devices("")

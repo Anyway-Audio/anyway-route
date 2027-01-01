@@ -15,7 +15,7 @@
 //! Reads come from memory and never wait on the network; writes wait for the engine, 3 s at
 //! most for each answer. The core runs its own Tokio runtime. Dropping the object stops everything.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -790,6 +790,50 @@ impl MobileCore {
     ) -> Result<(), CoreError> {
         let made = self.control.name_port(&device, output, index, &name);
         self.used(&device, made)
+    }
+
+    /// The delay of receive `receive` of engine `device`, in µs; 0: automatic. Waits for the
+    /// engine: call it off the main thread.
+    pub fn set_delay(&self, device: String, receive: u32, us: u32) -> Result<(), CoreError> {
+        let made = self.control.set_delay(&device, receive, us);
+        self.used(&device, made)
+    }
+
+    /// Send `send` of engine `device` sends to `address`, "a.b.c.d:port" as it was typed. Waits
+    /// for the engine: call it off the main thread.
+    pub fn set_send_address(
+        &self,
+        device: String,
+        send: u32,
+        address: String,
+    ) -> Result<(), CoreError> {
+        let at: SocketAddrV4 = address.trim().parse().map_err(|_| CoreError::Refused {
+            reason: "a.b.c.d:port".to_string(),
+        })?;
+        let made = self
+            .control
+            .set_send_address(&device, send, *at.ip(), at.port());
+        self.used(&device, made)
+    }
+
+    /// How engine `device` shows which computer it is ("Screen", "Tone", "Nothing to show");
+    /// an error where it cannot be asked to. Waits for the engine: call it off the main thread.
+    pub fn identify_by(&self, device: String) -> Result<String, CoreError> {
+        self.control.identify_by(&device)
+    }
+
+    /// Engine `device` shows which computer it is, for 10 s. Waits for the engine: call it off
+    /// the main thread.
+    pub fn identify(&self, device: String) -> Result<(), CoreError> {
+        let made = self.control.identify_now(&device);
+        self.used(&device, made)
+    }
+
+    /// "Ready check" ([`Control::ready`]), with what waits for TAKE and the set of ID `set`,
+    /// the one opened last ("" for none). Waits for every engine: call it off the main thread.
+    pub fn ready_check(&self, set: String) -> String {
+        let set = self.sets.set(&set);
+        self.control.ready(self.lock.waiting(), set.as_ref())
     }
 
     /// Mirrors the AES70 device at `host`:`port`, which **the person chose** (typed it, say):
