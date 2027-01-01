@@ -125,7 +125,7 @@ export async function replaceComputer(browser, t) {
   foh.child.stoppedByTest = true;
   foh.child.kill("SIGKILL");
   // It is offered where somebody looks: in the alerts, and on its own page.
-  await browser.evaluate(`document.getElementById('trace-close').click(), location.hash = '#alerts'`);
+  await browser.evaluate(`(() => { for (let i = 0; i < 2 && !document.getElementById('trace').hidden; i++) document.getElementById('trace-close').click(); location.hash = '#alerts'; })()`);
   ok(await until("offered in the alerts", () => browser.evaluate(`(() => { const b = document.querySelector('#alerts-away button[data-replace="${id}"]'); return Boolean(b && b.getClientRects().length && /FOH No answer/i.test(b.closest('li').innerText.replace(/\\s+/g, ' '))); })()`), 90000).catch(() => false), "replace: the alerts say that FOH does not answer, with Replace");
   await shot("alerts");
   await browser.evaluate(`document.querySelector('#alerts-away button').click()`);
@@ -163,7 +163,7 @@ export async function replaceComputer(browser, t) {
   await shows(/FOH \(replaced\).*STATE Silent.*Taken by another computer.*\d\.13/i, "the page shows the old one and who has its place");
   ok(await plays(cs, "Talkback"), `replace: and the spare still plays what FOH played (${told(cs)} ${JSON.stringify(cs.health)})`);
   await shot("returned");
-  await browser.evaluate(`document.getElementById('trace-close').click(), location.hash = '#alerts'`);
+  await browser.evaluate(`(() => { for (let i = 0; i < 2 && !document.getElementById('trace').hidden; i++) document.getElementById('trace-close').click(); location.hash = '#alerts'; })()`);
   ok(await until("the alert leads there", () => browser.evaluate(`(() => { const b = [...document.querySelectorAll('#alerts button')].find((b) => b.textContent === 'Play here or new identity'); if (b) b.click(); return Boolean(b); })()`)).catch(() => false), "replace: its alert leads to Play here and New identity");
   await press("New identity");
   await shows(/becomes a new computer with no routes/, "a new identity is asked about");
