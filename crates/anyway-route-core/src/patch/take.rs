@@ -315,7 +315,7 @@ impl Patch {
             let holder = copy.subscriptions.iter().find(has).map(|s| s.id);
             let Some((source, channel)) = to else {
                 if let Some(h) = holder {
-                    copy.drop_output(h, output);
+                    copy.click_off(h, output);
                 }
                 continue;
             };
@@ -337,7 +337,7 @@ impl Patch {
             // that had the output goes: as the clicks leave it, which add the new one first.
             let redundant_set = copy.free_set();
             if let Some(h) = holder.filter(|h| Some(*h) != target) {
-                copy.drop_output(h, output);
+                copy.click_off(h, output);
             }
             if let Some(t) = target.and_then(|t| copy.get_mut(t)) {
                 if !t.map.contains(&entry) {

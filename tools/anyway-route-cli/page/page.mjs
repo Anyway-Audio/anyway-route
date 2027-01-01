@@ -797,6 +797,7 @@ export function joinedOps(ops, endpoints, random = Math.random) {
     if (!was || (!maps && was.Direction !== 1)) return op;
     if (!maps && was.RedundantSetID && endpoints.find((e) => e.Direction === 1 && e.RedundantSetID === was.RedundantSetID) !== was) return op;
     const next = maps ? [...map, ...(op.kept ?? [])] : [];
+    if (maps && !next.length) return op;
     return { method: "ChangeEndpointChannelMap", args: [id, less(next, was.ChannelMap), less(was.ChannelMap, next)] };
   });
 }
@@ -867,6 +868,7 @@ export function screenOf(width, height = width) {
   return width < 700 || (width < 1000 && height < 500) ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
 const NOT_FOUND = "\u0002missing";
+const DESCRIBED = "\u0002described";
 export const WORDS = Object.freeze({ page_receive: "Receive", page_send: "Send", page_level_sent: "Level sent" });
 export function readFocus(stored, devices) {
   return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
@@ -1199,7 +1201,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "6b4a2d2c7a6de264";
+export const PAGE_ID = "97ede1c5f0a2944e";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -6800,7 +6802,7 @@ function start() {
   }
   const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
   const pre = (t) => el("span", "pre", t);
-  const rootName = (r) => (r.device === NOT_FOUND ? [document.createTextNode(r.name)] : [document.createTextNode(r.deviceName), pre(` · ${r.name}`)]);
+  const rootName = (r) => (r.device === NOT_FOUND || r.device === DESCRIBED ? [document.createTextNode(r.name)] : [document.createTextNode(r.deviceName), pre(` · ${r.name}`)]);
   function openButton(tree, from, ...kids) {
     const b = el("button", "open");
     b.type = "button";

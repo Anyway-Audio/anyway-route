@@ -396,6 +396,10 @@
     "note": "In place of a device’s name, over the sends that something is connected to and that nobody sees on the network. Not “offline”: only that it is not seen is known.",
     "places": []
   },
+  "page_described": {
+    "note": "In place of a device’s name, over the streams that no device announces: a person added each by pasting its description (SDP). No fault.",
+    "places": []
+  },
   "page_stream_not_found": {
     "note": "Why nothing plays. It may stand in brackets after another sentence, so it begins with a small letter.",
     "places": []

@@ -18,6 +18,12 @@ listed at its end.
   stand for is a second file, for you alone. The page sends nothing anywhere.
 - **New over AES70:** GetReport (AnywayDevice 3.18) answers, with at most 256 KiB (64 KiB with `--profile small`).
 
+### Fixed: a stream added by its description
+
+- **It stands under "Added by description"**, not under "Not found", and is red only when it is routed and nothing of it comes.
+  Before it is routed it says "No outputs", no longer "No sound arriving".
+- **Its last route taken off, it stays,** so that the description need not be pasted again. "Remove" under the matrix takes it away.
+
 ### Added: a Dante source in steps
 
 - **"Receive steps"** on a Dante device's page: what to set in Dante Controller so that it can be received, and the route,
@@ -31,8 +37,7 @@ listed at its end.
   by themselves.
 - **A description can be pasted** under "Receives" of a device: the stream is then in the matrix with all its channels,
   though nobody announces it, for that device alone. A text that cannot be read is refused with the line and the fault.
-- **Changed:** a stream under "Not found" shows all the channels its description has, not only those routed. A pasted one
-  stands there too, also while it plays: nobody announces it.
+- **Changed:** a stream under "Not found" shows all the channels its description has, not only those routed.
 
 ### Changed: a USB card's inputs are sent sooner on Linux
 

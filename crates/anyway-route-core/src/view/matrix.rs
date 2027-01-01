@@ -190,6 +190,8 @@ pub fn col_key(device: &str, index: u16) -> String {
 
 /// The key of the Send rows' "Not found" device: no device, but the sends that no engine sees.
 pub const NOT_SEEN_DEVICE: &str = "\u{2}missing";
+/// The key of "Added by description", beside it: streams that nobody announces and a person added.
+pub const DESCRIBED_DEVICE: &str = "\u{2}described";
 
 /// The key of the Send rows' device at `host` that is no engine.
 pub fn host_key(host: &str) -> String {
@@ -667,8 +669,18 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         let at = if s.missing {
             device_at(&mut built, &mut at_key, || Building {
                 device: SendDevice {
-                    key: NOT_SEEN_DEVICE.to_string(),
-                    name: words::PAGE_NOT_FOUND.to_string(),
+                    key: if s.described {
+                        DESCRIBED_DEVICE
+                    } else {
+                        NOT_SEEN_DEVICE
+                    }
+                    .to_string(),
+                    name: if s.described {
+                        words::PAGE_DESCRIBED
+                    } else {
+                        words::PAGE_NOT_FOUND
+                    }
+                    .to_string(),
                     kind: RowKind::None,
                     dante: false,
                     ready: None,
@@ -678,7 +690,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     located: NO_LOCATION.to_string(),
                     groups: Vec::new(),
                 },
-                order: n + 2,
+                order: n + 2 - usize::from(s.described),
                 location: Location::default(),
             })
         } else if let Some(i) = s.send_of {
@@ -699,7 +711,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             .map(send_text)
             .unwrap_or_default();
         // On no network at all: no engine sees it and the phone does not hear it.
-        let missing = s.missing && !is_heard(&s.key);
+        let missing = s.missing && (s.silent || !s.described) && !is_heard(&s.key);
         let shared = !missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
         // The detail is the channel count; the format is in the title.
         let mut facts = Vec::new();
@@ -1145,6 +1157,8 @@ fn play(streams: &mut Vec<KnownStream>, key: &str, channel: u16) {
         origin: String::new(),
         send_of: None,
         missing: true,
+        described: false,
+        silent: false,
         used: channel,
     });
 }

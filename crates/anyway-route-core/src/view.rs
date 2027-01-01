@@ -574,6 +574,12 @@ fn described_channels(adaptation: &[u8]) -> Option<u16> {
     (1..=MAX_STREAM_CHANNEL).contains(&n).then_some(n)
 }
 
+/// Whether a subscription goes by the description it was made with, and no announcement of its stream
+/// was ever heard: the engine writes the sender's identity beside it then.
+pub(crate) fn by_description(adaptation: &[u8]) -> bool {
+    read_adaptation(adaptation).is_some_and(|a| a.identity.is_empty() && !a.destination.is_empty())
+}
+
 /// One subscription of an engine (the page's `subscriptionsOf`): the first path of a redundant
 /// set stands for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1048,6 +1054,10 @@ pub struct KnownStream {
     pub send_of: Option<usize>,
     /// No engine sees it: a subscription names it.
     pub missing: bool,
+    /// Missing, and added by its description ([`by_description`]).
+    pub described: bool,
+    /// Of one added by its description: an engine is to play it and nothing of it comes.
+    pub silent: bool,
     /// The highest channel a route plays from it.
     pub used: u16,
 }
@@ -1307,6 +1317,8 @@ pub fn routing(engines: &[&Device]) -> Routing {
             origin: String::new(),
             send_of: None,
             missing: false,
+            described: false,
+            silent: false,
             used: 0,
         });
         streams.len() - 1
@@ -1374,6 +1386,8 @@ pub fn routing(engines: &[&Device]) -> Routing {
             if matched.is_empty() {
                 let at = stream(&mut streams, &sub.name, "");
                 streams[at].missing = true;
+                streams[at].described |= by_description(&sub.adaptation);
+                streams[at].silent |= sub.fine == Some(1);
                 // All it has, by its description: one that was pasted is routed from here.
                 let of = described_channels(&sub.adaptation);
                 streams[at].channels = streams[at].channels.max(of);
@@ -1419,7 +1433,9 @@ pub fn routing(engines: &[&Device]) -> Routing {
     // The page's order: by the device that sends each (an engine, in the engines' order; then
     // the other addresses; then the streams no engine sees), each device's by name.
     let order = |s: &KnownStream| -> (usize, String) {
-        if s.missing {
+        if s.described {
+            (engines.len() + 1, String::new())
+        } else if s.missing {
             (engines.len() + 2, String::new())
         } else if let Some(i) = s.send_of {
             (i, String::new())

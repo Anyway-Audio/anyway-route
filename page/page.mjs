@@ -1229,6 +1229,8 @@ export function joinedOps(ops, endpoints, random = Math.random) {
     // the path's.
     if (!maps && was.RedundantSetID && endpoints.find((e) => e.Direction === 1 && e.RedundantSetID === was.RedundantSetID) !== was) return op;
     const next = maps ? [...map, ...(op.kept ?? [])] : [];
+    // Its last route off, and it stays (added by its description): a change that leaves nothing would remove it.
+    if (maps && !next.length) return op;
     return { method: "ChangeEndpointChannelMap", args: [id, less(next, was.ChannelMap), less(was.ChannelMap, next)] };
   });
 }
@@ -1330,6 +1332,8 @@ export function screenOf(width, height = width) {
 
 /** The key of the Send rows' "Not found": no device, but the sends that no engine sees (view::matrix, NOT_SEEN_DEVICE). */
 const NOT_FOUND = "\u0002missing";
+/** And of "Added by description", beside it (DESCRIBED_DEVICE). */
+const DESCRIBED = "\u0002described";
 /** What the page itself says around the matrix; page/index.html has the rest (words/en.json, by key). */
 export const WORDS = Object.freeze({ page_receive: "Receive", page_send: "Send", page_level_sent: "Level sent" });
 
@@ -8532,7 +8536,7 @@ function start() {
   const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
   const pre = (t) => el("span", "pre", t);
   /** A root: its device, then its send. One that is not found has no device, and its state says so. */
-  const rootName = (r) => (r.device === NOT_FOUND ? [document.createTextNode(r.name)] : [document.createTextNode(r.deviceName), pre(` · ${r.name}`)]);
+  const rootName = (r) => (r.device === NOT_FOUND || r.device === DESCRIBED ? [document.createTextNode(r.name)] : [document.createTextNode(r.deviceName), pre(` · ${r.name}`)]);
   function openButton(tree, from, ...kids) {
     const b = el("button", "open");
     b.type = "button";

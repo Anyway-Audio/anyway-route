@@ -191,6 +191,18 @@ export async function descriptions(browser, t) {
     await until("it is routed and plays", () => subscriptionsOf(a.snapshot()).length === 1 && subscriptionsOf(a.snapshot())[0].map.length === 1 && a.states?.some((s) => s.fine === 3), 60000);
     ok(true, "SDP: pressed in the matrix, the stream that nobody announces plays");
     await pictures(browser, t, "sdp-matrix");
+    const head = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh, #matrix th.missing')].map((h) => (h.classList.contains('missing') ? '!' : '') + h.innerText.trim()).join(' | ')`);
+    ok(/Added by description/.test(await head()) && !/Not found|!|no name/.test(await head()), `SDP: it stands under its own heading, which is no fault (${await head()})`);
+    // Its only route off: it stays, and says so.
+    await browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].find((b) => /Organ loft/.test(b.getAttribute('aria-label') ?? b.title)).click()`);
+    await until("no outputs", () => a.states?.some((s) => s.fine === 7) && subscriptionsOf(a.snapshot())[0]?.map.length === 0, 15000).catch(() => {});
+    ok(subscriptionsOf(a.snapshot()).length === 1 && subscriptionsOf(a.snapshot())[0].map.length === 0, `SDP: with its last route off it is still there (${JSON.stringify(a.states)})`);
+    ok((await crosses()) === 4 && /Added by description/.test(await head()), "SDP: and can be routed again");
+    await pictures(browser, t, "sdp-no-outputs");
+    await browser.evaluate(`document.querySelector('#orphans button').click()`);
+    await until("the question", () => browser.evaluate(`document.querySelector('dialog')?.open ?? false`));
+    await browser.evaluate(`[...document.querySelectorAll('dialog button')].find((b) => b.textContent === 'Remove').click()`);
+    ok(await until("it is gone", () => subscriptionsOf(a.snapshot()).length === 0, 10000).catch(() => false), "SDP: Remove takes it away");
   } finally {
     silent();
   }

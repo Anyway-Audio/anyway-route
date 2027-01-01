@@ -263,6 +263,12 @@ pub fn take_plan(d: &Device, lines: &[Line]) -> Plan {
     planned(&Known::new(std::slice::from_ref(d)), d, lines).map(|p| p.0)
 }
 
+/// Whether a subscription left with no output is kept: one that nobody announces, added by its
+/// description, which a person removes.
+fn stays(d: &Device, s: &Sub) -> bool {
+    super::by_description(&s.adaptation) && !d.hears(&s.name)
+}
+
 /// [`take_plan`]'s calls, and for each line the outputs without a line that begin to play with it
 /// ("Out 2, Out 3").
 pub(super) fn planned(
@@ -436,7 +442,7 @@ pub(super) fn planned(
         let alike =
             l.map.len() + l.kept.len() == s.map.len() && l.map.iter().all(|e| s.map.contains(e));
         if !alike {
-            calls.push(if l.map.is_empty() && l.kept.is_empty() {
+            calls.push(if l.map.is_empty() && l.kept.is_empty() && !stays(d, s) {
                 Call::Delete { id: s.id }
             } else {
                 Call::SetMap {

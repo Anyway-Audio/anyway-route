@@ -1336,3 +1336,17 @@ fn a_message_in_an_empty_patch_is_read_again() {
     let text = toml::to_string_pretty(&p).unwrap();
     assert_eq!(Patch::parse_file(&text).unwrap().0, p, "{text}");
 }
+
+/// One that goes by its description alone has no announcement that would bring it back: its last
+/// route off, by a take or by another stream on its output, leaves it there.
+#[test]
+fn a_subscription_by_its_description_stays_without_outputs() {
+    let mut p = routed();
+    p.subscriptions[0].follow = Some(Follow::Sdp);
+    let id = p.subscriptions[0].id;
+    for to in [None, Some(("New", 1))] {
+        let e = p.with_routes(&[line(1, to), line(2, to)]).unwrap();
+        assert!(e.removed.is_empty(), "{to:?}");
+        assert!(e.patch.get(id).is_some_and(|s| s.map.is_empty()), "{to:?}");
+    }
+}
