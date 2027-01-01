@@ -175,7 +175,7 @@ fnv64 170450c2f26dcfb4 tools/anyway-route-page/src/out.rs
 fnv64 095e61b3a866eafb tools/anyway-route-page/src/peer.rs
 fnv64 3c2465b25b674752 tools/anyway-route-page/src/route.rs
 fnv64 fade15140cdde2ff tools/anyway-route-page/src/sets.rs
-fnv64 db0de7a7bb9ceeb3 tools/anyway-route-page/src/tests.rs
+fnv64 416b7b8cf48865bf tools/anyway-route-page/src/tests.rs
 lock ahash 0.8.17
 lock aho-corasick 1.1.5
 lock anyway-control-client 0.1.0-beta.15
