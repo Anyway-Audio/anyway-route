@@ -312,7 +312,12 @@ mod tests {
         let text = text(&steps(&m, &[d], AMP).unwrap());
         assert_eq!(text.lines().count(), 5);
         assert!(text.lines().all(|l| l.split('\t').count() == 6), "{text}");
-        let name = "A B 3 C";
+        // In the apps a name shows such characters as U+FFFD (`display_name`).
+        let name = if cfg!(feature = "phone") {
+            "A\u{fffd}B\u{fffd}3\u{fffd}C"
+        } else {
+            "A B 3 C"
+        };
         let to = |n: usize| text.lines().nth(n).unwrap();
         assert!(to(0).starts_with(&format!("1\tNetwork\tDante device\t{name}\t\tFound")));
         assert_eq!(
