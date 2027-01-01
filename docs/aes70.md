@@ -1553,7 +1553,7 @@ The block `Meters` holds, by role:
 | Role | Class | What it tells |
 |---|---|---|
 | `Input Levels` | OcaNumericObserverList | The card's inputs, by input |
-| `Output Levels` | OcaNumericObserverList | What the card's outputs play, by output (a virtual card's; a sound device's own are not measured) |
+| `Output Levels` | OcaNumericObserverList | What the card's outputs play, by output |
 | `Receive Levels` | OcaNumericObserverList | The received channel routed to each output, by output, before the card |
 | `Send Levels` | OcaNumericObserverList | What each send's channels send: the sends in the order of GetEndpoints' output endpoints, each with its channels in order |
 | `Input 1 Peak`, `Input 1 RMS`, `Send 2 Channel 1 Peak`, ... | OcaAudioLevelSensor | One value each: law Peak or law RMS, range -144 to 0 dBFS |

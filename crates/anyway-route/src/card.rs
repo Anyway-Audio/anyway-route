@@ -21,7 +21,7 @@ use anyway_stream::net::local_now_ns;
 use anyway_stream::send_session::PacketSource;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
-use crate::levels::Levels;
+use crate::levels::SinkLevels;
 use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::{Sink, AHEAD_NS};
@@ -167,8 +167,8 @@ impl Sink for NullSink {
     fn feeds(&self) -> usize {
         self.front.feeds()
     }
-    fn levels(&self) -> Option<Arc<Levels>> {
-        Some(self.front.levels())
+    fn levels(&self) -> Option<SinkLevels> {
+        Some(self.front.levels().into())
     }
 }
 

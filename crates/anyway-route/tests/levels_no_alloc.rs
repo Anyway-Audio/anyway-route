@@ -65,7 +65,7 @@ fn a_block_measured_allocates_nothing_watched_or_not() {
     let mut reader = LevelReader::new(hub.clone());
     reader.watch(true);
     hub.set_points(Points {
-        outputs: Some(levels),
+        outputs: Some(levels.into()),
         ..Points::default()
     });
     let plan = LevelPlan {
@@ -267,7 +267,7 @@ mod system_calls {
         let (levels, mut tap) = Levels::new(8);
         let hub = Arc::new(LevelHub::default());
         hub.set_points(Points {
-            outputs: Some(levels),
+            outputs: Some(levels.into()),
             ..Points::default()
         });
         let mut reader = LevelReader::new(hub);

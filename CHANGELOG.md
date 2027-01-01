@@ -18,6 +18,11 @@ listed at its end.
   stand for is a second file, for you alone. The page sends nothing anywhere.
 - **New over AES70:** GetReport (AnywayDevice 3.18) answers, with at most 256 KiB (64 KiB with `--profile small`).
 
+### Fixed: levels of sound devices opened directly
+
+- **The outputs of a sound device opened directly have levels**: the engine started without `--card`, and every sound output
+  beside the card on macOS and Windows. They said "not measured" before.
+
 ### Fixed: a stream added by its description
 
 - **It stands under "Added by description"**, not under "Not found", and is red only when it is routed and nothing of it comes.

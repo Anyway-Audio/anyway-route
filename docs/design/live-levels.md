@@ -25,16 +25,15 @@ several times an ordinary one. A channel with a sample that is not a finite numb
 for that period, neither silent nor a little lower; an infinite sample too, which is
 no clip: what the level was is not known.
 
-Outputs of a sound device opened directly wait for a release of Anyway Stream with
-`Output::levels`: the same measuring (`anyway_stream::levels`), inside its callback. Then this
-engine's own copy of it (`crates/anyway-route/src/levels.rs`, `Levels` and `Tap`) gives way to that
-one, and `DeviceSink` hands it on.
+The outputs of a sound device opened directly (`--card` not given; on macOS and Windows every sound
+output but Route's own) are measured the same way by Anyway Stream's `Output`, inside its callback
+(`Output::levels`), and `DeviceSink` hands them on. The engine keeps its own copy of the measuring
+(`crates/anyway-route/src/levels.rs`, `Levels` and `Tap`) because that one also counts the blocks its
+thread has come to, which the watchdog reads. A device opened directly is not counted.
 
 Not measured, and said so: a channel whose sound is not running (no send takes the input device,
-a send that is off, an output nothing is routed to, a stream with no packets), the null card's
-inputs, and **the outputs of a sound device opened directly** (`--card` not given): Anyway
-Stream's `Output` renders inside its own callback and has no place to measure from. The receive
-level of the same output is measured there.
+a send that is off, an output nothing is routed to, a stream with no packets), and the null card's
+inputs.
 
 ## States
 

@@ -48,7 +48,7 @@ use pw::spa;
 
 use crate::card::{Count, NO_OUTPUTS};
 use crate::declick::Guard;
-use crate::levels::{InputPoint, Levels};
+use crate::levels::{InputPoint, SinkLevels};
 use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
@@ -517,8 +517,8 @@ impl Sink for PwSink {
     fn feeds(&self) -> usize {
         self.front.feeds()
     }
-    fn levels(&self) -> Option<Arc<Levels>> {
-        Some(self.front.levels())
+    fn levels(&self) -> Option<SinkLevels> {
+        Some(self.front.levels().into())
     }
 }
 

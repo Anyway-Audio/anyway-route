@@ -345,7 +345,7 @@ fn a_reader_that_ends_turns_the_measuring_off() {
     let (hub, mut reader) = reader();
     let (levels, _tap) = Levels::new(1);
     hub.set_points(Points {
-        outputs: Some(levels.clone()),
+        outputs: Some(levels.clone().into()),
         ..Points::default()
     });
     reader.read(&plan(0, 1));
@@ -357,4 +357,38 @@ fn a_reader_that_ends_turns_the_measuring_off() {
     reader.read(&plan(0, 1));
     drop(reader);
     assert!(!hub.watched() && !levels.watched.load(Ordering::Relaxed));
+}
+
+/// A sound device opened directly: Anyway Stream's `Output` measures in its own callback, and its
+/// levels are read as the engine's own are.
+#[test]
+fn a_device_opened_directly_is_measured_and_not_watched_as_a_thread() {
+    let (hub, mut reader) = reader();
+    let (card, mut card_tap) = anyway_stream::levels::Levels::new(2);
+    let (other, mut other_tap) = anyway_stream::levels::Levels::new(1);
+    hub.set_points(Points {
+        outputs: Some(SinkLevels::Device(card.clone())),
+        others: vec![(1, SinkLevels::Device(other))],
+        ..Points::default()
+    });
+    let mut plan = plan(0, 2);
+    plan.more = vec![(BLOCK_OUTPUTS + 1, 1)];
+    // Held by the reader of a server that is ending: read as soon as that one has gone.
+    let held = card.watch().unwrap();
+    assert_eq!(reader.read(&plan).outputs, [None; 3]);
+    drop(held);
+    assert_eq!(reader.read(&plan).outputs, [None; 3], "nothing played yet");
+    for block in 0..10 {
+        card_tap.measure(&sines(&[0.5, 0.0], 480, block * 480));
+        other_tap.measure(&sines(&[0.25], 480, block * 480));
+    }
+    let outputs = reader.read(&plan).outputs;
+    near(outputs[0], -6.02, -9.03);
+    assert_eq!(outputs[1].unwrap().peak_db, f32::NEG_INFINITY);
+    near(outputs[2], -12.04, -15.05);
+    // It counts no blocks: never taken for a thread that stands still.
+    assert_eq!(hub.threads(), []);
+    // Nobody watches: it stops measuring, and another may watch.
+    reader.watch(false);
+    assert!(card.watch().is_some());
 }
