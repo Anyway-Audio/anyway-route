@@ -6012,9 +6012,29 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
+  // Replace a computer: a module of its own (replace.mjs), fetched when it is first opened.
+  let replacing = null;
+  let replaceWords = "";
+  function openReplace() {
+    setsAt = { at: "replace" };
+    replaceWords = "Loading …";
+    drawTrace();
+    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
+      () => replacing.open(),
+      () => {
+        replaceWords = "Not loaded: no connection to the engine of this page.";
+        queueDraw();
+      },
+    );
+  }
+  function replaceView() {
+    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  }
   /** What the panel shows of the sets, and how it is drawn (`nodes`). */
   function setsView() {
     if (setsAt.at === "ready") return readyView();
+    if (setsAt.at === "replace") return replaceView();
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     // One that went away keeps none for now; back again, its list is read anew.
     const there = setsPeers();
@@ -6088,6 +6108,11 @@ function start() {
       return sel;
     };
     const s = setsAt;
+    if (at === "replace") {
+      if (d) replacing.nodes(d, { steps, button, tools, out });
+      else out.push(el("p", "sub", replaceWords));
+      return out;
+    }
     if (s.error) out.push(el("p", "problem", s.error));
     if (at === "ready") {
       const [verdict, seen, dante, ...lines] = d;
@@ -6117,6 +6142,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
+      tools(button("Replace a computer", openReplace, "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
