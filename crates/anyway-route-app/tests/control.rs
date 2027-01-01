@@ -6063,3 +6063,72 @@ fn a_take_waits_for_another_press_where_the_device_may_be_another() {
     core.take();
     assert!(!played_on(&b, 1).is_empty());
 }
+
+#[test]
+fn a_routes_delay_is_set_and_made_automatic_again() {
+    let dir = Folder::new("delay");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    lock(&face.core)
+        .add(5_000, 6_000, playing(41, "Aa", 1))
+        .unwrap();
+    let e = editing(&face);
+    let chosen = |e: &Editing| {
+        let l = e.device().latencies;
+        l.iter().find(|l| l.endpoint == 41).map(|l| l.us)
+    };
+    assert_eq!(e.control.set_delay(&e.id, 41, 20_000), Ok(()));
+    assert_eq!(chosen(&e), Some(20_000));
+    let long = e.control.set_delay(&e.id, 41, 900_000);
+    assert!(matches!(long, Err(CoreError::Refused { .. })), "{long:?}");
+    assert_eq!(chosen(&e), Some(20_000));
+    assert_eq!(e.control.set_delay(&e.id, 41, 0), Ok(()));
+    assert_eq!(chosen(&e), None);
+}
+
+#[test]
+fn a_sends_address_is_set_and_its_name_stays() {
+    let dir = Folder::new("address");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    let send = lock(&face.core).patch().sends[0].id;
+    let group = Ipv4Addr::new(239, 69, 1, 2);
+    assert_eq!(e.control.set_send_address(&e.id, send, group, 5010), Ok(()));
+    let s = lock(&face.core).patch().sends[0].clone();
+    assert_eq!((s.name.as_str(), s.group, s.port), ("Desk", group, 5010));
+    let gone = e.control.set_send_address(&e.id, send + 900, group, 5010);
+    assert_eq!(gone, Err(CoreError::NotFound));
+}
+
+#[test]
+fn a_computer_says_how_it_shows_itself_and_does() {
+    let dir = Folder::new("identify");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    assert_eq!(e.control.identify_by(&e.id).as_deref(), Ok("Tone"));
+    assert!(!lock(&face.core).identifying());
+    assert_eq!(e.control.identify_now(&e.id), Ok(()));
+    until("it identifies", || lock(&face.core).identifying());
+}
+
+#[test]
+fn ready_check_reads_what_the_devices_say() {
+    let dir = Folder::new("ready");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    let said = e.control.ready(0, None);
+    let mut lines = said.lines();
+    let verdict = lines.next().unwrap();
+    assert!(
+        verdict.starts_with("Ready") || verdict.starts_with("Not ready"),
+        "{said}"
+    );
+    assert_eq!(lines.next(), Some("Desk"), "{said}");
+    // What waits for TAKE is said.
+    let waiting = e.control.ready(2, None);
+    assert!(waiting.contains("TAKE"), "{waiting}");
+    face.gone();
+    until("it is gone", || !e.device().reachable);
+    let lost = e.control.ready(0, None);
+    assert!(lost.starts_with("Not ready"), "{lost}");
+    assert!(lost.contains("Not reachable"), "{lost}");
+}
