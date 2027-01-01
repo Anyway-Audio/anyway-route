@@ -3,7 +3,7 @@
 
 //! Listen in the browser: `GET /listen/<origin>/<session>?channels=1,2` on the page's listener (the
 //! program serves it there), for the page's `<audio>`. Origin and session as GetStreamsSeen gives
-//! them: the address of the SDP origin (`192.168.1.20`) and its session id, in decimal; channels
+//! them: the address of the SDP origin (`192.0.2.20`) and its session id, in decimal; channels
 //! from 1, one or two of them (one is heard in both ears; default `1,2`, or `1` for a mono send).
 //!
 //! What is heard is one of the engine's own sends, as its thread fills it ([`crate::hear`]): the
@@ -263,7 +263,7 @@ mod tests {
 
     fn offer(channels: u16) -> HearOffer {
         HearOffer {
-            origin: Ipv4Addr::new(192, 168, 1, 20),
+            origin: Ipv4Addr::new(192, 0, 2, 20),
             session_id: 77,
             name: "Mic".into(),
             rate: 48_000,
@@ -303,24 +303,24 @@ mod tests {
 
     #[test]
     fn the_address_is_read_strictly() {
-        let at = Ipv4Addr::new(10, 0, 0, 2);
-        assert_eq!(parse("10.0.0.2/5"), Some((at, 5, None)));
+        let at = Ipv4Addr::new(192, 0, 2, 2);
+        assert_eq!(parse("192.0.2.2/5"), Some((at, 5, None)));
         assert_eq!(
-            parse("10.0.0.2/5?channels=3,4"),
+            parse("192.0.2.2/5?channels=3,4"),
             Some((at, 5, Some([2, 3])))
         );
-        assert_eq!(parse("10.0.0.2/5?channels=2"), Some((at, 5, Some([1, 1]))));
+        assert_eq!(parse("192.0.2.2/5?channels=2"), Some((at, 5, Some([1, 1]))));
         for bad in [
-            "10.0.0.2",
-            "10.0.0.2/",
-            "10.0.0.2/+5",
-            "10.0.0.2/5/6",
+            "192.0.2.2",
+            "192.0.2.2/",
+            "192.0.2.2/+5",
+            "192.0.2.2/5/6",
             "x/5",
-            "10.0.0.2/5?channels=0",
-            "10.0.0.2/5?channels=1,2,3",
-            "10.0.0.2/5?channels=",
-            "10.0.0.2/5?volume=3",
-            "10.0.0.2/5?channels=1&channels=2",
+            "192.0.2.2/5?channels=0",
+            "192.0.2.2/5?channels=1,2,3",
+            "192.0.2.2/5?channels=",
+            "192.0.2.2/5?volume=3",
+            "192.0.2.2/5?channels=1&channels=2",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
@@ -341,7 +341,7 @@ mod tests {
     fn a_listener_hears_what_the_send_fills_as_16_bit_pairs() {
         let o = offer(2);
         let l = listen(std::slice::from_ref(&o));
-        let mut ear = l.open("192.168.1.20/77?channels=2,1").unwrap();
+        let mut ear = l.open("192.0.2.20/77?channels=2,1").unwrap();
         assert!(l.taken());
         assert_eq!(o.slot.users(), 1);
         let mut out = Vec::new();
@@ -372,41 +372,41 @@ mod tests {
     fn one_listener_at_a_time_and_the_ring_given_back_when_it_goes() {
         let o = offer(1);
         let l = listen(std::slice::from_ref(&o));
-        let ear = l.open("192.168.1.20/77").unwrap();
-        assert_eq!(l.open("192.168.1.20/77").err(), Some(Refused::Busy));
+        let ear = l.open("192.0.2.20/77").unwrap();
+        assert_eq!(l.open("192.0.2.20/77").err(), Some(Refused::Busy));
         drop(ear);
         assert!(!l.taken());
         assert_eq!(o.slot.users(), 0, "the ring is given back");
         packet(&o.slot, 0, 1);
         assert_eq!(o.slot.last_ns(), None, "and the send writes nothing more");
-        let _again = l.open("192.168.1.20/77").unwrap();
+        let _again = l.open("192.0.2.20/77").unwrap();
     }
 
     #[test]
     fn what_is_not_an_own_send_or_too_large_is_refused() {
         let o = offer(2);
         let l = listen(std::slice::from_ref(&o));
-        assert_eq!(l.open("192.168.1.21/77").err(), Some(Refused::NotHere));
-        assert_eq!(l.open("192.168.1.20/78").err(), Some(Refused::NotHere));
+        assert_eq!(l.open("192.0.2.21/77").err(), Some(Refused::NotHere));
+        assert_eq!(l.open("192.0.2.20/78").err(), Some(Refused::NotHere));
         assert_eq!(
-            l.open("192.168.1.20/77?channels=3").err(),
+            l.open("192.0.2.20/77?channels=3").err(),
             Some(Refused::NotHere)
         );
         // 64 channels at 48 kHz: 6 MB of ring that nobody holds yet.
         let big = offer(64);
         let l = listen(std::slice::from_ref(&big));
-        assert_eq!(l.open("192.168.1.20/77").err(), Some(Refused::NoRoom));
+        assert_eq!(l.open("192.0.2.20/77").err(), Some(Refused::NoRoom));
         assert!(!l.taken());
         // Where a subscription hears it already, the ring is there: listening costs no more.
         let _route = big.slot.join(48_000, 64).unwrap();
-        assert!(l.open("192.168.1.20/77").is_ok());
+        assert!(l.open("192.0.2.20/77").is_ok());
     }
 
     #[test]
     fn a_send_quiet_for_two_seconds_ends_its_listener() {
         let o = offer(2);
         let l = listen(std::slice::from_ref(&o));
-        let mut ear = l.open("192.168.1.20/77").unwrap();
+        let mut ear = l.open("192.0.2.20/77").unwrap();
         let t0 = Instant::now();
         let mut out = Vec::new();
         packet(&o.slot, 0, 2);
@@ -419,7 +419,7 @@ mod tests {
     fn a_listener_far_behind_starts_again_near_the_newest() {
         let o = offer(2);
         let l = listen(std::slice::from_ref(&o));
-        let mut ear = l.open("192.168.1.20/77").unwrap();
+        let mut ear = l.open("192.0.2.20/77").unwrap();
         let t0 = Instant::now();
         let mut out = Vec::new();
         packet(&o.slot, 0, 2);

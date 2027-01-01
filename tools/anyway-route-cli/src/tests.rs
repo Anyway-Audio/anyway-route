@@ -2347,7 +2347,7 @@ fn an_own_send_is_heard_at_listen_until_the_page_goes() {
     )));
     let listen = anyway_route::listen::Listen::new();
     let offer = HearOffer {
-        origin: std::net::Ipv4Addr::new(192, 168, 1, 20),
+        origin: std::net::Ipv4Addr::new(192, 0, 2, 20),
         session_id: 77,
         name: "Mic".into(),
         rate: 48_000,
@@ -2396,7 +2396,7 @@ fn an_own_send_is_heard_at_listen_until_the_page_goes() {
             })
         };
         let patience = Duration::from_secs(20);
-        let get = "GET /listen/192.168.1.20/77?channels=1,2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let get = "GET /listen/192.0.2.20/77?channels=1,2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         let mut s = tokio::net::TcpStream::connect(web).await.unwrap();
         s.write_all(get.as_bytes()).await.unwrap();
         let mut got = Vec::new();
@@ -2436,7 +2436,7 @@ fn an_own_send_is_heard_at_listen_until_the_page_goes() {
             .unwrap();
         assert!(other.starts_with("HTTP/1.1 409"), "{other}");
         // Not one of the engine's own sends.
-        let not = "GET /listen/192.168.1.21/77 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let not = "GET /listen/192.0.2.21/77 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         let not = tokio::time::timeout(patience, request(web, not))
             .await
             .unwrap();
