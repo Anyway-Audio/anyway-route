@@ -472,7 +472,7 @@ pub(super) fn line(
     steps
 }
 
-fn push_once(v: &mut Vec<String>, k: &str) {
+pub(super) fn push_once(v: &mut Vec<String>, k: &str) {
     if !v.iter().any(|x| x == k) {
         v.push(k.to_string());
     }

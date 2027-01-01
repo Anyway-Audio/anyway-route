@@ -621,6 +621,41 @@ export class Lock {
         }
     }
     /**
+     * [`anyway_route_core::view::ready::Ready::text`]. `of`: the ID of the set last opened, or
+     * nothing; then a line each: the key of each device that answered for its checks, and the name
+     * of each that was lost. `bytes`: for
+     * each of those, how many seconds ago (a byte), how many bytes its answer has (two, the high one
+     * first; none: it has no such member) and the answer.
+     * @param {RouteView} view
+     * @param {string} of
+     * @param {Uint8Array | number[]} bytes
+     * @returns {string}
+     */
+    ready(view, of, bytes) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            _assertClass(view, RouteView);
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(of, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.lock_ready(this.__wbg_ptr, view.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * [`anyway_route_core::view::sets::panel::Panel::bytes`]
      * @param {string} what
      * @param {string} of
@@ -2315,4 +2350,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "e175bd970d9929da";
+export const PAGE_ID = "2f3b533b107d083b";

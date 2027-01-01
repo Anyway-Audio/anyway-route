@@ -11,6 +11,7 @@ use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
 
+mod checks;
 mod lines;
 mod takes;
 use crate::health::AlertKind;

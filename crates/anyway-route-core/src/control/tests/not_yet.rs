@@ -22,7 +22,6 @@ fn what_is_not_built_yet_says_so_and_changes_nothing() {
     assert_eq!(p.call(&mut dev, r, rt::GET_PLACE, &()), not);
     assert_eq!(p.call(&mut dev, r, rt::GET_PLACE_STATE, &()), not);
     assert_eq!(p.call(&mut dev, r, rt::SET_PLACE_PLAYS, &(true,)), not);
-    assert_eq!(p.call(&mut dev, x, device::GET_CHECKS, &()), not);
     assert_eq!(p.call(&mut dev, x, device::GET_REPORT, &()), not);
     let page = (0u32, 10u16);
     assert_eq!(p.call(&mut dev, e, engine::GET_CLOCKS_HEARD, &page), not);

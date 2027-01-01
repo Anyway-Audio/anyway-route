@@ -109,7 +109,7 @@ await WebAssembly.instantiateStreaming(fetch("anyway_control_web_rest.wasm"), { 
 **What is in the second part** (`REST_EXPORTS`): the device page (`RouteView::devicePage`), the
 trace (`RouteView::traceView`), the signal tree (`RouteView::tree`), the list, view and order of
 the Dante output blocks (`RouteView::danteOut`, `blockView`, `blockOrder`), the list of what waits
-for TAKE (`Lock::list`), and the Location field's editing (`locationParse`, `locationQuestion`,
+for TAKE (`Lock::list`), the "Ready check" (`Lock::ready`), and the Location field's editing (`locationParse`, `locationQuestion`,
 `locationSuggest`). 374 functions.
 
 **What stays in the first load, and why.** The matrix is the first view (the tree, a tab of its

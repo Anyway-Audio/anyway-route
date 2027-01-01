@@ -41,6 +41,7 @@ use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
 use crate::store::{Loaded, Store};
 
+mod checks;
 mod dante;
 mod not_yet;
 mod routes;

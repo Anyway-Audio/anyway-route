@@ -22,6 +22,19 @@ listed at its end.
 - **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until
   now. The device's page shows it: "Input delay", "12 ms".
 
+### Added: Ready check
+
+- **"Ready check"**, beside "Sets" on the page, answers "Ready for the show?" from what all devices say: every route plays,
+  with no late packets; every send sends; one PTP leader; nothing waits for TAKE; the Dante spare stands by; one version;
+  no alerts. Each line names the fault, the devices and what to do.
+- **Three answers:** "Not ready: 2 things", "Ready, 3 things not checked", "Ready: 6 devices seen". It is never plain
+  "Ready" while a device is out of reach or was not read, or anything was not looked at. At the end stands what no
+  device can see: Dante receivers, receivers of other makers, loudspeakers.
+- **Who must be there** comes from the set last opened in Sets: a device of it that is missing is a fault.
+- **An engine checks itself** (AES70: GetChecks): multicast, cable, PTP clock, sound card, patch file, discovery. Not
+  checked yet: the IGMP querier, the energy saving of the cable's port (EEE), the message address. So with these engines the
+  best answer there can be today is "Ready, 2 things not checked". An engine of an older version reads "Own checks: update needed".
+
 ### Added: the delay, the address, and which computer it is
 
 - **A delay for each route.** On a device's page, "Delay" of a receive takes 1 to 250 ms; empty is automatic, as before. In grey

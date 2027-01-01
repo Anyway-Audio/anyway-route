@@ -64,7 +64,7 @@ NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_con
 # list of what waits for TAKE, a take as one call and its answer, and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
 # calling one before the page has loaded that part traps (page.mjs: REST_EXPORTS, needRest).
 # Moving a name here is a change to the page as well: page.mjs must load the rest before it.
-REST_EXPORTS=(lock_list lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_blockView routeview_blockOrder routeview_traceView routeview_tree locationParse locationQuestion locationSuggest)
+REST_EXPORTS=(lock_list lock_ready lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_blockView routeview_blockOrder routeview_traceView routeview_tree locationParse locationQuestion locationSuggest)
 # The Binaryen release the module is split with: another version gives other bytes.
 binaryen_version=133
 # The toolchain the page is built with: the workspace's rust-version, so that
@@ -81,8 +81,9 @@ embedded="$root/tools/anyway-route-cli/page"
 #   Direct, and the phone's short header (317,659 before, 329,232 with them). 340,000 since
 #   2026-12-25: the reading of the device core's answers moved here from page.mjs (330,767 before,
 #   332,838 with it), and room for the next. 346,000 since 2026-12-26: a computer's sound outputs
-#   in the matrix (339,166 before, 342,647 with them).
-wasm_gzip_max=346000
+#   in the matrix (339,166 before, 342,647 with them). 348,500 since 2027-01-01: "Ready check"
+#   (345,708 before, 346,545 with it).
+wasm_gzip_max=348500
 # The most both parts may weigh together, gzipped (the first load and
 # anyway_control_web_rest.wasm.gz): what an engine's binary carries and a browser that opens
 # every screen fetches. Splitting must not hide growth in the part loaded later.
@@ -93,8 +94,9 @@ wasm_gzip_max=346000
 # Dante device's row that says who does what (387,417 before, 389,523 with it, after 223 saved).
 # 400,000 since 2026-12-29: Dante output blocks (390,860 before, 391,227 with them); set to the
 # measured total when the page task ends. 432,000 since 2026-12-31: the saved sets, and a take as one
-# call (396,474 before the sets, 427,457 with them, all of it in the part loaded later).
-wasm_total_gzip_max=432000
+# call (396,474 before the sets, 427,457 with them, all of it in the part loaded later). 440,000 since
+# 2027-01-01: "Ready check" (429,036 before, 434,730 with it).
+wasm_total_gzip_max=440000
 # The most page.mjs may weigh, gzipped (page.mjs.gz as built into the program): it is in the
 # first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
 # so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when

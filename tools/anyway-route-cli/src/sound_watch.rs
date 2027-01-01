@@ -33,6 +33,8 @@ struct Seen {
     blocks: u64,
     still_ms: u64,
     said: bool,
+    /// It was seen to go on, at least once.
+    moved: bool,
 }
 
 /// What to say of a thread.
@@ -74,6 +76,7 @@ impl SoundWatch {
                 blocks: *blocks,
                 still_ms: 0,
                 said: false,
+                moved: false,
             };
             let Some(s) = self.seen.get_mut(id) else {
                 self.seen.insert(*id, new);
@@ -83,7 +86,7 @@ impl SoundWatch {
                 if s.said {
                     events.push(Event::Again(*id, s.still_ms));
                 }
-                *s = new;
+                *s = Seen { moved: true, ..new };
                 continue;
             }
             s.still_ms += counts_ms;
@@ -106,6 +109,16 @@ impl SoundWatch {
     /// Whether the sound card's thread is there and goes round.
     pub fn card_goes_round(&self) -> bool {
         self.seen.get(&None).is_some_and(|s| s.still_ms == 0)
+    }
+
+    /// For the engine's checks: whether the sound card's thread goes round (true) or stands still;
+    /// None where there is none, or nobody has seen it move yet.
+    pub fn card(&self) -> Option<bool> {
+        let s = self.seen.get(&None)?;
+        match s.still_ms {
+            0 => s.moved.then_some(true),
+            ms => (ms >= STILL_MS).then_some(false),
+        }
     }
 
     /// Between two engines there is nothing to watch.
@@ -159,6 +172,21 @@ mod tests {
     use super::*;
 
     const LOOK: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn the_card_is_said_to_run_only_once_it_was_seen_to_move() {
+        let mut w = SoundWatch::default();
+        let mut at = |s: u64, threads: &[(Thread, u64)]| {
+            w.look(s * 1_000, LOOK, threads);
+            w.card()
+        };
+        assert_eq!(at(0, &[(Some(1), 5)]), None);
+        assert_eq!(at(1, &[(None, 5)]), None);
+        assert_eq!(at(2, &[(None, 6)]), Some(true));
+        assert_eq!(at(3, &[(None, 6)]), None);
+        assert_eq!(at(4, &[(None, 6)]), Some(false));
+        assert_eq!(at(5, &[]), None);
+    }
 
     /// Looks at these times (s); the card's thread and send 1 go round, but for send 1 in
     /// `still`.

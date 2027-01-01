@@ -64,6 +64,7 @@ export const GONE_KEPT = 64;
 export const HALF_READS = 3;
 export const KEEP_ALIVE_MS = 10000;
 export const CLOCK_POLL_MS = 2000;
+const CHECKS_MS = 4000;
 export const EVENTS_SHOWN = 10;
 export const MAX_PEERS = 64;
 export const PAGE_MAX = 64;
@@ -1188,12 +1189,12 @@ export function nameOnEnd(name, columns) {
   return room < 120 && [...name].length * 9 > room;
 }
 let core = null;
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "locationParse", "locationQuestion", "locationSuggest"]);
 export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "e175bd970d9929da";
+export const PAGE_ID = "2f3b533b107d083b";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2219,6 +2220,13 @@ export class Peer {
       this.kick();
     });
   }
+  askChecks() {
+    return new Promise((resolve, reject) => {
+      const r = this.engine.callRaw(this.device, 3, 17, 0, new Uint8Array(0), this.now());
+      this.answers.set(r, { resolve: (c) => resolve(Uint8Array.from(c.bytes ?? [])), reject });
+      this.kick();
+    });
+  }
   onRoutes(method, count, bytes) {
     return new Promise((resolve, reject) => {
       const r = this.engine.callRaw(this.routes, 3, method, count, bytes, this.now());
@@ -2839,6 +2847,7 @@ function start() {
     more: $("more"),
     undo: $("undo"),
     setsGo: $("sets-go"),
+    readyGo: $("ready-go"),
     setsLine: $("sets-line"),
     direct: $("direct"),
     beside: $("lock-bad"),
@@ -3243,6 +3252,7 @@ function start() {
     ui.more.hidden = listIn === "panel" || !list;
     ui.direct.hidden = list || mode !== "edit";
     ui.setsGo.hidden = !lock || !(network.peers.size && [...network.peers.values()].some((p) => p.routes != null));
+    ui.readyGo.hidden = !lock;
     ui.undo.hidden = lockIs.planned || lockDo("undo") === "";
     ui.setsLine.hidden = ui.setsGo.hidden || screen !== "phone" || list || !onMatrix();
     if (!ui.setsLine.hidden && ui.status.scrollWidth > ui.status.clientWidth) ui.setsLine.hidden = true;
@@ -4254,9 +4264,10 @@ function start() {
   }
   function closeTrace() {
     if (traced === null && setsAt !== null) {
-      setsAt = setsAt.at === "list" ? null : { at: "list" };
+      const from = setsAt.at === "ready" ? [ui.readyGo] : [];
+      setsAt = ["list", "ready"].includes(setsAt.at) ? null : { at: "list" };
       drawTrace();
-      if (setsAt === null) ([ui.setsGo, ui.setsLine].find((b) => b.getClientRects().length > 0) ?? ui.lock).focus({ preventScroll: true });
+      if (setsAt === null) ([...from, ui.setsGo, ui.setsLine].find((b) => b.getClientRects().length > 0) ?? ui.lock).focus({ preventScroll: true });
       return;
     }
     const list = traced === null;
@@ -4440,6 +4451,9 @@ function start() {
   let setsAt = null;
   let setsReading = false;
   let setsRetryAt = 0;
+  let showSet = "";
+  const checksOf = new Map();
+  let checksAt = -Infinity;
   const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const setsCall = (what, arg = {}) => {
     const home = network.peer(network.homeKey);
@@ -4515,14 +4529,33 @@ function start() {
     await readSets();
     queueDraw();
   }
+  function readChecks() {
+    checksAt = now();
+    for (const p of network.peers.values()) {
+      if (!p.reachable || p.device === null) continue;
+      p.askChecks()
+        .then((bytes) => (bytes.length > 0xffff ? checksOf.delete(p.key) : checksOf.set(p.key, { at: now(), bytes })))
+        .catch((e) => (memberMissing(e?.message) ? checksOf.set(p.key, { at: now(), bytes: [] }) : checksOf.delete(p.key)))
+        .then(queueDraw);
+    }
+  }
+  function readyView() {
+    if (now() - checksAt >= CHECKS_MS) readChecks();
+    const bytes = [];
+    for (const { at, bytes: b } of checksOf.values()) bytes.push(Math.min(255, Math.ceil((now() - at) / 1000)), b.length >> 8, b.length & 255, ...b);
+    const lost = network.goneDevices().map((g) => g.name.replace(/\n/g, " "));
+    const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
+    return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
+  }
   function setsView() {
+    if (setsAt.at === "ready") return readyView();
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     const there = setsPeers();
     lock.sets("only", view.core, there.map((p) => p.key).join("\n"));
     const s = setsAt;
     const off = mode === "locked" ? "Locked: unlock to edit" : "";
     let d;
-    if (s.at === "one") d = setsCall("one", { id: s.id, scope: s.scope ?? "" });
+    if (s.at === "one") d = setsCall("one", { id: (showSet = s.id), scope: s.scope ?? "" });
     else if (s.at === "save") d = setsCall("making", { name: s.first, scope: s.scope ?? "" });
     else if (s.at === "file") d = setsCall("loading");
     else d = setsCall("list");
@@ -4589,6 +4622,19 @@ function start() {
     };
     const s = setsAt;
     if (s.error) out.push(el("p", "problem", s.error));
+    if (at === "ready") {
+      const [verdict, seen, dante, ...lines] = d;
+      out.push(el("p", verdict.startsWith("Not") ? "problem" : "name", verdict));
+      for (const [level, heading] of [["3", "Faults"], ["0", "Not checked"], ["2", "Warnings"]]) {
+        const all = lines.map((l) => l.split("\t")).filter((l) => l[0] === level);
+        if (all.length) steps(`${heading} ${all.length}`, all.map(([, who, fact]) => ["", el(level === "3" ? "b" : "span", "", fact), who]));
+      }
+      steps("Devices", [
+        ["Seen", seen],
+        ["Not seen", `${dante ? `Dante: ${dante} · ` : ""}Dante receivers, receivers of other makers, loudspeakers`],
+      ]);
+      return out;
+    }
     if (at === "list") {
       const listed = d.kept.length ? `Kept on ${d.kept.join(", ")}` : setsReading ? "Loading …" : "No device here can keep sets.";
       out.unshift(el("p", "sub", listed));
@@ -4601,7 +4647,7 @@ function start() {
         button("Save set", () => show({ at: "save", first, scope: lockIs.planned ? "planned" : "" }), "box", none),
         d.undo ? button(`Undo: ${d.undo}`, () => changeSets("undo", {})) : null,
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
-        small ? null : button("Load", openSets, "text", none),
+        small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
     } else if (at === "save") {
       const named = s.name ?? d.name;
@@ -4694,6 +4740,14 @@ function start() {
       if (needRest(() => setsAt && readSets())) readSets();
     });
   }
+  function openReady() {
+    traced = null;
+    setsAt = { at: "ready" };
+    checksOf.clear();
+    checksAt = -Infinity;
+    drawTrace();
+  }
+  ui.readyGo.addEventListener("click", openReady);
   function drawTrace() {
     let tv = null;
     const beside = screen === "desktop" && onMatrix();
@@ -4715,7 +4769,7 @@ function start() {
     const where = !on ? null : beside ? "panel" : "sheet";
     listIn = list ? where : null;
     for (const h of document.querySelectorAll(".trace-title")) text(h, tv?.title ?? "Trace");
-    const close = sets && setsAt.at !== "list" ? "All sets" : "Close";
+    const close = sets && !["list", "ready"].includes(setsAt.at) ? "All sets" : "Close";
     text($("trace-close"), list && lockIs.planned ? "Cancel" : close);
     text($("sheet-close"), close);
     const sig = `${where}|${JSON.stringify(tv)}`;

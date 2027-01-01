@@ -438,7 +438,7 @@ pub(super) fn session(
             store_held,
         )
         .map_err(|e| entry!(Error, Engine, "cannot start the engine: {}", line::other(e)))?;
-        watchdog.arm(engine.heartbeat(), core.clone(), level_hub);
+        watchdog.arm(engine.heartbeat(), core.clone(), level_hub.clone());
         sd.status(&format!("running on {address}"));
         sd.send("READY=1");
         // A named interface is followed; an address given is not.
@@ -453,6 +453,8 @@ pub(super) fn session(
         let wired = |a: Ipv4Addr| {
             anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired
         };
+        // The watchdog has its own: it may be off.
+        let (mut sound, mut sound_at) = (sound_watch::SoundWatch::default(), 0);
         let mut control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
         let mut sum_up = summary::Due::new(clock.now_ms());
         while !stop.load(Ordering::SeqCst) {
@@ -474,6 +476,14 @@ pub(super) fn session(
                 let line = entry!(Info, Engine, "{}", line::Built(line));
                 lock(&core).say(clock.now().1, 0, line);
                 sd.ready(ready);
+            }
+            if clock.now_ms() >= sound_at {
+                let now = clock.now_ms();
+                sound_at = now + 1_000;
+                sound.look(now, Duration::from_secs(1), &level_hub.threads());
+                if let Some(goes) = sound.card() {
+                    lock(&core).sound_goes_round(now, goes);
+                }
             }
             // The control network object's interface, as it is now (its link, its speed).
             if clock.now_ms() >= control_at {
