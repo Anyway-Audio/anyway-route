@@ -816,6 +816,12 @@ impl MobileCore {
         self.used(&device, made)
     }
 
+    /// Another computer has engine `device`'s place, which is silent for it: the address of its
+    /// web page, or "" ([`Control::place_taken`]).
+    pub fn place_taken(&self, device: String) -> Option<String> {
+        self.control.place_taken(&device)
+    }
+
     /// How engine `device` shows which computer it is ("Screen", "Tone", "Nothing to show");
     /// an error where it cannot be asked to. Waits for the engine: call it off the main thread.
     pub fn identify_by(&self, device: String) -> Result<String, CoreError> {

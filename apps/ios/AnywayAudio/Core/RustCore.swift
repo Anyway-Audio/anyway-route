@@ -137,6 +137,8 @@ final class RustCore: RouteCore, @unchecked Sendable {
         try mapped { try core.identify(device: device) }
     }
 
+    func placeTaken(device: String) -> String? { core.placeTaken(device: device) }
+
     func readyCheck(set: String) -> String { core.readyCheck(set: set) }
 
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }

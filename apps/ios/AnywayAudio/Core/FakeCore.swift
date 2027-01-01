@@ -473,6 +473,11 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func identify(device: String) throws(CoreError) { try record("identify \(device)") }
 
+    /// The device whose place another has (-fake-taken, for pictures).
+    func placeTaken(device: String) -> String? {
+        UserDefaults.standard.string(forKey: "fake-taken") == device ? "http://192.0.2.7:8080/" : nil
+    }
+
     func readyCheck(set: String) -> String {
         lock.withLock { calls.append("readyCheck \(set)") }
         return """

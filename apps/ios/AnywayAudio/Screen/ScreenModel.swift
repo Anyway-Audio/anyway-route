@@ -1009,6 +1009,9 @@ final class ScreenModel {
         lastSaid = words
     }
 
+    /// Another computer has engine `id`'s place: its web page's address, or "".
+    func placeTaken(_ id: String) -> String? { core.placeTaken(device: id) }
+
     /// How engine `id` shows which computer it is; nil where it cannot be asked to.
     func identifyBy(_ id: String) async -> String? {
         let core = core

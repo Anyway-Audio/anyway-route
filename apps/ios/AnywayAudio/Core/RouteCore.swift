@@ -253,6 +253,9 @@ protocol RouteCore: AnyObject, Sendable {
     func setSendAddress(device: String, send: UInt32, address: String) throws(CoreError)
     func identifyBy(device: String) throws(CoreError) -> String
     func identify(device: String) throws(CoreError)
+    /// Another computer has this one's place, which is silent: its web page's address, or "";
+    /// nil when its place is its own.
+    func placeTaken(device: String) -> String?
     /// "Ready check", as its lines ([`ReadyCheck`]); `set`: the set opened last, or "". Waits
     /// for every engine: not on the main thread.
     func readyCheck(set: String) -> String
@@ -334,6 +337,7 @@ extension RouteCore {
     func setSendAddress(device: String, send: UInt32, address: String) throws(CoreError) { throw .notFound }
     func identifyBy(device: String) throws(CoreError) -> String { throw .notFound }
     func identify(device: String) throws(CoreError) { throw .notFound }
+    func placeTaken(device: String) -> String? { nil }
     func readyCheck(set: String) -> String { "" }
     func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem] { alerts }
     func shownPage(_ page: DevicePage?) -> DevicePage? { page }

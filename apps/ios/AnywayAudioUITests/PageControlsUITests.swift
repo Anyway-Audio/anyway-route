@@ -65,6 +65,13 @@ final class PageControlsUITests: XCTestCase {
         keep("delay-refused")
     }
 
+    func testAComputerWhosePlaceIsTakenSaysSo() {
+        let app = launch(["-open-device", "s", "-fake-taken", "s"])
+        XCTAssertTrue(app.staticTexts["Place taken by another computer. Silent."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.links["Play here or new identity"].exists)
+        keep("place-taken")
+    }
+
     func testReadyCheckIsOpenedFromSets() {
         for look in ["light", "dark"] {
             XCUIDevice.shared.appearance = look == "dark" ? .dark : .light

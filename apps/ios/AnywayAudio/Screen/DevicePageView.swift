@@ -201,6 +201,7 @@ struct DevicePageView: View {
             if !page.why.isEmpty {
                 Text(verbatim: "Read only · \(page.why)").pageText().foregroundStyle(Style.mute)
             }
+            if let web = model.placeTaken(state.id) { taken(web) }
             if state.canIdentify {
                 trustButton("Identify") {
                     if state.operable { Task { await state.identify() } } else if !state.unlocked { model.pointToLock() }
@@ -209,6 +210,23 @@ struct DevicePageView: View {
             }
         }
         .padding(.top, Style.unit)
+    }
+
+    /// Another computer has this one's place. The two choices are made on the web page.
+    private func taken(_ web: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: "Place taken by another computer. Silent.").pageText(weight: .bold)
+                .foregroundStyle(Style.attention)
+                .padding(.top, Style.unit)
+            if let url = URL(string: web), !web.isEmpty {
+                Link("Play here or new identity", destination: url)
+                    .pageText().underline().foregroundStyle(Color.primary)
+                    .frame(minHeight: Style.target)
+            } else {
+                Text(verbatim: "Play here or new identity: on its web page").pageText()
+                    .foregroundStyle(Style.mute)
+            }
+        }
     }
 
     /// Where each send goes, to be changed.

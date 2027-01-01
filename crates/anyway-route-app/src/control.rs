@@ -71,6 +71,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::api::CoreError;
+use anyway_route_core::health::AlertKind;
 use anyway_route_core::reach::Reach;
 use anyway_route_core::view::location::Location;
 use anyway_route_core::view::ready::{self, Checks};
@@ -3372,6 +3373,17 @@ impl Control {
             );
             said.await.map_err(refusal)
         })
+    }
+
+    /// Another computer has the place of engine `id`, which is silent for it (alert 53): where
+    /// its web page is, for the choices made there ("" when it says none).
+    pub fn place_taken(&self, id: &str) -> Option<String> {
+        let d = self.snapshot().into_iter().find(|d| d.id == id)?;
+        let taken = AlertKind::PlaceTaken.number();
+        d.alerts
+            .iter()
+            .any(|a| a.kind == taken)
+            .then(|| anyway_route_core::view::device_page::web_href(&d.web_url).unwrap_or_default())
     }
 
     /// "Ready check": every engine that answers is asked for its checks now, and the core's

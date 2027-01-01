@@ -6168,3 +6168,20 @@ fn the_phone_sets_a_delay_and_an_address_identifies_and_checks() {
     assert_eq!(said.lines().nth(1), Some("Desk"), "{said}");
     assert!(!said.contains("TAKE"), "{said}");
 }
+
+#[test]
+fn a_computer_whose_place_another_has_is_said_to_the_phone() {
+    let dir = Folder::new("place-taken");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.identify_by(id.clone()).is_ok()
+    });
+    assert_eq!(core.place_taken(id.clone()), None);
+    lock(&face.core).silent_place(1_000, "192.0.2.9");
+    // Where its web page is, to go to; "" when it says none.
+    until("it is said", || core.place_taken(id.clone()).is_some());
+    assert_eq!(core.place_taken("nobody".into()), None);
+}
