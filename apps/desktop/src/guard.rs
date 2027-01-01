@@ -11,6 +11,8 @@
 //! From one engine's page to another's the way is over the app's own page, which says where it goes
 //! and stands until the new page is there. While a page is being left it has no wish that counts.
 
+use std::time::{Duration, Instant};
+
 use tauri::Url;
 
 /// The path of a request of the app's own page.
@@ -203,6 +205,40 @@ fn report_name(name: &str) -> Option<String> {
     whole.then(|| format!("{name}.txt"))
 }
 
+/// How often a page may have the save dialog up: one at a time, the report's two files in
+/// [`SAVE_QUIET`], and none for that long after a "Cancel". A page that keeps asking would
+/// otherwise keep the person from the app.
+#[derive(Default)]
+pub struct Saves {
+    open: bool,
+    /// When each of the last was asked.
+    asked: Vec<Instant>,
+    refused: Option<Instant>,
+}
+
+const SAVE_QUIET: Duration = Duration::from_secs(10);
+
+impl Saves {
+    /// Whether a dialog may open now; [`Saves::answered`] then says how it ended.
+    pub fn ask(&mut self, now: Instant) -> bool {
+        let recent = |t: &Instant| now.saturating_duration_since(*t) < SAVE_QUIET;
+        self.asked.retain(recent);
+        let may = !self.open && self.asked.len() < 2 && !self.refused.as_ref().is_some_and(recent);
+        if may {
+            self.open = true;
+            self.asked.push(now);
+        }
+        may
+    }
+
+    pub fn answered(&mut self, now: Instant, saved: bool) {
+        self.open = false;
+        if !saved {
+            self.refused = Some(now);
+        }
+    }
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
@@ -210,7 +246,7 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 }
 
 /// 128 bits nobody can guess, as hex.
-fn token() -> String {
+pub fn token() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the system's random numbers");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -347,6 +383,26 @@ mod tests {
                 assert_eq!(g.may_save(&blob, name), None, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn a_page_cannot_keep_the_save_dialog_up() {
+        let at = Instant::now();
+        let after = |s| at + Duration::from_secs(s);
+        let mut saves = Saves::default();
+        // One at a time.
+        assert!(saves.ask(after(0)));
+        assert!(!saves.ask(after(0)));
+        // Two files saved, as the report has; no third at once.
+        saves.answered(after(1), true);
+        assert!(saves.ask(after(1)));
+        saves.answered(after(2), true);
+        assert!(!saves.ask(after(3)));
+        assert!(saves.ask(after(11)));
+        // After a "Cancel" nothing for a while, whatever the page asks.
+        saves.answered(after(12), false);
+        assert!(!saves.ask(after(13)) && !saves.ask(after(21)));
+        assert!(saves.ask(after(23)));
     }
 
     #[test]

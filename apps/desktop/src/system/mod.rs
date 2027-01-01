@@ -26,21 +26,26 @@ pub use windows::*;
 
 pub use crate::core::links::Question;
 
-/// Where the person says to save a file offered as `name`; None: not at all. Blocks, on the main
-/// thread.
+/// Asks where to save a file offered as `name`, and gives `answer` the place; None: not at all.
+/// Returns at once. To be called on the main thread.
 #[cfg(not(target_os = "linux"))]
 pub fn save_as(
     window: &tauri::WebviewWindow,
     folder: Option<&std::path::Path>,
     name: &str,
-) -> Option<std::path::PathBuf> {
-    let mut dialog = rfd::FileDialog::new()
+    answer: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static,
+) {
+    let mut dialog = rfd::AsyncFileDialog::new()
         .set_parent(window)
         .set_file_name(name);
     if let Some(folder) = folder {
         dialog = dialog.set_directory(folder);
     }
-    dialog.save_file()
+    // The dialog is up from here on; the rest only waits for it.
+    let picked = dialog.save_file();
+    tauri::async_runtime::spawn(async move {
+        answer(picked.await.map(|f| f.path().to_path_buf()));
+    });
 }
 
 /// What a web engine tells the shell (`shell::told`).

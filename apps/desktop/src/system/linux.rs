@@ -339,14 +339,17 @@ pub fn stop(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|w| w.inner().stop_loading())
 }
 
-/// Where the person says to save a file offered as `name`; None: not at all. Blocks, on the main
-/// thread.
+/// Asks where to save a file offered as `name`, and gives `answer` the place; None: not at all.
+/// Returns at once. To be called on the main thread.
 pub fn save_as(
     window: &WebviewWindow,
     folder: Option<&std::path::Path>,
     name: &str,
-) -> Option<std::path::PathBuf> {
-    let parent = window.gtk_window().ok()?;
+    answer: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static,
+) {
+    let Ok(parent) = window.gtk_window() else {
+        return answer(None);
+    };
     let dialog = gtk::FileChooserNative::new(
         None,
         Some(&parent),
@@ -359,9 +362,19 @@ pub fn save_as(
         dialog.set_current_folder(folder);
     }
     dialog.set_current_name(name);
-    (dialog.run() == gtk::ResponseType::Accept)
-        .then(|| dialog.filename())
-        .flatten()
+    let answer = RefCell::new(Some(answer));
+    // GTK does not hold a native dialog: the signal's handler does, until it is answered.
+    let held = RefCell::new(Some(dialog.clone()));
+    dialog.connect_response(move |dialog, response| {
+        let to = (response == gtk::ResponseType::Accept)
+            .then(|| dialog.filename())
+            .flatten();
+        if let Some(answer) = answer.borrow_mut().take() {
+            answer(to);
+        }
+        held.borrow_mut().take();
+    });
+    dialog.show();
 }
 
 pub fn ask(window: &WebviewWindow, q: Question, answer: impl FnOnce(bool) + Send + 'static) {

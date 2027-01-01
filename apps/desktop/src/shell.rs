@@ -26,7 +26,7 @@ use crate::core::links::{Link, Links};
 use crate::core::page_life::{Away, End, Ends};
 use crate::core::words::clean;
 use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing, words};
-use crate::guard::{Ask, Go, Guard};
+use crate::guard::{self, Ask, Go, Guard, Saves};
 use crate::menus::{self, Act, Item, Os, System};
 use crate::options::Options;
 use crate::place::{self, Place};
@@ -85,6 +85,9 @@ struct Shell {
     /// What was asked for meanwhile, the last of it.
     asked_before: Mutex<Option<Ask>>,
     guard: Mutex<Guard>,
+    /// How often a page may have the save dialog up, and the download that waits for it.
+    saves: Mutex<Saves>,
+    saving: Mutex<Option<Saving>>,
     /// What is drawn now.
     drawn: Mutex<Option<Shown>>,
     /// Why the window is on the app's own page although the core has an engine's to show; also
@@ -253,6 +256,8 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         before: Mutex::new(before(words::STARTING, words::STARTING_WAITS, false)),
         asked_before: Mutex::new(None),
         guard: Mutex::new(guard),
+        saves: Mutex::default(),
+        saving: Mutex::default(),
         drawn: Mutex::new(None),
         stay: Mutex::new(Away::Opening),
         ruled: AtomicBool::new(false),
@@ -394,11 +399,8 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
         // A page's window.open or target=_blank: never a second window. Whether it was a press on a
         // link is heard in src/system.
         .on_new_window(|_, _| NewWindowResponse::Deny)
-        // Only the report's files, through a save dialog (see [`save`]).
-        .on_download(move |_, event| match event {
-            DownloadEvent::Requested { url, destination } => save(&saves, &url, destination),
-            _ => true,
-        })
+        // Only the report's files, through a save dialog (see [`download`]).
+        .on_download(move |_, event| download(&saves, event))
         // Microphone, camera, place, clipboard, notifications: none is an engine's page's.
         .on_permission_request(|_, _| PermissionResponse::Deny)
         .on_page_load(|window, load| {
@@ -418,31 +420,100 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
     Ok(())
 }
 
-/// A page's download: kept only if the guard says so ([`Guard::may_save`]), and then where the
-/// person says. Nothing is ever written without their word.
-fn save(app: &AppHandle, from: &Url, destination: &mut PathBuf) -> bool {
+/// A download a page has begun, into a folder of the app's own until the person says where.
+struct Saving {
+    url: Url,
+    held: PathBuf,
+    name: String,
+    /// Where the dialog opens.
+    folder: Option<PathBuf>,
+}
+
+/// A page's download. Kept only if the guard says so ([`Guard::may_save`], [`Saves`]). The dialog
+/// comes after it, and does not block: one run inside the web engine's callback would let a second
+/// download into that callback, which ends the program.
+fn download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
+    match event {
+        DownloadEvent::Requested { url, destination } => hold(app, &url, destination),
+        DownloadEvent::Finished { url, success, .. } => {
+            let shell = app.state::<Shell>();
+            let saving = lock(&shell.saving).take_if(|s| s.url == url);
+            if let Some(saving) = saving {
+                offer(app, saving, success);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn hold(app: &AppHandle, from: &Url, destination: &mut PathBuf) -> bool {
     let shell = app.state::<Shell>();
     let suggested = destination.file_name().and_then(|n| n.to_str());
-    let name = suggested.and_then(|n| lock(&shell.guard).may_save(from, n));
-    let Some(to) = name.and_then(|name| where_to(app, destination.parent(), &name)) else {
+    let Some(name) = suggested.and_then(|n| lock(&shell.guard).may_save(from, n)) else {
         return false;
     };
-    // The dialog has asked about a file that is there; the web engine writes none over one.
-    if to.exists() && std::fs::remove_file(&to).is_err() {
+    if !lock(&shell.saves).ask(Instant::now()) {
         return false;
     }
-    *destination = to;
+    let Some(held) = own_folder().map(|f| f.join(&name)) else {
+        lock(&shell.saves).answered(Instant::now(), true);
+        return false;
+    };
+    let folder = destination.parent().map(Path::to_path_buf);
+    destination.clone_from(&held);
+    *lock(&shell.saving) = Some(Saving {
+        url: from.clone(),
+        held,
+        name,
+        folder,
+    });
     true
 }
 
-fn where_to(app: &AppHandle, folder: Option<&Path>, name: &str) -> Option<PathBuf> {
+/// A new folder that only this user can read.
+fn own_folder() -> Option<PathBuf> {
+    let folder = std::env::temp_dir().join(format!("anyway-save-{}", guard::token()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder).ok()?;
+    Some(folder)
+}
+
+/// Asks where `saving` is to go, if it has all come, and puts it there.
+fn offer(app: &AppHandle, saving: Saving, success: bool) {
+    let (done, held) = (app.clone(), saving.held);
+    let put = move |to: Option<PathBuf>| {
+        // The dialog has asked about a file that is there.
+        let saved = to.is_some();
+        if let Some(to) = to
+            && let Err(e) = std::fs::copy(&held, to)
+        {
+            note!("save: {e}");
+        }
+        let _ = std::fs::remove_file(&held);
+        let _ = held.parent().map(std::fs::remove_dir);
+        lock(&done.state::<Shell>().saves).answered(Instant::now(), saved);
+    };
+    match app.get_webview_window(WINDOW).filter(|_| success) {
+        Some(window) => where_to(&window, saving.folder.as_deref(), &saving.name, put),
+        None => put(None),
+    }
+}
+
+fn where_to(
+    window: &WebviewWindow,
+    folder: Option<&Path>,
+    name: &str,
+    put: impl FnOnce(Option<PathBuf>) + Send + 'static,
+) {
     // In the shell's own tests, the folder the person would pick.
     #[cfg(feature = "fake-core")]
     if let Some(picked) = std::env::var_os("ANYWAY_FAKE_SAVE") {
-        return Some(PathBuf::from(picked).join(name));
+        return put(Some(PathBuf::from(picked).join(name)));
     }
-    let window = app.get_webview_window(WINDOW)?;
-    system::save_as(&window, folder, name)
+    system::save_as(window, folder, name, put);
 }
 
 /// Looks after the window on its way number `way` (see [`WAY`]). An engine that is lost never stays
