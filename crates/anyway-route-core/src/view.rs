@@ -696,7 +696,7 @@ pub struct Send {
     pub id: u32,
     pub name: String,
     pub destination: String,
-    /// The input each channel carries, channel 1 first.
+    /// The input each channel carries, channel 1 first; 0: no input, it sends silence.
     pub inputs: Vec<u16>,
     pub fine: Option<u8>,
 }
@@ -708,8 +708,20 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
         .iter()
         .filter(|e| e.direction == OcaIODirection::Output)
         .map(|e| {
-            let mut map = e.channel_map.0.clone();
-            sort_with(&mut map, |a, b| a.0.cmp(&b.0));
+            // By channel number: a channel left out of the map has its place, with no input.
+            let map = &e.channel_map.0;
+            let mut inputs = vec![
+                0;
+                map.iter()
+                    .map(|(ch, _)| usize::from(*ch))
+                    .max()
+                    .unwrap_or(0)
+            ];
+            for (ch, p) in map {
+                if let Some(at) = usize::from(*ch).checked_sub(1) {
+                    inputs[at] = p.index;
+                }
+            }
             let st = d.send_states.iter().find(|s| s.endpoint == e.id_internal);
             let name = match st {
                 Some(s) if !is_blank(&s.name) => s.name.clone(),
@@ -720,7 +732,7 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
                 id: e.id_internal,
                 name,
                 destination: st.map(|s| s.destination.clone()).unwrap_or_default(),
-                inputs: map.iter().map(|(_, p)| p.index).collect(),
+                inputs,
                 fine: st.map(|s| s.fine),
             }
         })
@@ -985,7 +997,8 @@ pub fn map_key(map: &[(u16, OcaPortID)]) -> Vec<(u16, u8, u16)> {
 }
 
 /// The calls that make send `send`'s channel `k` carry input `input` (the page's `pickPlan`):
-/// `k` one past its last channel adds a channel (at most 8).
+/// `k` one past its last channel adds a channel (at most 8); `input` 0 takes the channel's input
+/// away (it sends silence, the others keep their numbers), unless it is the only one with one.
 pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
     let eps = readable(d)?;
     let Some(e) = eps
@@ -995,12 +1008,13 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
         return Err("that send is gone".into());
     };
     let (_, inputs) = ports_of(d);
-    if !inputs.iter().any(|x| x.index == input) {
+    if input != 0 && !inputs.iter().any(|x| x.index == input) {
         return Err("this engine has no such input".into());
     }
     let mut map = e.channel_map.0.clone();
     sort_with(&mut map, |a, b| a.0.cmp(&b.0));
-    if k < 1 || usize::from(k) > map.len() + 1 {
+    let last = map.last().map_or(0, |(ch, _)| *ch);
+    if k < 1 || k > last.saturating_add(1) {
         return Err("no such channel".into());
     }
     if k > SEND_MAX_CHANNELS {
@@ -1013,7 +1027,11 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
         return Err(why);
     }
     let mut next: Vec<(u16, OcaPortID)> = map.iter().filter(|(ch, _)| *ch != k).cloned().collect();
-    next.push(from_input(k, input));
+    if input != 0 {
+        next.push(from_input(k, input));
+    } else if next.is_empty() {
+        return Err("a send needs an input on at least one channel".into());
+    }
     sort_with(&mut next, |a, b| a.0.cmp(&b.0));
     if map_key(&next) == map_key(&map) {
         return Ok(Vec::new());
@@ -1549,7 +1567,7 @@ pub fn send_picks(d: &Device) -> Vec<SendPick> {
                     send: s.id,
                     send_name: name.clone(),
                     channel: k as u16 + 1,
-                    current: Some(input),
+                    current: Some(input).filter(|i| *i != 0),
                     inputs: inputs.clone(),
                 })
                 .collect::<Vec<_>>()

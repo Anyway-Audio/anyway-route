@@ -38,6 +38,7 @@ import {
   saveAlertBook,
   pickPlan,
   sendChannelsPlan,
+  sendsOf,
   sendNamePlan,
   toOutput,
 } from "../page.mjs";
@@ -175,6 +176,14 @@ test("a send's channel count: fewer drops the last, more carry the next inputs",
   assert.deepEqual(sendChannelsPlan(p, 1, 2), { ops: [] });
   assert.deepEqual(sendChannelsPlan(p, 1, 5).ops[0].args[1], [fromInput(1, 1), fromInput(2, 2), fromInput(3, 3), fromInput(4, 1), fromInput(5, 2)]);
   assert.match(sendChannelsPlan(p, 1, 9).error, /1 to 8/);
+  // A channel with no input is left out of the map: it still counts, and keeps its number.
+  const gap = engine({ endpoints: [send(1, "Desk", [1, 2, 3])] });
+  gap.endpoints[0].ChannelMap.splice(1, 1);
+  assert.deepEqual(sendsOf(gap)[0].inputs, [1, 0, 3]);
+  assert.deepEqual(sendChannelsPlan(gap, 1, 3), { ops: [] });
+  assert.deepEqual(sendChannelsPlan(gap, 1, 4).ops[0].args[1], [fromInput(1, 1), fromInput(3, 3), fromInput(4, 1)]);
+  assert.deepEqual(pickPlan(gap, 1, 3, 0).ops[0].args[1], [fromInput(1, 1)]);
+  assert.match(pickPlan(engine({ endpoints: [send(1, "Desk", [1])] }), 1, 1, 0).error, /at least one/);
   assert.match(sendChannelsPlan(p, 1, 0).error, /1 to 8/);
   assert.match(sendChannelsPlan(p, 2, 1).error, /gone/);
   assert.match(sendChannelsPlan(engine({ endpointsStale: true }), 1, 1).error, /read again/);

@@ -1344,7 +1344,7 @@ const NOT_FOUND = "\u0002missing";
 /** And of "Added by description", beside it (DESCRIBED_DEVICE). */
 const DESCRIBED = "\u0002described";
 /** What the page itself says around the matrix; page/index.html has the rest (words/en.json, by key). */
-export const WORDS = Object.freeze({ page_receive: "Receive", page_send: "Send", page_level_sent: "Level sent" });
+export const WORDS = Object.freeze({ page_receive: "Receive", page_send: "Send", page_level_sent: "Level sent", page_no_input: "No input", page_numbers_stay: "No input: silent, channel numbers stay" });
 
 /** The device the matrix is focused on: the stored key when it is still in the matrix, else "" (All devices). */
 export function readFocus(stored, devices) {
@@ -1468,12 +1468,15 @@ export function sendChannelsPlan(peer, id, n) {
   const inputs = portsOf(peer).inputs;
   if (!inputs.length) return { error: "this engine has no inputs" };
   const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
-  if (n === map.length) return { ops: [] };
+  // A channel with no input is not in the map: the count is the highest number there.
+  const was = map.length ? map[map.length - 1][0] : 0;
+  if (n === was) return { ops: [] };
   const gone = core.missingInputs(asCore(peer), JSON.stringify(map.filter(([ch]) => ch <= n)), 0);
   if (gone) return { error: gone };
-  let next = map.slice(0, n);
+  let next = map.filter(([ch]) => ch <= n);
+  if (!next.length && was) return { error: "no channel with an input would be left" };
   const at = (index) => Math.max(0, inputs.findIndex((x) => x.index === index));
-  for (let k = next.length + 1; k <= n; k++) {
+  for (let k = was + 1; k <= n; k++) {
     const last = next.length ? next[next.length - 1][1].Index : inputs[inputs.length - 1].index;
     next = [...next, fromInput(k, inputs[(at(last) + 1) % inputs.length].index)];
   }
@@ -6994,23 +6997,35 @@ function start() {
 
   function drawOrphans(v) {
     const parts = [];
-    for (const d of v.receives) {
-      if (!d.orphans.length || !d.reachable) continue;
+    const line = (d, id, words, label) => {
       const li = el("li");
       const b = el("button", "small", "Remove");
       b.type = "button";
       b.dataset.engine = d.key;
-      b.setAttribute("aria-label", `Remove the ${plural(d.orphans.length, "subscription", "subscriptions")} on ${d.name} that play on no output`);
-      li.append(el("span", "", `${d.name} · ${plural(d.orphans.length, "subscription", "subscriptions")} on no output`), b);
+      b.dataset.id = id;
+      b.setAttribute("aria-label", label);
+      li.append(el("span", "", words), b);
       parts.push(li);
+    };
+    for (const d of v.receives) {
+      if (!d.orphans.length || !d.reachable) continue;
+      const subs = subscriptionsOf(network.peer(d.key).snapshot());
+      for (const id of d.orphans) {
+        const name = subs.find((s) => s.id === id)?.name || `Subscription ${id}`;
+        line(d, id, `${d.name} · ${name}`, `Remove ${name} on ${d.name}`);
+      }
+      if (d.orphans.length <= 3) continue;
+      const all = plural(d.orphans.length, "subscription", "subscriptions");
+      line(d, "", `${d.name} · ${all} on no output`, `Remove the ${all} on ${d.name} that play on no output`);
     }
     // The Remove button a person is on keeps the focus across the redraw.
     const active = document.activeElement;
-    const focusKey = active && ui.orphans.contains(active) ? active.dataset.engine : null;
+    const keyOf = (b) => `${b.dataset.id} ${b.dataset.engine}`;
+    const focusKey = active && ui.orphans.contains(active) ? keyOf(active) : null;
     ui.orphans.replaceChildren(...parts);
     ui.orphans.hidden = parts.length === 0;
     if (focusKey) {
-      const again = [...ui.orphans.querySelectorAll("button")].find((x) => x.dataset.engine === focusKey);
+      const again = [...ui.orphans.querySelectorAll("button")].find((x) => keyOf(x) === focusKey);
       if (again) again.focus();
     }
   }
@@ -7020,11 +7035,14 @@ function start() {
     if (!b) return;
     const d = view.receives.find((x) => x.key === b.dataset.engine);
     if (!d || !d.orphans.length) return;
-    const ids = [...d.orphans];
-    const what = plural(ids.length, "subscription", "subscriptions");
+    const one = b.dataset.id !== "";
+    const ids = one ? [Number(b.dataset.id)] : [...d.orphans];
+    const what = one ? b.previousSibling.textContent.slice(d.name.length + 3) : plural(ids.length, "subscription", "subscriptions");
     ask(
-      `Remove the ${what} on ${d.name} that play on no output? Another controller may have made them and be about to give them outputs.`,
-      () => act(`${d.name}: remove ${what} on no output`, network.removeOrphans(d.key, ids)),
+      one
+        ? `Remove ${what} on ${d.name}? It plays on no output. No Undo.`
+        : `Remove the ${what} on ${d.name} that play on no output? Another controller may have made them and be about to give them outputs.`,
+      () => act(`${d.name}: remove ${what}`, network.removeOrphans(d.key, ids)),
     );
   });
 
@@ -7769,6 +7787,8 @@ function start() {
         sel.dataset.k = String(k);
         sel.setAttribute("aria-label", `${x.name} channel ${k}`);
         if (input.missing) sel.append(new Option(`In ${input.index} (missing)`, String(input.index)));
+        // Not for the only channel that has one: a send carries something.
+        if (!input.index || x.inputs.some((o) => o !== input && o.index)) sel.append(new Option(WORDS.page_no_input, "0"));
         for (const p of d.inputs) sel.append(new Option(p.name, String(p.index)));
         sel.value = String(input.index);
         if (input.missing) sel.classList.add("problem");
@@ -7791,6 +7811,7 @@ function start() {
         }
         pick.append(dup);
       });
+      if (x.inputs.some((i) => !i.index)) pick.append(el("span", "dup gap", WORDS.page_numbers_stay));
       return [
         field(x.name, `${x.name} name`, "send-name", { id: String(x.id) }, admin),
         ch,
@@ -8301,6 +8322,16 @@ function start() {
         const k = Number(t.dataset.k);
         const input = Number(t.value);
         const s = d.sends.find((x) => x.id === id);
+        // The last channel without an input has no number to keep: the send gets shorter.
+        if (!input && k === s?.inputs.length) {
+          const go = () => act(`${s.name} channel ${k}`, network.pick(key, id, k, 0), done);
+          const keepIt = () => {
+            t.value = t.dataset.was;
+            t.blur();
+          };
+          ask(`Drop channel ${k} of ${s.name}? What receives it goes silent.`, go, "Drop", keepIt);
+          return;
+        }
         // In Edit nothing changes the sound without a word, but what for sure nobody hears.
         const sure = s?.silent && network.notes().notOpened === 0;
         if (mode === "edit" && s && !sure) {

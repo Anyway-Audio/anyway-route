@@ -450,3 +450,27 @@ fn a_silent_listen_column_traces_to_itself() {
         (1, "Listen Right")
     );
 }
+
+#[test]
+fn a_send_channel_without_an_input_is_no_fault() {
+    let (m, mut ds) = stagebox_to_console_and_amp();
+    let destination = dest(&ds);
+    // Channel 1 leaves the map; channel 2 keeps its number.
+    for e in ds.iter_mut().flat_map(|d| d.endpoints.iter_mut().flatten()) {
+        if e.direction == crate::view::OcaIODirection::Output {
+            e.channel_map.0.retain(|(ch, _)| *ch != 1);
+            e.channel_map.0.retain(|(ch, _)| *ch != 2);
+            e.channel_map.0.push(crate::view::from_input(2, 1));
+        }
+    }
+    let from = TraceFrom::Send {
+        name: "Stagebox A".into(),
+        destination,
+        channel: 1,
+    };
+    let input = &trace(&m, &ds, &from).lines[0][0];
+    assert_eq!(
+        (input.label.as_str(), input.words.as_str(), input.mark),
+        ("No input", "sends silence", Mark::NotMeasured)
+    );
+}

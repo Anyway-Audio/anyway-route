@@ -10,6 +10,7 @@
 //! Keys are the page's (`row_key`, `col_key`, [`group_key`]), so that the folds a page has
 //! stored stay valid. Names are shown with [`display_name`] and ordered with [`name_order`].
 
+use crate::words::screen;
 use std::collections::BTreeMap;
 
 use anyway_control_face::numbers::caps;
@@ -762,7 +763,10 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                         .as_ref()
                         .and_then(|(x, inputs)| {
                             let i = *x.inputs.get(usize::from(ch) - 1)?;
-                            inputs.iter().find(|p| p.index == i).map(|p| p.name.clone())
+                            match i {
+                                0 => Some(screen::PAGE_NO_INPUT.to_string()),
+                                _ => inputs.iter().find(|p| p.index == i).map(|p| p.name.clone()),
+                            }
                         })
                         .unwrap_or_default(),
                     name: s.name.clone(),

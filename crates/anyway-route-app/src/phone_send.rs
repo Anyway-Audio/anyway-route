@@ -582,6 +582,8 @@ pub fn request(name: &str, inputs: &[u16], to: SocketAddrV4) -> OcaMediaStreamEn
     let map = inputs
         .iter()
         .zip(1u16..)
+        // A channel with no input (0) is left out: silent, and the others keep their numbers.
+        .filter(|(&input, _)| input != 0)
         .map(|(&input, k)| model::from_input(k, input))
         .collect();
     OcaMediaStreamEndpoint {

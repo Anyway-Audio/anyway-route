@@ -294,6 +294,35 @@ fn an_input_picked_replaces_the_one_carried() {
     assert!(err(pick_plan(&full, 1, 9, 1)).contains("at most 8"));
 }
 
+#[test]
+fn a_channel_without_an_input_keeps_its_number() {
+    let p = with(engine("a", "A"), vec![send(1, "A", &[1, 2])]);
+    let set = |map| {
+        vec![Call::SetMap {
+            id: 1,
+            map,
+            kept: vec![],
+        }]
+    };
+    assert_eq!(pick_plan(&p, 1, 1, 0).unwrap(), set(vec![from_input(2, 2)]));
+    // The map leaves channel 1 out: channel 2 is still channel 2, and the send still has two.
+    let mut gap = send(1, "A", &[1, 2]);
+    gap.channel_map.0.remove(0);
+    let p = with(engine("a", "A"), vec![gap]);
+    assert_eq!(sends_of(&p)[0].inputs, vec![0, 2]);
+    assert_eq!(pick_plan(&p, 1, 1, 0).unwrap(), vec![]);
+    assert_eq!(
+        pick_plan(&p, 1, 1, 1).unwrap(),
+        set(vec![from_input(1, 1), from_input(2, 2)])
+    );
+    assert_eq!(
+        pick_plan(&p, 1, 3, 1).unwrap(),
+        set(vec![from_input(2, 2), from_input(3, 1)])
+    );
+    assert!(err(pick_plan(&p, 1, 2, 0)).contains("at least one channel"));
+    assert_eq!(send_picks(&p)[0].current, None);
+}
+
 // --- device.test.mjs
 
 /// device.test.mjs's engine: Desk, PORTS (two outputs, inputs Mic, 2, 3), Stage subscribed on

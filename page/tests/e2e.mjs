@@ -1552,6 +1552,27 @@ async function main() {
   await setField('#device select[data-edit="send-ch"][data-id="1"]', "2");
   await confirmYes();
   ok(await until("A's send has two channels", () => sendOf(ca, 1) === "2,2"), "fewer channels, once asked: the send carries two (SetEndpointChannelMap)");
+  // Channel 1 without an input, and with one again: channel 2 stays channel 2.
+  const PICK1 = '#device select[data-edit="send-pick"][data-id="1"][data-k="1"]';
+  await until("the row drawn", () => browser.evaluate(`document.querySelector(${JSON.stringify(PICK1)})?.options[0]?.textContent === "No input"`));
+  await setField(PICK1, "0");
+  ok(await until("channel 1 without an input", () => sendOf(ca, 1) === "0,2"), `No input: the send's channel 1 is left out, 2 keeps its number (${sendOf(ca, 1)})`);
+  await until("it is said", () => browser.evaluate(`document.querySelector('#device .picks-inline .dup')?.textContent === "No input: silent, channel numbers stay"`));
+  ok(await browser.evaluate(`!document.querySelector(${JSON.stringify(PICK1)}).classList.contains("problem") && ![...document.querySelector('#device select[data-edit="send-pick"][data-id="1"][data-k="2"]').options].some((o) => o.value === "0")`), "it is no fault, and the only channel with an input cannot lose it");
+  if (SHOTS) await screenshot(browser, join(SHOTS, "no-input-device.png"));
+  await viewport(browser, true, 390, 844);
+  await sleep(600);
+  ok(await browser.evaluate(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), "No input: nothing stands out at the side on a phone");
+  if (SHOTS) await screenshot(browser, join(SHOTS, "no-input-device-phone.png"));
+  await viewport(browser, false);
+  await browser.evaluate(`location.hash = '#'`);
+  await until("the matrix says it", () => browser.evaluate(`[...document.querySelectorAll('#matrix th.rh')].some((h) => /No input/.test(h.innerText))`));
+  ok(true, "the matrix: the send's channel is \"No input\"");
+  if (SHOTS) await screenshot(browser, join(SHOTS, "no-input-matrix.png"));
+  await browser.evaluate("history.back()");
+  await until("the pick again", () => browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(PICK1)}))`));
+  await setField(PICK1, "2");
+  ok(await until("channel 1 has an input again", () => sendOf(ca, 1) === "2,2"), "and it is put back");
   await until("the count drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '2'`));
   await setField('#device select[data-edit="send-ch"][data-id="1"]', "4");
   await confirmYes();
