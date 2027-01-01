@@ -62,6 +62,8 @@ struct Rig {
     table: [Output; OUTPUTS],
     /// The stream and the map chosen last.
     want: (usize, Map),
+    /// The delay chosen, in microseconds; None: automatic.
+    delay: Option<u32>,
 }
 
 const OUTPUTS: usize = 2;
@@ -91,6 +93,7 @@ impl Rig {
             play: Play::default(),
             table: Default::default(),
             want: (0, Vec::new()),
+            delay: None,
         };
         for n in 0..4 {
             rig.sim.stream(&[level(n, 0), level(n, 1)]);
@@ -135,7 +138,11 @@ impl Rig {
             reader: self.sim.streams[n].reader.clone(),
             clock: self.sim.clock(),
             media: self.sim.media(),
-            offset: LinkOffset::automatic(RATE, 480),
+            offset: match self.delay {
+                Some(us) => LinkOffset::fixed(RATE, us * 48 / 1_000),
+                None => LinkOffset::automatic(RATE, 480),
+            },
+            chosen: self.delay,
             channels: 2,
             has: Some(ChannelSet::of([0, 1])),
             running_late: self.sim.running_late(),
@@ -203,6 +210,134 @@ impl Rig {
             );
         }
         (self.sim.frames() - from) / 48
+    }
+}
+
+impl Rig {
+    /// Stream 4, whose samples say which frame they are, is heard on both outputs.
+    fn ramp(&mut self) {
+        let n = self.sim.stream(&[0.0, 0.0]);
+        self.sim.streams[n].ramp = true;
+        self.choose(n, &BOTH);
+        self.run(1_000);
+    }
+
+    fn choose_delay(&mut self, us: Option<u32>) {
+        self.delay = us;
+        self.play.asked = true;
+        self.settle();
+        self.drive();
+    }
+
+    /// How many frames after its own time what output 0 played last was heard.
+    fn delay_frames(&self) -> f64 {
+        let ahead = crate::sink::AHEAD_NS * i64::from(RATE) / 1_000_000_000;
+        let heard = self.sim.first_frame() + self.sim.frames() as i64 - 1 + ahead;
+        heard as f64 - crate::sim::frame_of(self.sim.plays(0), heard)
+    }
+
+    /// What output 0 played since frame `from` is the ramp, never less than `most` frames late nor before
+    /// its time: no gap, and nothing louder; and no step but the ramp's and that of a fade.
+    fn is_whole(&self, from: usize, most: f64, what: &str) {
+        let first = self.sim.first_frame();
+        let out = &self.sim.out[0];
+        for k in from..out.len() {
+            let now = first + k as i64;
+            // Where the ramp begins anew there is nothing to tell.
+            if now.rem_euclid(crate::sim::RAMP) < 48 * 300 {
+                continue;
+            }
+            let late = now as f64 + 240.0 - crate::sim::frame_of(out[k], now + 240);
+            assert!(late < most, "{what}: {late} frames late at {k}");
+            let step = (out[k] - out[k - 1]).abs();
+            assert!(step < 5e-4, "{what}: a step of {step} at {k}");
+        }
+    }
+}
+
+/// The delay that was chosen is the one at the output, in samples; a change of it, longer, shorter, and
+/// back to automatic, is heard as no gap and no step, on each device and with blocks of each size.
+#[test]
+fn a_chosen_delay_is_that_many_samples_at_the_output_and_a_change_breaks_nothing() {
+    every(|rig, what| {
+        rig.ramp();
+        let automatic = rig.delay_frames();
+        let from = rig.sim.frames();
+        // Long enough for each card here: up to a block of 1,024 twice, and the guard's hold.
+        for us in [60_000, 250_000, 70_250, 61_000, 200_000] {
+            rig.choose_delay(Some(us));
+            rig.run(400);
+            let (is, asked) = (rig.delay_frames(), f64::from(us) * 48.0 / 1_000.0);
+            assert!((is - asked).abs() < 0.6, "{what}: {us} us: {is} frames");
+            assert_eq!(rig.play.feeds().count(), 1, "{what}: {us} us");
+        }
+        rig.choose_delay(None);
+        rig.run(400);
+        let is = rig.delay_frames();
+        assert!((is - automatic).abs() < 0.6, "{what}: {is}, {automatic}");
+        rig.is_whole(from, 250.5 * 48.0, what);
+        assert_eq!(rig.play.feed.as_ref().unwrap().stats.gaps(), 0, "{what}");
+    });
+}
+
+/// One that the device cannot do plays at the least it can, and says what that is.
+#[test]
+fn a_delay_too_short_for_the_device_is_the_least_it_can_do() {
+    every(|rig, what| {
+        rig.ramp();
+        let from = rig.sim.frames();
+        rig.choose_delay(Some(1_000));
+        rig.run(1_000);
+        let is = rig.delay_frames();
+        let said = rig.play.heard().unwrap().stats.offset().unwrap().0 * 48.0;
+        assert!((is - said).abs() < 1.0, "{what}: {is} frames, said {said}");
+        assert!(is > 48.0, "{what}: {is}");
+        rig.is_whole(from, 250.0 * 48.0, what);
+    });
+}
+
+/// One that is too short for the way of the packets is as long as that takes, before it is heard.
+#[test]
+fn a_delay_shorter_than_the_way_covers_it_before_it_is_heard() {
+    every(|rig, what| {
+        rig.ramp();
+        rig.choose_delay(Some(150_000));
+        rig.run(400);
+        let n = rig.want.0;
+        rig.sim.streams[n].late_ms = 90;
+        rig.run(200);
+        let from = rig.sim.frames();
+        rig.choose_delay(Some(50_000));
+        rig.run(3_000);
+        let is = rig.delay_frames();
+        let said = rig.play.heard().unwrap().stats.offset().unwrap().0 * 48.0;
+        assert!((is - said).abs() < 1.0, "{what}: {is} frames, said {said}");
+        // The way, and a packet, a block and what the device takes.
+        assert!((91.0 * 48.0..180.0 * 48.0).contains(&is), "{what}: {is}");
+        rig.choose_delay(Some(190_000));
+        rig.run(400);
+        let is = rig.delay_frames();
+        assert!((is - 190.0 * 48.0).abs() < 0.6, "{what}: {is}");
+        rig.is_whole(from, 190.5 * 48.0, what);
+    });
+}
+
+/// Changed at random, twenty times a second at most: never a gap.
+#[test]
+fn a_delay_changed_all_the_time_breaks_nothing() {
+    for seed in 1..=20 {
+        let mut rig = Rig::new(seed % 2 == 0, [64, 480, 1_024][seed as usize % 3], seed);
+        rig.ramp();
+        let from = rig.sim.frames();
+        for _ in 0..40 {
+            let us = 60_000 + rig.sim.random(190) as u32 * 1_000;
+            rig.choose_delay((!us.is_multiple_of(7_000)).then_some(us));
+            let ms = 50 + rig.sim.random(200) as usize;
+            rig.run(ms);
+        }
+        rig.run(300);
+        rig.is_whole(from, 250.5 * 48.0, &format!("seed {seed}"));
+        assert_eq!(rig.play.feeds().count(), 1, "seed {seed}");
     }
 }
 
@@ -500,6 +635,7 @@ fn an_output_switched_off_is_silent_though_another_was_to_go_on_there() {
             clock: sim.clock(),
             media: sim.media(),
             offset: LinkOffset::automatic(RATE, 480),
+            chosen: None,
             channels: 1,
             has: Some(ChannelSet::of([0])),
             running_late: sim.running_late(),

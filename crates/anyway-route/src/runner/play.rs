@@ -82,6 +82,8 @@ pub(super) struct Source {
     pub clock: Arc<dyn ClockSource>,
     pub media: MediaClock,
     pub offset: LinkOffset,
+    /// The delay a person chose, in microseconds, that the offset was made of; None: automatic.
+    pub chosen: Option<u32>,
     pub channels: usize,
     /// Those that the session has memory for now; None: it gave all of it back, and nothing of it is heard.
     pub has: Option<ChannelSet>,
@@ -283,6 +285,7 @@ impl Hush {
             clock: Arc::new(LocalTime),
             media: Hush::MEDIA,
             offset: LinkOffset::fixed(HUSH_RATE, 0),
+            chosen: None,
             channels: 1,
             has: None,
             running_late: Arc::default(),
@@ -336,6 +339,88 @@ impl Hush {
     pub fn end(&self, sink: &mut dyn Sink, table: &mut [Output]) {
         sink.remove(self.feed.id);
         table.iter_mut().for_each(|o| o.hushes = false);
+    }
+}
+
+/// A quiet tone that a controller's Identify has sound on outputs that nothing is routed to: a pulse of 440 Hz at about
+/// -30 dBFS, half a second on and half a second off, with a ramp of 10 ms at each end of a pulse. It is a feed like any
+/// other, added after what plays, so that anything that is routed to an output later takes it from the tone.
+pub(super) struct Tone {
+    feed: Feed,
+    writer: RingWriter,
+    /// The outputs of the card, from 0, that it sounds on.
+    pub outputs: Vec<usize>,
+}
+
+impl Tone {
+    const FREQ: f64 = 440.0;
+    const LEVEL: f32 = 0.03;
+    /// A pulse is half a second; its ramps are 10 ms.
+    const PULSE: u32 = HUSH_RATE / 2;
+    const RAMP: u32 = HUSH_RATE / 100;
+
+    /// The sample at frame `frame` of the stream's own count.
+    pub fn sample(frame: u32) -> f32 {
+        let (pulse, at) = (frame / Tone::PULSE, frame % Tone::PULSE);
+        if pulse % 2 == 1 {
+            return 0.0;
+        }
+        let ramp = at.min(Tone::PULSE - 1 - at).min(Tone::RAMP) as f32 / Tone::RAMP as f32;
+        let phase = f64::from(frame % HUSH_RATE) / f64::from(HUSH_RATE);
+        ramp * Tone::LEVEL * (phase * Tone::FREQ * std::f64::consts::TAU).sin() as f32
+    }
+
+    /// Sounds on `outputs`, if the mixer has a place and there is memory.
+    pub fn add(sink: &mut dyn Sink, outputs: &[usize], now_ns: i64) -> Option<Tone> {
+        let frames = (HUSH_NS.0 + HUSH_NS.1) * i64::from(HUSH_RATE) / 1_000_000_000;
+        let (mut writer, reader) = ring_of(1, frames as usize, ChannelSet::ALL).ok()?;
+        Tone::fill(&mut writer, now_ns);
+        let source = Source {
+            session: 0,
+            reader,
+            clock: Arc::new(LocalTime),
+            media: Hush::MEDIA,
+            offset: LinkOffset::fixed(HUSH_RATE, 0),
+            chosen: None,
+            channels: 1,
+            has: None,
+            running_late: Arc::default(),
+        };
+        let map: Vec<_> = (0..sink.channels())
+            .map(|o| outputs.contains(&o).then_some(0))
+            .collect();
+        let feed = source.add(sink, &map).ok()?;
+        Some(Tone {
+            feed,
+            writer,
+            outputs: outputs.to_vec(),
+        })
+    }
+
+    /// The tone up to a while from now.
+    fn fill(writer: &mut RingWriter, now_ns: i64) {
+        let at = |ns: i64| Hush::MEDIA.timestamp(Hush::MEDIA.frame(ns));
+        let (from, to) = (at(now_ns - HUSH_NS.0), at(now_ns + HUSH_NS.1));
+        let held = writer
+            .head()
+            .filter(|head| head.wrapping_sub(from) as i32 > 0);
+        let from = held.unwrap_or(from);
+        let frames = (to.wrapping_sub(from) as i32).max(0) as u32;
+        if frames > 0 {
+            let samples: Vec<f32> = (0..frames)
+                .map(|f| Tone::sample(from.wrapping_add(f)))
+                .collect();
+            writer.put(from, &samples);
+        }
+    }
+
+    /// At every pass: more of the tone.
+    pub fn keep(&mut self, now_ns: i64) {
+        Tone::fill(&mut self.writer, now_ns);
+    }
+
+    pub fn end(&self, sink: &mut dyn Sink) {
+        sink.remove(self.feed.id);
     }
 }
 
@@ -671,12 +756,14 @@ impl Play {
         now_ns: i64,
     ) -> Result<Driven, AddError> {
         let own = |f: &Feed| f.source.session == source.session;
-        let same = |f: &Feed| own(f) && same_map(&f.map, map);
+        // Another delay is a feed of its own, which begins in the block in which this one fades.
+        let as_chosen = |f: &Feed| own(f) && f.source.chosen == source.chosen;
+        let same = |f: &Feed| as_chosen(f) && same_map(&f.map, map);
         // Where only outputs that it has lost are not to be played any more, it need not be added anew: that
         // gives the memory of their channels back, once there is room to spare.
         let full = sink.feeds() + 1 >= MAX_FEEDS;
         let enough = |f: &Feed, table: &[Output]| {
-            same(f) && !f.has_lost(table) || full && own(f) && f.plays_now(table, map)
+            same(f) && !f.has_lost(table) || full && as_chosen(f) && f.plays_now(table, map)
         };
         if self.feed.as_ref().is_some_and(|f| enough(f, table)) {
             return Ok(Driven::Same);

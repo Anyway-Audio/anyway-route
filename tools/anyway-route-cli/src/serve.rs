@@ -241,6 +241,20 @@ pub(super) fn control_interfaces(
     }
 }
 
+/// `GET /listen/<origin>/<session>?channels=1,2` on the page's listener: one of the engine's own
+/// sends as a WAV without an end, for the page's `<audio>` (anyway-route's `listen`).
+pub(super) fn listen_source(listen: Arc<anyway_route::listen::Listen>) -> StreamSource {
+    use anyway_route::listen::{Refused, LISTEN_EVERY};
+    StreamSource::new("/listen/", move |rest| match listen.open(rest) {
+        Ok(mut ear) => Ok(Streamed::new("audio/wav", LISTEN_EVERY, move |out| {
+            ear.fill(out)
+        })),
+        Err(Refused::NotHere) => Err(StreamRefused::NotFound),
+        Err(why @ Refused::Busy) => Err(StreamRefused::Busy(why.said())),
+        Err(why @ Refused::NoRoom) => Err(StreamRefused::NoRoom(why.said())),
+    })
+}
+
 /// Builds the control face and serves it; the engine's notices go to it through `slot`. With
 /// `dnssd`, the server's listeners are announced while it runs.
 pub(super) async fn start_server(
@@ -250,6 +264,8 @@ pub(super) async fn start_server(
     slot: &NotifySlot,
     dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
+    // Identify shows the name on a screen where the engine serves its page (lane C).
+    lock(core).set_shows_screen(listening.web.is_some());
     let face = control::build(core.clone(), Arc::new(move || clock.now()))
         .with_levels(Box::new(LevelReader::new(listening.levels.clone())))
         .with_refused(|said| {

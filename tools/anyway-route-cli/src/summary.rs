@@ -280,6 +280,7 @@ mod tests {
             shared: None,
             replaced: None,
             elsewhere: None,
+            beside: None,
             not_sent: Vec::new(),
         };
         assert!(wrong_with(&well).is_empty());

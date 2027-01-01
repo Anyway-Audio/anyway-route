@@ -84,6 +84,10 @@ pub enum RouteChange {
     Renamed,
     SecondPathAdded,
     SecondPathRemoved,
+    /// The delay was chosen, or is automatic again.
+    DelaySet,
+    /// A send was given another address by hand.
+    AddressSet,
     /// At start: in the patch file.
     Loaded,
 }
@@ -100,6 +104,8 @@ impl RouteChange {
             RouteChange::Renamed => "renamed",
             RouteChange::SecondPathAdded => "second path added",
             RouteChange::SecondPathRemoved => "second path removed",
+            RouteChange::DelaySet => "delay set",
+            RouteChange::AddressSet => "address set",
             RouteChange::Loaded => "in the patch file",
         }
     }

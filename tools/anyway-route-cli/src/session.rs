@@ -144,6 +144,9 @@ pub(super) fn session(
         &origin_list,
         Some((&engine_name, SocketAddr::from((address, run.port)))),
     )?;
+    // Listen in the browser, on the page's listener (lane C): the runner tells it of the sends.
+    let listen = anyway_route::listen::Listen::new();
+    let web = web.map(|o| o.with_stream(listen_source(listen.clone())));
     described.extend(page_lines.into_iter().map(|l| l.of(Area::Control)));
     // Said in the history, so printed at start (with the history made so far) and kept.
     if web.is_some() {
@@ -386,6 +389,7 @@ pub(super) fn session(
             }
         }
         let mut runner = Runner::new(address, sink_open);
+        runner.set_listen(listen.clone());
         runner.set_domain(run.domain);
         runner.set_may_serve(run.may_serve());
         runner.set_ptp_policy(run.ptp_policy());

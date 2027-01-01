@@ -234,6 +234,12 @@ impl TestSink {
         }
     }
 
+    /// Where its clock started.
+    #[cfg(test)]
+    pub(crate) fn began_ns(&self) -> i64 {
+        self.inner().began_ns
+    }
+
     /// Moves its clock on by `frames` with nothing rendered: the callbacks a card missed. A
     /// real card's next callback is for the time it is then, not for the blocks it did not
     /// play; a test's card that fell behind skips them so, rather than playing them late.

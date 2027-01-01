@@ -150,7 +150,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-client"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -159,7 +159,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-device"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -168,7 +168,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-discovery"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-control-device",
  "anyway-control-model",
@@ -180,7 +180,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-face"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-control-device",
  "anyway-control-discovery",
@@ -190,12 +190,12 @@ dependencies = [
 [[package]]
 name = "anyway-control-model"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 
 [[package]]
 name = "anyway-control-net"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -211,7 +211,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-nmos"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-http",
  "futures-util",
@@ -225,7 +225,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-ocp1"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-control-model",
 ]
@@ -233,7 +233,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-web"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=b97e2455db54bed536db6f5c8f22df7caaf56547#b97e2455db54bed536db6f5c8f22df7caaf56547"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
 dependencies = [
  "anyway-control-client",
  "wasm-bindgen",

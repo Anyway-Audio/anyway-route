@@ -20,9 +20,11 @@ pub mod declick;
 pub mod device_outputs;
 pub mod discover;
 pub mod engine;
+pub mod hear;
 mod input_gaps;
 pub mod levels;
 mod line_relays;
+pub mod listen;
 pub mod listing;
 pub mod log;
 #[cfg(target_os = "macos")]

@@ -292,6 +292,8 @@ pub struct Core {
     metrics_url: String,
     /// What the sound devices opened directly count.
     card: crate::metrics::CardCounts,
+    /// Whether a controller has this computer show itself (see `core/identify.rs`).
+    identify: identify::State,
     /// How the engine is controlled, for the control network object: the OCP.1 port, the
     /// DNS-SD name announced and the interface served on, as the program last told.
     control_network: anyway_control_face::ControlNetworkFacts,
@@ -934,6 +936,7 @@ impl Core {
             web_url: String::new(),
             metrics_url: String::new(),
             card: Default::default(),
+            identify: Default::default(),
             control_network: Default::default(),
             clock: ClockState::default(),
             ptp_counts: None,
@@ -2159,9 +2162,10 @@ impl Core {
         change(send);
         let send = send.clone();
         send.check_change(&was)?;
-        // One left as it was may have a channel with no input, from the file.
+        // One left as it was may have a channel with no input, from the file; one given one keeps the
+        // others at their numbers (`set_send_sources`).
         if send.sources != was.sources {
-            copy.check_sources(&send.sources)?;
+            copy.check_sources_saved(&send.sources)?;
         }
         if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
             return Err(PatchError::DuplicateSendName.into());
@@ -2490,6 +2494,12 @@ impl Core {
         id: u32,
         sources: Vec<u16>,
     ) -> Result<(), Refused> {
+        // The last channel taken out makes it shorter, as a channel with no input at its end has no number to
+        // keep.
+        let mut sources = sources;
+        while sources.len() > 1 && sources.last() == Some(&0) {
+            sources.pop();
+        }
         self.edit_send(now_ms, unix_ms, (id, RouteChange::MapSet), |s| {
             s.sources = sources
         })
@@ -4609,10 +4619,13 @@ fn not_played(name: &str, state: &State) -> Option<Line> {
     })
 }
 
-mod delay;
+pub mod delay;
+pub mod identify;
 pub mod outputs;
 mod place;
+mod send_at;
 pub mod takes;
+pub use send_at::AddressTaken;
 #[cfg(test)]
 mod tests;
 

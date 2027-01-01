@@ -54,6 +54,7 @@ use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::relay::{relay, RelayControl, RelayCounts, RelaySource, Tap};
 use anyway_stream::send_session::{check_channel_names, PacketSource, SendConfig, SendSession};
 
+use crate::hear::{HearOffer, HearSlot};
 use crate::input_gaps::InputGaps;
 use crate::levels::{Levels, MeteredFeed, Points};
 use crate::listing::Listing;
@@ -118,6 +119,10 @@ pub trait SendPath: Send {
     /// How often the input device stopped for a moment, and for how long in all (ms).
     fn input_gaps(&self) -> (u64, u64) {
         (0, 0)
+    }
+    /// The open sends that may be heard here, without the network (see [`crate::hear`]).
+    fn hears(&self) -> Vec<HearOffer> {
+        Vec::new()
     }
     /// What each channel of an open Dante output block carries from now on (None: silence).
     fn set_taps(&mut self, _line: u32, _taps: Vec<Option<Tap>>) -> Result<(), String> {
@@ -253,6 +258,8 @@ struct Running {
     described_name: Option<String>,
     /// The `Shared::descriptions` last followed in `stream`.
     descriptions: u64,
+    /// What this engine's own subscriptions hear of it, without the network (None: a Dante line).
+    hear: Option<HearOffer>,
 }
 
 /// A Dante output block's feed: what other streams bring. (Its missing audio is counted by the
@@ -641,6 +648,100 @@ fn described(stream: &StreamInfo) -> String {
     sdp.replace(&with_ttl, &format!("c=IN IP4 {}\r\n", stream.destination))
 }
 
+/// A feed that also gives what it fills to those that hear it here ([`HearSlot`]).
+struct Tee {
+    feed: Box<dyn SendFeed>,
+    slot: Arc<HearSlot>,
+}
+
+impl PacketSource for Tee {
+    fn fill(
+        &mut self,
+        frame: i64,
+        model: &ClockModel,
+        media: &MediaClock,
+        samples: &mut [f32],
+    ) -> i64 {
+        let first = self.feed.fill(frame, model, media, samples);
+        self.slot.put(first, model, samples, local_now_ns());
+        first
+    }
+
+    fn format(&self) -> Option<(u32, u16)> {
+        self.feed.format()
+    }
+
+    fn left_out(&self) -> bool {
+        self.feed.left_out()
+    }
+}
+
+impl SendFeed for Tee {
+    fn source_gaps(&self) -> u64 {
+        self.feed.source_gaps()
+    }
+}
+
+/// A feed of the inputs picked, on the channels that have one: the others are silent.
+struct Gapped {
+    feed: Box<dyn SendFeed>,
+    /// Whether each channel has an input.
+    has: Vec<bool>,
+    /// The inputs' samples of a packet.
+    picked: Vec<f32>,
+}
+
+impl Gapped {
+    fn new(feed: Box<dyn SendFeed>, picked: &[u16]) -> Gapped {
+        let has: Vec<bool> = picked.iter().map(|s| *s != 0).collect();
+        // A packet of the longest that is sent (Anyway Stream's 4 ms at 192 kHz is under 1,000 frames).
+        let picked = Vec::with_capacity(1_024 * has.iter().filter(|h| **h).count());
+        Gapped { feed, has, picked }
+    }
+}
+
+impl anyway_stream::send_session::PacketSource for Gapped {
+    fn fill(
+        &mut self,
+        frame: i64,
+        model: &anyway_stream::clock::ClockModel,
+        media: &anyway_stream::clock::MediaClock,
+        samples: &mut [f32],
+    ) -> i64 {
+        let (all, some) = (self.has.len(), self.has.iter().filter(|h| **h).count());
+        let frames = samples.len() / all.max(1);
+        self.picked.resize(frames * some, 0.0);
+        let taken = self.feed.fill(frame, model, media, &mut self.picked);
+        let from = self.picked.chunks_exact(some.max(1));
+        for (out, from) in samples.chunks_exact_mut(all).zip(from) {
+            let mut from = from.iter();
+            for (o, has) in out.iter_mut().zip(&self.has) {
+                *o = if *has {
+                    *from.next().unwrap_or(&0.0)
+                } else {
+                    0.0
+                };
+            }
+        }
+        taken
+    }
+
+    fn format(&self) -> Option<(u32, u16)> {
+        let (rate, _) = self.feed.format()?;
+        Some((rate, u16::try_from(self.has.len()).ok()?))
+    }
+
+    fn left_out(&self) -> bool {
+        self.feed.left_out()
+    }
+}
+
+impl SendFeed for Gapped {
+    fn source_gaps(&self) -> u64 {
+        self.feed.source_gaps()
+    }
+}
+
 impl SessionSends {
     /// The feed of a send from the inputs picked, and its channels.
     fn input_feed(&mut self, picked: &[u16]) -> Result<(Box<dyn SendFeed>, usize), String> {
@@ -651,13 +752,24 @@ impl SessionSends {
             let _ = self.check_source(true);
         }
         let source = self.source.as_mut().ok_or("no input device")?;
-        let pick: Option<Vec<u16>> = picked.iter().map(|s| s.checked_sub(1)).collect();
-        let pick = pick.ok_or("a channel has no input")?;
-        Ok((source.packet_source(&pick)?, pick.len()))
+        // A channel with no input (0) is silence, and the others keep their numbers.
+        let pick: Vec<u16> = picked.iter().filter_map(|s| s.checked_sub(1)).collect();
+        let feed = source.packet_source(&pick)?;
+        match pick.len() == picked.len() {
+            true => Ok((feed, pick.len())),
+            false => Ok((Box::new(Gapped::new(feed, picked)), picked.len())),
+        }
     }
 }
 
 impl SendPath for SessionSends {
+    fn hears(&self) -> Vec<HearOffer> {
+        self.running
+            .values()
+            .filter_map(|r| r.hear.clone())
+            .collect()
+    }
+
     fn open(&mut self, spec: &SendSpec, ptp: Option<Arc<PtpService>>) -> Result<(), String> {
         if let Some(running) = self.running.remove(&spec.id) {
             if let Some(session) = self.stop(spec.id, running, Instant::now() + STOP_WAIT, LEFT_MAX)
@@ -729,10 +841,27 @@ impl SendPath for SessionSends {
         // `ts-refclk`, `ptp=...:traceable` when it is, and the version it announces).
         let announced = session.description().to_string();
         let shared = Arc::new(Shared::with_announced(&announced));
+        // What this engine's own subscriptions hear of it, without the network: not a Dante line's.
+        let hear = control.is_none().then(|| HearOffer {
+            origin: stream.origin,
+            session_id: stream.session_id,
+            name: stream.name.clone(),
+            rate: stream.sample_rate,
+            channels: stream.channels,
+            generation: spec.generation,
+            slot: HearSlot::new(),
+        });
         let thread = {
             let shared = shared.clone();
+            let feed: Box<dyn SendFeed> = match &hear {
+                Some(offer) => Box::new(Tee {
+                    feed: Box::new(feed),
+                    slot: offer.slot.clone(),
+                }),
+                None => Box::new(feed),
+            };
             let feed = Guarded {
-                feed: Box::new(feed),
+                feed,
                 shared: shared.clone(),
             };
             std::thread::Builder::new()
@@ -769,6 +898,7 @@ impl SendPath for SessionSends {
                 relay: control,
                 described_name: None,
                 descriptions: 0,
+                hear,
             },
         );
         Ok(())
@@ -1262,6 +1392,83 @@ mod tests {
         assert!(!sends.is_parked(1));
         let (_, lost) = watch(&mut browser, &key, Duration::from_millis(1_000));
         assert_eq!(lost, 1, "the parked announcement was not withdrawn");
+    }
+
+    /// Each input picked is a level that says which input and which frame it is.
+    struct Stamps(Vec<u16>);
+
+    impl PacketSource for Stamps {
+        fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, s: &mut [f32]) -> i64 {
+            let n = self.0.len();
+            for (f, at) in s.chunks_exact_mut(n).enumerate() {
+                for (c, input) in at.iter_mut().zip(&self.0) {
+                    *c = f32::from(*input + 1) + (frame + f as i64) as f32 * 1e-4;
+                }
+            }
+            frame
+        }
+    }
+
+    impl SendFeed for Stamps {}
+
+    /// A channel taken out is silence, and every other is what it was, sample for sample.
+    #[test]
+    fn a_channel_with_no_input_is_silent_and_the_others_keep_their_numbers() {
+        let model = ClockModel::fixed(0, 0);
+        let media = MediaClock {
+            sample_rate: 48_000,
+            offset: 0,
+        };
+        for picked in [
+            vec![3, 0, 5, 6],
+            vec![0, 2],
+            vec![1, 0, 0, 9],
+            vec![4, 2, 0],
+        ] {
+            let whole: Vec<u16> = picked.iter().map(|s| s.max(&1) - 1).collect();
+            let mut all = Stamps(whole);
+            let inputs = picked.iter().filter_map(|s| s.checked_sub(1)).collect();
+            let mut gapped = Gapped::new(Box::new(Stamps(inputs)), &picked);
+            let n = picked.len();
+            for (frame, frames) in [(0, 48), (48, 48), (96, 192), (288, 1)] {
+                let (mut want, mut got) = (vec![0.0; frames * n], vec![9.0; frames * n]);
+                all.fill(frame, &model, &media, &mut want);
+                assert_eq!(gapped.fill(frame, &model, &media, &mut got), frame);
+                for (k, (w, g)) in want.iter().zip(&got).enumerate() {
+                    let w = if picked[k % n] == 0 { 0.0 } else { *w };
+                    assert_eq!(*g, w, "{picked:?}: sample {k} of frame {frame}");
+                }
+            }
+        }
+    }
+
+    /// What those that hear a send here read is what the send went out with, gap and all, at the
+    /// frame it was taken; and with nobody to hear it nothing is kept.
+    #[test]
+    fn what_a_send_fills_is_what_is_heard_of_it_here() {
+        let model = ClockModel::fixed(0, 0);
+        let media = MediaClock {
+            sample_rate: 48_000,
+            offset: 0,
+        };
+        let slot = HearSlot::new();
+        let picked = vec![3, 0, 5];
+        let inner = Gapped::new(Box::new(Stamps(vec![2, 4])), &picked);
+        let mut tee = Tee {
+            feed: Box::new(inner),
+            slot: slot.clone(),
+        };
+        let mut sent = vec![0.0; 48 * 3];
+        // Nobody hears: it goes out as it did.
+        tee.fill(0, &model, &media, &mut sent);
+        assert_eq!(slot.last_ns(), None);
+        let mut reader = slot.join(48_000, 3).unwrap();
+        let first = tee.fill(48, &model, &media, &mut sent);
+        let mut heard = vec![9.0; 48 * 3];
+        reader.read(first as u32, &mut heard);
+        assert_eq!(heard, sent);
+        assert!(heard.chunks(3).all(|f| f[1] == 0.0 && f[0] != 0.0));
+        assert!(slot.last_ns().is_some());
     }
 
     /// A source whose feeds of input 1 panic at their tenth packet.

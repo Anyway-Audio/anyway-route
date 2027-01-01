@@ -26,10 +26,6 @@ fn what_is_not_built_yet_says_so_and_changes_nothing() {
     assert_eq!(p.call(&mut dev, x, device::GET_REPORT, &()), not);
     let page = (0u32, 10u16);
     assert_eq!(p.call(&mut dev, e, engine::GET_CLOCKS_HEARD, &page), not);
-    let delay = (1u32, 5_000u32);
-    assert_eq!(p.call(&mut dev, x, dv::SET_LINK_OFFSET, &delay), not);
-    // Nothing shows this computer, so there is no object that says it could.
-    assert_eq!(dev.tree().role(objects::IDENTIFY), None);
 
     assert_eq!(saved(&d), before);
 }
