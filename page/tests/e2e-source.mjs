@@ -226,7 +226,10 @@ export async function descriptions(browser, t) {
     await remove("Remove Organ loft on Console");
     await until("three lines", async () => (await lineTexts()) === "Console · Bells | Console · Porch | Console · Crypt", 10000).catch(() => {});
     ok((await lineTexts()) === "Console · Bells | Console · Porch | Console · Crypt", `SDP: with three there is no line for all (${await lineTexts()})`);
-    for (const name of ["Bells", "Porch", "Crypt"]) await remove(`Remove ${name} on Console`);
+    for (const [i, name] of ["Bells", "Porch", "Crypt"].entries()) {
+      await remove(`Remove ${name} on Console`);
+      await until(`${name} gone`, () => subscriptionsOf(a.snapshot()).length === 2 - i, 10000);
+    }
     ok(await until("all gone", () => subscriptionsOf(a.snapshot()).length === 0, 10000).catch(() => false), "SDP: Remove takes the last away");
   } finally {
     silent();

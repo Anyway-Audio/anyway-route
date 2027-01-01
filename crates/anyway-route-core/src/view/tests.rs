@@ -304,10 +304,7 @@ fn a_channel_without_an_input_keeps_its_number() {
             kept: vec![],
         }]
     };
-    assert_eq!(
-        pick_plan(&p, 1, 1, 0).unwrap(),
-        set(vec![from_input(2, 2)])
-    );
+    assert_eq!(pick_plan(&p, 1, 1, 0).unwrap(), set(vec![from_input(2, 2)]));
     // The map leaves channel 1 out: channel 2 is still channel 2, and the send still has two.
     let mut gap = send(1, "A", &[1, 2]);
     gap.channel_map.0.remove(0);
