@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a report of all engines from the page
+
+- **"Report"**, in Alerts on the page: one press asks all engines, or those ticked, and puts their reports into one file:
+  log, versions, computer, network, state, patch. It is shown first, then saved. An engine that does not answer, or whose version gives no
+  report, is named in it.
+- **Names, addresses and identities are replaced by codes,** and one device has one code in the parts of all engines. What the codes
+  stand for is a second file, for you alone. The page sends nothing anywhere.
+- **New over AES70:** GetReport (AnywayDevice 3.18) answers, with at most 256 KiB (64 KiB with `--profile small`).
+
 ### Added: a Dante source in steps
 
 - **"Receive steps"** on a Dante device's page: what to set in Dante Controller so that it can be received, and the route,

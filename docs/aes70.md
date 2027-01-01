@@ -790,9 +790,21 @@ and the next label set replaces it.
 | Property 3.5 | Clock | Raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) |
 | Property 3.6 | PowerLossRestore | Raised whole when it changes; never on the engine |
 | Method 3.17 | GetChecks() | Class version 3. What the engine looked at of itself (below): one check of each kind |
+| Method 3.18 | GetReport() | Operate. Class version 3. The engine's report (below). ProcessingFailed while it is being made: ask again |
 | Property 3.7 | Instance | Never raised: it changes only as the engine starts |
 | Property 3.8 | Checks | Raised whole, at most once a second, when a result or a text changes; never for an age |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
+
+A report (GetReport) is Format (u8, 1), Cut (boolean: older log entries were left out), Text (OcaLongBlob,
+UTF-8) and Codes (a list of Code and Value, strings). The text is that of `anyway-route report`, with the state of the clock,
+the routes, the Dante output blocks and the alerts from the running engine, and at most 256 KiB (64 KiB with `--profile small`): of
+the log the newest entries. The first call has it made, on a thread of its own, and is refused with
+ProcessingFailed, as is each call until it is there, mostly within a second; it is then given for 20 s, and a later call
+has a new one made. Names, addresses and identities in the text are codes (`name-1`, `addr-3`, `id-2`), numbered anew in each
+report, so two engines' codes do not agree by themselves. Codes gives the value of each code whose value AES70 shows anyway
+(names, addresses, identities; at most 64 KiB), so that a controller can give a value one code in the reports of several engines, as the
+page does. Persons, folders, sound cards and a computer's own name that is not the device's name have a code in the text and
+none in Codes.
 
 A check (GetChecks, and the Checks property) is Kind (u16), Result (u8), Endpoint (u32, always 0 here), Age
 (u32, seconds since it was looked at), Text (string, English, with what to do) and Parts (empty here).
@@ -1109,7 +1121,7 @@ the WebURL is never raised: a controller reads it again when it connects again.
 
 A class of the register (class index 7, class ID `1.2.65535.0.0.7`, class version 2, under
 OcaAgent). Version 2 added Take (3.2), the sets (3.3 to 3.5) and the place of a computer (3.6 to 3.9).
-AnywayDevice's GetReport and AnywayEngine's GetClocksHeard answer NotImplemented in this version. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
+AnywayEngine's GetClocksHeard answers NotImplemented in this version. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
 whole, so of two controllers that change one stream's outputs at the same instant, the later takes
 the earlier one's change back, and both are told OK. That method stays as the standard has it. An
 engine without this object has only that one.

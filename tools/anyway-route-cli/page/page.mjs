@@ -1199,7 +1199,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "1ca312bc3fb368e6";
+export const PAGE_ID = "6b4a2d2c7a6de264";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2860,6 +2860,7 @@ function start() {
     undo: $("undo"),
     setsGo: $("sets-go"),
     readyGo: $("ready-go"),
+    reportGo: $("report-go"),
     setsLine: $("sets-line"),
     direct: $("direct"),
     beside: $("lock-bad"),
@@ -4281,8 +4282,8 @@ function start() {
   }
   function closeTrace() {
     if (traced === null && setsAt !== null) {
-      const from = setsAt.at === "ready" ? [ui.readyGo] : [];
-      setsAt = ["list", "ready"].includes(setsAt.at) ? null : { at: "list" };
+      const from = { ready: [ui.readyGo], report: [ui.reportGo] }[setsAt.at] ?? [];
+      setsAt = ["list", "ready", "report"].includes(setsAt.at) ? null : { at: "list" };
       drawTrace();
       if (setsAt === null) ([...from, ui.setsGo, ui.setsLine].find((b) => b.getClientRects().length > 0) ?? ui.lock).focus({ preventScroll: true });
       return;
@@ -4564,28 +4565,32 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
-  let replacing = null;
-  let replaceWords = "";
-  function openReplace(broken = "") {
+  const OWN = {
+    replace: ["Replace a computer", () => import("./replace.mjs").then((m) => m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length }))],
+    report: ["Report", () => import("./report.mjs").then((m) => m.reportScreen({ el, network, refusalText, queueDraw }))],
+  };
+  const own = {};
+  let ownWords = "";
+  function openOwn(at, arg = "") {
     traced = null;
-    setsAt = { at: "replace" };
-    replaceWords = "Loading …";
+    setsAt = { at };
+    ownWords = "Loading …";
     drawTrace();
-    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
-      () => replacing.open(broken),
+    (own[at] ? Promise.resolve() : OWN[at][1]().then((s) => (own[at] = s))).then(
+      () => own[at].open(arg),
       () => {
-        replaceWords = "Not loaded: no connection to the engine of this page.";
+        ownWords = "Not loaded: no connection to the engine of this page.";
         queueDraw();
       },
     );
   }
-  function replaceView() {
-    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
-    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  function ownView(at) {
+    const d = own[at] && own[at].data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(ownWords), title: OWN[at][0], d, sections: [], tools: [], nodes: () => setsNodes(at, d, "", false) };
   }
   function setsView() {
     if (setsAt.at === "ready") return readyView();
-    if (setsAt.at === "replace") return replaceView();
+    if (OWN[setsAt.at]) return ownView(setsAt.at);
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     const there = setsPeers();
     lock.sets("only", view.core, there.map((p) => p.key).join("\n"));
@@ -4658,9 +4663,9 @@ function start() {
       return sel;
     };
     const s = setsAt;
-    if (at === "replace") {
-      if (d) replacing.nodes(d, { steps, button, tools, out });
-      else out.push(el("p", "sub", replaceWords));
+    if (OWN[at]) {
+      if (d) own[at].nodes(d, { steps, button, tools, out });
+      else out.push(el("p", "sub", ownWords));
       return out;
     }
     if (s.error) out.push(el("p", "problem", s.error));
@@ -4691,7 +4696,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
-      tools(button("Replace a computer", () => openReplace(), "text", ""));
+      tools(button("Replace a computer", () => openOwn("replace"), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
@@ -4791,6 +4796,7 @@ function start() {
     drawTrace();
   }
   ui.readyGo.addEventListener("click", openReady);
+  ui.reportGo.addEventListener("click", () => openOwn("report"));
   function drawTrace() {
     let tv = null;
     const beside = screen === "desktop" && onMatrix();
@@ -4812,7 +4818,7 @@ function start() {
     const where = !on ? null : beside ? "panel" : "sheet";
     listIn = list ? where : null;
     for (const h of document.querySelectorAll(".trace-title")) text(h, tv?.title ?? "Trace");
-    const close = sets && !["list", "ready"].includes(setsAt.at) ? "All sets" : "Close";
+    const close = sets && !["list", "ready", "report"].includes(setsAt.at) ? "All sets" : "Close";
     text($("trace-close"), list && lockIs.planned ? "Cancel" : close);
     text($("sheet-close"), close);
     const sig = `${where}|${JSON.stringify(tv)}`;
@@ -5157,7 +5163,7 @@ function start() {
     b.setAttribute("aria-label", `${words}: ${name}`);
     b.addEventListener("click", () => {
       location.hash = "#";
-      openReplace(broken);
+      openOwn("replace", broken);
     });
     return b;
   }

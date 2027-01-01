@@ -25,6 +25,9 @@ use anyway_route::log::mark::Mark;
 use anyway_route::log::{crash_file, mark_file, names, report};
 use clap::Args;
 
+mod asked;
+pub use asked::reports;
+
 /// The form of the file.
 const FORMAT: u32 = 1;
 /// Where the packages' system unit keeps its state and its log (dist/systemd).
@@ -314,21 +317,38 @@ fn own(_file: &File) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The report. Every part that is not made of words of ours goes through `blank`.
+/// The report of what lies on the disk.
 fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
+    let (mut text, log) = parts(place, now, blank, report::MOST, None);
+    text.push_str(&log.text);
+    text
+}
+
+/// The report up to the log's entries, and those of the newest `most` bytes of the log. `standing`:
+/// how things stand, where the engine itself is asked. Every part that is not made of words of ours
+/// goes through `blank`.
+fn parts(
+    place: &Place,
+    now: &str,
+    blank: &mut Blank,
+    most: u64,
+    standing: Option<&[Line]>,
+) -> (String, report::Entries) {
     let stem = place.stem();
     // The log first: what it says goes into the head.
-    let log = report::entries(&place.log, &stem, blank);
+    let log = report::entries(&place.log, &stem, blank, most);
     let mut t = format!("Anyway Route report, format {FORMAT}\nmade: {now}\n");
     t.push_str(match blank.shows() {
         true => "names and addresses: as they are (--names)\n",
         false => "names, addresses and identities are replaced by codes; text whose private parts are not known is withheld\n",
     });
-    let state = log.summed_up.as_deref().unwrap_or("none in the log");
-    let _ = writeln!(
-        t,
-        "how things stand is known from the log's last summary: {state}"
-    );
+    if standing.is_none() {
+        let state = log.summed_up.as_deref().unwrap_or("none in the log");
+        let _ = writeln!(
+            t,
+            "how things stand is known from the log's last summary: {state}"
+        );
+    }
     let _ = writeln!(
         t,
         "lines of the log that could not be read: {}",
@@ -366,6 +386,14 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
                 "seen from now: {}",
                 blank.line(&mark.told_by(boot.as_deref()))
             );
+        }
+    }
+
+    if let Some(standing) = standing {
+        head(&mut t, "State");
+        for line in standing {
+            let line = blank.line(line);
+            let _ = writeln!(t, "{}", line.strip_prefix(report::SUMMARY).unwrap_or(&line));
         }
     }
 
@@ -424,8 +452,7 @@ fn text(place: &Place, now: &str, blank: &mut Blank) -> String {
     old_log(&mut t, place, blank);
 
     head(&mut t, "Log, the newest entries");
-    t.push_str(&log.text);
-    t
+    (t, log)
 }
 
 fn head(t: &mut String, of: &str) {
@@ -1009,6 +1036,65 @@ mod tests {
             text.contains("lines of the log that could not be read: 1\n"),
             "{text}"
         );
+        // The running engine's own answer hides as much, and the values of its codes are only what AES70
+        // shows: no person, no path, no name of the computer.
+        let standing: Vec<Line> = crate::summary::lines(&core)
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        let ask = |most| {
+            asked::entry(
+                &place,
+                "2027-01-15T08:00:00.000Z",
+                Some("wanda.example.org"),
+                names[3],
+                &standing,
+                most,
+            )
+        };
+        let entry = ask(256 << 10);
+        let text = String::from_utf8(entry.text.0.clone()).unwrap();
+        assert!(!entry.cut, "{text}");
+        for word in planted.iter().filter(|w| **w != "clock") {
+            assert!(!stands_in(&text, word), "{word}:\n{text}");
+        }
+        assert!(
+            text.contains("\n== State\nclock: no PTP clock runs"),
+            "{text}"
+        );
+        let values: Vec<&str> = entry.codes.iter().map(|c| c.value.as_str()).collect();
+        assert!(
+            values.contains(&names[0]) && values.contains(&ids[0]),
+            "{values:?}"
+        );
+        // (Mallory Quick is a label of a subscription too, which AES70 shows.)
+        for private in ["wanda", "Vault", "Quentin", "/", "AirPods"] {
+            assert!(
+                !values.iter().any(|v| v.contains(private)),
+                "{private}: {values:?}"
+            );
+        }
+        for c in &entry.codes {
+            assert!(text.contains(&c.code), "{}:\n{text}", c.code);
+        }
+        // Bounded: of the log the newest entries, whole ones.
+        for most in [1_000, 3_000, 6_000] {
+            let entry = ask(most);
+            let short = String::from_utf8(entry.text.0).unwrap();
+            assert!(
+                entry.cut && short.len() <= most,
+                "{} of {most}",
+                short.len()
+            );
+            let (_, log) = short.split_once("== Log, the newest entries\n").unwrap();
+            // (By number and time: a code is numbered as it is first met, so others in a shorter log.)
+            let heads = |log: &str| -> Vec<String> {
+                let head = |l: &str| l.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                log.lines().map(head).collect()
+            };
+            assert!(heads(&text).ends_with(&heads(log)), "{short}");
+            assert!(log.is_empty() || log.starts_with("1."), "{log}");
+        }
         // With names all of it is there, the old log too.
         let mut blank = Blank::new(true, None);
         let all = super::text(&place, "now", &mut blank);

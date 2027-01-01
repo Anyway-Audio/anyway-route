@@ -456,6 +456,11 @@ pub(super) fn session(
         if let Some(outputs) = (!run.no_speakers).then(|| own_outputs(&core, card)).flatten() {
             runner.set_outputs(outputs);
         }
+        lock(&core).reports = Some(report::reports(
+            &core,
+            &program.storage,
+            run.profile == ProfileArg::Small,
+        ));
         let engine = Engine::start_holding(
             core.clone(),
             runner,

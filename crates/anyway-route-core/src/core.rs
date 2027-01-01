@@ -225,6 +225,8 @@ struct HeldBack {
 }
 
 pub struct Core {
+    /// Who makes the reports; None: nobody, and GetReport answers NotImplemented.
+    pub reports: Option<crate::report::Reports>,
     /// How long after its capture the input device's audio is sent, in microseconds; None while
     /// no input is open. A controller reads it (GetLatencies).
     pub input_delay_us: Option<u32>,
@@ -985,6 +987,7 @@ impl Core {
             line_resolver: None,
             source_acts: Vec::new(),
             takes: takes::Takes::default(),
+            reports: None,
             input_delay_us: None,
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
