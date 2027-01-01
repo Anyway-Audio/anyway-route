@@ -45,7 +45,7 @@ listed at its end.
   come in and stop nothing. An engine that ran as your own service is taken along with its routes, name and device ID. No
   sound card unless you ask (`--card`). `--undo` puts back what was there. (docs/service.md, "A headless box")
 - **With no login at all:** a cloud-init file for Ubuntu Server, on a Raspberry Pi or any computer: it installs Anyway Route at the
-  first start and names the box `anyway-` and four digits. Tested in containers, not yet on a Raspberry Pi.
+  first start and names the box `anyway-` and four characters of its hardware address. Tested in containers, not yet on a Raspberry Pi.
 
 ### Added: is there a newer version?
 
@@ -56,6 +56,22 @@ listed at its end.
 - **Which computer first:** the details at the page's header give the order of updating and what to type on each: the
   engine that sends the Dante lines last.
 - AES70: two objects, `Version Check` and `Newest Version`; the announcement has the keys `look=` and `newest=`.
+
+### Added: replace a broken computer
+
+- **"Replace a computer"**, in Sets on the page: choose the broken computer and a new one, press Replace. The new one gets the
+  name, location, sends with their addresses, routes, channel names, PTP role and Dante output blocks' place of the old
+  one, and its device ID, so the routes of all others go on. It keeps its own sound device and start options.
+- **Nobody has to have saved anything:** every engine keeps a copy of every other one, a minute old at most. "Save system" puts
+  the whole system in one file, and "Load system" reads it.
+- **Nothing that plays is stopped:** a computer with a route or more than one send is not taken as the new one, and the place of a computer
+  that still answers or sends is not given away.
+- **When the old computer comes back** it stays silent, sends nothing, and says so (alert 53, with the address of the one that
+  has its place). A person chooses "Play here" or "New identity" on it.
+- **Changed:** an engine looks for 1.5 s, at each start, whether another computer has its place, before it sends or plays. Not with
+  `--no-announce` or without DNS-SD.
+- **Not changed by it:** a list of trusted PTP leaders that names the old computer's clock. Change it by hand.
+- **New over AES70:** GetPlace, TakePlace, GetPlaceState and SetPlacePlays (AnywayRoutes 3.6 to 3.9), device states 5 to 7, alert 53.
 
 ### Added: Ready check
 

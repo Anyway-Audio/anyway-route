@@ -2357,9 +2357,10 @@ fn an_own_send_is_heard_at_listen_until_the_page_goes() {
     };
     listen.set_offers(std::slice::from_ref(&offer));
     let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
-    let options = WebOptions::new(&[])
-        .private()
-        .with_stream(listen_source(listen.clone()));
+    let options = WebOptions::new(&[]).private().with_stream(listen_source(
+        listen.clone(),
+        (core.clone(), Clock::new(), None),
+    ));
     let listening = Listening {
         tcp: loopback,
         web: Some((loopback, options)),

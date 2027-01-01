@@ -59,8 +59,8 @@ Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; L
 `%APPDATA%\Anyway Route\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
-**Three kinds of file that nothing writes yet.** Their formats are set, and each is read back from the
-bytes in `crates/anyway-route-core/tests/golden/kept/` by the tests; what uses them comes later.
+**Files for sets and for replacing a computer.** Each is read back from the bytes in
+`crates/anyway-route-core/tests/golden/kept/` by the tests.
 
 - `sets/<set ID>.set` (beside a patch file of another name than `patch.toml`, `<name>-sets/<set ID>.set`), a set of routes: the bytes of `AnywaySet` as AES70 carries it, whose first byte
   is its format (1), then their CRC-32 in four bytes, the highest first, in every format. The one
@@ -70,11 +70,17 @@ bytes in `crates/anyway-route-core/tests/golden/kept/` by the tests; what uses t
   was seen with in this place; left out: none) and `silent` (true: it plays and sends nothing until a
   person says otherwise). Its last line is the patch file's checksum line, and must be there and match.
   A damaged one is not the same as none. `device-id` stays as it is.
-- `<name>.anyway`, a whole system, made and read by the page or an app, never kept by an engine. JSON:
+- `<name>.anyway`, a whole system, as the page saves it ("Save system"). JSON:
   `format` (1), `made` (UTC milliseconds since 1970), `by`, `devices` (each `id`, `name`, `location`,
-  `version`, `number`, `patch` and `labels`, the two files as text), `lines` (the Dante lines' document),
+  `version`, `number`, `read`: when it was read from that computer, left out where it was not, `patch` and `labels`, the two files as text), `lines` (the Dante lines' document),
   `sets` (each set's file in base64) and `missing` (names of devices not reached). It holds every name,
   address and route, and no password.
+- `places/<device ID>.anyway`: the last that this engine read of each other one, in the same format with one
+  device in it: read 10 s after the start and then once a minute, 128 at most. Not with `--profile small`, `--pinned` or
+  `--read-only`.
+- `place-taken`: a place that this computer is to take. Written whole before the engine starts again, carried out by the
+  next start, then deleted: after a power cut the computer is the old one or the new one. What it replaces
+  stays beside it as `<file>.before-place` (`.before-place.2` and so on for the next ones).
 
 **The log.** `anyway-route run` keeps one log for as long as it runs, named after the patch file:
 `patch.engine.log` beside `patch.toml`, or in `--log-dir`; with `--read-only` or `--pinned`, only in

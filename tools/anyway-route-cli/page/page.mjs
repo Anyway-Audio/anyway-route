@@ -672,6 +672,8 @@ export function nameProblem(name) {
 }
 const NOT_READ = "this engine has not been read yet; try again in a moment";
 const NOT_SENT = "no answer: nothing was sent";
+const PLACE_TAKEN = 53;
+const AWAY_MS = 30000;
 const STALE = "this engine's state is being read again; try again in a moment";
 export function routePlan(peer, { name, destination, shared, channel, output }, on) {
   return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", Boolean(shared), u16(channel), u16(output), Boolean(on)));
@@ -1197,7 +1199,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "5198923c9037f1b8";
+export const PAGE_ID = "1ca312bc3fb368e6";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2895,6 +2897,7 @@ function start() {
     device: $("device"),
     alertsResolved: $("alerts-resolved"),
     alertsTools: $("alerts-tools"),
+    alertsAway: $("alerts-away"),
     alertsClear: $("alerts-clear"),
     alertsAcked: $("alerts-acked"),
     alertsAckedList: $("alerts-acked-list"),
@@ -4561,8 +4564,28 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
+  let replacing = null;
+  let replaceWords = "";
+  function openReplace(broken = "") {
+    traced = null;
+    setsAt = { at: "replace" };
+    replaceWords = "Loading …";
+    drawTrace();
+    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
+      () => replacing.open(broken),
+      () => {
+        replaceWords = "Not loaded: no connection to the engine of this page.";
+        queueDraw();
+      },
+    );
+  }
+  function replaceView() {
+    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  }
   function setsView() {
     if (setsAt.at === "ready") return readyView();
+    if (setsAt.at === "replace") return replaceView();
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     const there = setsPeers();
     lock.sets("only", view.core, there.map((p) => p.key).join("\n"));
@@ -4635,6 +4658,11 @@ function start() {
       return sel;
     };
     const s = setsAt;
+    if (at === "replace") {
+      if (d) replacing.nodes(d, { steps, button, tools, out });
+      else out.push(el("p", "sub", replaceWords));
+      return out;
+    }
     if (s.error) out.push(el("p", "problem", s.error));
     if (at === "ready") {
       const [verdict, seen, dante, ...lines] = d;
@@ -4663,6 +4691,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
+      tools(button("Replace a computer", () => openReplace(), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
@@ -5121,6 +5150,44 @@ function start() {
     };
     return [...button(settle.words, settle.says, false), ...(settle.right ? button(settle.right, "", true) : [])];
   }
+  function toReplace(words, name, broken) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.dataset.replace = broken;
+    b.setAttribute("aria-label", `${words}: ${name}`);
+    b.addEventListener("click", () => {
+      location.hash = "#";
+      openReplace(broken);
+    });
+    return b;
+  }
+  const awaySince = new Map();
+  let awaySig = "";
+  function away() {
+    const gone = [...network.peers.values()].filter((p) => !p.reachable && p.deviceInfo && p.identity?.name && p.routes != null);
+    const here = new Set([...network.peers.values()].filter((p) => p.reachable).map(engineId));
+    for (const k of awaySince.keys()) if (!gone.some((p) => p.key === k)) awaySince.delete(k);
+    for (const p of gone) if (!awaySince.has(p.key)) awaySince.set(p.key, Date.now());
+    return gone.filter((p) => !here.has(engineId(p)) && Date.now() - awaySince.get(p.key) >= AWAY_MS).map((p) => ({ id: engineId(p), name: p.identity.name, since: awaySince.get(p.key) }));
+  }
+  function drawAway() {
+    const list = away();
+    const sig = JSON.stringify(list);
+    if (sig === awaySig) return list.length;
+    awaySig = sig;
+    const at = document.activeElement?.dataset?.replace;
+    ui.alertsAway.replaceChildren(
+      ...list.map((d) => {
+        const li = el("li", "alert");
+        const what = el("span", "what", "No answer ");
+        what.append(toReplace("Replace", d.name, d.id));
+        li.append(el("span", "level", "AWAY"), el("span", "who", d.name), what, el("span", "when", formatHeard(d.since)));
+        return li;
+      }),
+    );
+    if (at) byData(ui.alertsAway, "button[data-replace]", { replace: at })?.focus();
+    return list.length;
+  }
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -5138,6 +5205,7 @@ function start() {
       what.append(link);
     } else what.textContent = a.text;
     if (a.settle && !ended && mode !== "locked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
+    if (!ended && (network.peer(a.engineKey)?.alerts ?? []).some((x) => x.kind === PLACE_TAKEN && x.text === a.text)) what.append(" ", toReplace("Play here or new identity", a.engine, ""));
     if (a.movesSpeakers && !ended && mode !== "locked") {
       const { id, ops, words } = a.movesSpeakers;
       const b = el("button", "text", words);
@@ -5175,7 +5243,7 @@ function start() {
         if (back) back.focus();
       }
     }
-    const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
+    const any = drawAway() + s.standing.length + s.resolved.length + s.acknowledged.length > 0;
     const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
     ui.emptyAlerts.hidden = note === "";
     text(ui.emptyAlerts, note);
@@ -5919,6 +5987,7 @@ function start() {
     ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    if (able && !able.reachable && able.deviceInfo && able.routes != null) intro.push(toReplace("Replace this computer", d.name, engineId(able)));
     if (able?.identify) {
       const b = el("button", "text", "Identify");
       b.type = "button";

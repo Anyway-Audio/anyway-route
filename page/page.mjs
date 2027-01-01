@@ -1053,6 +1053,10 @@ export function nameProblem(name) {
 
 const NOT_READ = "this engine has not been read yet; try again in a moment";
 const NOT_SENT = "no answer: nothing was sent";
+/** The alert of a computer whose place another one has (docs/aes70.md). */
+const PLACE_TAKEN = 53;
+/** How long a computer has not answered before the alerts say so: one that only starts again is back by then. */
+const AWAY_MS = 30000;
 const STALE = "this engine's state is being read again; try again in a moment";
 
 /**
@@ -4071,6 +4075,7 @@ function start() {
     device: $("device"),
     alertsResolved: $("alerts-resolved"),
     alertsTools: $("alerts-tools"),
+    alertsAway: $("alerts-away"),
     alertsClear: $("alerts-clear"),
     alertsAcked: $("alerts-acked"),
     alertsAckedList: $("alerts-acked-list"),
@@ -6036,9 +6041,31 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
+  // Replace a computer: a module of its own (replace.mjs), fetched when it is first opened.
+  let replacing = null;
+  let replaceWords = "";
+  /** `broken`: the device ID of the computer that is chosen as the broken one. */
+  function openReplace(broken = "") {
+    traced = null;
+    setsAt = { at: "replace" };
+    replaceWords = "Loading …";
+    drawTrace();
+    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
+      () => replacing.open(broken),
+      () => {
+        replaceWords = "Not loaded: no connection to the engine of this page.";
+        queueDraw();
+      },
+    );
+  }
+  function replaceView() {
+    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  }
   /** What the panel shows of the sets, and how it is drawn (`nodes`). */
   function setsView() {
     if (setsAt.at === "ready") return readyView();
+    if (setsAt.at === "replace") return replaceView();
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     // One that went away keeps none for now; back again, its list is read anew.
     const there = setsPeers();
@@ -6112,6 +6139,11 @@ function start() {
       return sel;
     };
     const s = setsAt;
+    if (at === "replace") {
+      if (d) replacing.nodes(d, { steps, button, tools, out });
+      else out.push(el("p", "sub", replaceWords));
+      return out;
+    }
     if (s.error) out.push(el("p", "problem", s.error));
     if (at === "ready") {
       const [verdict, seen, dante, ...lines] = d;
@@ -6141,6 +6173,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
+      tools(button("Replace a computer", () => openReplace(), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
@@ -6665,6 +6698,49 @@ function start() {
     return [...button(settle.words, settle.says, false), ...(settle.right ? button(settle.right, "", true) : [])];
   }
 
+  /** A button that leads to "Replace a computer", beside the matrix. */
+  function toReplace(words, name, broken) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.dataset.replace = broken;
+    b.setAttribute("aria-label", `${words}: ${name}`);
+    b.addEventListener("click", () => {
+      location.hash = "#";
+      openReplace(broken);
+    });
+    return b;
+  }
+
+  /** The computers this page has read and that have not answered for `AWAY_MS`: `[{id, name, since}]`. */
+  const awaySince = new Map();
+  let awaySig = "";
+  function away() {
+    const gone = [...network.peers.values()].filter((p) => !p.reachable && p.deviceInfo && p.identity?.name && p.routes != null);
+    const here = new Set([...network.peers.values()].filter((p) => p.reachable).map(engineId));
+    for (const k of awaySince.keys()) if (!gone.some((p) => p.key === k)) awaySince.delete(k);
+    for (const p of gone) if (!awaySince.has(p.key)) awaySince.set(p.key, Date.now());
+    // One whose place another computer has now is replaced already.
+    return gone.filter((p) => !here.has(engineId(p)) && Date.now() - awaySince.get(p.key) >= AWAY_MS).map((p) => ({ id: engineId(p), name: p.identity.name, since: awaySince.get(p.key) }));
+  }
+  function drawAway() {
+    const list = away();
+    const sig = JSON.stringify(list);
+    if (sig === awaySig) return list.length;
+    awaySig = sig;
+    const at = document.activeElement?.dataset?.replace;
+    ui.alertsAway.replaceChildren(
+      ...list.map((d) => {
+        const li = el("li", "alert");
+        const what = el("span", "what", "No answer ");
+        what.append(toReplace("Replace", d.name, d.id));
+        li.append(el("span", "level", "AWAY"), el("span", "who", d.name), what, el("span", "when", formatHeard(d.since)));
+        return li;
+      }),
+    );
+    if (at) byData(ui.alertsAway, "button[data-replace]", { replace: at })?.focus();
+    return list.length;
+  }
+
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -6683,6 +6759,7 @@ function start() {
     } else what.textContent = a.text;
     // It changes the engine: not in Locked.
     if (a.settle && !ended && mode !== "locked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
+    if (!ended && (network.peer(a.engineKey)?.alerts ?? []).some((x) => x.kind === PLACE_TAKEN && x.text === a.text)) what.append(" ", toReplace("Play here or new identity", a.engine, ""));
     if (a.movesSpeakers && !ended && mode !== "locked") {
       const { id, ops, words } = a.movesSpeakers;
       const b = el("button", "text", words);
@@ -6727,7 +6804,7 @@ function start() {
         if (back) back.focus();
       }
     }
-    const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
+    const any = drawAway() + s.standing.length + s.resolved.length + s.acknowledged.length > 0;
     // A note (an engine that does not report alerts) is said whatever is listed.
     const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
     ui.emptyAlerts.hidden = note === "";
@@ -7562,6 +7639,7 @@ function start() {
     ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    if (able && !able.reachable && able.deviceInfo && able.routes != null) intro.push(toReplace("Replace this computer", d.name, engineId(able)));
     if (able?.identify) {
       const b = el("button", "text", "Identify");
       b.type = "button";

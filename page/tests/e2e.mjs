@@ -35,6 +35,7 @@ import { latency } from "./e2e-latency.mjs";
 import { hands } from "./e2e-hands.mjs";
 import { clearPictures, danteOut, onDemand } from "./e2e-lines.mjs";
 import { danteSource, descriptions } from "./e2e-source.mjs";
+import { replaceComputer } from "./e2e-replace.mjs";
 import { takePictures, takes, undoes, savedSets } from "./e2e-take.mjs";
 import { readyCheck } from "./e2e-ready.mjs";
 import { versionsKnown } from "./e2e-updates.mjs";
@@ -148,7 +149,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1", again = false, host = "" } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, at = "127.0.0.1", again = false, host = "", wire = "e2e1" } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -178,14 +179,14 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
     ...(at === "127.0.0.1" ? ["--send-on-wifi", "--send-own-clock", "--no-announce"] : []),
     ...extra,
   ];
-  // With `host`, on a computer of its own: a name, and a network at the far end of the test's cable (e2e1).
+  // With `host`, on a computer of its own: a name, and a network at the far end of the test's cable (`wire`).
   const there = `hostname ${host} && ip link set lo up && until ip link set eth0 up 2>/dev/null; do sleep 0.05; done && ip addr add ${at}/24 dev eth0 && ip route add 224.0.0.0/4 dev eth0 && exec "$0" "$@"`;
   const [bin, before] = host ? ["unshare", ["--net", "--uts", "sh", "-c", there, BIN]] : [BIN, []];
   const child = spawn(bin, [...before, ...args], { stdio: ["ignore", "pipe", "pipe"] });
   if (host) {
     const net = (pid) => readlinkSync(`/proc/${pid}/ns/net`);
     await until("a network of its own", () => net(child.pid) !== net("self"));
-    spawnSync("ip", ["link", "set", "e2e1", "netns", String(child.pid), "name", "eth0"], { stdio: "inherit" });
+    spawnSync("ip", ["link", "set", wire, "netns", String(child.pid), "name", "eth0"], { stdio: "inherit" });
   }
   started.push(child);
   let log = "";
@@ -3807,7 +3808,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), dantesource: (b) => lines(b, danteSource), sdp: (b) => lines(b, descriptions), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), updates: (b) => take(b, versionsKnown), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), dantesource: (b) => lines(b, danteSource), sdp: (b) => lines(b, descriptions), replace: (b) => lines(b, replaceComputer), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), updates: (b) => take(b, versionsKnown), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3859,6 +3860,11 @@ try {
   await played(function crossingsAtOnce(b) {
     return take(b, crossings);
   }, browser);
+  if (ISOLATED) {
+    await played(function aComputerReplaced(b) {
+      return lines(b, replaceComputer);
+    }, browser);
+  }
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

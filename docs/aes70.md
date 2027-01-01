@@ -186,7 +186,7 @@ announce a stream and send one (see the README).
 | 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 | 4101 | Version Check | OcaBooleanActuator | The system's switch "Look for new versions"; on a pinned engine it goes back |
 | 4102 | Newest Version | OcaStringSensor | What is known of a newer version, a line `key=value` each: `look` (`on`, `off`), `asks` (`yes`; why never: `set` by option, no `curl`, `build` of no release), `newest`, `day` (of that answer, since 1970-01-01), `by` (who asked), `update` (what to type on this computer) |
-| 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | A channel map changed by what is to differ; several outputs at once, sets of routes and the place of a computer are not implemented yet |
+| 64001 | Anyway Routes | AnywayRoutes (class index 7, below) | A channel map changed by what is to differ, several outputs at once, sets of routes, and the place of a computer |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
@@ -252,9 +252,8 @@ AES70-2-2024 B.3.2 does not list it among the methods a device must implement, s
 **The operational state (property 3.17, GetOperationalState) follows the device states** (see
 "AnywayDevice"): with none, NormalOperation and no details; with any, Fault, its details
 the device state codes as big-endian 16-bit numbers, in code order (needs a wired network and no
-input device together: `00 01 00 02`). A device state exists only while a send is enabled, so the
-engine reads Fault exactly while some send is enabled and cannot be sent for a device-wide reason
-(no wired network, no input device). It may be receiving normally all that time: Fault says
+input device together: `00 01 00 02`). The first two exist only while a send is enabled. Three more are of the computer's place
+(5 to 7, "AnywayRoutes"). It may be receiving normally all that time: Fault says
 nothing about subscriptions. Subscribed controllers are told when it changes. A
 controller that reads AnywayDevice reads the same states, with text, there.
 
@@ -868,7 +867,7 @@ A device state:
 
 | Field | Type | Meaning |
 |---|---|---|
-| Code | u16 | 1 needs a wired network (a send is enabled, the network is not wired and the engine was not started to allow that), 2 no input device (a send is enabled and there is none); 3 and 4 are the device core's (a device's store fell back to its older copy, or to factory settings), which the engine does not set: its patch file's recovery is said by alerts 7 to 11; 16 to 19 are kept for the sound card, and are defined when sending from it is added |
+| Code | u16 | 1 needs a wired network (a send is enabled, the network is not wired and the engine was not started to allow that), 2 no input device (a send is enabled and there is none); 3 and 4 are the device core's (a device's store fell back to its older copy, or to factory settings), which the engine does not set: its patch file's recovery is said by alerts 7 to 11; 5 looking for another computer with the place it is to take, 6 another computer answers as it, 7 its place is taken: it is silent (alert 53); 16 to 19 are kept for the sound card, and are defined when sending from it is added |
 | Text | string | "needs a wired network", "no input device" |
 
 A clock state (the first part of a device clock):
@@ -1109,9 +1108,8 @@ the WebURL is never raised: a controller reads it again when it connects again.
 ### AnywayRoutes (role `Anyway Routes`)
 
 A class of the register (class index 7, class ID `1.2.65535.0.0.7`, class version 2, under
-OcaAgent). What version 2 added (Take, the sets, the place of a computer: 3.2 to 3.9) answers
-NotImplemented in this version, and so do AnywayDevice's GetReport and AnywayEngine's
-GetClocksHeard. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
+OcaAgent). Version 2 added Take (3.2), the sets (3.3 to 3.5) and the place of a computer (3.6 to 3.9).
+AnywayDevice's GetReport and AnywayEngine's GetClocksHeard answer NotImplemented in this version. Version 1 is a channel map changed by what is to be different. SetEndpointChannelMap gives a map
 whole, so of two controllers that change one stream's outputs at the same instant, the later takes
 the earlier one's change back, and both are told OK. That method stays as the standard has it. An
 engine without this object has only that one.
@@ -1130,6 +1128,20 @@ engine without this object has only that one.
   it was to take away is gone. A controller that is refused so reads the endpoints and plans again.
 - The other refusals are SetEndpointChannelMap's. The endpoints are raised as after any change.
 - Nothing is numbered or compared, so a call holds after a restart of the engine too.
+
+**The place of a computer.** A place is a device ID with a number that rises each time another computer
+takes it. What it is for, and the steps of a person: [routing-page.md](routing-page.md), "Replace a computer".
+
+| ID | Member | Carries |
+|---|---|---|
+| Method 3.6 | GetPlace() | This computer's place: (Format: u8 = 1, DeviceID: 16 bytes, Number: u64, Version: string, Patch: long blob, Labels: long blob), the two files as text. No password is in it. Engines read it of each other once a minute. ProcessingFailed on a silent engine |
+| Method 3.7 | TakePlace(Place, Known: u64) | Administer. This computer takes that place; Known is the highest number the caller knows of it, and the new number is above it. OK says that the engine now looks, not that it is done: 5 s, for a device that answers with that ID and for packets to the old sends' addresses from an address of no engine known. Nobody there: it starts again inside its program, with the place's device ID, name, routes and sends, and every session ends. Somebody there: nothing changes, and device state 6 stands until the next such call or a restart. InvalidRequest where a route or more than one send is on this computer, or it may send Dante output blocks; BufferOverflow where the patch has more streams or sends than this engine takes; ParameterError for a patch that does not read, a newer version's included; Locked with `--pinned` and `--read-only`; ProcessingFailed while it looks already. An empty Patch with a new random ID, on a silent engine only, makes it a computer of its own |
+| Method 3.8 | GetPlaceState() | (DeviceID, Number: u64, State: u8, Other: string). State: 1 plays, 2 looks, 3 silent. DeviceID is the place's: on a silent engine not the ID it answers with. Other: the address of the computer that has the place, where one is known |
+| Method 3.9 | SetPlacePlays(Plays: boolean) | Administer. False: this engine ends what it plays and sends, and is silent from now on, over a restart too. True, on a silent one: it looks as for TakePlace, and plays if nobody has the place |
+
+Both changes say in the history who asked. **A silent engine** has no stream, no send, no Dante output block and no PTP service,
+answers with a device ID made for this run and the name "<name> (replaced)", and refuses every change but TakePlace and
+SetPlacePlays. Its sets are not read (NotImplemented).
 
 ### Health and alerts
 
@@ -1194,9 +1206,9 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 48 line loses | fail | a channel of a Dante output block loses audio though it is sent: more than one frame in a hundred too late or lost in each of two spans of 10 s (too late: "choose 10 ms" only where the source's lateness, measured here as the most its newest frame lags behind the clock in a second, is covered by 10 ms, that is 8 ms; a later one is "too late for any delay", its sender or the network named); or its source's packets are longer than the delay leaves time for, which is said before any has come ("its packets are 4 ms long: choose 10 ms"); or more than one packet in a hundred leaves this computer more than 0.8 ms after it was due, in each of two such spans, which a Dante receiver with 2 ms does not play. (Not in this version:) Of two computers with one block, the one that stands by says so of the other: it sends a channel silent that this one has audio for, its packets do not all arrive (under 90 in 100), or come more than 2 ms late, or it was taken over from three times in ten minutes | three spans with nothing lost, or the other computer's packets are right again |
 | 49 still heard | warn | a stream chosen for an output has not come for 2 s, and what the output played before is still heard there: it is not silenced for a stream that brings nothing. It is about the subscription chosen; the text names it, the outputs, and what is heard (with its address where both have one name). What is heard is let go of, and the output silent, once it has brought nothing for 2 s or another name is announced at its address, as nobody could tell then who is heard; and the output is silent where the stream chosen is there without the channel chosen (alert 34) | the stream has come, what was heard has stopped, or the output is to play nothing any more (which silences it at once), or something else is chosen, for which the 2 s begin anew |
 | 50 another PTP program | warn | another PTP program (ptp4l, say) runs on this computer beside the engine's clock. They may not hear each other, so only one of them is to serve (`--no-serve`). Linux only | it has ended |
-| 51 two of one name | warn | two devices announce one stream name, at one address or on the two paths. Raised by nothing yet, as 52 and 53 |
+| 51 two of one name | warn | two devices announce one stream name, at one address or on the two paths. Raised by nothing yet, as 52 |
 | 52 original back | warn | the device that another stands in for, by a person's word, is back; nothing changes over by itself |
-| 53 place taken | fail | another computer has this one's place: this one is silent until a person says otherwise |
+| 53 place taken | fail | another computer has this one's place: this one is silent, sends nothing and plays nothing. The text has the other's address, or "it was seen at an earlier start" | a person has it play again or gives it a new identity (AnywayRoutes TakePlace, SetPlacePlays) |
 
 **Who announces it.** A SAP packet that comes from another address than the origin it names never
 moves, silences or renames a stream that its own host announces, and a deletion sent by another host

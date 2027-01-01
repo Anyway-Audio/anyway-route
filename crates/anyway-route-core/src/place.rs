@@ -4,8 +4,8 @@
 //! The place of this computer, in a file of its own beside the patch file: `place`. A place is a
 //! device ID with a number that goes up each time a computer takes it. It is not in the patch file,
 //! where a previous copy would bring another place back with it, and not in `device-id`, which an
-//! older Anyway Route would replace if it held more than the ID. Only the file is here; nothing calls
-//! it yet, and no engine writes one.
+//! older Anyway Route would replace if it held more than the ID. This is the file; who takes a place,
+//! and when, is `core::place` and [`crate::replace`].
 //!
 //! No file: the place was never taken, its number is 0 and its ID is the one in `device-id`.
 

@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! The system file, `<name>.anyway`: every device's patch, labels and place, the Dante lines and the
-//! sets in one JSON file, made and read by the page or an app. No engine keeps it. This is its type,
-//! read and written; nothing calls it yet.
+//! sets in one JSON file. An engine makes it from its own state and the places it keeps
+//! ([`crate::replace`]); the page and the apps save it and read it back. This is its type.
 //!
 //! It holds names and addresses, never sound, keys or passwords. Another person may have made it: a
 //! reader takes nothing from it that does not pass here first, and each patch still goes through
@@ -51,6 +51,8 @@ pub struct Device {
     /// Its patch file and its labels file, as text.
     pub patch: String,
     pub labels: String,
+    /// When an engine first read it so (UTC, milliseconds since 1970); 0: not said.
+    pub read_unix_ms: u64,
 }
 
 /// Why a file is no system to this program.
@@ -89,6 +91,12 @@ struct JsonDevice {
     patch: String,
     #[serde(default)]
     labels: String,
+    #[serde(default, skip_serializing_if = "is_0")]
+    read: u64,
+}
+
+fn is_0(n: &u64) -> bool {
+    *n == 0
 }
 
 impl System {
@@ -112,6 +120,7 @@ impl System {
                     number: d.number,
                     patch: d.patch.clone(),
                     labels: d.labels.clone(),
+                    read: d.read_unix_ms,
                 })
                 .collect(),
             lines: self.lines.clone(),
@@ -154,6 +163,7 @@ impl System {
                 number: d.number,
                 patch: d.patch,
                 labels: d.labels,
+                read_unix_ms: d.read,
             })
         };
         let devices: Option<Vec<Device>> = j.devices.into_iter().map(device).collect();

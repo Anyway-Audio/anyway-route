@@ -4,7 +4,7 @@
 #
 # Builds the routing page into one directory, for
 #   anyway-route run --interface <address> --web <port> --page DIR
-# The page's own index.html, page.css, page.mjs and favicon.svg (page/), and beside them
+# The page's own index.html, page.css, page.mjs, replace.mjs and favicon.svg (page/), and beside them
 # anyway-control-web's WebAssembly module and its wasm-bindgen glue
 # (anyway_control_web_bg.wasm, anyway_control_web.js; --target web), built
 # from tools/anyway-route-page; and a gzipped copy of each (name.gz,
@@ -46,7 +46,7 @@
 # laptop, another Linux machine, and a build host of another kind, Alpine's musl; a Mac is to
 # be checked).
 #
-# Only the fourteen names it writes are removed and written in DIR; a DIR holding
+# Only the sixteen names it writes are removed and written in DIR; a DIR holding
 # anything else is refused, and so is a symbolic link. Needs the target
 # wasm32-unknown-unknown (rustup target add wasm32-unknown-unknown), the
 # wasm-bindgen CLI of the version in Cargo.lock
@@ -58,7 +58,7 @@ set -euo pipefail
 here="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
-NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
+NAMES=(index.html page.css page.mjs replace.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
 # The module's exports that are not part of the first load: the device page, the trace, the signal
 # tree, the Dante output blocks (the list, one opened, a new order), the
 # list of what waits for TAKE, a take as one call and its answer, and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
@@ -373,7 +373,7 @@ sha() {
 }
 # How it is split is part of it (the tool's release, and the functions moved): the same source
 # split otherwise is another build.
-page_id="$( (cd page && sha index.html page.css page.mjs favicon.svg) | cat - <(cd "$pkg" && sha anyway_control_web.js anyway_control_web_bg.wasm) <(printf 'binaryen %s\n' "$binaryen_version") <(cd "$split" && sha rest.names) | sha | cut -c1-16)"
+page_id="$( (cd page && sha index.html page.css page.mjs replace.mjs favicon.svg) | cat - <(cd "$pkg" && sha anyway_control_web.js anyway_control_web_bg.wasm) <(printf 'binaryen %s\n' "$binaryen_version") <(cd "$split" && sha rest.names) | sha | cut -c1-16)"
 case "$page_id" in
     *[!0-9a-f]* | "") echo "error: the page's ID could not be worked out" >&2; exit 1 ;;
 esac
@@ -399,6 +399,8 @@ cp -- page/page.css page/favicon.svg "$out/"
 CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
 "$target_dir/release/page-gzip" --no-comments page/page.mjs |
     sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" >"$out/page.mjs"
+# A screen of its own, fetched when it is opened: not in the first load.
+"$target_dir/release/page-gzip" --no-comments page/replace.mjs >"$out/replace.mjs"
 sed "s/^<meta name=\"anyway-page\" content=\"\">\$/<meta name=\"anyway-page\" content=\"$page_id\">/" page/index.html >"$out/index.html"
 cp -- "$split/first.wasm" "$out/anyway_control_web_bg.wasm"
 cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
