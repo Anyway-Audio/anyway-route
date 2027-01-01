@@ -347,7 +347,7 @@ mod tests {
             a.sent(false);
             let line = a.line().unwrap();
             assert_eq!((line.press, line.not, line.bad), (None, None, true));
-            assert_eq!(a.wrong(), Some(words::NOTICES_FAIL));
+            assert_eq!(a.wrong(), Some(words::notices_fail(on)));
             a.sent(true);
             assert_eq!(a.line(), None);
         }
