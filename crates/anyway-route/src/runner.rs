@@ -5460,8 +5460,8 @@ pub(crate) mod tests {
         let mut sender = Sender::start(
             interface,
             "anyway-route runner beyond",
-            Ipv4Addr::new(239, 69, 251, 9),
-            5119,
+            Ipv4Addr::new(239, 69, 251, 186),
+            5286,
         );
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
@@ -7497,7 +7497,7 @@ pub(crate) mod tests {
             assert!(began.elapsed() < Duration::from_secs(90), "never locked");
             std::thread::sleep(Duration::from_millis(50));
         }
-        let group = Ipv4Addr::new(239, 69, 251, 75);
+        let group = Ipv4Addr::new(239, 69, 251, 185);
         let of = |version: u64, offset: u32| StreamInfo {
             session_version: version,
             media_clock_offset: Some(offset),
@@ -7506,7 +7506,7 @@ pub(crate) mod tests {
                 grandmaster: gm.status().identity,
                 domain: 115,
             },
-            ..unsent(interface, "anyway-route runner offset", 75, 5175)
+            ..unsent(interface, "anyway-route runner offset", 185, 5285)
         };
         let first = of(1, 0);
         let subscription = Subscription {

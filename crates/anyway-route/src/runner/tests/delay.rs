@@ -176,20 +176,20 @@ fn a_chosen_delay_is_at_the_output(name: &str, last: &[u8], port: u16) {
 
 #[test]
 fn a_chosen_delay_is_at_the_output_of_one_path() {
-    a_chosen_delay_is_at_the_output("anyway-route runner delay", &[71], 5171);
+    a_chosen_delay_is_at_the_output("anyway-route runner delay", &[181], 5281);
 }
 
 #[test]
 fn a_chosen_delay_is_at_the_output_of_two_paths() {
-    a_chosen_delay_is_at_the_output("anyway-route runner two delays", &[72, 73], 5172);
+    a_chosen_delay_is_at_the_output("anyway-route runner two delays", &[182, 183], 5282);
 }
 
 /// Shorter than the device can do: it plays at the least that it can, without a gap, and that is said once.
 #[test]
 fn a_delay_that_is_too_short_is_said_and_plays() {
     let Some(interface) = interface() else { return };
-    let groups = [Ipv4Addr::new(239, 69, 251, 74)];
-    let sender = Stamped::start(interface, "anyway-route runner short", &groups, 5174);
+    let groups = [Ipv4Addr::new(239, 69, 251, 184)];
+    let sender = Stamped::start(interface, "anyway-route runner short", &groups, 5284);
     let sink = TestSink::new(2, RATE);
     let mut runner = Runner::new(interface, opener(&sink));
     let map = Some(vec![Some(0), None]);
