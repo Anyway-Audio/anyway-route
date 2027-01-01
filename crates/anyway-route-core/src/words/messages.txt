@@ -29,11 +29,11 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   PTP leader thrashing: 3 changes in 10 min, between 00-1D-C1-FF-FE-12-34-56, AC-DE-48-FF-FE-00-00-01
   note: Clocks take the lead from one another again and again. Three changes or more.
 
-1003 alert_clock_master_contested
-  0 master: 2 literal
-  PTP leader contested: another host sends as it: {master}: one numbering with two contents, or two at once; the time may be pulled
+1003 alert_clock_leader_contested
+  0 leader: 2 literal
+  PTP leader contested: another host sends as it: {leader}: one numbering with two contents, or two at once; the time may be pulled
   PTP leader contested: another host sends as it: 00-1D-C1-FF-FE-12-34-56/1: one numbering with two contents, or two at once; the time may be pulled
-  note: Somebody sends in the leader's name: its packets have one number and two contents, or two senders send at once. {master} is a clock and its port.
+  note: Somebody sends in the leader's name: its packets have one number and two contents, or two senders send at once. {leader} is a clock and its port.
 
 1004 alert_clock_leader_stepped
   0 by: 4 duration, ms1

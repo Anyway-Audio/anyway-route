@@ -25,16 +25,16 @@ pub enum AlertKind {
     KeysNotAnnounced,
     /// The leader changed 3 or more times in 10 minutes (ER 1009 5.11).
     LeaderThrashing,
-    /// Another host sends in the name of the master followed (Anyway Stream's MasterContested;
+    /// Another host sends in the name of the leader followed (Anyway Stream's LeaderContested;
     /// ER 1009 5.4, 5.5).
-    MasterContested,
+    LeaderContested,
     /// The leader's time stepped while the leader stayed the same (ER 1009 5.12, 5.13).
     LeaderStepped,
     /// The path delay to the leader jumped beyond the lock bound (ER 1009 5.12, 5.13).
     PathDelayJumped,
     /// The clock role was set by a controller on another host (ER 1009 5.14, over AES70).
     ClockRoleChanged,
-    /// Syncs from the master followed at more than 1.5 times the rate it states, or management
+    /// Syncs from the leader followed at more than 1.5 times the rate it states, or management
     /// messages refused for their rate (ER 1009 5.4, 5.5, 5.8, 5.9).
     PtpExcessTraffic,
     /// The opt-in step guard (`--ptp-max-step`) holds a step of the leader's time: the old time
@@ -176,7 +176,7 @@ impl AlertKind {
         AlertKind::DevicesFoundFull,
         AlertKind::KeysNotAnnounced,
         AlertKind::LeaderThrashing,
-        AlertKind::MasterContested,
+        AlertKind::LeaderContested,
         AlertKind::LeaderStepped,
         AlertKind::PathDelayJumped,
         AlertKind::ClockRoleChanged,
@@ -236,7 +236,7 @@ impl AlertKind {
             AlertKind::DevicesFoundFull => 13,
             AlertKind::KeysNotAnnounced => 14,
             AlertKind::LeaderThrashing => 15,
-            AlertKind::MasterContested => 16,
+            AlertKind::LeaderContested => 16,
             AlertKind::LeaderStepped => 17,
             AlertKind::PathDelayJumped => 18,
             AlertKind::ClockRoleChanged => 19,
@@ -291,6 +291,12 @@ impl AlertKind {
         (39..=48).contains(&kind)
     }
 
+    /// The name a kind had before, which /metrics writes beside [`AlertKind::name`] for one
+    /// release, for dashboards that ask for it.
+    pub fn deprecated_name(self) -> Option<&'static str> {
+        (self == AlertKind::LeaderContested).then_some("master_contested")
+    }
+
     /// Its name, as /metrics labels it.
     pub fn name(self) -> &'static str {
         match self {
@@ -309,7 +315,7 @@ impl AlertKind {
             AlertKind::DevicesFoundFull => "devices_found_full",
             AlertKind::KeysNotAnnounced => "keys_not_announced",
             AlertKind::LeaderThrashing => "leader_thrashing",
-            AlertKind::MasterContested => "master_contested",
+            AlertKind::LeaderContested => "leader_contested",
             AlertKind::LeaderStepped => "leader_stepped",
             AlertKind::PathDelayJumped => "path_delay_jumped",
             AlertKind::ClockRoleChanged => "clock_role_changed",
@@ -359,7 +365,7 @@ impl AlertKind {
             | AlertKind::Silence
             | AlertKind::PatchUnreadable
             | AlertKind::LeaderThrashing
-            | AlertKind::MasterContested
+            | AlertKind::LeaderContested
             | AlertKind::StepHeld
             | AlertKind::AddressTaken
             | AlertKind::PatchOverProfile
@@ -404,7 +410,7 @@ impl AlertKind {
             | AlertKind::LeaderChanged
             | AlertKind::SyncLost
             | AlertKind::LeaderThrashing
-            | AlertKind::MasterContested
+            | AlertKind::LeaderContested
             | AlertKind::LeaderStepped
             | AlertKind::PathDelayJumped
             | AlertKind::ClockRoleChanged
@@ -492,7 +498,7 @@ impl AlertKind {
                 "DNS-SD does not carry this engine's device ID, capabilities and state as they are"
             }
             AlertKind::LeaderThrashing => "PTP leader thrashing",
-            AlertKind::MasterContested => "PTP leader contested: another host sends as it",
+            AlertKind::LeaderContested => "PTP leader contested: another host sends as it",
             AlertKind::LeaderStepped => "PTP leader's time jumped",
             AlertKind::PathDelayJumped => "PTP path delay jumped",
             AlertKind::ClockRoleChanged => "clock role set from another host",

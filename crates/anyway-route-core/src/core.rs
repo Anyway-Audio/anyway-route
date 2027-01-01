@@ -2757,7 +2757,7 @@ impl Core {
 
     /// What the engine's PTP clock told of (Anyway Stream's events, read by the engine): an
     /// event in the log, and an alert raised, or the standing one says the newest. An event
-    /// its standing alert already says word for word (a contested master said again each
+    /// its standing alert already says word for word (a contested leader said again each
     /// minute), or a path-delay change within the delays already logged
     /// ([`Health::is_news`]), only holds the alert again: it is not logged or said again, so a
     /// repeat does not fill the event log.

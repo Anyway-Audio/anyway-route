@@ -64,7 +64,7 @@ use play::{Driven, Hush, Output, Play, Tone};
 /// `Auto` (the default; only in a build with the feature `ptp`, on by default) is the engine as
 /// it always was: a stream that names a PTP clock (or traceable time) starts a clock in its
 /// domain, and is timed by it once it is locked, by the stream's own packets until then and when
-/// it is not; a send timed by PTP serves its domain when no other master is heard.
+/// it is not; a send timed by PTP serves its domain when no other leader is heard.
 ///
 /// `Never` is for a phone, or a test on a network whose clocks must not be touched: no PTP clock
 /// is ever started, so no PTP socket is opened and no packet is sent to UDP 319 or 320. Every
@@ -2206,7 +2206,7 @@ impl Runner {
     /// The trusted-leader list (F61, ER 1009 5.2; the core's `trusted_leaders`): the only
     /// grandmasters any clock of this engine follows, its own always counting as listed; None
     /// turns it off, the default, and the best clock heard leads. Given to every running clock
-    /// at once, without starting it again (Anyway Stream's `set_allowed_grandmasters`: a master
+    /// at once, without starting it again (Anyway Stream's `set_allowed_grandmasters`: a leader
     /// followed that is not listed is left at once), and to every clock started after. Returns
     /// a line to say when a clock did not take it.
     pub fn set_trusted_leaders(&mut self, list: Option<Vec<ClockIdentity>>) -> Option<String> {

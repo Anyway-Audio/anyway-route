@@ -24,12 +24,12 @@
 //!   packet-timed and on Wi-Fi itself) is always on its own clock, wired or not, with or
 //!   without `allow_wifi` and a PTP lock: never NeedsWired nor NoClock, and it counts for no
 //!   NeedsWiredNetwork (S8).
-//! - **S3, the clock.** The clock service says one of: no lock (Unlocked), following a master
-//!   on the network (Following), or the engine serving as the master itself, there being no
+//! - **S3, the clock.** The clock service says one of: no lock (Unlocked), following a leader
+//!   on the network (Following), or the engine serving as the leader itself, there being no
 //!   other (Serving). A short loss of lock is not this machine's to hold: the engine says
 //!   Unlocked only once a lock had has been gone for 3 s (`PTP_LOSS_HOLD_MS` in the engine), so
 //!   a moment's loss closes nothing here. Following and Serving both time a send; Serving is flagged
-//!   `serving_clock`, said when it starts and when a master takes over. The time a send is timed
+//!   `serving_clock`, said when it starts and when a leader takes over. The time a send is timed
 //!   by may change (a new grandmaster, the served time seeded): Slewed, it carries on (said
 //!   once until the clock service next says something new, so slews cannot flood the history);
 //!   Stepped, each open send is told to resynchronise (`Resync`, said) and its wait for packets
@@ -200,9 +200,9 @@ impl Default for SendRules {
 pub enum PtpState {
     /// No lock yet, or lost.
     Unlocked,
-    /// Locked to a master on the network.
+    /// Locked to a leader on the network.
     Following,
-    /// No other master: the engine serves as the master, at the lowest priority.
+    /// No other leader: the engine serves as the leader, at the lowest priority.
     Serving,
 }
 
@@ -241,7 +241,7 @@ pub struct SendFlags {
     pub high_latency: bool,
     pub own_clock: bool,
     pub packets_failing: bool,
-    /// S3: timed by the engine's own PTP master.
+    /// S3: timed by the engine's own PTP leader.
     pub serving_clock: bool,
     /// Another origin announces a stream of this send's name; the send goes on (the sound
     /// card's rule). Anyway Route's engine never sets it.
@@ -1430,9 +1430,9 @@ impl Send {
             |f| &mut f.serving_clock,
             serving,
             if serving {
-                "the engine serves as the PTP master: no other master is on the network"
+                "the engine serves as the PTP leader: no other leader is on the network"
             } else {
-                "the send now follows the network's PTP master"
+                "the send now follows the network's PTP leader"
             },
         );
     }

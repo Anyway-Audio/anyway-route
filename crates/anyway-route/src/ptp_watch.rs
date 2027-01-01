@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! What the engine's PTP clock (Anyway Stream's `PtpService::events`) tells of that the alerts
-//! say (ER 1009 5.4, 5.5, 5.12, 5.13): another host sending as the master followed
-//! (`MasterContested`), the leader's time stepping while the leader stays the same, and the path
+//! say (ER 1009 5.4, 5.5, 5.12, 5.13): another host sending as the leader followed
+//! (`LeaderContested`), the leader's time stepping while the leader stays the same, and the path
 //! delay jumping. Stream detects these; this reads them for the core ([`ClockEvent`]).
 //!
 //! **A step of the leader.** Stream says `TimeStepped` just before the `Locked` that it joins,
@@ -59,7 +59,7 @@ impl PtpWatch {
         for e in events {
             match &e.event {
                 PtpEvent::LeaderContested { leader } => out.push(ClockEvent::Contested {
-                    master: format!("{}/{}", leader.clock, leader.port),
+                    leader: format!("{}/{}", leader.clock, leader.port),
                 }),
                 PtpEvent::PathDelayChanged {
                     grandmaster,
@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn a_contested_master_and_a_path_delay_jump_are_told_as_they_come() {
+    fn a_contested_leader_and_a_path_delay_jump_are_told_as_they_come() {
         let mut w = PtpWatch::default();
         let told = w.take(&timed(vec![
             PtpEvent::LeaderContested {
@@ -195,7 +195,7 @@ mod tests {
             told,
             [
                 ClockEvent::Contested {
-                    master: format!("{A}/1")
+                    leader: format!("{A}/1")
                 },
                 ClockEvent::PathDelayChanged {
                     leader: A.to_string(),

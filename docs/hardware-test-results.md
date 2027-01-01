@@ -337,7 +337,7 @@ interface, with a test tone and a second engine on the same machine. Not yet run
 
 - a send from a sound card's input (only the loopback device above has fed one; the capture
   delay of 25 ms has not been measured on hardware);
-- a send whose PTP timing was recorded against a real master, a grandmaster changing, or the
+- a send whose PTP timing was recorded against a real leader, a grandmaster changing, or the
   clock stepping;
 - a hardware receiver (a Dante device in AES67 mode, Dante Controller listing the stream);
 - the Wi-Fi refusal on a real Wi-Fi interface, and the recovery when a cable is plugged in;

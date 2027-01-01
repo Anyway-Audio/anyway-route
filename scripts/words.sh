@@ -6,6 +6,7 @@
 #
 #   scripts/words.sh            checks them, and writes what is made from them
 #   scripts/words.sh --check    only checks (cargo test does the same)
+# Both end with scripts/check-words.sh, which refuses the clock words of before in any file.
 #   scripts/words.sh help       the rest: same, export, import
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -17,4 +18,8 @@ case "${1:-}" in
         ANYWAY_ROUTE_WRITE_MESSAGES=1 cargo test -q --locked -p anyway-route-core --lib words::
         echo "Then scripts/page.sh --embed: the page's record names every source of the core."
         ;;
+esac
+case "${1:-}" in
+    export | help) ;;
+    *) scripts/check-words.sh ;;
 esac

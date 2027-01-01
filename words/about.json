@@ -24,12 +24,12 @@
       { "name": "clocks", "kind": "literal", "example": ["00-1D-C1-FF-FE-12-34-56", "AC-DE-48-FF-FE-00-00-01"] }
     ]
   },
-  "alert_clock_master_contested": {
+  "alert_clock_leader_contested": {
     "number": 1003,
-    "note": "Somebody sends in the leader's name: its packets have one number and two contents, or two senders send at once. {master} is a clock and its port.",
+    "note": "Somebody sends in the leader's name: its packets have one number and two contents, or two senders send at once. {leader} is a clock and its port.",
     "keep": ["PTP"],
     "places": [
-      { "name": "master", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56/1" }
+      { "name": "leader", "kind": "literal", "example": "00-1D-C1-FF-FE-12-34-56/1" }
     ]
   },
   "alert_clock_leader_stepped": {
@@ -525,7 +525,7 @@
     "places": []
   },
   "app_clock_leads": {
-    "note": "Heading on the clock page over the one clock that all others follow. Never the word master.",
+    "note": "Heading on the clock page over the one clock that all others follow. Never the word leader.",
     "places": []
   },
   "app_clock_follow": {

@@ -2,7 +2,7 @@
   "alert_clock_unlocked": "the PTP clock is not locked",
   "alert_clock_leader_changed": "the PTP leader changed: from {from} to {to}",
   "alert_clock_leader_thrashing": "{changes, plural, one {PTP leader thrashing: {changes} change in {span}, between {clocks}} other {PTP leader thrashing: {changes} changes in {span}, between {clocks}}}",
-  "alert_clock_master_contested": "PTP leader contested: another host sends as it: {master}: one numbering with two contents, or two at once; the time may be pulled",
+  "alert_clock_leader_contested": "PTP leader contested: another host sends as it: {leader}: one numbering with two contents, or two at once; the time may be pulled",
   "alert_clock_leader_stepped": "PTP leader's time jumped: by {by}, same leader {leader}",
   "alert_clock_leader_stepped_several": "{count, plural, one {PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} step; last {last}, leader {last_leader})} other {PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} steps; last {last}, leader {last_leader})}}",
   "alert_clock_path_delay_jumped": "PTP path delay jumped: {from} to {to}, leader {leader}",

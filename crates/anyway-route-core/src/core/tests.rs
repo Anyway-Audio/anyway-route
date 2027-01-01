@@ -2586,7 +2586,7 @@ fn a_version_1_file_whose_copy_path_is_taken_says_so() {
 
 // The send machine, held by the core.
 
-/// A wired network, a PTP master followed, and an input device of two inputs.
+/// A wired network, a PTP leader followed, and an input device of two inputs.
 fn ready_to_send(c: &mut Core, now_ms: u64) {
     c.send_link(now_ms, 1_000, LinkKind::Wired);
     c.send_clock(now_ms, 1_000, PtpState::Following);
@@ -3363,16 +3363,16 @@ fn a_clock_role_set_from_another_host_raises_an_alert_naming_who_and_from_where(
     );
 }
 
-// F59 follow-up: Stream says a contested master again each minute while it lasts; the standing
+// F59 follow-up: Stream says a contested leader again each minute while it lasts; the standing
 // alert is held again, and the 256-event log takes the first only, so it is not filled.
 #[test]
-fn a_master_contested_again_while_its_alert_stands_adds_no_event() {
+fn a_leader_contested_again_while_its_alert_stands_adds_no_event() {
     use crate::event_log::Kind as EventKind;
     use crate::health::ClockEvent;
     let d = Dir::new("contested-again");
     let mut c = open(&d);
     let contested = || ClockEvent::Contested {
-        master: "00-1D-C1-FF-FE-12-34-56/1".into(),
+        leader: "00-1D-C1-FF-FE-12-34-56/1".into(),
     };
     let before = c.events().len();
     c.clock_event(1_700_000_000_000, contested());
@@ -3388,11 +3388,11 @@ fn a_master_contested_again_while_its_alert_stands_adds_no_event() {
         .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
         .count();
     assert_eq!(clock_events, 1);
-    // Another master is news.
+    // Another leader is news.
     c.clock_event(
         1_700_000_000_000 + 31 * 60_000,
         ClockEvent::Contested {
-            master: "AC-DE-48-FF-FE-00-00-01/1".into(),
+            leader: "AC-DE-48-FF-FE-00-00-01/1".into(),
         },
     );
     assert!(c.events().len() > first);

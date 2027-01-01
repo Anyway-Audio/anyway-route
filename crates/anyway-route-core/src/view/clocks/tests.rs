@@ -146,7 +146,7 @@ fn leading_and_alone_are_said_an_engine_not_reached_says_unknown_everywhere() {
     let lead = clock_rows(Some(&bare_clock(1, 3, true)), true, true);
     assert_eq!(
         by(&lead)["Clock"],
-        "leading: it serves as a PTP master, domain 3"
+        "leading: it serves as a PTP leader, domain 3"
     );
     assert_eq!(by(&lead)["Follows"], "nobody: it leads");
     let alone = clock_rows(Some(&bare_clock(3, 3, true)), true, true);
@@ -170,7 +170,7 @@ fn leading_and_alone_are_said_an_engine_not_reached_says_unknown_everywhere() {
 }
 
 #[test]
-fn clocks_are_ranked_as_the_best_master_clock_algorithm_ranks_them_pins_first() {
+fn clocks_are_ranked_as_the_bmca_ranks_them_pins_first() {
     let a = clocked(
         "ws://a/",
         "A",
@@ -277,7 +277,7 @@ fn the_leader_is_the_grandmaster_the_engines_follow_a_clock_that_serves_beside_i
     assert_eq!(lap.state, "Rival");
     assert_eq!(lap.rank, "3/3");
     assert!(lap.warning.starts_with(
-        "A second master in domain 0: Pi B, Pi A follow 00-1D-C1-FF-FE-12-34-56 (rank 1), the grandmaster"
+        "A second leader in domain 0: Pi B, Pi A follow 00-1D-C1-FF-FE-12-34-56 (rank 1), the grandmaster"
     ));
     assert!(lap.warning.contains("UDP 319 and 320"));
     assert_eq!(clock_summary(&pi2, &r).state, "Follower");
@@ -309,7 +309,7 @@ fn the_leader_is_the_grandmaster_the_engines_follow_a_clock_that_serves_beside_i
     // In the laptop's view too.
     assert!(clock_rank_rows(&laptop, &r)
         .iter()
-        .any(|x| x.label == "Warning" && x.value.contains("second master")));
+        .any(|x| x.label == "Warning" && x.value.contains("second leader")));
     // Once the laptop hears the network it follows the Dante unit, and is no rival.
     let heard = clocked(
         "ws://laptop/",
@@ -493,8 +493,8 @@ fn a_role_kept_but_not_yet_in_force_two_primaries_and_a_hand_set_pin_are_said() 
     let warnings = labelled(&rows, "Warning");
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0].contains("A and B are both pinned primary"));
-    // Both serve, and B ranks first: A is a second master.
-    assert!(warnings[1].starts_with("A second master in domain 0: B leads (rank 1)"));
+    // Both serve, and B ranks first: A is a second leader.
+    assert!(warnings[1].starts_with("A second leader in domain 0: B leads (rank 1)"));
     // A Dante unit set as Preferred Leader by hand, announcing 1 (UNVERIFIED value), beside a pin.
     let dante: Lead = (DANTE.0, 1, DANTE.2, DANTE.3, DANTE.4);
     let c = clocked(
@@ -691,9 +691,9 @@ fn each_ptp_domain_is_ranked_on_its_own_and_pins_in_two_domains_are_not_a_collis
     let bw = labelled(&bw, "Warning");
     assert_eq!(bw.len(), 2);
     assert!(bw[0].contains("announces priority1 1, as a pinned clock does"));
-    // B serves while D follows the hand-set clock: B is a second master in domain 110.
+    // B serves while D follows the hand-set clock: B is a second leader in domain 110.
     assert!(bw[1]
-        .starts_with("A second master in domain 110: D follows 00-1D-C1-FF-FE-12-34-56 (rank 2)"));
+        .starts_with("A second leader in domain 110: D follows 00-1D-C1-FF-FE-12-34-56 (rank 2)"));
     // Two primaries in one domain are.
     let e = pin("ws://e/", "E", "02-00-00-FF-FE-00-00-05", 110);
     let r2 = ranking(&[&a, &b, &e]);
@@ -1153,7 +1153,7 @@ fn the_other_clocks_are_after_the_engines_each_leader_or_rival_with_how_to_set_i
         (d.summary.state.as_str(), d.summary.rank.as_str()),
         ("Leader", "2/3")
     );
-    // A clock followed beside the leader is a Rival, with the second master's warning.
+    // A clock followed beside the leader is a Rival, with the second leader's warning.
     let laptop = clocked(
         "ws://l/",
         "Laptop",
@@ -1186,7 +1186,7 @@ fn the_other_clocks_are_after_the_engines_each_leader_or_rival_with_how_to_set_i
     assert!(rival
         .summary
         .warning
-        .starts_with("A second master in domain 0: Pi A, Pi B follow 02-00-00-FF-FE-AA-BB-CC"));
+        .starts_with("A second leader in domain 0: Pi A, Pi B follow 02-00-00-FF-FE-AA-BB-CC"));
     assert_eq!(
         labelled(&rival.rows, "Warning"),
         [rival.summary.warning.as_str()]

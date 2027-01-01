@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: clocks are leader and follower
+
+- **Every word of ours says leader and follower:** the page, alerts, the event log, error messages and documents.
+  "Grandmaster" stays, and so do names that others fix (NMOS `master_enable`). Alert numbers and AES70 numbers are unchanged.
+- **New names in `/metrics`:** `anyway_route_ptp_leader_messages_total`, `anyway_route_ptp_leader_interval_seconds`,
+  `anyway_route_ptp_leader_sync_rate_ratio`, and the alert kind `leader_contested`.
+- **Deprecated, written beside them for one release:** `anyway_route_ptp_master_messages_total`,
+  `anyway_route_ptp_master_interval_seconds`, `anyway_route_ptp_master_sync_rate_ratio` and the kind `master_contested`.
+  Change dashboards and alert rules now. While both are written, a sum over all alert kinds counts this one twice.
+
 ### Added: a report of all engines from the page
 
 - **"Report"**, in Alerts on the page: one press asks all engines, or those ticked, and puts their reports into one file:

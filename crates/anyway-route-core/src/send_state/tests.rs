@@ -255,7 +255,7 @@ impl Sim {
     fn flags(&self, id: u32) -> SendFlags {
         self.m.state(id).unwrap().flags
     }
-    /// A wired network, a PTP master followed, and an input device of `channels` inputs.
+    /// A wired network, a PTP leader followed, and an input device of `channels` inputs.
     fn ready(&mut self, channels: usize) -> Vec<SendAction> {
         let mut acts = self.link(LinkKind::Wired);
         acts.extend(self.clock(PtpState::Following));
@@ -469,16 +469,16 @@ fn on_its_own_clock_by_rule_it_needs_no_lock() {
 }
 
 #[test]
-fn serving_as_the_ptp_master_it_sends_and_says_so_once() {
+fn serving_as_the_ptp_leader_it_sends_and_says_so_once() {
     let mut sim = sim(&[send(1, "Desk")]);
     sim.link(LinkKind::Wired);
     sim.source(Some(2));
-    // No master on the wire: the engine serves, and the send opens on that clock.
+    // No leader on the wire: the engine serves, and the send opens on that clock.
     let acts = sim.clock(PtpState::Serving);
     assert_eq!(sim.fine(1), SendFine::Opening);
     assert_eq!(opens(&acts)[0].clock, SendClock::Ptp { domain: DOMAIN });
     assert!(sim.flags(1).serving_clock);
-    assert!(said(&acts, 1).unwrap().contains("serves as the PTP master"));
+    assert!(said(&acts, 1).unwrap().contains("serves as the PTP leader"));
     sim.report(1, sent(5));
     assert_eq!(sim.fine(1), SendFine::Sending);
     assert!(sim.flags(1).serving_clock);
@@ -489,7 +489,7 @@ fn serving_as_the_ptp_master_it_sends_and_says_so_once() {
 }
 
 #[test]
-fn a_master_taking_over_by_slewing_keeps_the_send_running() {
+fn a_leader_taking_over_by_slewing_keeps_the_send_running() {
     let mut sim = sim(&[send(1, "Desk")]);
     sim.link(LinkKind::Wired);
     sim.source(Some(2));
@@ -500,7 +500,7 @@ fn a_master_taking_over_by_slewing_keeps_the_send_running() {
     assert!(!sim.flags(1).serving_clock);
     assert!(said(&acts, 1)
         .unwrap()
-        .contains("follows the network's PTP master"));
+        .contains("follows the network's PTP leader"));
     let acts = sim.clock_changed(ClockChange::Slewed);
     assert!(opens(&acts).is_empty() && closes(&acts).is_empty() && resyncs(&acts).is_empty());
     assert!(said(&acts, 1).unwrap().contains("carries on"));
@@ -509,7 +509,7 @@ fn a_master_taking_over_by_slewing_keeps_the_send_running() {
 }
 
 #[test]
-fn a_master_taking_over_by_stepping_resynchronises_the_send() {
+fn a_leader_taking_over_by_stepping_resynchronises_the_send() {
     let mut sim = sim(&[send(1, "Desk"), send(2, "Booth")]);
     sim.link(LinkKind::Wired);
     sim.source(Some(2));

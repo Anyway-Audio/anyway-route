@@ -32,7 +32,7 @@
 //!
 //! | Kind | Number | Endpoint | Source | Text (for people) |
 //! |---|---|---|---|---|
-//! | master contested | 8 | 0 | `engine` | `PTP leader contested: another host sends as it: <port identity>: ...` |
+//! | leader contested | 8 | 0 | `engine` | `PTP leader contested: another host sends as it: <port identity>: ...` |
 //! | leader stepped | 9 | 0 | `engine` | `PTP leader's time jumped: by <ms> ms, same leader <identity>` |
 //! | path delay jumped | 10 | 0 | `engine` | `PTP path delay jumped: <µs> µs to <µs> µs, leader <identity>` |
 //!

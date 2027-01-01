@@ -1196,7 +1196,7 @@ fn a_device_that_fails_is_said_lost_at_once_and_said_opened_again() {
 
 // The send side: an engine sending from a tone source of four inputs (input k at -6k dBFS), on
 // loopback, with the start options that send on any link on the engine's own clock,
-// so that the tests need neither a wired network nor a PTP master.
+// so that the tests need neither a wired network nor a PTP leader.
 
 /// Sends on any link, timed by the engine's own clock.
 const ANY_LINK: SendRules = SendRules {
@@ -1636,7 +1636,7 @@ fn a_restarted_engine_sends_the_same_session_to_the_same_address() {
 // their own multicast are. Where loopback multicast is not available they skip, saying so; where
 // it is, and they cannot send or hear, they fail, saying what was not heard.
 
-/// Wi-Fi not allowed, the engine's own clock (no PTP master is needed).
+/// Wi-Fi not allowed, the engine's own clock (no PTP leader is needed).
 const STRICT: SendRules = SendRules {
     allow_wifi: false,
     clock: SendClock::Own,

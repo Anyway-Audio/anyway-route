@@ -2,7 +2,7 @@
   "alert_clock_unlocked": "c6de1e9523b4be33 8d7a4e3e99828082",
   "alert_clock_leader_changed": "2deecc023143ecb9 91c8831e27a65f6e",
   "alert_clock_leader_thrashing": "5c787e2e3cac0909 3a68b2bc34e6fe71",
-  "alert_clock_master_contested": "2140b16d209c2221 24965fc42530a076",
+  "alert_clock_leader_contested": "79846e0a5500eaf2 daa8745697bfbb9b",
   "alert_clock_leader_stepped": "5a6a27880c68ffbc 1a5285a524c2d5a4",
   "alert_clock_leader_stepped_several": "d2aa02ea79e379b1 156276da55c47ced",
   "alert_clock_path_delay_jumped": "380ec72564572e54 1cd194e543e98045",

@@ -481,7 +481,7 @@ serves a PTP clock in the chosen domain that announces its true quality and lead
 better clock is heard, unless the engine's clock is pinned as primary or backup, which leads
 ahead of every clock left automatic; `--no-serve` turns serving off. In full: while the engine
 has an enabled send timed by PTP, or a pinned clock role, its clock of the send domain
-(`--domain`, 0 by default) takes part in the best master clock algorithm in its clock role (the
+(`--domain`, 0 by default) takes part in the best timeTransmitter clock algorithm in its clock role (the
 patch's `clock_role`, set with SetClockSettings, below):
 
 - **automatic** (the default): serves by its true quality (Anyway Stream's `serve_by_quality`:
@@ -499,11 +499,11 @@ does not say; there it only follows). A pinned engine runs its clock with no sen
 automatic one serves nothing when it only receives (a stream it receives is timed by a clock
 that follows only; a stream that names traceable time and no domain is timed in the engine's
 domain). While it serves, each send it times is flagged 8 ("the engine serves as the PTP
-master"); when a better master appears the clock follows it and the flag goes. **A clock that
-cannot hear the network does not lead** (`crates/anyway-route/src/deaf.rs`): the best master
+leader"); when a better leader appears the clock follows it and the flag goes. **A clock that
+cannot hear the network does not lead** (`crates/anyway-route/src/deaf.rs`): the best leader
 choice is only as good as what comes in, and a machine whose firewall does not let UDP 319 and
 320 in (Fedora's default zone, where the rules `scripts/install.sh` adds are missing) hears no
-master, serves, and becomes a second master beside the network's grandmaster, which it never
+leader, serves, and becomes a second leader beside the network's grandmaster, which it never
 hears and so never yields to. The engine starts its clock again to follow only, says why in a
 history line, and its sends wait for a clock, when, after 5 s of serving, (a) on Linux, the
 clock has received nothing at all on its ports, not even its own messages back (multicast
@@ -872,7 +872,7 @@ A send's state:
 |---|---|---|
 | Endpoint ID | u32 | The send |
 | Fine state | u8 | 0 disabled, 1 sending, 2 opening, 3 needs a wired network, 4 no network, 5 no PTP clock, 6 no input device, 7 an input picked is beyond the device's, 8 failed (retried every 5 s), 9 a format the engine cannot send, 10 conflict: another origin announces its address (re-pick it), 11 halted: another origin announces a stream of its name (the sound card with strict names; never Anyway Route's engine), 12 held: it is on, and not sent, since the engine's limit is reached (alert 30) |
-| Flags | u16 | 1 high latency (sent on a network that is not wired, which the engine was started to allow), 2 on its own clock, 4 packets are failing to leave, 8 the engine serves as the PTP master (no other is on the network), 16 another origin announces a stream of its name and the send goes on (the sound card; never Anyway Route's engine) |
+| Flags | u16 | 1 high latency (sent on a network that is not wired, which the engine was started to allow), 2 on its own clock, 4 packets are failing to leave, 8 the engine serves as the PTP leader (no other is on the network), 16 another origin announces a stream of its name and the send goes on (the sound card; never Anyway Route's engine) |
 | Stream name | string | |
 | Uid | string | 32 hexadecimal digits |
 | Destination | string | Its address, `a.b.c.d:port`; in conflict, the address another origin announces |
@@ -1187,11 +1187,11 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 13 devices found full | warn | more than 1024 devices are found by DNS-SD (the text says how many were found and that the first 1024 are listed) | 1024 or fewer are found |
 | 14 keys not announced | warn | the announcer refuses the device core's TXT keys, or cannot write the record (the text says why) | good keys go out |
 | 15 leader thrashing | fail | the leader followed changed 3 or more times in 10 min (SMPTE ER 1009 5.11; the text says how many and between which clocks) | no change for 10 min |
-| 16 master contested | fail | Anyway Stream says another host sends in the name of the master followed (MasterContested; ER 1009 5.4, 5.5; the text names its port identity). Said again while it stands (Stream says it each minute while it lasts), it is held again; the event log takes only the first | 10 min after the newest |
+| 16 leader contested | fail | Anyway Stream says another host sends in the name of the leader followed (LeaderContested; ER 1009 5.4, 5.5; the text names its port identity). Said again while it stands (Stream says it each minute while it lasts), it is held again; the event log takes only the first. In `/metrics` the kind is `leader_contested`, and for one release `master_contested` too (**deprecated**) | 10 min after the newest |
 | 17 leader stepped | warn | the time given stepped while the grandmaster stayed the same (not after a sleep, not on a handover; ER 1009 5.12, 5.13; the text says by how much). A further step while it stands is held in the same alert, whose text then says the largest step and its leader, how many and the last and its leader (so a large step and the small relock after it reads as the large one); each step is its own event, even one that reads the same as the one before | 10 min after the newest |
 | 18 path delay jumped | warn | the path delay to the leader moved beyond the lock bound (ER 1009 5.12, 5.13; the text says from and to). A further change while it stands is held in the same alert, whose text then says the newest, how many and the lowest and highest delay moved to; it is logged as an event only when it moves to a delay more than 1 ms (Stream's lock bound, the smallest change it says) beyond every delay already logged, so a delay wandering on Wi-Fi does not fill the event log (Stream takes delays from -1 ms to 10 ms only, so at most about a dozen more lines while the alert stands) | 10 min after the newest |
 | 19 clock role set from another host | warn | SetClockSettings changed the clock role from a session on another host (not loopback, not the local way in); the text names the session (name, principal, or `anonymous`) and its peer. ER 1009 5.14 over AES70: every session may set it until secure control (F4) | 1 h after the newest |
-| 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the master followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the master followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
+| 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the leader followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the leader followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
 | 21 step held | fail | with `--ptp-max-step` (off by default), the step guard of a clock holds a step of the leader's time beyond the limit while the grandmaster stayed the same: that clock keeps its old time (ER 1009 5.12, 5.13). One alert for each PTP domain whose clock holds one (the engine's, or one a stream or a send names); the text says by how much and the domain | the step is no longer held: accepted, gone back, or the guard let it go (a sleep); at once when no clock runs |
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
 | 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. Also while somebody sends to its address who is not told to be its own (below), with what a person can do. The text ends with "Route it again to play it" when pointing the subscription at its stream again plays it, and with "If it is the same device, take its new name to play it" when exactly one other name is announced at the first path's group and port, no other subscription plays that stream, it was not announced at another address before, and the device IDs do not say that it is another device: pointing the subscription at that name (SetEndpointAdaptationData, no description needed) keeps its outputs and plays it. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
@@ -1417,7 +1417,7 @@ nothing) stops a raise or a clear on its way.
 
 **Why these numbers** (provisional, like the rest):
 
-- Clock unlocked, 10 s: a best-master election, or the leader's restart, unlocks a follower for a
+- Clock unlocked, 10 s: a BMCA election, or the leader's restart, unlocks a follower for a
   few seconds as a matter of course; the alert means it did not settle.
 - Leader changed, held 60 s: a change is worth seeing once; a further change within the minute
   holds the one alert again (its text says the newest change, and Alerts is raised) rather than
@@ -1521,7 +1521,7 @@ Version 3 adds what the engine's PTP clock (Anyway Stream) told of, each also an
 
 | Kind | Endpoint | Made by | Text (for people) |
 |---|---|---|---|
-| 8 master contested | 0 | the engine | `PTP leader contested: another host sends as it: <clock identity>/<port>: ...` |
+| 8 leader contested | 0 | the engine | `PTP leader contested: another host sends as it: <clock identity>/<port>: ...` |
 | 9 leader stepped | 0 | the engine | `PTP leader's time jumped: by 120.5 ms, same leader <identity>` |
 | 10 path delay jumped | 0 | the engine | `PTP path delay jumped: 25 µs to 2025 µs, leader <identity>` |
 

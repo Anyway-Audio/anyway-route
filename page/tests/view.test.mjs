@@ -702,7 +702,7 @@ function clockOf({ id, own = null, settings = 250, leader = null, domain = 0 }) 
 const COMPUTER = [250, 248, 0xfe, 0xffff, 128];
 const DANTE = { identity: "00-1D-C1-FF-FE-12-34-56", priority1: 249, clockClass: 248, accuracy: 0xfe, variance: 0xffff };
 
-test("clocks are ranked as the best master clock algorithm ranks them, pins first", () => {
+test("clocks are ranked as the BMCA ranks them, pins first", () => {
   const a = engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER, leader: DANTE }) });
   const b = engine("ws://b/", "B", {
     clock: clockOf({ id: "02-00-00-FF-FE-00-00-09", own: [1, 248, 0xfe, 0xffff, 128], settings: CLOCK_ROLE.primary }),
@@ -743,7 +743,7 @@ test("the Leader is the grandmaster the engines follow; a clock that serves besi
   const of = (key) => v.clocks.find((c) => c.key === key).summary;
   assert.equal(of("ws://laptop/").state, "Rival");
   // buildView names the followers in the engines' order: by name.
-  assert.match(of("ws://laptop/").warning, /^A second master in domain 0: Pi A, Pi B follow 00-1D-C1-FF-FE-12-34-56 \(rank 1\), the grandmaster/);
+  assert.match(of("ws://laptop/").warning, /^A second leader in domain 0: Pi A, Pi B follow 00-1D-C1-FF-FE-12-34-56 \(rank 1\), the grandmaster/);
   assert.deepEqual(of("ws://pi1/"), { state: "Follower", offset: NONE, rank: NONE, warning: "", alarm: false, title: "" });
   // The Dante unit, which the engines follow, is the Leader, at rank 1 of 3 (trusted here: not
   // found by DNS-SD, it would be an unknown leader).
@@ -752,7 +752,7 @@ test("the Leader is the grandmaster the engines follow; a clock that serves besi
   // Its view's "Followed by" is the core's, in the engines' order.
   assert.equal(v.followedBy.get(DANTE.identity), "Pi A, Pi B");
   // In the laptop's rows too.
-  assert.ok(v.clocks.find((c) => c.key === "ws://laptop/").rows.some((x) => x.label === "Warning" && /second master/.test(x.value)));
+  assert.ok(v.clocks.find((c) => c.key === "ws://laptop/").rows.some((x) => x.label === "Warning" && /second leader/.test(x.value)));
 });
 
 test("a clock's row has no details of its own: its name opens its view, which has them all", () => {

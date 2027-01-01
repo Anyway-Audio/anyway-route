@@ -30,11 +30,11 @@ pub const MESSAGES: &[Message] = &[
             Place { name: "clocks", kind: Kind::Literal, how: How::Plain, list: true },
         ],
     },
-    // alert_clock_master_contested
+    // alert_clock_leader_contested
     Message {
         number: 1003,
         places: &[
-            Place { name: "master", kind: Kind::Literal, how: How::Plain, list: false },
+            Place { name: "leader", kind: Kind::Literal, how: How::Plain, list: false },
         ],
     },
     // alert_clock_leader_stepped
@@ -138,7 +138,7 @@ pub const ENGLISH: &[(u16, &str)] = &[
     (1000, "the PTP clock is not locked"),
     (1001, "the PTP leader changed: from {from} to {to}"),
     (1002, "{changes, plural, one {PTP leader thrashing: {changes} change in {span}, between {clocks}} other {PTP leader thrashing: {changes} changes in {span}, between {clocks}}}"),
-    (1003, "PTP leader contested: another host sends as it: {master}: one numbering with two contents, or two at once; the time may be pulled"),
+    (1003, "PTP leader contested: another host sends as it: {leader}: one numbering with two contents, or two at once; the time may be pulled"),
     (1004, "PTP leader's time jumped: by {by}, same leader {leader}"),
     (1005, "{count, plural, one {PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} step; last {last}, leader {last_leader})} other {PTP leader's time jumped: by {by}, leader {leader} (the largest of {count} steps; last {last}, leader {last_leader})}}"),
     (1006, "PTP path delay jumped: {from} to {to}, leader {leader}"),
@@ -156,7 +156,7 @@ pub const EN_X_PIRATE: &[(u16, &str)] = &[
     (1000, "Avast! The PTP clock be not locked"),
     (1001, "A new hand at the helm! The PTP leader changed: from {from} to {to}"),
     (1002, "{changes, plural, one {Mutiny on the quarterdeck! PTP leader thrashing: {changes} change in {span}, between {clocks}} other {Mutiny on the quarterdeck! PTP leader thrashing: {changes} changes in {span}, between {clocks}}}"),
-    (1003, "Impostor aboard! Another host sends as the PTP leader {master}: one numbering with two contents, or two at once. The time may be pulled off course"),
+    (1003, "Impostor aboard! Another host sends as the PTP leader {leader}: one numbering with two contents, or two at once. The time may be pulled off course"),
     (1004, "Shiver me timbers! The PTP leader’s time jumped by {by}, and the same leader holds the helm: {leader}"),
     (1005, "{count, plural, one {Shiver me timbers! The PTP leader’s time jumped by {by}, leader {leader} (the largest o’ {count} step; last {last}, leader {last_leader})} other {Shiver me timbers! The PTP leader’s time jumped by {by}, leader {leader} (the largest o’ {count} steps; last {last}, leader {last_leader})}}"),
     (1006, "Choppy waters! The PTP path delay jumped from {from} to {to}, leader {leader}"),

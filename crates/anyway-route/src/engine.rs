@@ -63,7 +63,7 @@ pub struct EngineOptions {
     pub clock: Clock,
     /// The send machine's start options: the same as the core was opened with
     /// (`Core::open_with`). The engine times the sends by the PTP domain of `clock`, and while
-    /// a send is enabled its clock serves that domain when no other master is heard.
+    /// a send is enabled its clock serves that domain when no other leader is heard.
     pub sends: SendRules,
 }
 
@@ -85,7 +85,7 @@ pub fn send_link(interface: Ipv4Addr, kind: net::LinkKind) -> LinkKind {
 /// What the clock service says of PTP, as the send machine takes it. While the engine has an
 /// enabled send timed by PTP or a pinned clock role, the send domain's service may serve (by its
 /// true quality, or pinned at priority1 1 or 2; on a wired link only) when it hears no better
-/// master: it is then Master, which is Serving here. Otherwise it follows a locked master, or
+/// leader: it is then Leader, which is Serving here. Otherwise it follows a locked leader, or
 /// has no lock (listening, or following without a lock yet).
 pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
     match role {
@@ -474,16 +474,16 @@ fn counts_of(
         delay_resps: r.delay_resps_heard,
         delay_reqs_sent: s.delay_reqs_sent,
         delay_resps_missing: s.delay_resps_missing,
-        master_syncs: s.leader_syncs,
-        master_announces: s.leader_announces,
-        master_sync_log_interval: s.leader_sync_log_interval,
-        master_announce_log_interval: s.leader_announce_log_interval,
+        leader_syncs: s.leader_syncs,
+        leader_announces: s.leader_announces,
+        leader_sync_log_interval: s.leader_sync_log_interval,
+        leader_announce_log_interval: s.leader_announce_log_interval,
         management_received: s.management.received,
         management_answered: s.management.answered,
         management_not_supported: s.management.not_supported,
         management_ignored: s.management.ignored,
         management_rate_limited: s.management.rate_limited,
-        master: (s.role == anyway_stream::ordinary_clock::Role::Follower)
+        leader: (s.role == anyway_stream::ordinary_clock::Role::Follower)
             .then_some(s.follower.leader)
             .flatten()
             .map(|m| m.clock.0),
@@ -507,7 +507,7 @@ fn own_dataset(
 }
 
 /// `clock_state`'s reading of a status: the role, whether it is locked and this clock's
-/// identity; the followed master's last Announce; the lock's jitter and the path delay.
+/// identity; the followed leader's last Announce; the lock's jitter and the path delay.
 fn clock_from(
     domain: u8,
     (role, locked, identity): (Role, bool, ClockIdentity),
@@ -1416,7 +1416,7 @@ impl Pass {
             service: self.send_ptp_number,
             counts: service.receive_counts(),
             identity: status.identity,
-            master: status.role == Role::Leader,
+            leader: status.role == Role::Leader,
         };
         let loopback_judged = cfg!(target_os = "linux");
         let Some(line) = self.guard.judge(
@@ -2239,9 +2239,9 @@ mod tests {
         let p = counts_of(r, &status);
         assert_eq!((p.received, p.syncs), (100, 7));
         assert_eq!((p.delay_reqs_sent, p.delay_resps_missing), (50, 3));
-        assert_eq!((p.master_syncs, p.master_announces), (320, 40));
+        assert_eq!((p.leader_syncs, p.leader_announces), (320, 40));
         assert_eq!(
-            (p.master_sync_log_interval, p.master_announce_log_interval),
+            (p.leader_sync_log_interval, p.leader_announce_log_interval),
             (Some(-3), Some(1))
         );
         assert_eq!(
@@ -2254,7 +2254,7 @@ mod tests {
             ),
             (9, 4, 2, 1, 2)
         );
-        assert_eq!(p.master, None, "not following");
+        assert_eq!(p.leader, None, "not following");
     }
 
     /// What `StreamEvent::from_ravenna` makes of a listed RAVENNA session (`RavennaSession` is
@@ -3090,11 +3090,11 @@ mod tests {
     }
 
     #[test]
-    fn the_send_clock_is_a_locked_follower_or_the_master_served() {
+    fn the_send_clock_is_a_locked_follower_or_the_leader_served() {
         assert_eq!(send_ptp_state(Role::Follower, true), PtpState::Following);
         assert_eq!(send_ptp_state(Role::Follower, false), PtpState::Unlocked);
         assert_eq!(send_ptp_state(Role::Listening, false), PtpState::Unlocked);
-        // Serving when no other master is heard (the service's role is Master).
+        // Serving when no other leader is heard (the service's role is Leader).
         assert_eq!(send_ptp_state(Role::Leader, true), PtpState::Serving);
         assert_eq!(send_ptp_state(Role::Leader, false), PtpState::Serving);
     }
@@ -3123,7 +3123,7 @@ mod tests {
         assert_eq!(fake.fine(), SendFine::Sending);
         assert_eq!(send_flags(&fake) & 8, 8, "serving, flag 8");
         assert_eq!(send_flags(&fake) & 2, 0, "not on its own clock");
-        // Another master heard: following it, no longer serving, and the send goes on.
+        // Another leader heard: following it, no longer serving, and the send goes on.
         *ptp.lock().unwrap() = PtpState::Following;
         fake.pass();
         assert_eq!(send_flags(&fake) & 8, 0);

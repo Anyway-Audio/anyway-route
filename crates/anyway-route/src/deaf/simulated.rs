@@ -229,7 +229,7 @@ impl Network {
                 service: s.service,
                 counts: s.counts,
                 identity: gm(n + 1),
-                master: status.role == Role::Leader,
+                leader: status.role == Role::Leader,
             };
             let linux = s.firewall != Firewall::DropsOthers;
             if let Some(line) = s

@@ -107,7 +107,7 @@ test("the core gives the device page's clock and history and the Clocks tab from
   assert.equal(d.clock.role, "backup");
   assert.equal(d.clock.settable, true);
   const rows = Object.fromEntries(d.clock.rows.map((r) => [r.label, r.value]));
-  assert.equal(rows.Clock, "leading: it serves as a PTP master, domain 0");
+  assert.equal(rows.Clock, "leading: it serves as a PTP leader, domain 0");
   assert.equal(rows["Never lead"], "yes");
   assert.equal(rows["Path delay"], "31.0 µs");
   assert.equal(rows["Path delay, last 1 s"], "12.0 µs to 12.0 µs");

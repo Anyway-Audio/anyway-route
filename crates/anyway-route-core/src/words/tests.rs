@@ -111,7 +111,7 @@ fn every_message_is_whole_and_is_made_by_its_constructor() {
         Said::unlocked(),
         Said::leader_changed("a", "b"),
         Said::leader_thrashing(3, 1, &["a".into()]),
-        Said::master_contested("a"),
+        Said::leader_contested("a"),
         Said::leader_stepped(1, "a"),
         Said::leader_stepped_several((1, "a"), 2, (1, "b")),
         Said::path_delay_jumped(1, 2, "a"),
@@ -319,21 +319,21 @@ fn what_is_missing_or_unknown_is_the_engines_whole_english() {
     // A number, a slot or a kind of a later engine.
     as_english(Said::new(1999).shown(&pirate, english));
     as_english(Said::unlocked().literal(0, "x").shown(&pirate, english));
-    let mut later = Said::master_contested("x");
+    let mut later = Said::leader_contested("x");
     later.details[0].kind = 9;
     as_english(later.shown(&pirate, english));
     // English itself, and a language without the sentence or with one that cannot be read.
     as_english(Said::unlocked().shown(&IN_ENGLISH, english));
-    let said = Said::master_contested("x");
+    let said = Said::leader_contested("x");
     for text in [
         "{",
-        "{masters}",
-        "{master, plural, other {a}}",
-        "{master_count}",
+        "{leaders}",
+        "{leader, plural, other {a}}",
+        "{leader_count}",
     ] {
         as_english(said.shown(&made_up("de", 1003, text), english));
     }
-    as_english(said.shown(&made_up("de", 1004, "a {master}"), english));
+    as_english(said.shown(&made_up("de", 1004, "a {leader}"), english));
     assert!(words("de").is_none() && words("en").is_none() && words("x").is_none());
 }
 
@@ -413,7 +413,7 @@ fn details_that_are_not_the_messages_make_no_sentence() {
         assert_eq!(with(change), None, "{what}");
     }
     // A place for one takes no list.
-    let mut two = Said::master_contested("A");
+    let mut two = Said::leader_contested("A");
     two = two.literal(0, "B");
     assert_eq!(two.english(), None);
 }

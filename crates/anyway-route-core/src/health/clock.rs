@@ -25,9 +25,9 @@ pub struct ClockPoint {
 /// What the engine's PTP clock (Anyway Stream) told of, that the alerts say.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClockEvent {
-    /// Another host sends in the name of the master followed (`master`, its port identity
+    /// Another host sends in the name of the leader followed (`leader`, its port identity
     /// `<clock identity>/<port>`).
-    Contested { master: String },
+    Contested { leader: String },
     /// The time given stepped by `by_ns` while the leader stayed `leader`.
     Stepped { leader: String, by_ns: i64 },
     /// The path delay to `leader` moved from `from_ns` to `to_ns`, beyond the lock bound.
@@ -53,8 +53,8 @@ impl ClockEvent {
 
     pub(super) fn alert(&self) -> (AlertKind, Said) {
         match self {
-            ClockEvent::Contested { master } => {
-                (AlertKind::MasterContested, Said::master_contested(master))
+            ClockEvent::Contested { leader } => {
+                (AlertKind::LeaderContested, Said::leader_contested(leader))
             }
             ClockEvent::Stepped { leader, by_ns } => (
                 AlertKind::LeaderStepped,
@@ -96,11 +96,11 @@ pub(super) struct PtpWindow {
     pub(super) from_ms: u64,
     pub(super) syncs: u64,
     pub(super) limited: u64,
-    pub(super) master: Option<[u8; 8]>,
+    pub(super) leader: Option<[u8; 8]>,
     pub(super) log: Option<i8>,
 }
 
-/// The Sync rate a master states (logMessageInterval, log2 seconds), a second: only for -7 (128
+/// The Sync rate a leader states (logMessageInterval, log2 seconds), a second: only for -7 (128
 /// a second) to 4 (one each 16 s). 127 says none is stated; any other value is out of what any
 /// profile uses, perhaps forged, and is not held against the Syncs.
 pub fn stated_rate(log: Option<i8>) -> Option<f64> {
@@ -318,7 +318,7 @@ impl Health {
     }
 
     /// What the PTP clock counts now (`None` while no clock runs), read each pass (ER 1009 5.4
-    /// to 5.9, 5.12). Over windows of PTP_WINDOW_MS, the Syncs from the master followed against
+    /// to 5.9, 5.12). Over windows of PTP_WINDOW_MS, the Syncs from the leader followed against
     /// the rate it states (kept as [`Health::sync_ratio`]) and the management messages refused
     /// for their rate: Syncs beyond PTP_EXCESS_RATIO times the stated rate, or any management
     /// message refused for its rate, raise PtpExcessTraffic at once; it clears after
@@ -339,7 +339,7 @@ impl Health {
             }
             return out;
         };
-        let log = p.master_sync_log_interval;
+        let log = p.leader_sync_log_interval;
         if stated_rate(log).is_none() {
             // Not following, no Sync yet, none stated (127) or a suspect interval: no rate to
             // compare.
@@ -347,23 +347,23 @@ impl Health {
         }
         let now = PtpWindow {
             from_ms: now_ms,
-            syncs: p.master_syncs,
+            syncs: p.leader_syncs,
             limited: p.management_rate_limited,
-            master: p.master,
+            leader: p.leader,
             log,
         };
         let Some(w) = self.ptp_window else {
             self.ptp_window = Some(now);
             return out;
         };
-        if p.master_syncs < w.syncs || p.management_rate_limited < w.limited {
+        if p.leader_syncs < w.syncs || p.management_rate_limited < w.limited {
             // The clock started again: its counts did too.
             self.ptp_window = Some(now);
             self.sync_ratio = None;
             return out;
         }
-        if p.master != w.master || log != w.log {
-            // The Syncs counted span the masters, but the rate stated is the one now: the
+        if p.leader != w.leader || log != w.log {
+            // The Syncs counted span the leaders, but the rate stated is the one now: the
             // window starts again, with no verdict on the one it cut.
             self.ptp_window = Some(now);
             self.sync_ratio = None;
@@ -375,7 +375,7 @@ impl Health {
         }
         self.ptp_window = Some(now);
         let seconds = span_ms as f64 / 1000.0;
-        let rate = (p.master_syncs - w.syncs) as f64 / seconds;
+        let rate = (p.leader_syncs - w.syncs) as f64 / seconds;
         let stated = stated_rate(log);
         self.sync_ratio = stated.map(|stated| rate / stated);
         let refused = p.management_rate_limited - w.limited;
@@ -450,14 +450,14 @@ impl Health {
         out
     }
 
-    /// The Sync rate from the master followed over the last window against the rate it states
-    /// (1 as stated); None while not following, or before the master states its interval.
+    /// The Sync rate from the leader followed over the last window against the rate it states
+    /// (1 as stated); None while not following, or before the leader states its interval.
     pub fn sync_ratio(&self) -> Option<f64> {
         self.sync_ratio
     }
 
     /// Whether the event log takes `event`: not when its standing alert already says it word
-    /// for word (a contested master said again each minute), nor a path-delay change, while its
+    /// for word (a contested leader said again each minute), nor a path-delay change, while its
     /// alert stands, to a delay within PATH_DELAY_LOG_STEP_NS of those already logged (a
     /// wandering Wi-Fi delay). The alert holds every one either way.
     pub fn is_news(&self, event: &ClockEvent) -> bool {
@@ -476,7 +476,7 @@ impl Health {
     }
 
     /// Whether what `event` says already stands, word for word, in its alert: a repeat (a
-    /// contested master said again each minute) that the event log need not take again.
+    /// contested leader said again each minute) that the event log need not take again.
     pub fn says_already(&self, event: &ClockEvent) -> bool {
         let (kind, _) = event.alert();
         let text = event.text();
