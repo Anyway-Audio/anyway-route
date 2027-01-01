@@ -167,7 +167,7 @@ async fn serve(
     }
 }
 
-async fn connect(local: Ipv4Addr, at: SocketAddr) -> Option<Client> {
+pub(crate) async fn connect(local: Ipv4Addr, at: SocketAddr) -> Option<Client> {
     let socket = tokio::net::TcpSocket::new_v4().ok()?;
     if !local.is_unspecified() && !at.ip().is_loopback() {
         socket.bind(SocketAddr::from((local, 0))).ok()?;

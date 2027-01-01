@@ -16,6 +16,7 @@ fn system() -> System {
             number: 2,
             patch: "version = 3\nname = \"FOH\"\noutputs = []\n".into(),
             labels: String::new(),
+            read_unix_ms: 0,
         }],
         lines: Some("format = 1\n".into()),
         sets: vec![a_set()],

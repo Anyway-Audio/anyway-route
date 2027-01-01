@@ -277,7 +277,8 @@ Choosing another engine to carry the blocks (method 3.25) gives that engine the 
 
 ## A copy for another computer
 
-The file is the way back to the same addresses when no engine of the chain is left that has the blocks:
+Where one of the computers is broken and another one runs, use "Replace a computer" on the
+[routing page](routing-page.md): it brings the blocks along. By hand, the file is the way back to the same addresses when no engine of the chain is left that has the blocks:
 a person copies it.
 
 1. On the other computer Anyway Route has run once already, so that it has a `device-id` of its own.

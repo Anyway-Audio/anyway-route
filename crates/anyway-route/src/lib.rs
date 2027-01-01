@@ -36,6 +36,7 @@ pub mod peers;
 pub mod pipewire_card;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_outputs;
+pub mod places;
 pub mod ptp_watch;
 mod reread;
 pub mod runner;

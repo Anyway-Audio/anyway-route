@@ -222,7 +222,10 @@ pub(super) fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::Anywa
     let (caps, state) = (identity.caps, core.state_bits());
     let mut keys = dnssd::AnywayKeys::new(identity.aid, caps, state, control::firmware());
     // Not written while it is 0: a computer whose place nobody took announces what it did before.
-    keys.place = core.place().number;
+    // A silent one has no place on the network: another has it.
+    if !core.is_silent_place() {
+        keys.place = core.place().number;
+    }
     keys
 }
 
@@ -243,15 +246,28 @@ pub(super) fn control_interfaces(
 
 /// `GET /listen/<origin>/<session>?channels=1,2` on the page's listener: one of the engine's own
 /// sends as a WAV without an end, for the page's `<audio>` (anyway-route's `listen`).
-pub(super) fn listen_source(listen: Arc<anyway_route::listen::Listen>) -> StreamSource {
+///
+/// And `GET /listen/system.anyway`, the system file ([`places::system_file`]): the listener has one
+/// source of answers made when they are asked for. Its page alone may read it (no other origin is let
+/// in), and it holds nothing that a controller cannot read over AES70.
+pub(super) fn listen_source(
+    listen: Arc<anyway_route::listen::Listen>,
+    (core, clock, places): (Shared, Clock, Option<PathBuf>),
+) -> StreamSource {
     use anyway_route::listen::{Refused, LISTEN_EVERY};
-    StreamSource::new("/listen/", move |rest| match listen.open(rest) {
-        Ok(mut ear) => Ok(Streamed::new("audio/wav", LISTEN_EVERY, move |out| {
-            ear.fill(out)
-        })),
-        Err(Refused::NotHere) => Err(StreamRefused::NotFound),
-        Err(why @ Refused::Busy) => Err(StreamRefused::Busy(why.said())),
-        Err(why @ Refused::NoRoom) => Err(StreamRefused::NoRoom(why.said())),
+    StreamSource::new("/listen/", move |rest| {
+        if rest == places::SYSTEM_FILE {
+            return places::system_file(&core, clock, places.as_deref())
+                .ok_or(StreamRefused::NotFound);
+        }
+        match listen.open(rest) {
+            Ok(mut ear) => Ok(Streamed::new("audio/wav", LISTEN_EVERY, move |out| {
+                ear.fill(out)
+            })),
+            Err(Refused::NotHere) => Err(StreamRefused::NotFound),
+            Err(why @ Refused::Busy) => Err(StreamRefused::Busy(why.said())),
+            Err(why @ Refused::NoRoom) => Err(StreamRefused::NoRoom(why.said())),
+        }
     })
 }
 

@@ -22,6 +22,22 @@ listed at its end.
 - **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until
   now. The device's page shows it: "Input delay", "12 ms".
 
+### Added: replace a broken computer
+
+- **"Replace a computer"**, in Sets on the page: choose the broken computer and a new one, press Replace. The new one gets the
+  name, location, sends with their addresses, routes, channel names, PTP role and Dante output blocks' place of the old
+  one, and its device ID, so the routes of all others go on. It keeps its own sound device and start options.
+- **Nobody has to have saved anything:** every engine keeps a copy of every other one, a minute old at most. "Save system" puts
+  the whole system in one file, and "Load system" reads it.
+- **Nothing that plays is stopped:** a computer with a route or more than one send is not taken as the new one, and the place of a computer
+  that still answers or sends is not given away.
+- **When the old computer comes back** it stays silent, sends nothing, and says so (alert 53, with the address of the one that
+  has its place). A person chooses "Play here" or "New identity" on it.
+- **Changed:** an engine looks for 1.5 s, at each start, whether another computer has its place, before it sends or plays. Not with
+  `--no-announce` or without DNS-SD.
+- **Not changed by it:** a list of trusted PTP leaders that names the old computer's clock. Change it by hand.
+- **New over AES70:** GetPlace, TakePlace, GetPlaceState and SetPlacePlays (AnywayRoutes 3.6 to 3.9), device states 5 to 7, alert 53.
+
 ### Added: Ready check
 
 - **"Ready check"**, beside "Sets" on the page, answers "Ready for the show?" from what all devices say: every route plays,

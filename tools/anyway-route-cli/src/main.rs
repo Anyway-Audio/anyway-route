@@ -90,6 +90,7 @@ mod args;
 mod names;
 mod nmos_start;
 mod paths;
+mod places;
 mod serve;
 mod session;
 mod sound;
@@ -266,6 +267,8 @@ enum Ended {
     /// The named interface's address changed to this: the engine is started again on it. In
     /// read-only mode, with the patch it held, which no file keeps.
     Readdressed(Ipv4Addr, Option<Box<Patch>>),
+    /// The place of this computer changed: the engine is started again, in it or silent.
+    Replaced,
 }
 
 /// What carries from one engine's run to the next, within one program.
@@ -290,6 +293,8 @@ struct Program {
     auto: bool,
     /// Chosen again by the session that ended (auto): the interface to follow from now on.
     rechosen: Option<String>,
+    /// The place of this computer, and who else has it.
+    here: places::Here,
 }
 
 impl Program {
@@ -399,6 +404,7 @@ fn run(mut run: Run) -> Result<(), Line> {
         interfaces_from: run.interfaces_from.clone(),
         auto: run.interface == InterfaceArg::Auto,
         rechosen: None,
+        here: places::Here::default(),
     };
     if run.interface == InterfaceArg::Auto {
         match choose_interface(run.wait_interface, &program)? {
@@ -416,8 +422,17 @@ fn run(mut run: Run) -> Result<(), Line> {
                 None => return Ok(()),
             },
         };
+        places::before_start(&run, &mut program, at);
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
+            Ended::Replaced => {
+                output::line(
+                    To::Out,
+                    "the place of this computer changed; starting the engine again",
+                );
+                program.notify.status("starting again: its place changed");
+                address = Some(at);
+            }
             Ended::Readdressed(to, patch) => {
                 if let Some(name) = program.rechosen.take() {
                     run.interface = InterfaceArg::Name(name);
