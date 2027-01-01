@@ -1253,14 +1253,14 @@ async function main() {
       (await browser.evaluate(`document.querySelectorAll('#matrix th.rh.hl[data-trace]').length === 1 && [...document.querySelectorAll('#matrix td.lit')].some((td) => td.closest('tr').querySelector('th.rh').dataset.row === ${JSON.stringify(deskRow)})`)),
     `a trace from a row name: the core's what, Starts then 1 · …, the row's cells lit (${JSON.stringify(rowTrace)})`,
   );
-  // Each step of the trace says its own level: what the card gives is silent here, and what a
-  // sound device opened directly plays is not measured (never "silent").
+  // Each step of the trace says its own level: what the card gives is silent here, and so is what
+  // the sound device, opened directly, plays of it.
   const stepLevels = await until("the trace's levels", async () => {
     const l = await browser.evaluate(`[...document.querySelectorAll('#trace [data-level-of]')].map((n) => [n.dataset.levelOf[0], n.textContent])`);
     return l.some(([k, t]) => k === "s" && t === "level silent") && l.some(([k, t]) => k === "i" && t === "level silent") && l;
   });
   ok(
-    stepLevels.filter(([k]) => k === "p").every(([, t]) => t === "level not measured") && stepLevels.some(([k, t]) => k === "o" && t === "level silent"),
+    stepLevels.filter(([k]) => k === "p").every(([, t]) => t === "level silent") && stepLevels.some(([k]) => k === "p") && stepLevels.some(([k, t]) => k === "o" && t === "level silent"),
     `each step of a trace says its level, live (${JSON.stringify(stepLevels)})`,
   );
   await browser.evaluate(`document.getElementById('trace-close').click()`);
