@@ -248,6 +248,18 @@ match d.home tools/anyway-route-cli/page/page.mjs 2 -- a field of the code: a Da
 match p.add.home tools/anyway-route-cli/page/page.mjs 1 -- a field of the code: a Dante block's home, no host name
 match d.home tools/anyway-route-cli/page/page.mjs.gz 2 -- a field of the code: a Dante block's home, no host name
 match p.add.home tools/anyway-route-cli/page/page.mjs.gz 1 -- a field of the code: a Dante block's home, no host name
+match both.home crates/anyway-route/src/join/work.rs 1 -- a field of the code: the home network of a join, no host name
+match j.home crates/anyway-route-core/src/join/document.rs 3 -- a field of the code: the home network of a join, no host name
+match j.home crates/anyway-route/src/join/work.rs 1 -- a field of the code: the home network of a join, no host name
+match join.home crates/anyway-route-core/src/join/document.rs 1 -- a field of the code: the home network of a join, no host name
+match join.home crates/anyway-route/src/join/work.rs 3 -- a field of the code: the home network of a join, no host name
+match judged.home crates/anyway-route/src/join/work.rs 2 -- a field of the code: the home network of a join, no host name
+match look.home crates/anyway-route/src/join/work.rs 3 -- a field of the code: the home network of a join, no host name
+match n.home crates/anyway-route-core/src/join/words.rs 6 -- a field of the code: the home network of a join, no host name
+match seen.home crates/anyway-route/src/join/work.rs 1 -- a field of the code: the home network of a join, no host name
+match setting.home crates/anyway-route/src/join/work.rs 1 -- a field of the code: the home network of a join, no host name
+match offline.home tools/anyway-route-cli/page/anyway_control_web_bg.wasm.gz 1 -- the end of one text and the start of the next, no host name
+match offline.home tools/anyway-route-cli/page/anyway_control_web_bg.wasm 1 -- the end of one text and the start of the next, no host name
 
 # The clocks page: identities made from the documentation MAC range (RFC 7042), no device's.
 match 00-00-5e-ff-fe-00-53-01 apps/desktop/tests/clocks.mjs 2 -- a clock identity made from the documentation MAC range (RFC 7042)

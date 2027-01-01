@@ -103,7 +103,7 @@ pub(super) fn nth_group(n: u32) -> Ipv4Addr {
 }
 
 /// The first of them that is not in `taken`, counting on from a place `start` chose.
-pub(crate) fn free_group(taken: &BTreeSet<Ipv4Addr>, start: u32) -> Ipv4Addr {
+pub fn free_group(taken: &BTreeSet<Ipv4Addr>, start: u32) -> Ipv4Addr {
     let mut all = (0..GROUPS).map(|k| nth_group(start % GROUPS + k));
     all.find(|g| !taken.contains(g))
         .unwrap_or_else(|| nth_group(start))

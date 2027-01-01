@@ -1677,6 +1677,7 @@ fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
     // No labels: each channel by its number (LABELS_IN_SDP).
     let feed = Feed::Line {
         channel_names: vec!["1".into(), "2".into()],
+        passed_on: String::new(),
         channels: 2,
         shift_frames: 144,
         ssrc: line.ssrc(),
@@ -2177,6 +2178,7 @@ fn only_a_lines_name_and_channel_names_are_described_anew() {
             ssrc: 9,
             origin: Ipv4Addr::new(192, 0, 2, 1),
             channel_names: vec!["1".into(), "2".into()],
+            passed_on: String::new(),
         },
         clock: SendClock::Ptp { domain: DOMAIN },
         generation: 3,
