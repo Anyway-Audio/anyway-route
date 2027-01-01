@@ -16,7 +16,8 @@ if [ "${1:-}" = "--archive" ]; then
   [ -n "${2:-}" ] || { echo "check-release: --archive needs the .xcarchive's path" >&2; exit 2; }
   apps=$(find "$2/Products/Applications" -maxdepth 1 -name "*.app" 2>/dev/null || true)
   [ -n "$apps" ] || { echo "check-release: no app in $2/Products/Applications" >&2; exit 2; }
-  if found=$(grep -rlaF "$word" $apps); then
+  # The folder, not the apps by name: an archive's path has spaces.
+  if found=$(grep -rlaF "$word" "$2/Products/Applications"); then
     echo "check-release: the archive's app holds '$word' in:" >&2
     echo "$found" >&2
     exit 1
