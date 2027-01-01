@@ -74,6 +74,10 @@ final class ScreenModel {
     private(set) var tracedCell: (row: String, col: String)?
     private(set) var callout: (row: String, col: String, crossing: Crossing)?
     var alertsShown = false
+    /// The Alerts sheet shows "Report".
+    var reportShown = false
+    /// Kept while the app runs, so that a report made is there when the sheet is opened again.
+    @ObservationIgnored private(set) lazy var report = ReportModel(core: core)
     /// The device pages on the navigation stack.
     var devicePath: [String] = [] {
         didSet { sendShown() }

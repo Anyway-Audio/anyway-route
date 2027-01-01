@@ -53,6 +53,7 @@ pub mod pairing;
 pub mod phone;
 #[cfg(feature = "listen")]
 pub mod phone_send;
+pub mod report;
 pub mod route_view;
 pub mod search;
 pub mod sets;

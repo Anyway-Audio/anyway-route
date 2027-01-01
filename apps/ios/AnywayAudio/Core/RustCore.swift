@@ -141,6 +141,20 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func readyCheck(set: String) -> String { core.readyCheck(set: set) }
 
+    func reportEngines() -> [ReportChoice] {
+        core.reportEngines().map { ReportChoice(id: $0.id, name: $0.name, host: $0.host, why: $0.why) }
+    }
+
+    func report(ids: [String]) -> ReportDoc {
+        let made = core.report(ids: ids)
+        return ReportDoc(
+            name: made.name, text: made.text, listName: made.listName, list: made.list, head: made.head,
+            parts: made.parts.map { ReportDoc.Part(title: $0.title, text: $0.text) },
+            failed: made.failed.map { ReportDoc.Failed(name: $0.name, why: [$0.host, $0.why].filter { !$0.isEmpty }.joined(separator: " · ")) })
+    }
+
+    func reportProgress() -> String { core.reportProgress() }
+
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
     func devicesNote() -> String? { core.devicesNote() }
 

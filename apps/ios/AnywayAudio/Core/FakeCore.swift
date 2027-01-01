@@ -488,6 +488,27 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         """
     }
 
+    /// Two engines that answer and one that does not.
+    func reportEngines() -> [ReportChoice] {
+        [ReportChoice(id: "a", name: "Front of house", host: "192.0.2.1", why: ""),
+         ReportChoice(id: "b", name: "Stage box", host: "192.0.2.2", why: ""),
+         ReportChoice(id: "c", name: "Spare", host: "192.0.2.3", why: "does not answer")]
+    }
+
+    func report(ids: [String]) -> ReportDoc {
+        lock.withLock { calls.append("report \(ids.joined(separator: " "))") }
+        let head = "Anyway Route report of 2 engines of 3, format 1\n\n== Engines\nname-1 at addr-1: 12 KB\n"
+        let part = "\n######## name-1 at addr-1\nversion 0.1.0\n"
+        return ReportDoc(
+            name: "anyway-route-report-20270101212000.txt", text: head + part,
+            listName: "anyway-route-report-20270101212000-names-KEEP-PRIVATE.txt",
+            list: "name-1  Front of house\n", head: head,
+            parts: [ReportDoc.Part(title: "Front of house · 12 KB", text: part)],
+            failed: [ReportDoc.Failed(name: "Spare", why: "192.0.2.3 · does not answer")])
+    }
+
+    func reportProgress() -> String { "" }
+
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
         try record("setPortName \(device) \(output ? "out" : "in") \(index) \(name)")
     }

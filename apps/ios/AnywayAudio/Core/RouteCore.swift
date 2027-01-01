@@ -259,6 +259,11 @@ protocol RouteCore: AnyObject, Sendable {
     /// "Ready check", as its lines ([`ReadyCheck`]); `set`: the set opened last, or "". Waits
     /// for every engine: not on the main thread.
     func readyCheck(set: String) -> String
+    /// "Report": the engines it offers; the report of those of `ids`, which waits up to 20 s
+    /// for each (not on the main thread); and "N of M engines answered" while it is made.
+    func reportEngines() -> [ReportChoice]
+    func report(ids: [String]) -> ReportDoc
+    func reportProgress() -> String
     /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
     /// The line for the foot of the device list when the engines found more devices than the
@@ -339,6 +344,11 @@ extension RouteCore {
     func identify(device: String) throws(CoreError) { throw .notFound }
     func placeTaken(device: String) -> String? { nil }
     func readyCheck(set: String) -> String { "" }
+    func reportEngines() -> [ReportChoice] { [] }
+    func report(ids: [String]) -> ReportDoc {
+        ReportDoc(name: "", text: "", listName: "", list: "", head: "", parts: [], failed: [])
+    }
+    func reportProgress() -> String { "" }
     func shownAlerts(_ alerts: [AlertItem]) -> [AlertItem] { alerts }
     func shownPage(_ page: DevicePage?) -> DevicePage? { page }
     func undoOffered(_ lock: LockState) -> Bool { lock.undo }

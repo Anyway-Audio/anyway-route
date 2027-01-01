@@ -7,7 +7,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -872,11 +872,11 @@ struct Way {
     /// Cut at the phone's next change: what it asks before it passes, and it does not.
     at_change: Arc<AtomicBool>,
     /// How many of the phone's changes have come ([`changes`]).
-    changed: Arc<std::sync::atomic::AtomicUsize>,
+    changed: Arc<AtomicUsize>,
     /// This many more endpoints in every answer that lists an engine's: a large one.
-    more: Arc<std::sync::atomic::AtomicUsize>,
+    more: Arc<AtomicUsize>,
     /// The most bytes the engine's answers come through with in 100 ms; 0: no limit.
-    narrow: Arc<std::sync::atomic::AtomicUsize>,
+    narrow: Arc<AtomicUsize>,
     /// How long everything takes, in ms, each way.
     takes: Arc<std::sync::atomic::AtomicU64>,
     /// How many bytes and messages the engine has said.
@@ -2105,7 +2105,7 @@ fn no_change_is_made_late_over_real_tcp() {
 /// keep-alives: AES70 as a minimal device may speak it. It counts the connections it takes.
 struct Refuser {
     port: u16,
-    connections: Arc<std::sync::atomic::AtomicUsize>,
+    connections: Arc<AtomicUsize>,
 }
 
 impl Refuser {
@@ -4195,7 +4195,7 @@ fn sets_are_saved_on_every_engine_recalled_and_put_back() {
 /// would read them without end.
 #[test]
 fn sets_read_again_with_nothing_new_are_no_change() {
-    struct Told(Arc<std::sync::atomic::AtomicUsize>);
+    struct Told(Arc<AtomicUsize>);
     impl anyway_route_app::CoreObserver for Told {
         fn core_changed(&self) {
             self.0.fetch_add(1, Ordering::Relaxed);
@@ -5498,7 +5498,7 @@ fn the_levels_of_what_is_on_the_screen_are_followed_and_no_others() {
 /// are not read anew for it. An engine that goes is not measured, a second later at most.
 #[test]
 fn a_level_is_told_ten_times_a_second_at_most_and_draws_no_screen_anew() {
-    struct Draws(Arc<std::sync::atomic::AtomicUsize>);
+    struct Draws(Arc<AtomicUsize>);
     impl anyway_route_app::CoreObserver for Draws {
         fn core_changed(&self) {
             self.0.fetch_add(1, Ordering::Relaxed);
@@ -6184,4 +6184,101 @@ fn a_computer_whose_place_another_has_is_said_to_the_phone() {
     // Where its web page is, to go to; "" when it says none.
     until("it is said", || core.place_taken(id.clone()).is_some());
     assert_eq!(core.place_taken("nobody".into()), None);
+}
+
+/// "Report": every engine chosen is asked, one that makes its report is asked again, and one that
+/// gives none or does not answer is named with why.
+#[test]
+fn a_report_is_asked_of_the_engines_chosen_and_says_why_one_gave_none() {
+    use anyway_control_client::model::OcaLongBlob;
+    use anyway_control_face::wire::{ReportCodeEntry, ReportEntry};
+    use anyway_route_core::report::Refused;
+
+    let dir = Folder::new("report");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let times = asked.clone();
+    // Not there at the first call, as an engine's is while it is made.
+    lock(&face.core).reports = Some(Arc::new(move || {
+        match times.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(Refused::NotYet),
+            _ => Ok(ReportEntry {
+                format: 1,
+                cut: false,
+                text: OcaLongBlob(b"name-1 sends\n".to_vec()),
+                codes: vec![ReportCodeEntry {
+                    code: "name-1".into(),
+                    value: "Desk".into(),
+                }],
+            }),
+        }
+    }));
+    // Asks, and gives no report.
+    let none = Face::serve(&dir, "b.toml", "Old", Mode::Normal);
+    let e = editing(&face);
+    e.control.add_address("127.0.0.1", none.port);
+    let both = [face.id(), none.id()];
+    until("both are listed and read", || {
+        let listed = e.control.report_engines();
+        both.iter().all(|id| {
+            listed
+                .iter()
+                .any(|l| l.id == *id && l.why.is_empty() && !l.name.is_empty() && l.name != *id)
+        })
+    });
+    let listed = e.control.report_engines();
+    let desk = listed.iter().find(|l| l.id == face.id()).unwrap();
+    assert_eq!(
+        (desk.name.as_str(), desk.host.as_str()),
+        ("Desk", "127.0.0.1")
+    );
+
+    let steps = Mutex::new(Vec::new());
+    let file = e.control.report(
+        &both,
+        &|done, of| steps.lock().unwrap().push((done, of)),
+        "phone",
+    );
+    assert!(asked.load(Ordering::SeqCst) >= 2, "asked again");
+    assert!(
+        file.head
+            .starts_with("Anyway Route report of 1 engine of 2, format 1\n"),
+        "{}",
+        file.head
+    );
+    assert!(
+        file.parts[0].text.contains("name-1 sends\n"),
+        "{:?}",
+        file.parts
+    );
+    assert_eq!(file.failed.len(), 1);
+    assert_eq!(file.failed[0].name, "Old");
+    assert!(
+        file.failed[0]
+            .why
+            .contains("gives no report; needs an update"),
+        "{:?}",
+        file.failed
+    );
+    assert_eq!(*steps.lock().unwrap().last().unwrap(), (2, 2));
+
+    // Only those chosen are asked.
+    let one = e.control.report(&[face.id()], &|_, _| {}, "phone");
+    assert!(
+        one.head
+            .starts_with("Anyway Route report of 1 engine of 1,"),
+        "{}",
+        one.head
+    );
+
+    let id = none.id();
+    none.gone();
+    until("it is gone", || {
+        e.control
+            .report_engines()
+            .iter()
+            .any(|l| l.id == id && l.why == "does not answer")
+    });
+    let file = e.control.report(&both, &|_, _| {}, "phone");
+    assert_eq!(file.failed[0].why, "does not answer");
 }

@@ -4,6 +4,7 @@
 // The screen "Report" (page/report.mjs), without a browser: node --test page/tests
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { stringBytes } from "../page.mjs";
 import { askReport, makeFile, numbering, readReport, reportScreen } from "../report.mjs";
@@ -81,4 +82,9 @@ test("one press asks all engines that are ticked, and names those that gave none
   const rows = [];
   s.nodes(s.data(""), { ...parts, steps: (h, r) => rows.push(h, ...r.map((x) => x.slice(1))) });
   assert.deepEqual(rows, ["No report from", ["E2", "192.0.2.2 · its version gives no report; needs an update"], ["E3", "192.0.2.3 · does not answer"], ["Left", "does not answer"]]);
+});
+
+test("the file is the one the apps' shared core makes of the same parts", () => {
+  const golden = JSON.parse(readFileSync(new URL("report-golden.json", import.meta.url), "utf8"));
+  assert.deepEqual(makeFile(golden.answers, golden.made), golden.expected);
 });

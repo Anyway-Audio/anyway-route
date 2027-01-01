@@ -48,6 +48,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::report::{self, Answer, Got, ReportEngine, ReportFile};
 use anyway_control_client::generated::calls::{
     oca_device_manager, oca_identification_actuator, oca_worker,
 };
@@ -63,8 +64,8 @@ use anyway_control_face::numbers::{device as dv, engine as en, objects, roles, r
 use anyway_control_face::wire::{
     AccessEntry, AlertEntry, CheckEntry, DanteBlockEntry, DanteBlocksEntry, DanteSourceEntry,
     DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
-    LatencyEntry, OutputGroupEntry, SendStateEntry, SetEntry, SetHeadEntry, StateEntry,
-    StreamSeenEntry, TakeAnswerEntry, TakeEntry,
+    LatencyEntry, OutputGroupEntry, ReportEntry, SendStateEntry, SetEntry, SetHeadEntry,
+    StateEntry, StreamSeenEntry, TakeAnswerEntry, TakeEntry,
 };
 use anyway_control_net::controller::connect_tcp;
 use tokio::runtime::Handle;
@@ -3419,6 +3420,96 @@ impl Control {
         ready::ready(&devices, &[], &checks, waiting, set).text()
     }
 
+    /// The engines "Report" offers: each one watched that may be an engine, and why one cannot
+    /// answer.
+    pub fn report_engines(&self) -> Vec<ReportEngine> {
+        let watched = self.engines().into_iter();
+        watched
+            .filter(|w| w.engine != Some(false))
+            .map(|w| ReportEngine {
+                host: host_of(&w.id).to_string(),
+                name: match w.name.is_empty() {
+                    true => w.id.clone(),
+                    false => w.name,
+                },
+                why: match w.up {
+                    true => String::new(),
+                    false => words::NO_ANSWER_REPORT.to_string(),
+                },
+                id: w.id,
+            })
+            .collect()
+    }
+
+    /// "Report": each engine of `ids` asked for its report, [`report::AT_ONCE`] at a time, and
+    /// the answers made one file ([`report::make_file`]). `step`: how many of how many have
+    /// answered. Waits up to 20 s for an engine: call it off the main thread.
+    pub fn report(
+        &self,
+        ids: &[String],
+        step: &(dyn Fn(usize, usize) + Sync),
+        clock: &str,
+    ) -> ReportFile {
+        let listed = self.report_engines();
+        let versions: BTreeMap<String, String> = self
+            .mirrors()
+            .into_iter()
+            .map(|d| (d.id, d.version))
+            .collect();
+        let chosen: Vec<(ReportEngine, Option<Link>)> = {
+            let inner = lock(&self.inner);
+            let chosen = listed.into_iter().filter(|e| ids.contains(&e.id));
+            chosen
+                .map(|e| {
+                    let link = inner.clients.get(&e.id).filter(|_| e.why.is_empty());
+                    let link = link.cloned();
+                    (e, link)
+                })
+                .collect()
+        };
+        let of = chosen.len();
+        let mut answers: Vec<Option<Answer>> = vec![None; of];
+        let mut waiting = chosen.into_iter().enumerate();
+        let all = self.block(async {
+            let mut asked = tokio::task::JoinSet::new();
+            let mut done = 0;
+            step(done, of);
+            loop {
+                while asked.len() < report::AT_ONCE {
+                    let Some((at, (engine, link))) = waiting.next() else {
+                        break;
+                    };
+                    let version = versions.get(&engine.id).cloned().unwrap_or_default();
+                    asked.spawn(async move {
+                        let got = match link {
+                            Some(link) => ask_report(&link, &version).await,
+                            None => Err(words::NO_ANSWER_REPORT.to_string()),
+                        };
+                        let answer = Answer {
+                            name: engine.name,
+                            host: engine.host,
+                            got,
+                        };
+                        (at, answer)
+                    });
+                }
+                let Some(ended) = asked.join_next().await else {
+                    break;
+                };
+                if let Ok((at, answer)) = ended {
+                    answers[at] = Some(answer);
+                }
+                done += 1;
+                step(done, of);
+            }
+            Ok(())
+        });
+        // Nothing was asked where the core is shutting down.
+        let _ = all;
+        let answers: Vec<Answer> = answers.into_iter().flatten().collect();
+        report::make_file(&answers, now_ms(), clock)
+    }
+
     /// Engine `id` shows which computer it is, for 10 s.
     pub fn identify_now(&self, id: &str) -> Result<(), CoreError> {
         self.edit(id, "", Part::Manager, |client| async move {
@@ -4592,6 +4683,57 @@ fn listed<T>(r: Result<Option<Vec<T>>, Error>) -> Result<Vec<T>, Error> {
     match r {
         Ok(v) => Ok(v.unwrap_or_default()),
         Err(e) => soft::<()>(e).map(|_| Vec::new()),
+    }
+}
+
+/// The address of the device at `id` ("host:port", or "[v6]:port").
+fn host_of(id: &str) -> &str {
+    let place = place_in(id);
+    let host = place.rsplit_once(':').map_or(place, |(host, _)| host);
+    host.trim_start_matches('[').trim_end_matches(']')
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |s| s.as_millis() as u64)
+}
+
+/// The report of the engine at `link`, of `version` ("" when it says none): asked again while it
+/// is being made, [`report::WAIT`] in all.
+async fn ask_report(link: &Link, version: &str) -> Result<Got, String> {
+    let asked = now_ms();
+    let until = tokio::time::Instant::now() + report::WAIT;
+    loop {
+        let call = get::<ReportEntry>(objects::DEVICE, dv::GET_REPORT);
+        let said = tokio::time::timeout_at(until, answered(link, link.call(call))).await;
+        let why = match said {
+            Ok(Ok(Some(report))) => {
+                return Ok(Got {
+                    asked,
+                    answered: now_ms(),
+                    report,
+                })
+            }
+            Ok(Err(Error::Status(OcaStatus::ProcessingFailed)))
+                if tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep(report::AGAIN).await;
+                continue;
+            }
+            Ok(Err(Error::Status(OcaStatus::BadMethod | OcaStatus::NotImplemented))) => {
+                let version = match version {
+                    "" => String::new(),
+                    v => format!(" ({v})"),
+                };
+                format!("its version{version} gives no report; needs an update")
+            }
+            Ok(Err(e @ Error::Status(_))) => match refusal(e) {
+                CoreError::Refused { reason } => reason,
+                _ => words::NO_ANSWER_REPORT.to_string(),
+            },
+            _ => words::NO_ANSWER_REPORT.to_string(),
+        };
+        return Err(why);
     }
 }
 

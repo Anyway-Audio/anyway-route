@@ -97,7 +97,9 @@ struct ScreenView: View {
                 .presentationCornerRadius(0)
                 .presentationBackground(Style.background)
         }
-        .sheet(isPresented: $model.alertsShown) { AlertsSheet(model: model) }
+        .sheet(isPresented: $model.alertsShown, onDismiss: { model.reportShown = false }) {
+            if model.reportShown { ReportPage(model: model) } else { AlertsSheet(model: model) }
+        }
         .sheet(isPresented: $model.lockListShown) { LockListSheet(model: model) }
         // At the side on iPad and Mac; a sheet on the phone.
         .inspector(isPresented: Binding(get: { model.sets != nil }, set: { if !$0 { model.closeSets() } })) {
@@ -393,6 +395,7 @@ private struct AlertsSheet: View {
                 }
                 Text("Alerts clear when the fault ends.").pageText().foregroundStyle(Style.mute)
                     .padding(.vertical, Style.unit * 2)
+                Button { model.reportShown = true } label: { Text("Report").boxed() }
             }
             .padding(.horizontal, Style.margin)
             .padding(.top, Style.unit)

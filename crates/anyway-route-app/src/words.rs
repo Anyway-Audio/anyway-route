@@ -682,6 +682,9 @@ pub fn summary(all: usize, off: usize, ill: usize) -> String {
     said.join(", ")
 }
 
+/// An engine "Report" had no answer from.
+pub const NO_ANSWER_REPORT: &str = "does not answer";
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -1,0 +1,85 @@
+{
+  "made": 1798838400123,
+  "answers": [
+    {
+      "name": "FOH",
+      "host": "192.0.2.1",
+      "why": "does not answer"
+    },
+    {
+      "name": "Stage",
+      "host": "192.0.2.2",
+      "asked": 1798838399000,
+      "answered": 1798838399950,
+      "report": {
+        "cut": true,
+        "text": "name-1 hears name-2 at addr-1, 00-1D-C1-id-1, person-1, group-1\nxname-1 name-1x name-01 name-1-2 _id-1 éaddr-1 url-2 path-1 card-1 path-1\n",
+        "codes": [
+          [
+            "name-1",
+            "Stage"
+          ],
+          [
+            "name-2",
+            "舞台 Ж 🎚"
+          ],
+          [
+            "addr-1",
+            "192.0.2.2"
+          ],
+          [
+            "id-1",
+            "x"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "舞台 Ж 🎚",
+      "host": "fe80::1",
+      "asked": 951782400000,
+      "answered": 1798838399999,
+      "report": {
+        "cut": false,
+        "text": "name-1 name-10 person-1 person-1 card-3 name-2 éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\n",
+        "codes": [
+          [
+            "name-1",
+            "Stage"
+          ],
+          [
+            "name-10",
+            "FOH"
+          ],
+          [
+            "name-2",
+            "first"
+          ],
+          [
+            "name-2",
+            "tab\there\nand"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "Left",
+      "host": "",
+      "why": "its version (0.1.0) gives no report; needs an update"
+    }
+  ],
+  "expected": {
+    "head": "Anyway Route report of 2 engines of 4, format 1\nmade: 2027-01-01T21:20:00.123Z, by the clock of the page's computer, as \"asked\" and \"answered\"\nthe same code is the same name, address or identity in all parts\n\n== Engines\nname-1 at addr-1: no report: does not answer\nname-2 at addr-2: 1 KB, older log entries left out, asked 2027-01-01T21:19:59.000Z, answered 2027-01-01T21:19:59.950Z\nname-3 at addr-3: 2 KB, asked 2000-02-29T00:00:00.000Z, answered 2027-01-01T21:19:59.999Z\nname-5 at addr-4: no report: its version (0.1.0) gives no report; needs an update\n",
+    "parts": [
+      {
+        "title": "Stage · 1 KB",
+        "text": "\n######## name-2 at addr-2\nname-2 hears name-3 at addr-2, 00-1D-C1-id-1, person-1, group-1\nxname-1 name-1x name-01 name-2-2 _id-1 éaddr-2 url-1 path-1 card-1 path-1\n"
+      },
+      {
+        "title": "舞台 Ж 🎚 · 2 KB",
+        "text": "\n######## name-3 at addr-3\nname-2 name-1 person-2 person-2 card-2 name-4 éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\n"
+      }
+    ],
+    "list": "Never send this file: it says what the codes in the report stand for. It is for you alone.\nA code that is not here was kept by its engine: people, folders, sound cards, computers' own names.\n\nname-1  FOH\naddr-1  192.0.2.1\nname-2  Stage\naddr-2  192.0.2.2\nname-3  舞台 Ж 🎚\nid-1  x\naddr-3  fe80::1\nname-4  tab�here�and�\nname-5  Left\naddr-4  \n"
+  }
+}
