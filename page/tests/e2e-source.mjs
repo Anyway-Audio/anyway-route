@@ -66,7 +66,7 @@ async function one(browser, t, label, send) {
   const { until, startEngine, checker, freePort, viewport, PAGE, temp } = t;
   cable([HERE, BOX[2]], temp);
   const web = await freePort(HERE);
-  const core = 65001; // (The network is this scene's own.)
+  const core = await freePort(HERE);
   const A = await startEngine(label, ["--page", PAGE, "--ws-port", String(core), "--domain", "42", "--card", "null"], web, { name: "Console", at: HERE });
   const a = await checker(A);
   for (const output of [true, false]) for (const op of portCountPlan(a, output, 2).ops) await a.call(op.method, op.args);
