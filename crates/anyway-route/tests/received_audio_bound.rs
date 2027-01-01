@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -1544,7 +1544,10 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
     let stop = Arc::new(AtomicBool::new(false));
     let mut streams = Vec::new();
     let mut senders = Vec::new();
-    for n in 0..STORMING {
+    // The latest each sender has sent a packet, in us: a Mac says nothing of what a thread
+    // waited, and a sender woken late leaves the hole by itself.
+    let lates: [Arc<AtomicU64>; STORMING] = Default::default();
+    for (n, late) in lates.iter().enumerate() {
         let mut config = SendConfig::new(format!("anyway-route storm {n}"), CHANNELS as u16);
         config.destination = Some(Ipv4Addr::new(239, 69, 247, 130 + n as u8));
         let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
@@ -1554,9 +1557,13 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         };
         streams.push(send.stream().clone());
         let stopping = stop.clone();
+        let late = late.clone();
         senders.push(std::thread::spawn(move || {
+            // As the engine's own senders ask; refused, the lateness is allowed for below.
+            anyway_stream::realtime::promote_current_thread(1_000_000, 100_000);
             while !stopping.load(Ordering::Relaxed) {
-                send.send_next(&mut Steps);
+                let ns = send.send_next(&mut Steps).late_ns;
+                late.fetch_max(ns.max(0) as u64 / 1_000, Ordering::Relaxed);
             }
         }));
     }
@@ -1623,6 +1630,9 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         blocks.clear();
         let (mut most, mut rounds) = (0, 0);
         let waited = waits();
+        for late in &lates {
+            late.store(0, Ordering::Relaxed);
+        }
         let storm = std::time::Instant::now();
         while storm.elapsed().as_secs() < seconds {
             if storm.elapsed().as_millis() >= rounds * every_ms {
@@ -1650,7 +1660,12 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         while last.elapsed().as_millis() < 6_000 {
             most = most.max(pass(&mut runner, &mut blocks));
         }
-        let waited = waited_ms(&waited);
+        let late_ms = lates.iter().map(|l| l.load(Ordering::Relaxed)).max();
+        let late_ms = late_ms.unwrap_or(0) / 1_000;
+        let mut waited = waited_ms(&waited);
+        if cfg!(target_os = "macos") {
+            waited = waited.max(late_ms);
+        }
         let near = |s: f32, level: f32| (s - level).abs() < 0.01;
         let kept = |n: usize| {
             let frames = blocks.iter().flat_map(|(b, _)| b.as_chunks::<OUTPUTS>().0);
@@ -1662,7 +1677,8 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         println!(
             "measured: maps every {every_ms} ms for {seconds} s: {rounds} rounds, {most} feeds at \
              most, the kept outputs low for {silent_ms:?} ms; a block took {} us of processor \
-             time in the median, {} at most of {ended}; a thread waited {waited} ms",
+             time in the median, {} at most of {ended}; a thread waited {waited} ms, a sender was \
+             {late_ms} ms late",
             worked[worked.len() / 2],
             worked[worked.len() - 1],
         );
