@@ -2399,7 +2399,10 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
         let mut n = lock_node(&node);
         let may = n.limits();
         let peer = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        while n.change_rate.take(peer, 1, may, Instant::now()).is_ok() {}
+        // Taken as of a minute from now: nothing is back before the request is read, however
+        // long a held-up machine takes to send it.
+        let ahead = Instant::now() + Duration::from_secs(60);
+        while n.change_rate.take(peer, 1, may, ahead).is_ok() {}
     }
     let (status, body) = http(at, &one(20)).await;
     assert_eq!(status, 503);
