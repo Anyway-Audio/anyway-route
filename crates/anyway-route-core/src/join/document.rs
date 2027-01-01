@@ -92,6 +92,8 @@ pub struct Crossing {
     pub group: Ipv4Addr,
     pub port: u16,
     pub ssrc: u32,
+    /// The name of the device that sends it, as last known.
+    pub device: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -174,6 +176,8 @@ struct CrossingText {
     group: Ipv4Addr,
     port: u16,
     ssrc: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    device: String,
 }
 
 /// Why a file does not give a document.
@@ -270,6 +274,7 @@ impl Document {
             group: c.group,
             port: c.port,
             ssrc: c.ssrc,
+            device: c.device.clone(),
         };
         let text = Text {
             version: VERSION,
@@ -394,6 +399,7 @@ impl Text {
                 group: c.group,
                 port: c.port,
                 ssrc: c.ssrc,
+                device: c.device,
             };
             let twice = crossings
                 .iter()

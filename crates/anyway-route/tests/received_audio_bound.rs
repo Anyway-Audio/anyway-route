@@ -5,9 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
@@ -37,13 +38,53 @@ const OUTPUTS: usize = 64;
 /// 10 ms.
 const BLOCK: usize = 480;
 
+/// Multicast groups that no other program of these tests sends to on this computer, nor another run of
+/// this one: a receiver plays whichever sender of a group comes first, and goes over to another when that
+/// one pauses, so with two of them what is heard says nothing of the engine. A number of its own is the
+/// port that only one program can hold, for as long as it runs.
+fn own_group(last: u8) -> Ipv4Addr {
+    static OWN: OnceLock<(u8, UdpSocket)> = OnceLock::new();
+    let free = |n: u8| {
+        let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 24_100 + u16::from(n)));
+        held.ok().map(|socket| (n, socket))
+    };
+    let own = OWN.get_or_init(|| (100..200).find_map(free).expect("a group of its own"));
+    Ipv4Addr::new(239, 69, own.0, last)
+}
+
+/// The threads that send a test's streams. They end with the test, also with one that fails: else they
+/// would go on sending in the next test, to the groups that it uses itself.
+#[derive(Default)]
+struct Senders {
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Senders {
+    /// `send` sends until it is told to stop.
+    fn start(&mut self, send: impl FnOnce(&AtomicBool) + Send + 'static) {
+        let stop = self.stop.clone();
+        self.threads.push(std::thread::spawn(move || send(&stop)));
+    }
+}
+
+impl Drop for Senders {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let ended = thread.join();
+            assert!(ended.is_ok() || std::thread::panicking(), "a sender failed");
+        }
+    }
+}
+
 fn stream(n: u8, channels: u16, sample_rate: u32) -> StreamInfo {
     StreamInfo {
         name: format!("anyway-route bound {n}"),
         origin: Ipv4Addr::LOCALHOST,
         session_id: u64::from(n),
         session_version: 1,
-        destination: Ipv4Addr::new(239, 69, 247, n),
+        destination: own_group(n),
         port: 5204 + 2 * u16::from(n),
         ttl: 0,
         payload_type: 97,
@@ -366,18 +407,17 @@ fn gaps(heard: &[f32]) -> Vec<(usize, usize)> {
 fn a_change_never_silences_what_it_keeps() {
     let _turn = turn();
     let mut config = SendConfig::new("anyway-route bound tone", 8);
-    config.destination = Some(Ipv4Addr::new(239, 69, 247, 100));
+    config.destination = Some(own_group(100));
     let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
     let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
         eprintln!("cannot send on loopback here: skipped");
         return;
     };
     let tone = send.stream().clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = stop.clone();
-    let sender = std::thread::spawn(move || {
+    let mut senders = Senders::default();
+    senders.start(move |stop| {
         let mut source = Tone::new(1_000.0, -20.0, 48_000, 8);
-        while !stopping.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) {
             send.send_next(&mut source);
         }
     });
@@ -472,8 +512,7 @@ fn a_change_never_silences_what_it_keeps() {
     assert_eq!((silent_ms(&first), silent_ms(&second)), (0, 0));
     let heard = rig.hear(200);
     assert_eq!(heard.map(|o| silent_ms(&o)), [0; 4]);
-    stop.store(true, Ordering::Relaxed);
-    sender.join().unwrap();
+    drop(senders);
     rig.runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
@@ -486,18 +525,17 @@ fn a_change_never_silences_what_it_keeps() {
 fn a_session_with_no_memory_beside_the_one_that_plays_waits_for_it() {
     let _turn = turn();
     let mut config = SendConfig::new("anyway-route bound beside", 8);
-    config.destination = Some(Ipv4Addr::new(239, 69, 247, 113));
+    config.destination = Some(own_group(113));
     let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
     let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
         eprintln!("cannot send on loopback here: skipped");
         return;
     };
     let stream = send.stream().clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = stop.clone();
-    let sender = std::thread::spawn(move || {
+    let mut senders = Senders::default();
+    senders.start(move |stop| {
         let mut source = Tone::new(1_000.0, -20.0, 48_000, 8);
-        while !stopping.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) {
             send.send_next(&mut source);
         }
     });
@@ -580,8 +618,7 @@ fn a_session_with_no_memory_beside_the_one_that_plays_waits_for_it() {
     let heard = rig.hear(1_500);
     assert_eq!(heard.map(|o| silent_ms(&o)), [0, 0, 0, 1_500]);
     assert_eq!(rig.sink.feeds(), 1);
-    stop.store(true, Ordering::Relaxed);
-    sender.join().unwrap();
+    drop(senders);
     rig.runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
@@ -591,25 +628,23 @@ fn a_session_with_no_memory_beside_the_one_that_plays_waits_for_it() {
 #[test]
 fn a_join_takes_along_only_what_is_still_its_own() {
     let _turn = turn();
-    let stop = Arc::new(AtomicBool::new(false));
+    let mut senders = Senders::default();
     let mut streams = Vec::new();
-    let mut senders = Vec::new();
     for group in [111, 112] {
         let mut config = SendConfig::new(format!("anyway-route bound own {group}"), 8);
-        config.destination = Some(Ipv4Addr::new(239, 69, 247, group));
+        config.destination = Some(own_group(group));
         let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
         let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
             eprintln!("cannot send on loopback here: skipped");
             return;
         };
         streams.push(send.stream().clone());
-        let stopping = stop.clone();
-        senders.push(std::thread::spawn(move || {
+        senders.start(move |stop| {
             let mut source = Tone::new(1_000.0, -20.0, 48_000, 8);
-            while !stopping.load(Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) {
                 send.send_next(&mut source);
             }
-        }));
+        });
     }
     let join = |id: u32, stream: usize| Action::Join {
         id,
@@ -676,10 +711,7 @@ fn a_join_takes_along_only_what_is_still_its_own() {
     rig.runner.apply(&join(1, 0), rest).unwrap();
     // Output 61 is the other stream's, 62 played on, and what 61 had is room for 63.
     rig.is_silent(1_000, 1_000, [0, 0, 0, 1_000]);
-    stop.store(true, Ordering::Relaxed);
-    for sender in senders {
-        sender.join().unwrap();
-    }
+    drop(senders);
     rig.runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
@@ -1062,24 +1094,22 @@ fn random(seed: u64, steps: u64) {
     let _turn = turn();
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
 
-    let stop = Arc::new(AtomicBool::new(false));
+    let mut senders = Senders::default();
     let mut streams = Vec::new();
-    let mut senders = Vec::new();
     for stream in 0..STREAMS {
         let mut config = SendConfig::new(format!("anyway-route random {stream}"), CHANNELS as u16);
-        config.destination = Some(Ipv4Addr::new(239, 69, 247, 120 + stream as u8));
+        config.destination = Some(own_group(120 + stream as u8));
         let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
         let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
             eprintln!("cannot send on loopback here: skipped");
             return;
         };
         streams.push(send.stream().clone());
-        let stopping = stop.clone();
-        senders.push(std::thread::spawn(move || {
-            while !stopping.load(Ordering::Relaxed) {
+        senders.start(move |stop| {
+            while !stop.load(Ordering::Relaxed) {
                 send.send_next(&mut Says { stream });
             }
-        }));
+        });
     }
     // Room for two streams of one channel to all of four but one: mostly less than is asked.
     let channel = (audio_bytes(48_000, 2) - audio_bytes(48_000, 1)) as usize;
@@ -1496,10 +1526,7 @@ fn random(seed: u64, steps: u64) {
         panic!("seed {seed}, at the end: {why}\n{}", done.join("\n"));
     }
     println!("measured: seed {seed}: {steps} steps, all as the model says ({not_judged} not judged for breaks)");
-    stop.store(true, Ordering::Relaxed);
-    for sender in senders {
-        sender.join().unwrap();
-    }
+    drop(senders);
     r.runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
@@ -1541,31 +1568,29 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
     let _turn = turn();
     let from_env = std::env::var("ANYWAY_ROUTE_STORM_S").ok();
     let seconds: u64 = from_env.and_then(|v| v.parse().ok()).unwrap_or(5);
-    let stop = Arc::new(AtomicBool::new(false));
+    let mut senders = Senders::default();
     let mut streams = Vec::new();
-    let mut senders = Vec::new();
     // The latest each sender has sent a packet, in us: a Mac says nothing of what a thread
     // waited, and a sender woken late leaves the hole by itself.
     let lates: [Arc<AtomicU64>; STORMING] = Default::default();
     for (n, late) in lates.iter().enumerate() {
         let mut config = SendConfig::new(format!("anyway-route storm {n}"), CHANNELS as u16);
-        config.destination = Some(Ipv4Addr::new(239, 69, 247, 130 + n as u8));
+        config.destination = Some(own_group(130 + n as u8));
         let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
         let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
             eprintln!("cannot send on loopback here: skipped");
             return;
         };
         streams.push(send.stream().clone());
-        let stopping = stop.clone();
         let late = late.clone();
-        senders.push(std::thread::spawn(move || {
+        senders.start(move |stop| {
             // As the engine's own senders ask; refused, the lateness is allowed for below.
             anyway_stream::realtime::promote_current_thread(1_000_000, 100_000);
-            while !stopping.load(Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) {
                 let ns = send.send_next(&mut Steps).late_ns;
                 late.fetch_max(ns.max(0) as u64 / 1_000, Ordering::Relaxed);
             }
-        }));
+        });
     }
     set_buffer_limit(Profile::Small.audio_bytes() as usize);
     let sink = TestSink::new(OUTPUTS, 48_000);
@@ -1702,10 +1727,7 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         let most_ms = silent_ms.iter().copied().max().unwrap_or(0) as u64;
         assert!(most_ms <= waited, "{silent_ms:?} ms, {waited} ms waited");
     }
-    stop.store(true, Ordering::Relaxed);
-    for sender in senders {
-        sender.join().unwrap();
-    }
+    drop(senders);
     runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
@@ -1725,18 +1747,17 @@ fn salvo<const TOGETHER: usize>() -> Option<()> {
     /// The feed's way to its first sound (0.2 s) and room for a busy machine.
     const SOON_MS: usize = 300;
     let _turn = turn();
-    let stop = Arc::new(AtomicBool::new(false));
+    let mut senders = Senders::default();
     let mut config = SendConfig::new("anyway-route salvo", CHANNELS as u16);
-    config.destination = Some(Ipv4Addr::new(239, 69, 247, 140));
+    config.destination = Some(own_group(140));
     let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
     let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
         eprintln!("cannot send on loopback here: skipped");
         return Some(());
     };
     let stream = send.stream().clone();
-    let stopping = stop.clone();
-    let sender = std::thread::spawn(move || {
-        while !stopping.load(Ordering::Relaxed) {
+    senders.start(move |stop| {
+        while !stop.load(Ordering::Relaxed) {
             send.send_next(&mut Steps);
         }
     });
@@ -1833,8 +1854,7 @@ fn salvo<const TOGETHER: usize>() -> Option<()> {
             && alone[0].max(corrected[0]) < SOON_MS * 48
             && from(&back, three) == [0; TOGETHER]
     });
-    stop.store(true, Ordering::Relaxed);
-    sender.join().unwrap();
+    drop(senders);
     runner.stop_all();
     if slow.get() {
         eprintln!("{TOGETHER} streams at once are more than this machine plays in real time");
@@ -2026,30 +2046,28 @@ fn entries(outputs: &[u16]) -> Vec<MapEntry> {
 #[test]
 fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     let _turn = turn();
-    let stop = Arc::new(AtomicBool::new(false));
+    let mut senders = Senders::default();
     // One stream, announced at either of two addresses, and sent to both.
     let mut streams = Vec::new();
-    let mut senders = Vec::new();
     for (group, name) in [
         (101, "anyway-route bound moves"),
         (102, "anyway-route bound moves"),
         (103, "anyway-route bound other"),
     ] {
         let mut config = SendConfig::new(name, 8);
-        config.destination = Some(Ipv4Addr::new(239, 69, 247, group));
+        config.destination = Some(own_group(group));
         let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
         let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
             eprintln!("cannot send on loopback here: skipped");
             return;
         };
         streams.push(send.stream().clone());
-        let stopping = stop.clone();
-        senders.push(std::thread::spawn(move || {
+        senders.start(move |stop| {
             let mut source = Tone::new(1_000.0, -20.0, 48_000, 8);
-            while !stopping.load(Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) {
                 send.send_next(&mut source);
             }
-        }));
+        });
     }
     let sighting = |at: usize, frames_per_packet: u32| Sighting {
         keywords: None,
@@ -2161,10 +2179,7 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     let all = [1, 2, 5, 51, 52, 53, 54, 55, 56, 57];
     whole.settles(2_500, &all, "after a restart");
     drop(whole);
-    stop.store(true, Ordering::Relaxed);
-    for sender in senders {
-        sender.join().unwrap();
-    }
+    drop(senders);
     let _ = std::fs::remove_dir_all(&dir);
     set_buffer_limit(usize::MAX);
 }
@@ -2175,9 +2190,9 @@ fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
 #[test]
 fn a_stream_with_longer_packets_than_described_is_played() {
     let _turn = turn();
-    let stop = Arc::new(AtomicBool::new(false));
+    let mut senders = Senders::default();
     let mut config = SendConfig::new("anyway-route bound longer", 2);
-    config.destination = Some(Ipv4Addr::new(239, 69, 247, 104));
+    config.destination = Some(own_group(104));
     let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
     let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
         eprintln!("cannot send on loopback here: skipped");
@@ -2186,10 +2201,9 @@ fn a_stream_with_longer_packets_than_described_is_played() {
     let mut stream = send.stream().clone();
     assert_eq!(stream.frames_per_packet, 48);
     stream.frames_per_packet = 6;
-    let stopping = stop.clone();
-    let sender = std::thread::spawn(move || {
+    senders.start(move |stop| {
         let mut source = Tone::new(1_000.0, -20.0, 48_000, 2);
-        while !stopping.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) {
             send.send_next(&mut source);
         }
     });
@@ -2233,7 +2247,6 @@ fn a_stream_with_longer_packets_than_described_is_played() {
         let state = lock(&whole.core).state(1).cloned();
         assert!(heard, "{start}: {state:?}");
     }
-    stop.store(true, Ordering::Relaxed);
-    sender.join().unwrap();
+    drop(senders);
     let _ = std::fs::remove_dir_all(&dir);
 }

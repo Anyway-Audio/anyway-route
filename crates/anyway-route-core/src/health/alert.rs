@@ -124,6 +124,12 @@ pub enum AlertKind {
     OriginalBack,
     /// Another computer has this one's place: this one is silent until a person says otherwise.
     PlaceTaken,
+    /// Two networks joined by this computer ([`crate::join`]): no cable to the other one.
+    JoinNoCable,
+    /// Another clock leads in the network joined.
+    JoinOtherClock,
+    /// The network joined does not get the time of home.
+    JoinNotFollowed,
 }
 
 /// How the name of a sound output ends that was found by its name alone, and is not the device it
@@ -154,7 +160,7 @@ pub const FOUND_AT: &str = "Its device is found at ";
 pub const ALSO_SENDING: &str = "Also sending: ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 53] = [
+    pub const ALL: [AlertKind; 56] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -208,6 +214,9 @@ impl AlertKind {
         AlertKind::TwoOfOneName,
         AlertKind::OriginalBack,
         AlertKind::PlaceTaken,
+        AlertKind::JoinNoCable,
+        AlertKind::JoinOtherClock,
+        AlertKind::JoinNotFollowed,
     ];
 
     pub fn number(self) -> u8 {
@@ -265,6 +274,9 @@ impl AlertKind {
             AlertKind::TwoOfOneName => 51,
             AlertKind::OriginalBack => 52,
             AlertKind::PlaceTaken => 53,
+            AlertKind::JoinNoCable => 54,
+            AlertKind::JoinOtherClock => 55,
+            AlertKind::JoinNotFollowed => 56,
         }
     }
 
@@ -335,6 +347,9 @@ impl AlertKind {
             AlertKind::TwoOfOneName => "two_of_one_name",
             AlertKind::OriginalBack => "original_back",
             AlertKind::PlaceTaken => "place_taken",
+            AlertKind::JoinNoCable => "join_no_cable",
+            AlertKind::JoinOtherClock => "join_other_clock",
+            AlertKind::JoinNotFollowed => "join_not_followed",
         }
     }
 
@@ -358,7 +373,9 @@ impl AlertKind {
             | AlertKind::LineLoses
             | AlertKind::LinesFile
             | AlertKind::LinesTakenAway
-            | AlertKind::PlaceTaken => Level::Fail,
+            | AlertKind::PlaceTaken
+            | AlertKind::JoinNoCable
+            | AlertKind::JoinOtherClock => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned | AlertKind::SparePlays => Level::Info,
             _ => Level::Warn,
@@ -395,7 +412,10 @@ impl AlertKind {
             | AlertKind::StepHeld
             | AlertKind::LeaderRefused
             | AlertKind::AnotherPtp
-            | AlertKind::LineOtherClock => Area::Clock,
+            | AlertKind::LineOtherClock
+            | AlertKind::JoinNoCable
+            | AlertKind::JoinOtherClock
+            | AlertKind::JoinNotFollowed => Area::Clock,
             AlertKind::PatchRecovered
             | AlertKind::PatchUnreadable
             | AlertKind::PatchEdited
@@ -511,6 +531,9 @@ impl AlertKind {
             AlertKind::TwoOfOneName => "two devices have one name",
             AlertKind::OriginalBack => "the device that another stands in for is back",
             AlertKind::PlaceTaken => "silent: another computer has this one's place",
+            AlertKind::JoinNoCable => "no cable to the joined network",
+            AlertKind::JoinOtherClock => "another clock leads in the joined network",
+            AlertKind::JoinNotFollowed => "time not followed in the joined network",
             AlertKind::ChannelsMissing => "channels not sent",
             AlertKind::OutputAway => "silent",
             AlertKind::OutputFailed => "silent, could not be opened",

@@ -3,7 +3,7 @@
 
 //! The other network as this computer sees it: its port there, and the streams announced there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 use anyway_route_core::join::words::cannot_cross;
@@ -13,6 +13,8 @@ use anyway_stream::foot::Foot;
 use anyway_stream::net::{self, LinkKind};
 use anyway_stream::passed_on::is_passed_on;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
+
+use super::names::Devices;
 
 /// The most streams kept of the other network.
 const MOST: usize = 2048;
@@ -104,6 +106,8 @@ pub struct Heard {
 /// The streams announced in the other network, in lists of their own.
 pub struct Streams {
     browser: Browser,
+    /// None: multicast DNS could not be opened a second time there, and devices are known by address.
+    devices: Option<Devices>,
     foot: Foot,
     events: Vec<StreamEvent>,
     heard: BTreeMap<String, Heard>,
@@ -120,6 +124,7 @@ impl Streams {
     pub fn start(foot: &Foot) -> std::io::Result<Streams> {
         Ok(Streams {
             browser: Browser::start(foot.address, &Lookup::Multicast)?,
+            devices: Devices::start(foot).ok(),
             foot: foot.clone(),
             events: Vec::new(),
             heard: BTreeMap::new(),
@@ -132,6 +137,9 @@ impl Streams {
 
     /// Waits up to 50 ms, and takes in what was announced.
     pub fn poll(&mut self) {
+        if let Some(devices) = &mut self.devices {
+            devices.poll();
+        }
         // An error is said to have waited as well; what it is about comes again.
         let _ = self.browser.poll(&mut self.events);
         for event in std::mem::take(&mut self.events) {
@@ -181,11 +189,25 @@ impl Streams {
         self.heard.iter()
     }
 
-    /// How many devices announce something.
+    /// Where the devices are that announce something.
+    fn from(&self) -> BTreeSet<Ipv4Addr> {
+        self.heard.values().map(|h| h.from).collect()
+    }
+
     pub fn senders(&self) -> usize {
-        let all: std::collections::BTreeSet<Ipv4Addr> =
-            self.heard.values().map(|h| h.from).collect();
+        self.from().len()
+    }
+
+    /// How many devices are known: those, and the ones that announce a name.
+    pub fn devices(&self) -> usize {
+        let mut all = self.from();
+        all.extend(self.devices.iter().flat_map(Devices::addresses));
         all.len()
+    }
+
+    /// The name of the device at `address`, where it announces one.
+    pub fn device(&self, address: Ipv4Addr) -> Option<&str> {
+        self.devices.as_ref()?.name(address)
     }
 
     pub fn facts(&self) -> Vec<StreamFacts> {
@@ -202,7 +224,7 @@ impl Streams {
             .collect();
         all.sort_by(|a, b| (&a.from, &a.name, &a.key).cmp(&(&b.from, &b.name, &b.key)));
         // One that is announced both ways, over SAP and by RAVENNA's listing, is one.
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         all.retain(|f| {
             let s = self.heard.get(&f.key).map(|h| &h.stream);
             s.is_none_or(|s| seen.insert((s.origin, s.session_id, s.destination, s.port)))

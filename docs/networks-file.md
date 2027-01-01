@@ -20,6 +20,17 @@ It works on Linux. On macOS and Windows the page says that it does not yet.
 - **Everything else stays apart.** The engine's control, its page and its announcements are in the home network
   alone. The same names, addresses and session numbers may be in both networks.
 
+## On the page
+
+While two networks are joined the page has a tab **Networks**, with what the join does and the streams to bring over. In
+the matrix each network has its group: what came over stands under the other network and the device that sends it there,
+with "+8 ms", not under the computer that joins. Its trace has the step "Over". A device there has the name that it
+announces by DNS-SD as an AES70 or a Dante device; else its address. The computer asks for these names there, and
+announces nothing.
+
+What is wrong is an alert of the computer that joins (54 to 56, [aes70.md](aes70.md)): no cable, another clock leads
+there, time not followed there. Each ends by itself.
+
 ## When something is not right
 
 | | |
@@ -50,7 +61,7 @@ change it only while the engine is stopped, and take the checksum line out.
 | `own_id` | The computer's device ID. In a copied folder the file has no effect |
 | `[[network]]` | `uid`, `name`, `subnet`, and what was seen there: `leaders`, `devices`, `replaced`, each a list of PTP identities |
 | `[join]` | `home` and `other` (the networks' `uid`), the port's name and address, `ask` (before the other network's time jumps), `on` |
-| `[[crossing]]` | A stream brought over: `from` and `to` (the networks), its `name` at home; `stream`, `source`, `source_session` and `first` say what it is of; `session_id`, `origin`, `group`, `port` and `ssrc` are its own for good |
+| `[[crossing]]` | A stream brought over: `from` and `to` (the networks), its `name` at home; `device`, the name its sender announces there, as last known; `stream`, `source`, `source_session` and `first` say what it is of; `session_id`, `origin`, `group`, `port` and `ssrc` are its own for good |
 
 After "End join" the networks and the streams stay in the file. The same two joined again have them back.
 

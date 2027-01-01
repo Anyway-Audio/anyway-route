@@ -714,7 +714,7 @@ ol.steps .s.problem {
   font-weight: 700;
 }
 
-ol.steps .s .problem {
+ol.steps .problem {
   color: var(--red);
   font-weight: 700;
 }
@@ -1644,6 +1644,32 @@ table {
   font-size: 11px;
   margin-left: 4px;
   font-weight: 400;
+}
+
+/* Two networks joined: a network over its places and devices, and what came over from the other. */
+.matrix tr.net.loc th.rh {
+  font-size: 15px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.matrix tr.net.loc > th.rh,
+.matrix tr.net.loc > td {
+  border-bottom: 2px solid var(--rule);
+}
+
+.matrix tr.net .detail.red {
+  color: var(--red);
+}
+
+.matrix th.rh .late {
+  float: right;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+#networks-body {
+  max-width: calc(80 * var(--u));
 }
 
 .fold .detail,

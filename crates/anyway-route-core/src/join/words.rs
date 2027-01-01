@@ -4,7 +4,7 @@
 //! What is said of two networks that are joined, or about to be: facts under labels. A clock is named by
 //! its PTP identity; the page puts the device's name in its place where it knows one.
 
-use super::Row;
+use super::{FaultKind, Row};
 
 /// The names of the two networks and of this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +192,29 @@ impl Clock {
             self,
             HomesTime | OwnTime | Same(_) | HomeLost | HomeJumped(_) | StepHeld
         )
+    }
+
+    /// What is wrong, for an alert: the kind, a few words after the other network's name, and what the
+    /// alert says after it. Not what is wrong with the clock at home: that has alerts of its own.
+    pub fn fault(&self, n: &Names, port: &str) -> Option<(FaultKind, String, String)> {
+        use Clock::*;
+        let silent = format!("Sound from {} is silent", n.other);
+        let (kind, text) = match self {
+            NoCable => (FaultKind::Cable, "no cable".to_string()),
+            NoPort => (FaultKind::Cable, "no port".to_string()),
+            Better(who) | FalseName(who) => (FaultKind::Clock, format!("{who} leads")),
+            NoClock | Listening | HomeHasNoTime | NotProven | HomesTime | OwnTime | HomeLost
+            | Same(_) | Ended => return None,
+            HomeJumped(_) | StepHeld => (FaultKind::Time, "old time".to_string()),
+            Asked => (FaultKind::Time, "waiting for an answer".to_string()),
+            _ => (FaultKind::Time, "time not followed".to_string()),
+        };
+        let detail = match kind {
+            FaultKind::Cable => format!("port {port}. {silent}"),
+            FaultKind::Clock => format!("{text}. {silent}"),
+            FaultKind::Time => self.say(n, None).0,
+        };
+        Some((kind, text, detail))
     }
 
     /// The fact, and whether something is wrong. `leader`: who leads at home.

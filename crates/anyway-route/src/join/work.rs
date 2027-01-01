@@ -17,7 +17,8 @@ use anyway_route_core::join::document::{
 };
 use anyway_route_core::join::words::{self, Ask, Carried, Clock, Doubt, Look, Names, Winner};
 use anyway_route_core::join::{
-    network_name, AskFacts, CrossingFacts, Facts, JoinFacts, LookFacts, Numbered, Order, Row, Said,
+    network_name, AskFacts, CrossingFacts, Facts, Fault, FaultKind, JoinFacts, LookFacts, Numbered,
+    Order, Row, Said,
 };
 use anyway_route_core::line::{self, Line};
 use anyway_route_core::patch::free_group;
@@ -103,6 +104,8 @@ struct Work {
     look: Option<Looking>,
     led: Option<Led>,
     clock: Clock,
+    /// What is wrong with the join, and since when.
+    fault: Option<Fault>,
     led_again_ns: i64,
     streams: Option<Streams>,
     sends: SessionSends,
@@ -150,6 +153,11 @@ fn seen_of(kept: &Seen) -> NetworkSeen {
     seen.devices = clocks(&kept.devices);
     seen.replaced = clocks(&kept.replaced);
     seen
+}
+
+fn unix_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| d.as_millis() as u64)
 }
 
 fn who(port: &PortIdentity) -> String {
@@ -259,6 +267,7 @@ impl Work {
             look: None,
             led: None,
             clock: Clock::NoClock,
+            fault: None,
             led_again_ns: 0,
             streams: None,
             sends,
@@ -332,6 +341,7 @@ impl Work {
         let due = now_ns - self.facts_at_ns >= LOOK_NS;
         if due {
             self.lead(now_ns);
+            self.fault = self.fault();
         }
         self.carry(now_ns);
         if due {
@@ -629,6 +639,7 @@ impl Work {
             group: free_group(&taken, random() as u32),
             port: PORT,
             ssrc: (random() as u32).max(1),
+            device: streams.device(heard.from).unwrap_or_default().into(),
         };
         let mut doc = self.doc.clone();
         if !doc.add(crossing) {
@@ -670,6 +681,7 @@ impl Work {
             return Err("not one device sends a stream of this name".into());
         };
         (c.source, c.source_session) = (source, session);
+        c.device = streams.device(source).unwrap_or_default().into();
         let new = c.clone();
         self.save(doc)?;
         for c in self.carries.iter_mut().filter(|c| c.crossing.uid == uid) {
@@ -879,6 +891,27 @@ impl Work {
         new
     }
 
+    /// The sources' names as they are now; true: one is new.
+    fn name_sources(&mut self) -> bool {
+        let Some(streams) = &self.streams else {
+            return false;
+        };
+        let mut new = false;
+        for c in &mut self.carries {
+            let name = streams.device(c.crossing.source).unwrap_or_default();
+            if name.is_empty() || name == c.crossing.device {
+                continue;
+            }
+            c.crossing.device = name.to_string();
+            let uid = c.crossing.uid;
+            if let Some(kept) = self.doc.crossings.iter_mut().find(|k| k.uid == uid) {
+                kept.device = name.to_string();
+                new = true;
+            }
+        }
+        new
+    }
+
     fn keep_seen(&mut self, now_ns: i64) {
         // Soon after a join too: what is not kept is not known again after a crash.
         let first = self.clock.carries() && {
@@ -889,7 +922,8 @@ impl Work {
             return;
         }
         self.seen_at_ns = now_ns;
-        if self.join().is_some() && self.keep_what_was_seen() {
+        let named = self.name_sources();
+        if self.join().is_some() && (self.keep_what_was_seen() || named) {
             let doc = self.doc.clone();
             if let Err(why) = self.save(doc) {
                 self.lines.push(entry!(Error, File, "{}", line::other(why)));
@@ -923,13 +957,18 @@ impl Work {
     fn crossing_facts(&self, c: &Carry) -> CrossingFacts {
         let (_, other) = self.names();
         let (text, bad) = c.state.say(&other);
+        let of = &c.crossing;
+        let now = self.streams.as_ref().and_then(|s| s.device(of.source));
         CrossingFacts {
             uid: c.crossing.uid.to_string(),
             name: c.crossing.name.clone(),
             key: c.key().to_string(),
             first: c.crossing.first,
             channels: c.crossing.channels,
-            group: format!("{}:{}", c.crossing.group, c.crossing.port),
+            group: format!("{}:{}", of.group, of.port),
+            stream: of.stream.clone(),
+            device: now.unwrap_or(&of.device).to_string(),
+            from: of.source.to_string(),
             text,
             bad,
             other_device: matches!(c.state, Carried::OtherDevice(_)),
@@ -998,6 +1037,45 @@ impl Work {
         })
     }
 
+    /// The port in the other network: its name, and its address there.
+    fn port(&self, join: &Join) -> String {
+        match &self.led {
+            Some(led) => {
+                let foot = led.port.foot();
+                format!("{}, {}", foot.name, foot.address)
+            }
+            None => format!("{}, {}", join.port, join.address),
+        }
+    }
+
+    /// What is wrong with the join now. One of the same kind goes on since it began.
+    fn fault(&self) -> Option<Fault> {
+        let port = self.port(self.join()?);
+        let (home, other) = self.names();
+        let names = Names {
+            home: &home,
+            other: &other,
+            computer: &self.setting.computer,
+        };
+        let asked = self.led.as_ref().and_then(|led| led.asked);
+        let (kind, text, detail) = match asked {
+            Some(Question::HomeWouldLose(p)) => Clock::Better(who(&p)).fault(&names, &port),
+            _ => self.clock.fault(&names, &port),
+        }
+        .or_else(|| {
+            let also = self.led.as_ref()?.port.status().also_gives?;
+            let text = format!("{} leads too", who(&also));
+            Some((FaultKind::Clock, text.clone(), text))
+        })?;
+        let was = self.fault.as_ref().filter(|f| f.kind == kind);
+        Some(Fault {
+            kind,
+            text,
+            detail,
+            since_ms: was.map_or_else(unix_ms, |f| f.since_ms),
+        })
+    }
+
     fn join_facts(&self) -> JoinFacts {
         let (home, other) = self.names();
         let names = Names {
@@ -1019,12 +1097,14 @@ impl Work {
             ),
             Row::bad(&other, text, bad),
         ];
-        if let Some(a) = led.and_then(|l| l.announces) {
-            let accuracy = match a.clock_accuracy {
+        let accuracy = led
+            .and_then(|l| l.announces)
+            .map(|a| match a.clock_accuracy {
                 ..=0x29 => "within 1 ms",
                 0x2a | 0x2b => "within 10 ms",
                 _ => "not known",
-            };
+            });
+        if let Some(accuracy) = accuracy {
             rows.push(Row::new("Time", format!("Accuracy in {other}: {accuracy}")));
         }
         if let Some(port) = led.and_then(|l| l.also_gives) {
@@ -1035,10 +1115,7 @@ impl Work {
             rows.push(Row::bad("Also", text, true));
         }
         if let Some(join) = self.join() {
-            let foot = self.led.as_ref().map(|led| led.port.foot());
-            let at = foot.as_ref().map_or(join.address, |f| f.address);
-            let name = foot.map_or(join.port.clone(), |f| f.name);
-            rows.push(Row::new("Port", format!("{name}, {at}")));
+            rows.push(Row::new("Port", self.port(join)));
             let back = match join.ask {
                 true => "Time jump: ask first",
                 false => "Time jump: follows by itself",
@@ -1063,6 +1140,14 @@ impl Work {
             other: other.clone(),
             rows,
             asks,
+            leader: match self.clock.carries() {
+                true => leader.clone().unwrap_or_default(),
+                false => String::new(),
+            },
+            accuracy: accuracy.filter(|a| *a != "not known").unwrap_or("").into(),
+            devices: self.streams.as_ref().map_or(0, Streams::devices),
+            port: self.join().map(|j| self.port(j)).unwrap_or_default(),
+            fault: self.fault.clone(),
             make_primary: leader.filter(|_| loses).unwrap_or_default(),
         }
     }
