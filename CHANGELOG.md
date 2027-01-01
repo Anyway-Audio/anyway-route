@@ -22,6 +22,13 @@ listed at its end.
 - **GetLatencies** says it: for each send, how long after its capture its audio leaves. It answered nothing until
   now. The device's page shows it: "Input delay", "12 ms".
 
+### Changed: a device you accepted plays on
+
+- **Changed:** when a spare device stands in for a stream's own and you press "Accept this unit", it plays on when the old
+  one comes back, also after a restart. Until now the sound jumped back within a second. Alert 24 names both devices, with
+  two buttons: "Change over" and "It is right". If the accepted one falls silent, the announced one plays after 2 s.
+  An older engine that reads the patch ignores the word and does as before.
+
 ### Added: the Listen page in the apps' core
 
 - **Listen**, a page of its own for the iPhone app: a row for each channel or stereo pair that can be heard, under the

@@ -149,6 +149,10 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 /// How alert 33 ends, before the address where DNS-SD finds the subscription's device.
 pub const FOUND_AT: &str = "Its device is found at ";
 
+/// How alert 24 ends, before the address of the other one that a person may change over to: the
+/// one they accepted and the one announced both send.
+pub const ALSO_SENDING: &str = "Also sending: ";
+
 impl AlertKind {
     pub const ALL: [AlertKind; 53] = [
         AlertKind::ClockUnlocked,

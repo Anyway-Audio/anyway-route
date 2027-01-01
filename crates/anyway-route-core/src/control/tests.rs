@@ -3748,6 +3748,103 @@ fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
     }
 }
 
+/// A person accepted the one that stands in, and the one announced sends again: alert 24 gives its
+/// address, a description from there changes over, and the same press leads back.
+#[test]
+fn two_that_send_are_named_and_a_press_changes_over_and_back() {
+    use crate::health::ALSO_SENDING;
+    use crate::resolve::Heard;
+    let d = Dir::new("beside");
+    let core = open(&d);
+    let mut c = lock(&core);
+    let at = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+    let from = |n: u8| StreamInfo {
+        origin: at(n),
+        source: Some(at(n)),
+        ..stream("Pulpit")
+    };
+    let on_air = |c: &mut Core, ms: u64, secs: u64, all: &[u8]| {
+        let mut last = None;
+        for now in (ms..ms + secs * 1_000).step_by(100) {
+            let plays = |n: &u8| c.resolver_takes(1).contains(&Some(at(*n)));
+            let playing = all.iter().any(plays);
+            last = if playing { Some(now) } else { last };
+            let mut r = Report {
+                joined: true,
+                playing,
+                packet_age_ms: last.map(|t| now - t),
+                ..report([0; 4])
+            };
+            r.look.number = now;
+            r.look.paths[0] = (all.iter())
+                .map(|n| Heard {
+                    from: at(*n),
+                    packets: 100,
+                    ssrc: u32::from(*n),
+                    sequence: now as u16,
+                    timestamp: now as u32 * 48,
+                })
+                .collect();
+            c.report(now, now, 1, r);
+            c.tick(now, now);
+            c.take_actions();
+        }
+        c.resolver_takes(1)[0]
+    };
+    let told = |c: &Core| {
+        let mut all = c.health().alerts().iter();
+        let a = all.find(|a| a.kind == AlertKind::UnitReplaced)?;
+        Some(a.text.rsplit_once(ALSO_SENDING)?.1.to_string())
+    };
+    c.add(1, 1, sub(1, "Pulpit", &[(1, 1), (2, 2)], None))
+        .unwrap();
+    c.found(
+        1,
+        1,
+        Sighting {
+            keywords: None,
+            stream: from(1),
+            key: "sap 192.0.2.1 7".into(),
+            heard_from: Some(at(1)),
+            second: None,
+            addresses: Vec::new(),
+        },
+    );
+    assert_eq!(on_air(&mut c, 100, 5, &[1]), Some(at(1)));
+    on_air(&mut c, 6_000, 4, &[4]);
+    c.set_source(10_000, 10_000, 1, "Pulpit".into(), None)
+        .unwrap();
+    assert_eq!(on_air(&mut c, 10_100, 5, &[4]), Some(at(4)));
+    assert_eq!(told(&c), None);
+    let mut ms = 16_000;
+    assert_eq!(on_air(&mut c, ms, 10, &[1, 4]), Some(at(4)));
+    assert_eq!(told(&c).as_deref(), Some("192.0.2.1"));
+    c.set_source(
+        ms + 10_000,
+        ms + 10_000,
+        1,
+        "Pulpit".into(),
+        Some(from(1).to_sdp()),
+    )
+    .unwrap();
+    ms += 10_100;
+    assert_eq!(on_air(&mut c, ms, 10, &[1, 4]), Some(at(1)));
+    assert_eq!(told(&c), None);
+    // Accepted once more while the announced one is silent; then that one plays, and back again.
+    on_air(&mut c, ms + 10_000, 4, &[4]);
+    ms += 14_000;
+    c.set_source(ms, ms, 1, "Pulpit".into(), None).unwrap();
+    assert_eq!(on_air(&mut c, ms + 100, 3, &[4]), Some(at(4)));
+    assert_eq!(on_air(&mut c, ms + 3_100, 4, &[1]), Some(at(1)));
+    assert_eq!(on_air(&mut c, ms + 7_100, 4, &[1, 4]), Some(at(1)));
+    assert_eq!(told(&c).as_deref(), Some("192.0.2.4"));
+    ms += 11_100;
+    c.set_source(ms, ms, 1, "Pulpit".into(), Some(from(4).to_sdp()))
+        .unwrap();
+    assert_eq!(on_air(&mut c, ms + 100, 10, &[1, 4]), Some(at(4)));
+    assert_eq!(told(&c), None);
+}
+
 /// A device renamed in place is silent until a person takes its new name into the subscription:
 /// one press, one save, the map kept. When another name has come to the address meanwhile, the
 /// one the person saw is waited for, and nobody is played.

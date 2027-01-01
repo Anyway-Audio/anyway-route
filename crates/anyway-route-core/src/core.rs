@@ -1544,7 +1544,13 @@ impl Core {
             let taken = state
                 .and_then(|st| not_played(&s.name, st))
                 .map(String::from);
-            let replaced = state.and_then(|st| st.replaced.clone()).map(String::from);
+            let replaced = state.and_then(|st| {
+                let text = String::from(st.replaced.clone()?);
+                Some(match st.beside {
+                    Some((_, other)) => format!("{text}. {}{other}", crate::health::ALSO_SENDING),
+                    None => text,
+                })
+            });
             let shared = state.and_then(|st| st.shared.as_ref()).map(|other| {
                 let name = &s.name;
                 format!("{other} is announced at the address {name} plays from; if {name} stops, it is not played again until one of them has another address")
@@ -2564,8 +2570,8 @@ impl Core {
         if name.is_empty() {
             return Err(PatchError::EmptyName.into());
         }
-        // Alert 33 answered: a description sent from where its device is found says that this is the
-        // one meant. The patch keeps its stream; its name alone says that what plays is right.
+        // Alert 33 answered, or 24 where two send: a description sent from the other address says that
+        // this is the one meant. The patch keeps its stream; its name alone says that what plays is right.
         let found = self
             .state(id)
             .and_then(|s| s.elsewhere.or(s.beside))

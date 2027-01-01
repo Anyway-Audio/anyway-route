@@ -281,6 +281,18 @@ fn what_an_engine_asks_about_a_subscription_is_settled_by_one_press() {
         "another device may be playing: Its device is found at Stage",
     )];
     assert_eq!(of(&maybe), None);
+    // The one accepted and the one announced both send: over to the other, or it is right.
+    let both =
+        "unit replaced: check that it is the right one: 192.0.2.4 plays. Also sending: 192.0.2.7";
+    maybe.alerts = vec![ask(24, both)];
+    flag(&mut maybe, true);
+    let s = page(maybe.clone()).receives[0].settle.clone().unwrap();
+    assert_eq!((s.words, s.right), ("Change over", "It is right"));
+    assert_eq!(s.says, "to the one at 192.0.2.7");
+    assert_eq!(s.description, sdp.replace("192.0.2.4", "192.0.2.7"));
+    // No address there, or no description to change: it can be accepted still.
+    maybe.alerts = vec![ask(24, "unit replaced: Also sending: Stage")];
+    assert_eq!(of(&maybe), own("Accept this unit"));
     // Silent, and a person's word plays it.
     flag(&mut e, false);
     e.alerts = vec![ask(

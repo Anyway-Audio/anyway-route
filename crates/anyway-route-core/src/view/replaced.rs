@@ -15,12 +15,15 @@
 //!
 //! - it plays, perhaps another device that has its own's address (alert 33): a person changes over
 //!   to its own (its description, as sent from where that is found) or says that it is right (its
-//!   name alone).
+//!   name alone). The same where alert 24 ends with [`ALSO_SENDING`]: the one a person accepted and
+//!   the one announced both send.
 
 use serde::Serialize;
 
 use super::{display_name, subscriptions_of, AlertEntry, Device};
-use crate::health::{AlertKind, FOUND_AT, ROUTE_AGAIN, SAME_BY_ID, SAME_BY_SESSION, SAME_DEVICE};
+use crate::health::{
+    AlertKind, ALSO_SENDING, FOUND_AT, ROUTE_AGAIN, SAME_BY_ID, SAME_BY_SESSION, SAME_DEVICE,
+};
 
 /// Flag 1 of a subscription's state: unit replaced.
 const UNIT_REPLACED: u16 = 1;
@@ -89,7 +92,19 @@ pub fn settle(d: &Device, id: u32) -> Option<Settle> {
     if a.kind == AlertKind::UnitReplaced.number() {
         let replaced = |s: &super::StateEntry| s.endpoint == id && s.flags & UNIT_REPLACED != 0;
         let up = d.states.iter().any(replaced);
-        return up.then(|| press("Accept this unit", &sub.name, String::new()));
+        if !up {
+            return None;
+        }
+        let other = a.text.rsplit_once(ALSO_SENDING);
+        let other = other.and_then(|(_, at)| at.parse::<std::net::Ipv4Addr>().ok());
+        let over = other.and_then(|to| {
+            Some(Settle {
+                description: sent_from(&sub.adaptation, to)?,
+                right: "It is right",
+                ..press("Change over", &sub.name, format!("to the one at {to}"))
+            })
+        });
+        return over.or_else(|| Some(press("Accept this unit", &sub.name, String::new())));
     }
     if a.kind == AlertKind::MayBeAnother.number() {
         let to: std::net::Ipv4Addr = a.text.rsplit_once(FOUND_AT)?.1.parse().ok()?;
