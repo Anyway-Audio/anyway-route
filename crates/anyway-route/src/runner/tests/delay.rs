@@ -3,6 +3,8 @@
 
 //! The delay a person chose, on real sockets: measured in the samples at the output, on one path and on two.
 
+use std::sync::atomic::AtomicI64;
+
 use anyway_stream::send_session::PacketSource;
 
 use super::*;
@@ -27,6 +29,8 @@ struct Stamped {
     streams: Vec<StreamInfo>,
     model: ClockModel,
     media: MediaClock,
+    /// The latest it sent a packet, in ns: woken late, it leaves a gap that is not the engine's.
+    late_ns: Arc<AtomicI64>,
 }
 
 impl Stamped {
@@ -34,6 +38,8 @@ impl Stamped {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let late_ns = Arc::new(AtomicI64::new(0));
+        let late = late_ns.clone();
         let mut config = SendConfig::new(name, 2);
         config.destination = Some(groups[0]);
         config.port = port;
@@ -47,7 +53,7 @@ impl Stamped {
             let mut session = SendSession::open(interface, config, None, model).unwrap();
             tx.send(session.stream().clone()).unwrap();
             while !stopping.load(Ordering::Relaxed) {
-                session.send_next(&mut Stamps);
+                late.fetch_max(session.send_next(&mut Stamps).late_ns, Ordering::Relaxed);
             }
         });
         let first = rx.recv().unwrap();
@@ -64,6 +70,7 @@ impl Stamped {
                 sample_rate: RATE,
                 offset: 0,
             },
+            late_ns,
         }
     }
 
@@ -152,12 +159,16 @@ fn a_chosen_delay_is_at_the_output(name: &str, last: &[u8], port: u16) {
         "automatic: {automatic} frames, says {says}"
     );
     let end = report(&mut runner);
-    if card.latest * 10 <= LATE_MS {
+    let sent_late_ms = sender.late_ns.load(Ordering::Relaxed) / 1_000_000;
+    if card.latest * 10 <= LATE_MS && sent_late_ms < 4 {
         assert_eq!(end.counters, [0, 0, 0, 0], "{end:?}");
         let out = Card::channel(&card.out[from..], 0, 2);
         // Where the ramp begins anew the resampler rings by a seventh of the step.
         let least = out.iter().fold(1.0f32, |l, s| l.min(*s));
-        assert!(least > 0.1, "a gap: {least}");
+        assert!(
+            least > 0.1,
+            "a gap: {least}, packets {sent_late_ms} ms late"
+        );
     }
     assert_eq!(runner.take_notes(), []);
     runner.stop_all();
@@ -199,11 +210,15 @@ fn a_delay_that_is_too_short_is_said_and_plays() {
         notes[0].1.contains("the chosen delay of 1 ms is too short"),
         "{notes:?}"
     );
-    if card.latest * 10 <= LATE_MS {
+    let sent_late_ms = sender.late_ns.load(Ordering::Relaxed) / 1_000_000;
+    if card.latest * 10 <= LATE_MS && sent_late_ms < 4 {
         let out = Card::channel(&card.out[from..], 0, 2);
         // Where the ramp begins anew the resampler rings by a seventh of the step.
         let least = out.iter().fold(1.0f32, |l, s| l.min(*s));
-        assert!(least > 0.1, "a gap: {least}");
+        assert!(
+            least > 0.1,
+            "a gap: {least}, packets {sent_late_ms} ms late"
+        );
     }
     runner.stop_all();
 }
