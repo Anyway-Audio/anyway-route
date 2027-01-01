@@ -178,6 +178,39 @@ pub struct JoinFacts {
     pub asks: Option<AskFacts>,
     /// The clock at home that has to be made the primary one, by its PTP identity.
     pub make_primary: String,
+    /// Whose time the other network has now, by its PTP identity; empty: not home's.
+    pub leader: String,
+    /// How good it is there: "within 1 ms"; empty: not known.
+    pub accuracy: String,
+    /// The devices known there.
+    pub devices: usize,
+    /// The port there: its name and address.
+    pub port: String,
+    pub fault: Option<Fault>,
+}
+
+/// What is wrong with a join, for an alert of its own each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultKind {
+    /// No cable, or no port, in the other network.
+    Cable,
+    /// Another clock leads there.
+    Clock,
+    /// The time from home is not given there.
+    Time,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Fault {
+    pub kind: FaultKind,
+    /// In a few words, after the network's name: "no cable".
+    pub text: String,
+    /// What the alert says after the network's name.
+    #[serde(skip)]
+    pub detail: String,
+    /// Since when, in ms since 1970.
+    pub since_ms: u64,
 }
 
 /// A question that waits for a person.
@@ -210,6 +243,11 @@ pub struct CrossingFacts {
     pub first: u16,
     pub channels: u16,
     pub group: String,
+    /// What it is called in the other network, and the device that sends it there: its name where one is
+    /// known, and its address.
+    pub stream: String,
+    pub device: String,
+    pub from: String,
     pub text: String,
     pub bad: bool,
     /// Another device sends under the name: a person may say that it is right.

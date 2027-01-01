@@ -31,7 +31,7 @@ test("the screen is told by width at 700 and 1200 px", () => {
 });
 
 test("tabOf reads the address, a device route is no tab", () => {
-  assert.deepEqual(["", "#tree", "#clocks", "#alerts", "#nope", "#device=engine%3Aws"].map(tabOf), ["matrix", "tree", "clocks", "alerts", "matrix", "matrix"]);
+  assert.deepEqual(["", "#tree", "#clocks", "#networks", "#alerts", "#nope", "#device=engine%3Aws"].map(tabOf), ["matrix", "tree", "clocks", "networks", "alerts", "matrix", "matrix"]);
 });
 
 test("readFocus keeps a device still seen, else all devices", () => {

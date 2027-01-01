@@ -48,6 +48,7 @@
         <span><span class="mk" data-kind="unknown"></span><span data-word="page_not_confirmed">not confirmed</span></span>
         <span><span class="mk" data-kind="nosound"></span><span class="mk" data-kind="dropouts"></span><span data-word="page_fault">fault</span></span>
         <span><span class="mk" data-kind="own"></span><span data-word="page_same_device">same device</span></span>
+        <span id="over-key" hidden><b>+8 ms</b> from the other network</span>
         <span id="levels-of"></span>
       </p>
       <p class="empty" id="empty-routing" hidden>—</p>
@@ -110,6 +111,12 @@
       </table>
       <p class="tools" id="clocks-tools" hidden><button type="button" class="text" id="clocks-trust">Trust leaders</button><button type="button" class="text" id="clocks-forget"></button></p>
     </div>
+  </section>
+</div>
+<div id="view-networks" hidden>
+  <section class="block" aria-labelledby="networks-heading">
+    <h2 id="networks-heading">Networks</h2>
+    <div class="body trace" id="networks-body"></div>
   </section>
 </div>
 <div id="view-alerts" hidden>

@@ -1606,7 +1606,7 @@ impl Pass {
             core.join_mut().set_document(Some(document));
         }
         if let Some(facts) = out.facts {
-            core.join_mut().set_facts(&facts);
+            core.join_told(unix_ms(), &facts);
         }
         for line in out.lines {
             core.say(unix_ms(), 0, line);

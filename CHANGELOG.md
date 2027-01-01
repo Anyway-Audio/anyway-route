@@ -36,6 +36,9 @@ listed at its end.
   the same in both; control and discovery stay apart.
 - **Nothing is joined unasked.** Before a join the page shows both networks, their clocks, how far the other network's time
   moves, and why a join is not possible. A network that is not recognised gets nothing until a person said yes.
+- **In the matrix it stands under the other network and its own device there,** with "+8 ms", and its trace has the step
+  between the networks. While two are joined the page has a tab "Networks".
+- **Three alerts:** no cable to the other network, another clock leads there, time not followed there. Each ends by itself.
 - **A stream brought over keeps its address and numbers**, also over a restart. Without a join, nothing of it runs and no
   file is made. The file is `networks.toml` ([docs/networks-file.md](docs/networks-file.md)).
 - **Not yet:** a second computer that stands by, macOS and Windows, alerts of its own. Tried between simulated networks

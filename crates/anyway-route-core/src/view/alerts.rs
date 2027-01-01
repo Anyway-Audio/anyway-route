@@ -93,7 +93,7 @@ pub fn engine_id(d: &Device) -> String {
 /// lists of it full, 12 and 13; its DNS-SD keys not announced, 14; another with its ID, 25; what
 /// its NMOS system says, 26 to 28, and what its registry refuses, 31), its sound (32), its
 /// computer's sound outputs (35, 36 and 38) and its Dante output blocks (39 to 48), else the clock.
-/// 37 is of the patch file too.
+/// 37 is of the patch file too, and 54 to 56 are of two networks joined.
 fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
         k if crate::health::AlertKind::is_number_of_lines(k) => "Dante output blocks",
@@ -101,6 +101,7 @@ fn engine_alert_about(kind: u8) -> &'static str {
         12..=14 | 25..=28 | 31 => "network",
         32 => "sound",
         35 | 36 | 38 => "sound output",
+        54..=56 => "networks",
         _ => "clock",
     }
 }

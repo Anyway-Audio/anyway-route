@@ -1351,7 +1351,7 @@ export function readFocus(stored, devices) {
   return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
 }
 
-const TABS = Object.freeze(["matrix", "tree", "clocks", "alerts"]);
+const TABS = Object.freeze(["matrix", "tree", "clocks", "networks", "alerts"]);
 
 /** The tab a page address names; a device route (`#device=…`) is not a tab. */
 export function tabOf(hash) {
@@ -1359,7 +1359,7 @@ export function tabOf(hash) {
   return TABS.includes(h) && h !== "matrix" ? h : "matrix";
 }
 
-const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clocks", alerts: "Alerts" });
+const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clocks", networks: "Networks", alerts: "Alerts" });
 
 /**
  * A device that is not an engine, by the address its streams are announced from: what the
@@ -4510,9 +4510,15 @@ function start() {
   // The status line has one height whatever it says (page.css): it is above the matrix, and
   // must never move it under a pointer. What does not fit is cut, and whole in its title.
   let told = ["", ""];
+  let toldAt = -Infinity;
+  /** The screens of their own modules that were fetched. */
+  const own = {};
+  /** The computers that join two networks, by key, with what each says (the object "Networks"). */
+  const joins = new Map();
   /** `t`, after `strong` (a column's name). A fault of the plan stands before it. */
   const say = (t, strong = "") => {
     told = [strong, t];
+    toldAt = now();
     drawLine();
   };
   /** Where a press on LOCKED shows what can be edited: a device's page says so on each field. */
@@ -4520,12 +4526,14 @@ function start() {
   function drawLine() {
     // That it locks soon goes before what was done last.
     const soon = lockIs.quiet.startsWith("Locks in");
-    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet || (onMatrix() ? lockIs.hint : "")];
+    // A join that is broken stands there until something is done, and again a while after.
+    const broken = joins.size && !soon && now() - toldAt > 8000 ? (own.networks?.fault() ?? "") : "";
+    const [strong, t] = lockIs.bad || broken ? ["", lockIs.bad || broken] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet || (onMatrix() ? lockIs.hint : "")];
     if (ui.status.title !== strong + t || (ui.status.firstElementChild === null) !== (strong === "")) {
       ui.status.replaceChildren(...(strong ? [el("b", "", strong)] : []), t);
       ui.status.title = strong + t;
     }
-    ui.status.classList.toggle("bad", lockIs.bad !== "");
+    ui.status.classList.toggle("bad", lockIs.bad !== "" || broken !== "");
     ui.cancel.hidden = !lockIs.planned || listIn === "panel";
     const list = lockIs.planned || lockIs.failed;
     ui.more.hidden = listIn === "panel" || !list;
@@ -4641,7 +4649,7 @@ function start() {
   function rowsOf(v) {
     const ix = indexOf(v);
     const channels = (keys) => (keys ? keys.map((k) => ix.rowChannels.get(k)) : null);
-    return JSON.parse((v.focused ?? v.core).rows(JSON.stringify([...folded]))).map((r) => {
+    const list = JSON.parse((v.focused ?? v.core).rows(JSON.stringify([...folded]))).map((r) => {
       if (r.type === "location") return { type: "location", key: r.key, name: r.name, fold: channels(r.fold) };
       if (r.type === "device") {
         const d = ix.sends.get(r.device);
@@ -4653,6 +4661,8 @@ function start() {
       if (r.type === "group") return { type: "group", key: r.key, device: r.device, group, fold: channels(r.fold) };
       return { type: "channel", key: r.key, device: r.device, group, ch: ix.rowChannels.get(r.key) };
     });
+    // Two networks joined: what came over stands in a group of the other one.
+    return joins.size && own.networks ? own.networks.rows(v, list, folded, v.focused ? JSON.parse(v.focused.rows("[]")) : null) : list;
   }
 
   function routeAt(rowKey, colKey) {
@@ -4891,8 +4901,10 @@ function start() {
       r.place,
       r.located,
       r.device,
+      r.href,
+      r.bad,
       r.type === "device" ? rowDeviceHref(v, r.device) : "",
-      g ? [g.key, g.kind, g.name, g.detail, g.title, g.missing, g.shared] : 0,
+      g ? [g.key, g.kind, g.name, g.detail, g.title, g.missing, g.shared, g.late] : 0,
       r.ch ? [r.ch.key, r.ch.n, r.ch.label, r.ch.input] : 0,
     ]);
   }
@@ -5070,16 +5082,17 @@ function start() {
     const width = columns.length;
     const crossings = [];
     const kind = r.type === "location" ? "loc" : r.type;
-    const tr = el("tr", r.fold ? `${kind} folded` : kind);
+    const tr = el("tr", `${kind}${r.fold ? " folded" : ""}${r.net ? " net" : ""}`);
     const th = el("th", "rh");
     th.scope = r.type === "location" ? "rowgroup" : "row";
     if (r.type === "location") {
       th.title = r.name;
       th.append(foldButton(r.key, r.name, r.name));
+      if (r.note) th.append(noteOf(r.note, r.noteTitle, r.href, r.bad ? "detail red" : "detail"));
     } else if (r.type === "device") {
       if (r.note) {
         // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
-        th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
+        th.append(deviceName(r.name, r.href ?? rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
       } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
       th.classList.toggle("missing", r.device === NOT_FOUND);
     } else if (r.type === "group") {
@@ -5088,6 +5101,7 @@ function start() {
       if (g.detail) b.append(el("span", "detail", g.detail));
       if (g.shared) b.append(el("span", "flag", "≡"));
       th.append(b);
+      if (g.late) th.append(el("span", "late", g.late));
       tr.dataset.kind = g.kind;
     } else {
       const nm = el("button", "name label");
@@ -6064,18 +6078,52 @@ function start() {
   // Screens of their own modules, each fetched when it is first opened: "replace" (Replace a computer), "networks" (Join two networks) and "report".
   const OWN = {
     replace: ["Replace a computer", () => import("./replace.mjs").then((m) => m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length }))],
-    networks: ["Join two networks", () => import("./networks.mjs").then((m) => m.networksScreen({ el, network, inputBytes, refusalText, queueDraw }))],
+    networks: ["Join two networks", () => import("./networks.mjs").then((m) => m.networksScreen({ el, network, inputBytes, refusalText, queueDraw, joins, view: () => view }))],
     report: ["Report", () => import("./report.mjs").then((m) => m.reportScreen({ el, network, refusalText, queueDraw }))],
   };
-  const own = {};
   let ownWords = "";
+  const loadOwn = (at) => (own[at] ? Promise.resolve() : OWN[at][1]().then((s) => (own[at] ??= s)));
+  const joinAt = new Map();
+  /** Looks for them: each is asked now and then, and one that joins two more often. */
+  function lookForJoins() {
+    if (document.hidden) return;
+    for (const key of joins.keys()) if (!network.peers.has(key) && joins.delete(key)) queueDraw();
+    for (const p of network.peers.values()) {
+      const o = p.reachable ? p.findRole("Networks") : null;
+      if (o === null || now() < (joinAt.get(p.key) ?? 0)) continue;
+      joinAt.set(p.key, now() + (joins.has(p.key) ? 1500 : 10_000));
+      p.raw(o, 5, 1, 0, new Uint8Array(0)).then(
+        (b) => {
+          const facts = b.length > 2 ? JSON.parse(decodeAnswer(b, "text")) : {};
+          if (!facts.join) return joins.delete(p.key) && queueDraw();
+          const was = JSON.stringify(joins.get(p.key));
+          joins.set(p.key, facts);
+          if (was !== JSON.stringify(facts)) loadOwn("networks").then(queueDraw, () => {});
+        },
+        () => {},
+      ).catch(() => {});
+    }
+  }
+  setInterval(lookForJoins, 1000);
+  /** The tab Networks holds the screen of the join, and lets go of it when another is opened. */
+  let inNetworks = false;
+  const onNetworks = () => !deviceRoute(location.hash) && tabOf(location.hash) === "networks";
+  function drawNetworks() {
+    if (!onNetworks()) {
+      if (inNetworks && setsAt?.at === "networks") setsAt = null;
+      inNetworks = false;
+    } else if (!inNetworks || (setsAt === null && traced === null && !listOpen)) {
+      inNetworks = true;
+      openOwn("networks");
+    }
+  }
   /** `arg`: for "replace" the device ID of the computer that is chosen as the broken one. */
   function openOwn(at, arg = "") {
     traced = null;
     setsAt = { at };
     ownWords = "Loading …";
     drawTrace();
-    (own[at] ? Promise.resolve() : OWN[at][1]().then((s) => (own[at] = s))).then(
+    loadOwn(at).then(
       () => own[at].open(arg),
       () => {
         ownWords = "Not loaded: no connection to the engine of this page.";
@@ -6317,13 +6365,13 @@ function start() {
     } else if (traced !== null && view && view.core) {
       try {
         const r = JSON.parse(view.core.traceView(JSON.stringify(traced), JSON.stringify({ phone: screen === "phone" })));
-        if (r && Array.isArray(r.sections)) tv = r;
+        if (r && Array.isArray(r.sections)) tv = joins.size && own.networks ? own.networks.trace(r) : r;
       } catch {
         tv = null;
       }
     }
     const on = tv !== null;
-    const where = !on ? null : beside ? "panel" : "sheet";
+    const where = !on ? null : sets && setsAt.at === "networks" && onNetworks() ? "tab" : beside ? "panel" : "sheet";
     listIn = list ? where : null;
     for (const h of document.querySelectorAll(".trace-title")) text(h, tv?.title ?? "Trace");
     const close = sets && !["list", "ready", "report"].includes(setsAt.at) ? "All sets" : "Close";
@@ -6334,14 +6382,14 @@ function start() {
     const focused = traceEl.contains(document.activeElement) || sheetEl.contains(document.activeElement);
     if (sig !== tracedSig) {
       tracedSig = sig;
-      const body = where === "sheet" ? $("sheet-body") : $("trace-body");
+      const bodies = { sheet: $("sheet-body"), tab: $("networks-body"), panel: $("trace-body") };
+      const body = bodies[where ?? "panel"];
       // Focus inside the body goes to the same control (by index) in the new one.
       const at = document.activeElement;
       let idx = -1;
-      for (const b of [$("trace-body"), $("sheet-body")]) if (at && b.contains(at)) idx = [...b.querySelectorAll(PANEL_KEYS)].indexOf(at);
+      for (const b of Object.values(bodies)) if (at && b.contains(at)) idx = [...b.querySelectorAll(PANEL_KEYS)].indexOf(at);
       const caret = idx >= 0 && at.type === "text" ? [at.selectionStart, at.selectionEnd] : null;
-      $("trace-body").replaceChildren();
-      $("sheet-body").replaceChildren();
+      for (const b of Object.values(bodies)) b.replaceChildren();
       if (tv) body.replaceChildren(...(tv.nodes ? tv.nodes() : traceNodes(tv)));
       if (idx >= 0 && where !== null && wasIn === where) {
         const all = [...body.querySelectorAll(PANEL_KEYS)];
@@ -6779,7 +6827,8 @@ function start() {
       link.dataset.list = list;
       link.addEventListener("click", (ev) => {
         ev.preventDefault();
-        tapSaid(a.opens, link);
+        if (a.about === "networks") location.hash = "#networks";
+        else tapSaid(a.opens, link);
       });
       what.append(link);
     } else what.textContent = a.text;
@@ -6850,7 +6899,9 @@ function start() {
     document.body.classList.toggle("on-device", onDevice);
     const tab = onDevice ? "" : tabOf(location.hash);
     for (const t of TABS) ui.views[t].hidden = t !== (tab || "matrix");
-    const shape = `${screen === "phone"}|${tab}|${standing}`;
+    // Networks: while two are joined, and as long as it is open.
+    const shown = TABS.filter((t) => t !== "networks" || joins.size || t === tab);
+    const shape = `${screen === "phone"}|${tab}|${standing}|${shown.length}`;
     if (shape === tabsShape) return;
     tabsShape = shape;
     const link = (t) => {
@@ -6866,9 +6917,9 @@ function start() {
     if (screen === "phone") {
       const end = el("span", "end");
       end.append(link("alerts"), link("clocks"));
-      ui.tabs.replaceChildren(link("matrix"), link("tree"), end);
+      ui.tabs.replaceChildren(link("matrix"), link("tree"), ...(shown.includes("networks") ? [link("networks")] : []), end);
     } else {
-      ui.tabs.replaceChildren(...TABS.map(link));
+      ui.tabs.replaceChildren(...shown.map(link));
     }
   }
 
@@ -8908,6 +8959,8 @@ function start() {
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
     $("grid-key").hidden = empty;
+    const late = rowList.some((r) => r.group?.late);
+    if (late === $("over-key").hidden) $("over-key").hidden = !late;
     const { followed, of } = network.levelEngines;
     text($("levels-of"), followed < of ? `Levels of ${followed} of ${of} devices` : "");
     ui.matrix.parentElement.classList.toggle("phone-grid", small);
@@ -8923,7 +8976,7 @@ function start() {
           c.loc.name +
           (c.block ? c.block.name + (c.block.words ?? "") : ""),
       ),
-      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label + "\0" + r.ch.input : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
+      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label + "\0" + r.ch.input : [r.name, r.note ?? "", r.place ?? "", r.located ?? "", r.bad ?? ""]]),
       view.byLocation,
       view.focus,
     ]);
@@ -8946,6 +8999,7 @@ function start() {
     }
     updateMatrix(columns, rowList);
     drawStrip(columns, !empty);
+    drawNetworks();
     drawLock();
     drawTrace();
     drawOrphans(view);
