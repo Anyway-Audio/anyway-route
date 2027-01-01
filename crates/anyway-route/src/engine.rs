@@ -46,6 +46,7 @@ use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 
 use crate::discover::{Discover, DiscoveryStart};
+use crate::join::{AtHome, Joiner, Setting};
 use crate::runner::{channel_set, Runner};
 use crate::send_runner::{panic_text, SendPath};
 
@@ -647,6 +648,8 @@ struct Pass {
     /// When to open a missing input device next, and how long to wait after the next miss.
     source_at_ms: u64,
     source_backoff: Backoff,
+    /// The work of two networks joined, once there is some.
+    joiner: Option<Joiner>,
     /// What the core was last told of the link, the clock and the input device.
     link_told: Option<LinkKind>,
     /// What the core was last told of the send domain's clock, holding a short loss.
@@ -1305,6 +1308,8 @@ impl Pass {
             let patch = core.patch();
             // A Dante output block is timed as a send is, and lets the clock lead as a send does.
             let sends = patch.sends.iter().any(|s| s.enabled) || core.sends_lines();
+            // The network joined to this one has its time from here, whoever leads.
+            let sends = sends || core.join().is_joined();
             (sends, core.clock_pin())
         };
         let serves = enabled || !pin.is_auto();
@@ -1546,6 +1551,68 @@ impl Pass {
 
     /// The Dante output blocks' part of a pass: who is heard at their addresses, what their sources
     /// bring, and what each channel of them carries. Nothing at all while there is no line.
+    /// Two networks joined by this computer ([`crate::join`]): nothing at all until a person orders
+    /// something, or a join is kept.
+    fn follow_join(&mut self) {
+        let (orders, at_home) = {
+            let mut core = lock(&self.core);
+            if self.joiner.is_none() && !core.join().is_wanted() {
+                return;
+            }
+            let orders = core.join_mut().take_orders();
+            let at_home = (!orders.is_empty() || self.joiner.is_none()).then(|| {
+                let profile = core.patch().profile;
+                let lines = core.lines().and_then(|l| l.document);
+                AtHome {
+                    groups: core.groups_at_home(),
+                    most: profile
+                        .blocks()
+                        .saturating_sub(lines.map_or(0, |d| d.lines.len())),
+                }
+            });
+            (orders, at_home)
+        };
+        if self.joiner.as_ref().is_some_and(Joiner::has_ended) {
+            self.joiner = None;
+        }
+        if self.joiner.is_none() {
+            let (kept, computer) = {
+                let core = lock(&self.core);
+                (core.join().kept(), core.patch().name.clone())
+            };
+            let Some((dir, own, document)) = kept else {
+                return;
+            };
+            let setting = Setting {
+                home: self.options.interface,
+                domain: self.runner.domain(),
+                dir,
+                own,
+                computer,
+            };
+            match Joiner::start(setting, document) {
+                Ok(joiner) => self.joiner = Some(joiner),
+                // Tried again at the next pass.
+                Err(_) => return,
+            }
+        }
+        let Some(joiner) = &self.joiner else { return };
+        let out = joiner.pass(orders, at_home, self.send_ptp.clone());
+        if out.facts.is_none() && out.document.is_none() && out.lines.is_empty() {
+            return;
+        }
+        let mut core = lock(&self.core);
+        if let Some(document) = out.document {
+            core.join_mut().set_document(Some(document));
+        }
+        if let Some(facts) = out.facts {
+            core.join_mut().set_facts(&facts);
+        }
+        for line in out.lines {
+            core.say(unix_ms(), 0, line);
+        }
+    }
+
     fn follow_lines(&mut self) {
         let now_ns = local_now_ns();
         self.runner.measure_line_lateness(now_ns);
@@ -1687,6 +1754,7 @@ impl Pass {
         self.at(Part::Reports);
         self.report();
         self.follow_lines();
+        self.follow_join();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
             self.say_for(id, line.into());
@@ -1844,6 +1912,8 @@ impl Pass {
                 }
             }
         }
+        // The networks joined first: what comes over is timed by the clock here.
+        self.joiner = None;
         // Every send is withdrawn, then the sound fades out.
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.sends.stop_all())) {
             self.say(entry!(
@@ -1940,6 +2010,7 @@ impl Pass {
             guards_given: None,
             relays: Relays::default(),
             held_routes: BTreeMap::new(),
+            joiner: None,
         }
     }
 }

@@ -22,6 +22,7 @@ pub mod discover;
 pub mod engine;
 pub mod hear;
 mod input_gaps;
+mod join;
 pub mod levels;
 mod line_relays;
 pub mod listen;

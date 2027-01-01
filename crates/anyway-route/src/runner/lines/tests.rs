@@ -219,6 +219,7 @@ impl Lab {
                 shift_frames: SHIFT,
                 ssrc: 0x0123_4567,
                 origin: self.interface,
+                passed_on: String::new(),
             },
             clock: SendClock::Ptp { domain: DOMAIN },
             generation: 1,
@@ -280,6 +281,7 @@ impl Lab {
                 shift_frames,
                 ssrc,
                 origin: self.interface,
+                passed_on: String::new(),
             },
             ..first
         };
