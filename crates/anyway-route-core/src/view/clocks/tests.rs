@@ -461,7 +461,9 @@ fn among_clocks_alike_the_true_quality_decides_then_the_identity() {
     );
     let r = ranking(&[&following]);
     assert_eq!(r.ranked[0].identity, appliance.0);
-    assert!(r.others()[0].hint.contains("[aes70] enabled = true in its clock.toml"));
+    assert!(r.others()[0]
+        .hint
+        .contains("[aes70] enabled = true in its clock.toml"));
 }
 
 #[test]

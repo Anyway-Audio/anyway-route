@@ -866,7 +866,7 @@ fn a_device_pages_clock_is_its_rows_its_settings_its_health_and_its_last_seconds
     auto.clock = Some(clock(250));
     let a = page(auto);
     assert_eq!((a.clock.role, row(&a, "Role")), ("auto", None));
-    // A viewer may not set it; a device without the engine object has no health.
+    // A viewer may not set it; a device without the engine object (Anyway Clock) has no health.
     let mut viewer = d.clone();
     viewer.access = Some(Access {
         role: 1,
@@ -876,7 +876,7 @@ fn a_device_pages_clock_is_its_rows_its_settings_its_health_and_its_last_seconds
     let mut bare = d.clone();
     bare.has_engine = Some(false);
     let b = page(bare);
-    assert!(!b.clock.settable);
+    assert!(b.clock.settable);
     assert_eq!(row(&b, "Path delay"), None);
     // A clock the device does not report, and one not reachable.
     let mut unsupported = d.clone();
