@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 3ed040192199a0e7 scripts/page.sh
+fnv64 528197a6985506a1 scripts/page.sh
 fnv64 c270c657828180a9 scripts/page-rustc.sh
 fnv64 46ca0574fc8a3b35 tools/anyway-route-page/Cargo.toml
 fnv64 59ee7374beb0eae7 crates/anyway-route-core/Cargo.toml
@@ -11,13 +11,15 @@ fnv64 fe420aa95540eecc crates/anyway-route-core/src/control/host.rs
 fnv64 dbec4646b27ee276 crates/anyway-route-core/src/control/host/edit.rs
 fnv64 61cf752c55877bca crates/anyway-route-core/src/control/host/engine.rs
 fnv64 c751c39acbc1b09f crates/anyway-route-core/src/control/host/entries.rs
+fnv64 2b90536ae03b0324 crates/anyway-route-core/src/control/join.rs
 fnv64 e222cfaf5aedcefa crates/anyway-route-core/src/control/levels.rs
-fnv64 2d11afb6bd3fe7b9 crates/anyway-route-core/src/control/mod.rs
+fnv64 18c86c1e85d81329 crates/anyway-route-core/src/control/mod.rs
 fnv64 080615110910a474 crates/anyway-route-core/src/control/routes.rs
 fnv64 26e7a8f4758e6b4d crates/anyway-route-core/src/control/sound.rs
-fnv64 1830ab42da6d9fb3 crates/anyway-route-core/src/control/tests.rs
+fnv64 f8e407a4fb9dd7d2 crates/anyway-route-core/src/control/tests.rs
 fnv64 959bbe0069f60d78 crates/anyway-route-core/src/control/tests/checks.rs
 fnv64 369d2610c26de706 crates/anyway-route-core/src/control/tests/dante.rs
+fnv64 39e4a2ed3878475d crates/anyway-route-core/src/control/tests/join.rs
 fnv64 341ba73786b860d2 crates/anyway-route-core/src/control/tests/not_yet.rs
 fnv64 a1913661cc140e9e crates/anyway-route-core/src/control/tests/place.rs
 fnv64 b63e2e1bc548e6dc crates/anyway-route-core/src/control/tests/routes.rs
@@ -25,10 +27,11 @@ fnv64 f2ccff1d7a2e5693 crates/anyway-route-core/src/control/tests/sets.rs
 fnv64 4db4e837a3099e5a crates/anyway-route-core/src/control/tests/sound.rs
 fnv64 cbf8775406146fd6 crates/anyway-route-core/src/control/tests/versions.rs
 fnv64 b26095fbd43b498e crates/anyway-route-core/src/control/versions.rs
-fnv64 2db7d9c1bfc39736 crates/anyway-route-core/src/core.rs
+fnv64 690e201d8cccf54d crates/anyway-route-core/src/core.rs
 fnv64 70350e3a0aede905 crates/anyway-route-core/src/core/checks.rs
 fnv64 c5f948331b1acc1e crates/anyway-route-core/src/core/delay.rs
 fnv64 f2eb9e1086c6c460 crates/anyway-route-core/src/core/identify.rs
+fnv64 273fa54e0d7811d1 crates/anyway-route-core/src/core/join.rs
 fnv64 cb64d6d5947c4dd7 crates/anyway-route-core/src/core/lines.rs
 fnv64 5d3ff40f3818ee54 crates/anyway-route-core/src/core/lines/peers.rs
 fnv64 1543f7a6b406578e crates/anyway-route-core/src/core/lines/place.rs
@@ -76,9 +79,13 @@ fnv64 71382f0f59dde7fb crates/anyway-route-core/src/health/link.rs
 fnv64 d551dcb58187a849 crates/anyway-route-core/src/health/tests.rs
 fnv64 b49eb8d491fb2e44 crates/anyway-route-core/src/history.rs
 fnv64 dc1d4a896c488fee crates/anyway-route-core/src/ident.rs
+fnv64 a4514ae4ee68225c crates/anyway-route-core/src/join.rs
+fnv64 b72f02e7fd2e2f7a crates/anyway-route-core/src/join/document.rs
+fnv64 e376862f29f3b7d1 crates/anyway-route-core/src/join/tests.rs
+fnv64 09036cad7f04c731 crates/anyway-route-core/src/join/words.rs
 fnv64 05149c881d82129a crates/anyway-route-core/src/labels.rs
 fnv64 0d116f1a7f0bc209 crates/anyway-route-core/src/levels.rs
-fnv64 00314455b3eb4817 crates/anyway-route-core/src/lib.rs
+fnv64 f096dcb4b81c8a2b crates/anyway-route-core/src/lib.rs
 fnv64 a98a1f5a3e166b19 crates/anyway-route-core/src/line.rs
 fnv64 49599396f018b55e crates/anyway-route-core/src/metrics.rs
 fnv64 bfdb2b5669877383 crates/anyway-route-core/src/metrics/tests.rs
@@ -92,7 +99,7 @@ fnv64 a0eeb16a355d6183 crates/anyway-route-core/src/nmos/tests.rs
 fnv64 d40c20046eef6066 crates/anyway-route-core/src/patch.rs
 fnv64 9ba8d4c84529b0f5 crates/anyway-route-core/src/patch/delay.rs
 fnv64 3a3536c015c06cd7 crates/anyway-route-core/src/patch/message.rs
-fnv64 13744a2bf68f1265 crates/anyway-route-core/src/patch/send.rs
+fnv64 bfb4cc42727e7439 crates/anyway-route-core/src/patch/send.rs
 fnv64 6463ca5704f0eab2 crates/anyway-route-core/src/patch/sound.rs
 fnv64 34eb20d6b8613708 crates/anyway-route-core/src/patch/subscription.rs
 fnv64 798f3f3b101cb01d crates/anyway-route-core/src/patch/take.rs
@@ -114,8 +121,8 @@ fnv64 915060167d6529e3 crates/anyway-route-core/src/resolve/tests/whose/networks
 fnv64 9922dafeee7ec266 crates/anyway-route-core/src/resolve/who.rs
 fnv64 d6f5a98e5d017c68 crates/anyway-route-core/src/running.rs
 fnv64 3c78f49f04447b50 crates/anyway-route-core/src/seeds.rs
-fnv64 05750dff3297ac28 crates/anyway-route-core/src/send_state.rs
-fnv64 a4d21868b958c86c crates/anyway-route-core/src/send_state/tests.rs
+fnv64 11b4cd8a5e36a5e7 crates/anyway-route-core/src/send_state.rs
+fnv64 4820da486ada1c94 crates/anyway-route-core/src/send_state/tests.rs
 fnv64 4b820b58e0b2339b crates/anyway-route-core/src/sets.rs
 fnv64 83f8f40bacb4c4ea crates/anyway-route-core/src/sets/tests.rs
 fnv64 50a9b0be76267915 crates/anyway-route-core/src/speakers.rs
@@ -322,19 +329,21 @@ lock zerotrie 0.2.5
 lock zerovec 0.11.9
 lock zerovec-derive 0.11.7
 lock zmij 1.0.23
-built 11e4fc7576c2b7b6 anyway_control_web.js
-built 3aa1ab1feea26495 anyway_control_web.js.gz
-built ec1cac71b7e98069 anyway_control_web_bg.wasm
-built 5afca6c835aa980d anyway_control_web_bg.wasm.gz
-built ec1e54db62d49538 anyway_control_web_rest.wasm
-built dda559b428aa72c6 anyway_control_web_rest.wasm.gz
+built 61ba173ee005b3f0 anyway_control_web.js
+built 83275ea51539da17 anyway_control_web.js.gz
+built b24ac1921537bd84 anyway_control_web_bg.wasm
+built 9171a86e8409c0b3 anyway_control_web_bg.wasm.gz
+built b73a5063acc37d93 anyway_control_web_rest.wasm
+built b0b489d3afe4761f anyway_control_web_rest.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built a0c390b54f19b1c5 favicon.svg.gz
-built b8540dc936cc224b index.html
-built 5aa20ed38232a905 index.html.gz
+built 6f3b46a220b8d18d index.html
+built a4013376321f2011 index.html.gz
+built 1606f26b4bf2c813 networks.mjs
+built f7b02c7d6978a511 networks.mjs.gz
 built d0a29492a0415ba7 page.css
 built 93061e0a0ce80fd5 page.css.gz
-built 574795a41dd1e652 page.mjs
-built 81df72f36ce30be2 page.mjs.gz
+built cfd5fe15e5bdaf40 page.mjs
+built 4450e8789622d16d page.mjs.gz
 built 9482ff907838d824 replace.mjs
 built 17456ec216922e5d replace.mjs.gz

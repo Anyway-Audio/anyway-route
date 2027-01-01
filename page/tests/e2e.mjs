@@ -36,6 +36,7 @@ import { hands } from "./e2e-hands.mjs";
 import { clearPictures, danteOut, onDemand } from "./e2e-lines.mjs";
 import { danteSource, descriptions } from "./e2e-source.mjs";
 import { replaceComputer } from "./e2e-replace.mjs";
+import { joinNetworks } from "./e2e-networks.mjs";
 import { takePictures, takes, undoes, savedSets } from "./e2e-take.mjs";
 import { readyCheck } from "./e2e-ready.mjs";
 import { versionsKnown } from "./e2e-updates.mjs";
@@ -3808,7 +3809,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), dantesource: (b) => lines(b, danteSource), sdp: (b) => lines(b, descriptions), replace: (b) => lines(b, replaceComputer), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), updates: (b) => take(b, versionsKnown), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
+    const scenes = { main, bare: bareEngines, tree: signalTree, card: virtualCard, ondemand: (b) => lines(b, onDemand), danteout: (b) => lines(b, danteOut), dantesource: (b) => lines(b, danteSource), sdp: (b) => lines(b, descriptions), replace: (b) => lines(b, replaceComputer), networks: (b) => lines(b, joinNetworks), clearpictures: (b) => lines(b, clearPictures), moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs, latency: () => latency({ startEngine, checker, until, ok, pipewire, sleep, temp }), take, undo: (b) => take(b, undoes), sets: (b) => take(b, savedSets), ready: (b) => take(b, readyCheck), updates: (b) => take(b, versionsKnown), hands: (b) => take(b, hands), crossing: (b) => take(b, crossings), takepictures: (b) => take(b, takePictures) };
     current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3863,6 +3864,9 @@ try {
   if (ISOLATED) {
     await played(function aComputerReplaced(b) {
       return lines(b, replaceComputer);
+    }, browser);
+    await played(function twoNetworksJoined(b) {
+      return lines(b, joinNetworks);
     }, browser);
   }
   browser.close();

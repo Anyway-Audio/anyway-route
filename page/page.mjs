@@ -6041,31 +6041,33 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
-  // Replace a computer: a module of its own (replace.mjs), fetched when it is first opened.
-  let replacing = null;
+  // Replace a computer, and Join two networks: each a module of its own (replace.mjs, networks.mjs),
+  // fetched when it is first opened.
+  const screens = {};
   let replaceWords = "";
   /** `broken`: the device ID of the computer that is chosen as the broken one. */
-  function openReplace(broken = "") {
+  function openReplace(broken = "", at = "replace") {
     traced = null;
-    setsAt = { at: "replace" };
+    setsAt = { at };
     replaceWords = "Loading …";
     drawTrace();
-    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
-      () => replacing.open(broken),
+    (screens[at] ? Promise.resolve() : import(`./${at}.mjs`).then((m) => (screens[at] = m[`${at}Screen`]({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
+      () => screens[at].open(broken),
       () => {
         replaceWords = "Not loaded: no connection to the engine of this page.";
         queueDraw();
       },
     );
   }
-  function replaceView() {
-    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
-    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  function replaceView(at, title) {
+    const d = screens[at]?.data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(replaceWords), title, d, sections: [], tools: [], nodes: () => setsNodes(at, d, "", false) };
   }
   /** What the panel shows of the sets, and how it is drawn (`nodes`). */
   function setsView() {
     if (setsAt.at === "ready") return readyView();
-    if (setsAt.at === "replace") return replaceView();
+    if (setsAt.at === "replace") return replaceView("replace", "Replace a computer");
+    if (setsAt.at === "networks") return replaceView("networks", "Join two networks");
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     // One that went away keeps none for now; back again, its list is read anew.
     const there = setsPeers();
@@ -6139,8 +6141,8 @@ function start() {
       return sel;
     };
     const s = setsAt;
-    if (at === "replace") {
-      if (d) replacing.nodes(d, { steps, button, tools, out });
+    if (at === "replace" || at === "networks") {
+      if (d) screens[at].nodes(d, { steps, button, tools, out });
       else out.push(el("p", "sub", replaceWords));
       return out;
     }
@@ -6173,7 +6175,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
-      tools(button("Replace a computer", () => openReplace(), "text", ""));
+      tools(button("Replace a computer", () => openReplace(), "text", ""), button("Join two networks", () => openReplace("", "networks"), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [

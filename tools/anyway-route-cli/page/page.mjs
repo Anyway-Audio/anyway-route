@@ -1199,7 +1199,7 @@ export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "1ca312bc3fb368e6";
+export const PAGE_ID = "d011fedfd0541f20";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -4564,28 +4564,29 @@ function start() {
     const d = lock.ready(view.core, [showSet, ...checksOf.keys(), ...lost].join("\n"), Uint8Array.from(bytes)).split("\n");
     return { ...waitingTrace(""), title: "Ready check", d, sections: [], tools: [], nodes: () => setsNodes("ready", d, "", false) };
   }
-  let replacing = null;
+  const screens = {};
   let replaceWords = "";
-  function openReplace(broken = "") {
+  function openReplace(broken = "", at = "replace") {
     traced = null;
-    setsAt = { at: "replace" };
+    setsAt = { at };
     replaceWords = "Loading …";
     drawTrace();
-    (replacing ? Promise.resolve() : import("./replace.mjs").then((m) => (replacing = m.replaceScreen({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
-      () => replacing.open(broken),
+    (screens[at] ? Promise.resolve() : import(`./${at}.mjs`).then((m) => (screens[at] = m[`${at}Screen`]({ el, network, inputBytes, refusalText, queueDraw, used: (p) => subscriptionsOf(p.snapshot()).length })))).then(
+      () => screens[at].open(broken),
       () => {
         replaceWords = "Not loaded: no connection to the engine of this page.";
         queueDraw();
       },
     );
   }
-  function replaceView() {
-    const d = replacing && replacing.data(mode === "locked" ? "Locked: unlock to edit" : "");
-    return { ...waitingTrace(replaceWords), title: "Replace a computer", d, sections: [], tools: [], nodes: () => setsNodes("replace", d, "", false) };
+  function replaceView(at, title) {
+    const d = screens[at]?.data(mode === "locked" ? "Locked: unlock to edit" : "");
+    return { ...waitingTrace(replaceWords), title, d, sections: [], tools: [], nodes: () => setsNodes(at, d, "", false) };
   }
   function setsView() {
     if (setsAt.at === "ready") return readyView();
-    if (setsAt.at === "replace") return replaceView();
+    if (setsAt.at === "replace") return replaceView("replace", "Replace a computer");
+    if (setsAt.at === "networks") return replaceView("networks", "Join two networks");
     if (!setsReading && now() >= setsRetryAt && setsPeers().some((p) => p.setsStale !== false)) readSets();
     const there = setsPeers();
     lock.sets("only", view.core, there.map((p) => p.key).join("\n"));
@@ -4658,8 +4659,8 @@ function start() {
       return sel;
     };
     const s = setsAt;
-    if (at === "replace") {
-      if (d) replacing.nodes(d, { steps, button, tools, out });
+    if (at === "replace" || at === "networks") {
+      if (d) screens[at].nodes(d, { steps, button, tools, out });
       else out.push(el("p", "sub", replaceWords));
       return out;
     }
@@ -4691,7 +4692,7 @@ function start() {
         d.rows.length && !small ? button("Download", downloadSets, "text", "") : null,
         small ? button("Ready check", openReady, "text", "") : button("Load", openSets, "text", none),
       );
-      tools(button("Replace a computer", () => openReplace(), "text", ""));
+      tools(button("Replace a computer", () => openReplace(), "text", ""), button("Join two networks", () => openReplace("", "networks"), "text", ""));
     } else if (at === "save") {
       const named = s.name ?? d.name;
       steps("", [
