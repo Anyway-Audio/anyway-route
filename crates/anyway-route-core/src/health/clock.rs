@@ -4,6 +4,7 @@
 //! The clock's health: its points, its events, what PTP is heard, and the alerts of them.
 
 use super::*;
+use crate::words::DETAILS_MAX;
 
 /// One point of the clock's history.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -444,7 +445,17 @@ impl Health {
         let kind = AlertKind::LeaderRefused;
         let says = match Said::leader_refused(refused) {
             Some(said) => Says::numbered(kind, said),
-            None => Says::plain(kind, &refused.join(", ")),
+            None => {
+                // More than one sentence holds.
+                let (first, rest) = refused.split_at(DETAILS_MAX.min(refused.len()));
+                let first = Said::leader_refused(first).and_then(|s| s.line());
+                let rest = rest.chunks(DETAILS_MAX).map(|c| {
+                    let all = line::joined(c.iter().map(line::id), ", ");
+                    entry!(Warn, Clock, ", {}", all)
+                });
+                let line = rest.fold(first.unwrap_or("".into()), Line::followed_by);
+                Says::line(line)
+            }
         };
         self.raise_or_say(kind, unix_ms, says, &mut out);
         out
@@ -487,12 +498,12 @@ impl Health {
 
     /// The clock role was set by a controller on another host: `detail` says to what, by whom
     /// and from where. Held ROLE_CHANGED_HOLD_MS from the next point.
-    pub fn role_changed(&mut self, unix_ms: u64, detail: String) -> Vec<Change> {
+    pub fn role_changed(&mut self, unix_ms: u64, detail: Line) -> Vec<Change> {
         self.raise_held(
             AlertKind::ClockRoleChanged,
             ROLE_CHANGED_HOLD_MS,
             unix_ms,
-            Says::plain(AlertKind::ClockRoleChanged, &detail),
+            Says::marked(AlertKind::ClockRoleChanged, detail),
         )
     }
 

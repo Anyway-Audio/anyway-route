@@ -542,7 +542,9 @@ fn a_clock_role_set_from_another_host_is_a_warning_held_an_hour() {
     run(&mut h, 0, 1, &locked(LEADER_A), &[]);
     let c = h.role_changed(
         1_700_000_002_000,
-        "pinned primary by anonymous from 192.0.2.7:50000".into(),
+        "pinned primary by anonymous from 192.0.2.7:50000"
+            .to_string()
+            .into(),
     );
     assert_eq!(raised(&c), [(AlertKind::ClockRoleChanged, 0)]);
     let a = h.alerts().last().unwrap();
@@ -1257,10 +1259,20 @@ fn a_figure_that_reads_the_same_is_no_change() {
 #[test]
 fn an_alert_without_a_number_says_so() {
     let mut h = Health::new();
-    h.stand(AlertKind::Pinned, 0, String::new());
-    h.hold(AlertKind::StreamsSeenFull, true, 0, "200".into());
-    h.hold(AlertKind::StreamsSeenFull, true, 0, "201".into());
-    h.role_changed(0, "pinned primary by anonymous".into());
+    h.stand(AlertKind::Pinned, 0, "".into());
+    h.hold(
+        AlertKind::StreamsSeenFull,
+        true,
+        0,
+        "200".to_string().into(),
+    );
+    h.hold(
+        AlertKind::StreamsSeenFull,
+        true,
+        0,
+        "201".to_string().into(),
+    );
+    h.role_changed(0, "pinned primary by anonymous".to_string().into());
     run(&mut h, 0, 30, &locked(LEADER_A), &[link(7, Fine::Missing)]);
     assert_eq!(h.alerts().len(), 4);
     assert!(h.alerts().iter().all(|a| a.said.is_none()));

@@ -453,6 +453,7 @@ fn made_up(files: &Files) -> Vec<(String, String)> {
     let all = source.english.0.iter();
     all.map(|(key, english)| {
         let made = english.replace("PTP ", "PTP-Ü & it’s ");
+        let made = made.replace(" has only ", " hat nur ");
         let made = made.replace(" still on ", " immer noch auf ");
         let same = made == *english;
         (key.clone(), if same { format!("Ü {made}") } else { made })

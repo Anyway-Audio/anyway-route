@@ -61,6 +61,17 @@ impl EngineFacts for EngineHost<'_> {
         out.extend(self.core.health().alerts().iter().map(alert_entry));
     }
 
+    fn alert_details(&self) -> Option<Vec<AlertDetailsEntry>> {
+        Some(
+            self.core
+                .health()
+                .alerts()
+                .iter()
+                .map(alert_details)
+                .collect(),
+        )
+    }
+
     fn health(&self) -> HealthEntry {
         let h = self.core.health();
         let c = h.clock_summary();

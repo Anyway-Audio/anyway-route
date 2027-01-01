@@ -794,5 +794,1316 @@
   "app_clock_phone": {
     "note": "At the foot of the clock page, about the phone the app runs on.",
     "places": []
+  },
+  "alert_as_it_is": {
+    "number": 1015,
+    "note": "What a system, a library or a file's reader says, in its own words: nothing to translate. It stands after the sentence it belongs to.",
+    "places": [
+      { "name": "words", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_silence": {
+    "number": 1016,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_sync_lost": {
+    "number": 1017,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_resyncing": {
+    "number": 1018,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_margin_low": {
+    "number": 1019,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_patch_recovered": {
+    "number": 1020,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_patch_unreadable": {
+    "number": 1021,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_changes_not_kept": {
+    "number": 1022,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_pinned": {
+    "number": 1023,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_patch_edited": {
+    "number": 1024,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_streams_seen_full": {
+    "number": 1025,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_devices_found_full": {
+    "number": 1026,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_keys_not_announced": {
+    "number": 1027,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_clock_role_changed": {
+    "number": 1028,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_address_taken": {
+    "number": 1029,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_unit_replaced": {
+    "number": 1030,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_same_device_id": {
+    "number": 1031,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_nmos_other_system": {
+    "number": 1032,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_nmos_system_ptp_domain": {
+    "number": 1033,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_nmos_slow_heartbeat": {
+    "number": 1034,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_address_shared": {
+    "number": 1035,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_patch_over_profile": {
+    "number": 1036,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_nmos_registry_refuses": {
+    "number": 1037,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_sound_given_up": {
+    "number": 1038,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_may_be_another": {
+    "number": 1039,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_channels_missing": {
+    "number": 1040,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_output_away": {
+    "number": 1041,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_output_failed": {
+    "number": 1042,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_patch_not_saved": {
+    "number": 1043,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_spare_plays": {
+    "number": 1044,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_address_shared": {
+    "number": 1045,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_receiver": {
+    "number": 1046,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_silent": {
+    "number": 1047,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_other_clock": {
+    "number": 1048,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_name_taken": {
+    "number": 1049,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_lines_file": {
+    "number": 1050,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_source": {
+    "number": 1051,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_lines_taken_away": {
+    "number": 1052,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_versions": {
+    "number": 1053,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_line_loses": {
+    "number": 1054,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_two_of_one_name": {
+    "number": 1055,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_original_back": {
+    "number": 1056,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_place_taken": {
+    "number": 1057,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_join_no_cable": {
+    "number": 1058,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_join_other_clock": {
+    "number": 1059,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_join_not_followed": {
+    "number": 1060,
+    "note": "The headline of an alert. What it is about, or why, can follow as a sentence of its own.",
+    "places": []
+  },
+  "alert_why_address_again": {
+    "number": 1061,
+    "note": "Two devices; nothing says whose the sound is.",
+    "places": [
+      { "name": "stream", "kind": "name", "again": true, "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_not_played": {
+    "number": 1062,
+    "note": "After a sentence that says why.",
+    "places": []
+  },
+  "alert_why_route_again": {
+    "number": 1063,
+    "note": "What to do: the stream is to be routed again, in the matrix.",
+    "places": []
+  },
+  "alert_why_gone": {
+    "number": 1064,
+    "note": "Two streams by their names.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_same_device": {
+    "number": 1065,
+    "note": "What to do. The button beside it takes the new name.",
+    "places": []
+  },
+  "alert_why_same_by_id": {
+    "number": 1066,
+    "note": "After \"is gone; its address is now used by\": both have one device ID.",
+    "places": []
+  },
+  "alert_why_same_by_session": {
+    "number": 1067,
+    "note": "After \"is gone; its address is now used by\": both announce one SDP session.",
+    "places": []
+  },
+  "alert_why_announced_at": {
+    "number": 1068,
+    "note": "An address and its port.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_newcomer": {
+    "number": 1069,
+    "note": "Who sends is not known yet.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "stream", "kind": "name", "again": true, "example": "Stage box" },
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_moved": {
+    "number": 1070,
+    "note": "The sender's IP address is new.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_why_left": {
+    "number": 1071,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "stream", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "alert_why_not_its": {
+    "number": 1072,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "stream", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "alert_why_another": {
+    "number": 1073,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "stream", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "alert_also_sending": {
+    "number": 1074,
+    "note": "The address of the other device that sends the same stream.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_why_shared": {
+    "number": 1075,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" },
+      { "name": "stream", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "alert_why_new_session": {
+    "number": 1076,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "at", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_why_channel_gone": {
+    "number": 1077,
+    "note": "One channel's number.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_streams_waiting": {
+    "number": 1078,
+    "note": "Announcements of streams on the network.",
+    "places": [
+      { "name": "listed", "kind": "count", "example": 3 },
+      { "name": "waiting", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_streams_waiting_more": {
+    "number": 1079,
+    "note": "Announcements of streams on the network.",
+    "places": [
+      { "name": "listed", "kind": "count", "example": 3 },
+      { "name": "waiting", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_sap_full": {
+    "number": 1080,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "sessions", "kind": "count", "example": 3 },
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_devices_found": {
+    "number": 1081,
+    "note": "Devices on the network.",
+    "places": [
+      { "name": "found", "kind": "count", "example": 3 },
+      { "name": "listed", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_devices_found_more": {
+    "number": 1082,
+    "note": "Devices on the network.",
+    "places": [
+      { "name": "found", "kind": "count", "example": 3 },
+      { "name": "listed", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_names": {
+    "number": 1083,
+    "note": "The names of the devices or outputs that the headline is about.",
+    "places": [
+      { "name": "names", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_names_more": {
+    "number": 1084,
+    "note": "The first names, and how many others there are.",
+    "places": [
+      { "name": "names", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_sound_ended": {
+    "number": 1085,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_place_seen": {
+    "number": 1086,
+    "note": "The other computer that has this one's place.",
+    "places": []
+  },
+  "alert_place_answers": {
+    "number": 1087,
+    "note": "The other computer that has this one's place.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_output_gone": {
+    "number": 1088,
+    "note": "A sound output of this computer.",
+    "places": [
+      { "name": "output", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_output_gone_alike": {
+    "number": 1089,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "output", "kind": "name", "example": "Stage box" },
+      { "name": "others", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_output_fewer": {
+    "number": 1090,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "output", "kind": "name", "example": "Stage box" },
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_output_none_chosen": {
+    "number": 1091,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "output", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_output_none_yet": {
+    "number": 1092,
+    "note": "Speakers is the name of the computer's own sound output in Route.",
+    "places": []
+  },
+  "alert_output_app_away": {
+    "number": 1093,
+    "note": "App: the virtual sound card of Anyway Route.",
+    "places": []
+  },
+  "alert_output_card_away": {
+    "number": 1094,
+    "note": "Card: the virtual sound card of Anyway Route.",
+    "places": []
+  },
+  "alert_spare_back": {
+    "number": 1095,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "output", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_profile_no_room": {
+    "number": 1096,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "memory", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_profile_no_room_more": {
+    "number": 1097,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 },
+      { "name": "memory", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_profile_part": {
+    "number": 1098,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_profile_part_more": {
+    "number": 1099,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_profile_most": {
+    "number": 1100,
+    "note": "Memory. Each name with its size.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_profile_not_played": {
+    "number": 1101,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "over", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_profile_not_played_more": {
+    "number": 1102,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "over", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_profile_not_sent": {
+    "number": 1103,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "over", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_profile_not_sent_more": {
+    "number": 1104,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "streams", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "over", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_profile_ordinary": {
+    "number": 1105,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_more": {
+    "number": 1106,
+    "note": "More of the same is not named.",
+    "places": [
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_same_route": {
+    "number": 1107,
+    "note": "What to do: a channel of a Dante output block.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_right_one": {
+    "number": 1108,
+    "note": "What to do. \"It is the right one\" is a button, \"Dante out\" a tab.",
+    "places": []
+  },
+  "alert_why_route_right": {
+    "number": 1109,
+    "note": "What to do: a channel of a Dante output block.",
+    "places": []
+  },
+  "alert_why_both": {
+    "number": 1110,
+    "note": "Two streams.",
+    "places": [
+      { "name": "a", "kind": "name", "example": "Stage box" },
+      { "name": "b", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_plays_unannounced": {
+    "number": 1111,
+    "note": "Two addresses, and a stream's name.",
+    "places": [
+      { "name": "plays", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "sends", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_unit_unknown": {
+    "number": 1112,
+    "note": "A device. The session is its SDP session's number.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_unit_device": {
+    "number": 1113,
+    "note": "A device by its ID.",
+    "places": [
+      { "name": "id", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_unit_was": {
+    "number": 1114,
+    "note": "Stands between two devices: the one that plays now, and the one of before.",
+    "places": []
+  },
+  "alert_channel": {
+    "number": 1115,
+    "note": "A channel of a Dante output block; what is said of it follows.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_no_audio": {
+    "number": 1116,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_two_named": {
+    "number": 1117,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_not_announced": {
+    "number": 1118,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_no_channel": {
+    "number": 1119,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_other_clock": {
+    "number": 1120,
+    "note": "Two clocks' identities and their PTP domains.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "leader", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "domain", "kind": "count", "example": 3 },
+      { "name": "ours", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "our_domain", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_arrives": {
+    "number": 1121,
+    "note": "Why follows.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_none_in_time": {
+    "number": 1122,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_connecting": {
+    "number": 1123,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_opening": {
+    "number": 1124,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_waits_clock": {
+    "number": 1125,
+    "note": "The PTP clock.",
+    "places": []
+  },
+  "alert_why_no_network": {
+    "number": 1126,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_needs_wire": {
+    "number": 1127,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_cannot_send": {
+    "number": 1128,
+    "note": "Why follows.",
+    "places": []
+  },
+  "alert_why_no_packet": {
+    "number": 1129,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_no_report": {
+    "number": 1130,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_no_ptp": {
+    "number": 1131,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_ptp_unkept": {
+    "number": 1132,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_no_ptp_yet": {
+    "number": 1133,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_no_lock": {
+    "number": 1134,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_noisy_lock": {
+    "number": 1135,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_cannot_receive": {
+    "number": 1136,
+    "note": "Why follows.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_too_many": {
+    "number": 1137,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_itself_block": {
+    "number": 1138,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_rate": {
+    "number": 1139,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "rate", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_format": {
+    "number": 1140,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_no_room": {
+    "number": 1141,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_why_long": {
+    "number": 1142,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "ms", "kind": "decimal", "how": "d", "example": 1333 }
+    ]
+  },
+  "alert_why_choose_10": {
+    "number": 1143,
+    "note": "A delay, chosen for the Dante output block.",
+    "places": []
+  },
+  "alert_why_long_set": {
+    "number": 1144,
+    "note": "After \"its packets are 20 ms long\".",
+    "places": []
+  },
+  "alert_why_lost": {
+    "number": 1145,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_late": {
+    "number": 1146,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "delay", "kind": "count", "example": 3 },
+      { "name": "choose", "kind": "count", "example": 3 },
+      { "name": "late", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_address_deaf": {
+    "number": 1147,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_why_goes_unknown": {
+    "number": 1148,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_line_not_sent": {
+    "number": 1149,
+    "note": "Why follows. A Dante output block, with its receiver in brackets.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_lines_not_sent": {
+    "number": 1150,
+    "note": "Why follows. Dante output blocks.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_lines_not_sent_more": {
+    "number": 1151,
+    "note": "Why follows. Dante output blocks.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_offline": {
+    "number": 1152,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_offline_full": {
+    "number": 1153,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_taken": {
+    "number": 1154,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "alert_line_intruder": {
+    "number": 1155,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "alert_line_both": {
+    "number": 1156,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_copy": {
+    "number": 1157,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_copy_waits": {
+    "number": 1158,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_channel_silent": {
+    "number": 1159,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_packets": {
+    "number": 1160,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "arrive", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_taken_over": {
+    "number": 1161,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_line_address_block": {
+    "number": 1162,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_line_address_send": {
+    "number": 1163,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_lines_most": {
+    "number": 1164,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_lines_rules": {
+    "number": 1165,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "rules", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_lines_elsewhere": {
+    "number": 1166,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_lines_unheard": {
+    "number": 1167,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_lines_old_copy": {
+    "number": 1168,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_about": {
+    "number": 1169,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "percent", "kind": "count", "example": 3 },
+      { "name": "delay", "kind": "count", "example": 3 },
+      { "name": "choose", "kind": "count", "example": 3 },
+      { "name": "late", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_about_any": {
+    "number": 1170,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "percent", "kind": "count", "example": 3 },
+      { "name": "late", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_less": {
+    "number": 1171,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "delay", "kind": "count", "example": 3 },
+      { "name": "choose", "kind": "count", "example": 3 },
+      { "name": "late", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_less_any": {
+    "number": 1172,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "late", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_leaves_late": {
+    "number": 1173,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "percent", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_leaves_late_less": {
+    "number": 1174,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_line_also_from": {
+    "number": 1175,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" },
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_lines_damaged": {
+    "number": 1176,
+    "note": "A file.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_lines_unread": {
+    "number": 1177,
+    "note": "A file.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_lines_newer": {
+    "number": 1178,
+    "note": "A file.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "version", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_removed": {
+    "number": 1179,
+    "note": "Dante output blocks.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_lines_by_document": {
+    "number": 1180,
+    "note": "After \"removed\": another computer's list of the blocks was newer.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_lines_by_another": {
+    "number": 1181,
+    "note": "After \"removed\": another computer's list of the blocks was newer.",
+    "places": []
+  },
+  "alert_line_on": {
+    "number": 1182,
+    "note": "Which Dante output blocks it is about; what is said of them follows.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_line_on_more": {
+    "number": 1183,
+    "note": "Which Dante output blocks it is about; what is said of them follows.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_why_right_one_or": {
+    "number": 1184,
+    "note": "What to do. \"It is the right one\" is a button, \"Dante out\" a tab.",
+    "places": []
+  },
+  "alert_lines_other_id": {
+    "number": 1185,
+    "note": "After \"Rack sends to the Dante devices\".",
+    "places": []
+  },
+  "alert_clocks": {
+    "number": 1186,
+    "note": "More clocks of the sentence before, where one sentence does not hold them all.",
+    "places": [
+      { "name": "clocks", "kind": "literal", "example": ["192.0.2.20"] }
+    ]
+  },
+  "alert_why_announced_two": {
+    "number": 1187,
+    "note": "Addresses and their ports.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "a", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "a_port", "kind": "count", "example": 3 },
+      { "name": "b", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "b_port", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_line_name_elsewhere": {
+    "number": 1188,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_line_names_two": {
+    "number": 1189,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "a", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "b", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_lines_copy_used": {
+    "number": 1190,
+    "note": "After a file that cannot be read.",
+    "places": []
+  },
+  "alert_lines_not_saved": {
+    "number": 1191,
+    "note": "Why follows.",
+    "places": []
+  },
+  "alert_lines_after_restart": {
+    "number": 1192,
+    "note": "Devices of one name.",
+    "places": []
+  },
+  "alert_order_two": {
+    "number": 1193,
+    "note": "Names of blocks in two orders, and of the other computer.",
+    "places": [
+      { "name": "ours", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "by", "kind": "name", "example": "Stage box" },
+      { "name": "theirs", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_order_overtaken": {
+    "number": 1194,
+    "note": "Names of blocks in two orders.",
+    "places": [
+      { "name": "before", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "steps", "kind": "count", "example": 3 },
+      { "name": "now", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_line_changed_twice": {
+    "number": 1195,
+    "note": "What it carries follows.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_chose": {
+    "number": 1196,
+    "note": "What the other computer chose follows.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_line_another_chose": {
+    "number": 1197,
+    "note": "What the other computer chose follows.",
+    "places": []
+  },
+  "alert_line_settle": {
+    "number": 1198,
+    "note": "What to do.",
+    "places": []
+  },
+  "alert_lines_by_document_at": {
+    "number": 1199,
+    "note": "After \"removed\": another computer's list of the blocks was newer.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_lines_by_others": {
+    "number": 1200,
+    "note": "After \"removed\": another computer's list of the blocks was newer.",
+    "places": []
+  },
+  "alert_unit_untold": {
+    "number": 1201,
+    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_lines_copy_lost": {
+    "number": 1202,
+    "note": "After a file that is damaged.",
+    "places": []
+  },
+  "alert_lines_both_lost": {
+    "number": 1203,
+    "note": "After two files that are damaged.",
+    "places": []
+  },
+  "alert_lines_back": {
+    "number": 1204,
+    "note": "What to do. Two names of a file, never translated.",
+    "keep": ["dante.toml.before", "dante.toml"],
+    "places": []
+  },
+  "alert_role_auto": {
+    "number": 1205,
+    "note": "The clock role that was set. Who set it follows.",
+    "places": []
+  },
+  "alert_role_primary": {
+    "number": 1206,
+    "note": "The clock role that was set. Who set it follows.",
+    "places": []
+  },
+  "alert_role_backup": {
+    "number": 1207,
+    "note": "The clock role that was set. Who set it follows.",
+    "places": []
+  },
+  "alert_role_by": {
+    "number": 1208,
+    "note": "Who set the clock role, and the address.",
+    "places": [
+      { "name": "who", "kind": "name", "example": "Stage box" },
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_role_by_principal": {
+    "number": 1209,
+    "note": "Who set the clock role, and the address. A principal is an account of AES70.",
+    "places": [
+      { "name": "who", "kind": "name", "example": "Stage box" },
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_role_by_anonymous": {
+    "number": 1210,
+    "note": "Nobody signed in; the address.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_role_by_local": {
+    "number": 1211,
+    "note": "The address.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_role_by_engine": {
+    "number": 1212,
+    "note": "Another computer with Anyway Route; its address.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_role_by_session": {
+    "number": 1213,
+    "note": "A controller that gave no name; its address.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_lines_did_not_read": {
+    "number": 1214,
+    "note": "A file. What is lost follows.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
   }
 }

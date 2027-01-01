@@ -592,6 +592,8 @@ pub struct Alert {
     pub said: Option<Said>,
     /// `text` with its private parts marked, where no `said` has them.
     pub marked: Option<Line>,
+    /// What `text` says, sentence by sentence: each with its number and details (`words/`).
+    pub parts: Vec<Said>,
 }
 
 /// What an alert says: its English, and what that was made from.
@@ -629,8 +631,43 @@ impl Says {
         }
     }
 
+    /// The sentences with their numbers and details, as controllers are given them. What the table
+    /// lacks goes in the engine's English, after the kind's own words.
+    pub(super) fn parts(&self, kind: AlertKind) -> Vec<Said> {
+        if let Some(said) = &self.said {
+            return vec![said.clone()];
+        }
+        let words = Line::from(kind.words());
+        let detail = self.text.strip_prefix(kind.words()).unwrap_or(&self.text);
+        let line = match &self.marked {
+            Some(line) => line.said(),
+            None if detail.is_empty() => words.said(),
+            None => None,
+        };
+        line.unwrap_or_else(|| {
+            #[cfg(test)]
+            unnumbered(kind, &self.text);
+            let rest = detail.trim_start_matches([':', ' ']);
+            let mut all = words.said().unwrap_or_default();
+            all.push(Said::as_it_is(rest));
+            all
+        })
+    }
+
+    /// A line that is the whole alert, its headline too.
+    pub(super) fn line(line: Line) -> Says {
+        Says {
+            text: line.to_string(),
+            said: None,
+            marked: Some(line),
+        }
+    }
+
     /// The same, of a `detail` that knows its private parts.
     pub(super) fn marked(kind: AlertKind, detail: Line) -> Says {
+        if detail.is_empty() {
+            return Says::plain(kind, "");
+        }
         let line = entry!(Info, Engine, "{}: {}", kind.words(), detail);
         Says {
             text: line.to_string(),
@@ -640,12 +677,29 @@ impl Says {
     }
 }
 
+/// A new alert, or a new reason in one, needs its sentence in `words/` (its README): a controller
+/// in another language could not say it.
+#[cfg(test)]
+fn unnumbered(kind: AlertKind, text: &str) {
+    if let Some(path) = std::env::var_os("ANYWAY_ROUTE_UNNUMBERED") {
+        use std::io::Write;
+        let file = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(path);
+        let _ = writeln!(file.unwrap(), "{kind:?}\t{text}");
+        return;
+    }
+    panic!("alert {kind:?} has a sentence that words/ lacks: {text}");
+}
+
 impl Alert {
     /// Says `says` from now on; whether that reads otherwise than before. While the text is the
     /// same the alert is the same, its details too.
     pub(super) fn say(&mut self, says: Says) -> bool {
         let news = self.text != says.text;
         if news {
+            self.parts = says.parts(self.kind);
             self.text = says.text;
             (self.said, self.marked) = (says.said, says.marked);
         }

@@ -335,9 +335,9 @@ impl Health {
 
     /// Raises an alert about the engine (endpoint 0) that stands until the engine stops: the
     /// patch file's alerts, which no point clears.
-    pub fn stand(&mut self, kind: AlertKind, unix_ms: u64, detail: String) -> Change {
+    pub fn stand(&mut self, kind: AlertKind, unix_ms: u64, detail: Line) -> Change {
         let mut out = Vec::with_capacity(1);
-        self.raise(kind, 0, unix_ms, Says::plain(kind, &detail), &mut out);
+        self.raise(kind, 0, unix_ms, Says::marked(kind, detail), &mut out);
         out.remove(0)
     }
 
@@ -350,7 +350,7 @@ impl Health {
         kind: AlertKind,
         on: bool,
         unix_ms: u64,
-        detail: String,
+        detail: Line,
     ) -> (Vec<Change>, bool) {
         self.hold_at(kind, 0, on, unix_ms, detail)
     }
@@ -362,10 +362,9 @@ impl Health {
         endpoint: u32,
         on: bool,
         unix_ms: u64,
-        detail: String,
+        detail: Line,
     ) -> (Vec<Change>, bool) {
-        let says = on.then(|| Says::plain(kind, &detail));
-        self.hold_saying(kind, endpoint, unix_ms, says)
+        self.hold_marked(kind, endpoint, unix_ms, on.then_some(detail))
     }
 
     /// The same, by a sentence of the table's.
@@ -476,6 +475,7 @@ impl Health {
             kind,
             endpoint,
             since_unix_ms: unix_ms,
+            parts: says.parts(kind),
             text: says.text,
             said: says.said,
             marked: says.marked,

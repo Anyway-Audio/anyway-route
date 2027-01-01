@@ -9,6 +9,12 @@ listed at its end.
 
 ## Unreleased
 
+### Added: alerts by number
+
+- Every alert goes to controllers as numbered sentences with typed details beside its English
+  (GetAlertDetails, AnywayEngine 3.40), so that a screen can show it in another language. The numbers
+  are in `words/sent.txt` and never change.
+
 ### Changed: clocks are leader and follower
 
 - **Every word of ours says leader and follower:** the page, alerts, the event log, error messages and documents.

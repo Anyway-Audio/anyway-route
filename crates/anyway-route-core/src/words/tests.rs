@@ -123,10 +123,19 @@ fn every_message_is_whole_and_is_made_by_its_constructor() {
         Said::still_heard("a", &["b".into()], &["c".into()]),
         Said::still_heard("a", &[const { String::new() }; 9], &["c".into()]),
         Said::another_ptp(),
+        Said::as_it_is("a"),
     ];
-    assert_eq!(made.each_ref().map(|s| s.message).as_slice(), numbers);
+    // The rest are found by their English (words/parts.rs): each says something of its own.
+    let (ours, found) = numbers.split_at(made.len());
+    assert_eq!(made.each_ref().map(|s| s.message).as_slice(), ours);
+    let english = |n: &u16| example(message(*n).unwrap()).english().unwrap();
+    let all: std::collections::BTreeSet<String> = found.iter().map(english).collect();
+    assert_eq!(all.len(), found.len());
     for said in made {
         assert!(said.english().is_some(), "{}", said.message);
+        if said.message == AS_IT_IS {
+            continue;
+        }
         let pirate = said.shown(&words("en-x-pirate").unwrap(), "");
         assert_eq!(pirate.language.tag, "en-x-pirate", "{}", said.message);
     }
@@ -151,7 +160,7 @@ fn how_each_value_is_written_is_what_it_was() {
         (1008, "rate", How::D1),
         (1008, "stated", How::D1),
     ];
-    for m in MESSAGES {
+    for m in MESSAGES.iter().filter(|m| m.number <= ANOTHER_PTP) {
         for p in m.places {
             let want = fixed
                 .iter()
@@ -183,7 +192,7 @@ fn the_english_of_the_examples_is_byte_for_byte_what_it_was() {
         (1013, "32 outputs still on Desk Mix: Stage Left has not come"),
         (1014, "another PTP program runs on this computer: only one of them should serve"),
     ];
-    assert_eq!(was.len(), MESSAGES.len());
+    assert_eq!(was.last().unwrap().0, ANOTHER_PTP);
     for (number, english) in was {
         let m = message(number).unwrap();
         assert_eq!(example(m).english().as_deref(), Some(english), "{number}");
@@ -232,7 +241,7 @@ fn all_of_them_in_pirate() {
         "Steady as she goes! 32 outputs still on Desk Mix: Stage Left has not come aboard".into(),
         "Two captains on one ship! Another PTP program runs on this computer: only one of them should serve".into(),
     ];
-    assert_eq!(reads.len(), MESSAGES.len());
+    assert_eq!(reads.len(), usize::from(AS_IT_IS - UNLOCKED));
     for (m, reads) in MESSAGES.iter().zip(reads) {
         assert_eq!(pirate(&example(m)), reads, "{}", m.number);
     }
@@ -534,4 +543,94 @@ fn a_screens_sentence_in_pirate_takes_the_same_values() {
     let of = |key: &str| all.iter().find(|x| x.0 == key).unwrap().1;
     let its = &[("a", "Stage amps"), ("count", "3")];
     assert_eq!(fill(of("dante_more"), its), "Stage amps and 3 more");
+}
+
+/// `words/sent.txt`: the numbers that engines send, with the kind of each detail in order (`*`: a
+/// list), which never change once a release has answered GetAlertDetails. What follows the tab is for
+/// people. New ones are added by scripts/words.sh; a line that is there is never written again.
+#[test]
+fn what_is_sent_by_number_never_changes() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../words/sent.txt");
+    let file = std::fs::read_to_string(path).unwrap_or_default();
+    let is = |m: &Message| {
+        let kinds = m.places.iter().map(|p| {
+            let list = if p.list { "*" } else { "" };
+            format!(" {:?}{list}", p.kind).to_lowercase()
+        });
+        format!("{}{}", m.number, kinds.collect::<String>())
+    };
+    let mut kept = std::collections::BTreeSet::new();
+    for line in file.lines() {
+        let fixed = line.split('\t').next().unwrap();
+        let number = fixed.split(' ').next().unwrap().parse().unwrap();
+        let m = message(number).unwrap_or_else(|| panic!("{number} was sent and is gone"));
+        assert_eq!(
+            is(m),
+            fixed,
+            "a number that was sent: make a new one instead"
+        );
+        assert!(kept.insert(number), "{number} twice");
+    }
+    let new = MESSAGES.iter().filter(|m| !kept.contains(&m.number));
+    let new = new.map(|m| format!("{}\t{}\n", is(m), example(m).english().unwrap()));
+    let new: String = new.collect();
+    if std::env::var_os("ANYWAY_ROUTE_WRITE_MESSAGES").is_some() {
+        std::fs::write(path, file + &new).unwrap();
+        return;
+    }
+    assert!(
+        new.is_empty(),
+        "not in words/sent.txt (scripts/words.sh adds them):\n{new}"
+    );
+}
+
+/// Each alert has a headline with a number: a new kind without one fails here, and a new reason in
+/// an alert where a test raises it (health/alert.rs, `unnumbered`).
+#[test]
+fn every_alert_has_a_number() {
+    use crate::health::AlertKind;
+    // Their sentence holds more than the headline, and is made by a constructor.
+    let made = [1, 2, 15, 16, 17, 18, 20, 21, 22, 49, 50];
+    for kind in AlertKind::ALL {
+        let said = crate::line::Line::from(kind.words()).said();
+        let found = said.is_some_and(|s| s.len() == 1 && s[0].message > AS_IT_IS);
+        assert_eq!(
+            found,
+            !made.contains(&kind.number()),
+            "{kind:?}: {}",
+            kind.words()
+        );
+    }
+}
+
+#[test]
+fn a_line_says_its_sentences_by_number() {
+    use crate::line;
+    let (a, b) = (line::name("A {b}"), line::name("B"));
+    let why = entry!(Error, Stream, "{} has no channel {} now", a, 3);
+    let whole = entry!(
+        Error,
+        Stream,
+        "{}, {}",
+        b,
+        entry!(Error, Stream, "channel {}: {}", 2, why)
+    );
+    let said = whole.said().unwrap();
+    let english: Vec<String> = said.iter().filter_map(Said::english).collect();
+    assert_eq!(english, ["B", "channel 2", "A {b} has no channel 3 now"]);
+    assert_eq!(said[2].details[0].text, "A {b}");
+    assert_eq!(said[2].details[1].number, 3);
+    // Two that are equal by chance are two all the same.
+    let text = entry!(Error, Stream, "{} and {} are both announced at one address, and nothing tells which of them sends: not played", b, b);
+    assert_eq!(text.said().unwrap()[0].details.len(), 2);
+    // A system's words go as they are, and words of ours without a number are found out.
+    let text = entry!(
+        Error,
+        Stream,
+        "{} cannot be received: {}",
+        b,
+        line::other("os error 5")
+    );
+    assert_eq!(text.said().unwrap()[1], Said::as_it_is("os error 5"));
+    assert_eq!(entry!(Error, Stream, "{} hums", b).said(), None);
 }

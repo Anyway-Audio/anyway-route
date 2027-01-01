@@ -118,6 +118,31 @@ pub struct Line {
     of_work: bool,
     /// Where its own words begin, after what [`Line::then`] put before them.
     own: usize,
+    /// What it was made from, for its numbers and details ([`Line::said`]).
+    made: Vec<Seg>,
+}
+
+/// A piece of a line, as it was given to [`crate::entry!`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seg {
+    /// Words of the form.
+    Text(String),
+    /// Words of ours in a place, or alone.
+    Words(String),
+    Name(String),
+    /// An address, an identity, a path.
+    Literal(String),
+    Count(i64),
+    /// In thousandths.
+    Decimal(i64),
+    /// Text nobody looked into: a system's error.
+    Other(String),
+    /// Several in one place.
+    List(Vec<Seg>),
+    /// A line in the line.
+    Line(Vec<Seg>),
+    /// A sentence of the table's.
+    Said(crate::words::Said),
 }
 
 /// Around a private part while a line is made: no part can hold one, being freed of control
@@ -128,7 +153,7 @@ const END: char = '\u{2}';
 impl Line {
     /// For [`crate::entry!`].
     #[doc(hidden)]
-    pub fn made(level: Level, area: Area, form: &'static str, made: fmt::Arguments) -> Line {
+    pub fn made(level: Level, area: Area, form: &'static str, parts: &[&dyn Part]) -> Line {
         let mut line = Line {
             text: String::new(),
             level,
@@ -137,8 +162,26 @@ impl Line {
             form: ("", form),
             of_work: false,
             own: 0,
+            made: Vec::new(),
         };
-        let made = made.to_string();
+        let mut made = String::new();
+        let (mut rest, mut parts) = (form, parts.iter());
+        while let Some((words, more)) = rest.split_once('{') {
+            made.push_str(words);
+            line.made.push(Seg::Text(words.into()));
+            let (how, more) = more.split_once('}').unwrap_or_default();
+            if let Some(part) = parts.next() {
+                // A String takes all that is written to it.
+                let _ = match how {
+                    "" => write!(made, "{}", Shown(*part)),
+                    _ => write!(made, "{:.1}", Shown(*part)),
+                };
+                line.made.push(part.seg());
+            }
+            rest = more;
+        }
+        made.push_str(rest);
+        line.made.push(Seg::Text(rest.into()));
         let mut open = None;
         let mut chars = made.chars();
         while let Some(c) = chars.next() {
@@ -186,6 +229,18 @@ impl Line {
         Some(line)
     }
 
+    /// The line of a sentence of the table's.
+    pub(crate) fn of_said(mut self, said: crate::words::Said) -> Line {
+        self.made = vec![Seg::Said(said)];
+        self
+    }
+
+    /// The numbers and details of what it says, sentence by sentence; None where a part of it has
+    /// no number (`words/`).
+    pub fn said(&self) -> Option<Vec<crate::words::Said>> {
+        crate::words::said(&self.made)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -231,6 +286,10 @@ impl Line {
     pub fn followed_by(mut self, more: Line) -> Line {
         let at = self.text.len();
         self.text.push_str(&more.text);
+        if !matches!(self.made[..], [Seg::Line(_), ..]) {
+            self.made = vec![Seg::Line(std::mem::take(&mut self.made))];
+        }
+        self.made.push(Seg::Line(more.made));
         self.marks.extend(more.marks.iter().map(|m| Mark {
             kind: m.kind,
             start: at + m.start,
@@ -265,6 +324,7 @@ impl Line {
             return Err(self);
         }
         self.text.truncate(at);
+        cut(&mut self.made, end);
         Ok(self)
     }
 
@@ -278,6 +338,19 @@ impl Line {
     pub fn of(mut self, area: Area) -> Line {
         self.area = area;
         self
+    }
+}
+
+/// Takes `end` off the last words of `made`.
+fn cut(made: &mut Vec<Seg>, end: &str) {
+    while matches!(made.last(), Some(Seg::Text(t)) if t.is_empty()) {
+        made.pop();
+    }
+    match made.last_mut() {
+        Some(Seg::Text(t) | Seg::Words(t)) if t.ends_with(end) => t.truncate(t.len() - end.len()),
+        Some(Seg::Line(of)) => cut(of, end),
+        // Not as it was made any more: nobody's sentence.
+        _ => made.push(Seg::Text("?".into())),
     }
 }
 
@@ -300,6 +373,7 @@ impl From<String> for Line {
             end: text.len(),
         }];
         Line {
+            made: vec![Seg::Other(text.clone())],
             text,
             level: Level::Info,
             area: Area::Engine,
@@ -322,6 +396,7 @@ impl From<&'static str> for Line {
             form: ("", text),
             of_work: false,
             own: 0,
+            made: vec![Seg::Words(text.into())],
         }
     }
 }
@@ -375,6 +450,11 @@ impl PartialEq<&str> for Line {
 /// What may stand in a line. Not a `String` or a borrowed `&str`: those are marked first.
 pub trait Part {
     fn put(&self, f: &mut Formatter) -> fmt::Result;
+
+    /// What it is, for [`Line::said`]: words of ours, unless it says otherwise.
+    fn seg(&self) -> Seg {
+        Seg::Text(Shown(self).to_string())
+    }
 }
 
 /// For [`crate::entry!`].
@@ -388,28 +468,24 @@ impl<T: Part + ?Sized> Display for Shown<'_, T> {
 }
 
 macro_rules! safe {
-    ($($t:ty),*) => {$(
+    ($($t:ty),*; $x:ident => $seg:expr) => {$(
         impl Part for $t {
             fn put(&self, f: &mut Formatter) -> fmt::Result {
                 Display::fmt(self, f)
             }
+            fn seg(&self) -> Seg {
+                let $x = *self;
+                $seg
+            }
         }
     )*};
 }
-safe!(
-    u8,
-    u16,
-    u32,
-    u64,
-    usize,
-    i32,
-    i64,
-    f32,
-    f64,
-    bool,
-    char,
-    &'static str
-);
+safe!(u8, u16, u32, i32; n => Seg::Count(n.into()));
+safe!(i64; n => Seg::Count(n));
+safe!(u64, usize; n => Seg::Count(i64::try_from(n).unwrap_or(i64::MAX)));
+safe!(f32; x => Seg::Decimal(crate::words::thousandths(f64::from(x))));
+safe!(f64; x => Seg::Decimal(crate::words::thousandths(x)));
+safe!(bool, char, &'static str; x => Seg::Words(x.to_string()));
 
 /// Writes `value` as a private part.
 fn put(f: &mut Formatter, kind: Kind, value: &dyn Display) -> fmt::Result {
@@ -430,6 +506,14 @@ pub struct Marked<T>(Kind, T);
 impl<T: Display> Part for Marked<T> {
     fn put(&self, f: &mut Formatter) -> fmt::Result {
         put(f, self.0, &self.1)
+    }
+    fn seg(&self) -> Seg {
+        let text = self.1.to_string().chars().map(printable).collect();
+        match self.0 {
+            Kind::Name | Kind::Person | Kind::SoundCard => Seg::Name(text),
+            Kind::Address | Kind::Id | Kind::Path | Kind::Url => Seg::Literal(text),
+            Kind::Other => Seg::Other(text),
+        }
     }
 }
 
@@ -532,6 +616,9 @@ impl<T: Display> Part for Built<T> {
             .chars()
             .try_for_each(|c| f.write_char(printable(c)))
     }
+    fn seg(&self) -> Seg {
+        Seg::Literal(self.0.to_string().chars().map(printable).collect())
+    }
 }
 
 /// Text nobody looked into: an error's of the system or a library.
@@ -543,6 +630,9 @@ impl<T: Part + ?Sized> Part for &T {
     fn put(&self, f: &mut Formatter) -> fmt::Result {
         (**self).put(f)
     }
+    fn seg(&self) -> Seg {
+        (**self).seg()
+    }
 }
 
 macro_rules! addresses {
@@ -550,6 +640,9 @@ macro_rules! addresses {
         impl Part for $t {
             fn put(&self, f: &mut Formatter) -> fmt::Result {
                 put(f, Kind::Address, self)
+            }
+            fn seg(&self) -> Seg {
+                Seg::Literal(self.to_string())
             }
         }
     )*};
@@ -564,11 +657,17 @@ impl Part for SocketAddr {
         self.ip().put(f)?;
         write!(f, "{}:{}", if v6 { "]" } else { "" }, self.port())
     }
+    fn seg(&self) -> Seg {
+        Seg::Literal(self.to_string())
+    }
 }
 
 impl Part for SocketAddrV4 {
     fn put(&self, f: &mut Formatter) -> fmt::Result {
         SocketAddr::V4(*self).put(f)
+    }
+    fn seg(&self) -> Seg {
+        Seg::Literal(self.to_string())
     }
 }
 
@@ -583,12 +682,18 @@ impl Part for Line {
         }
         f.write_str(&self.text[at..])
     }
+    fn seg(&self) -> Seg {
+        Seg::Line(self.made.clone())
+    }
 }
 
 impl<T: Part> Part for Option<T> {
     /// Nothing for None.
     fn put(&self, f: &mut Formatter) -> fmt::Result {
         self.as_ref().map_or(Ok(()), |p| p.put(f))
+    }
+    fn seg(&self) -> Seg {
+        self.as_ref().map_or(Seg::Text(String::new()), Part::seg)
     }
 }
 
@@ -607,24 +712,41 @@ impl<I: Clone + IntoIterator<Item: Part>> Part for Joined<I> {
         }
         Ok(())
     }
+    fn seg(&self) -> Seg {
+        let all = self.0.clone().into_iter().map(|p| p.seg());
+        if self.1 == ", " {
+            return Seg::List(all.collect());
+        }
+        let mut made = Vec::new();
+        for (n, seg) in all.enumerate() {
+            let between = if n > 0 { self.1 } else { "" };
+            made.extend([Seg::Text(between.into()), seg]);
+        }
+        Seg::Line(made)
+    }
 }
 
-/// Whether `form` names a value inside its braces, which would pass by [`Part`].
+/// Whether `form` has `places` places, each `{}` or `{:.1}`: a value named inside the braces would
+/// pass by [`Part`].
 #[doc(hidden)]
-pub const fn captures(form: &str) -> bool {
+pub const fn fits(form: &str, places: usize) -> bool {
     let b = form.as_bytes();
-    let mut i = 0;
-    while i + 1 < b.len() {
+    let (mut i, mut found) = (0, 0);
+    while i < b.len() {
+        if b[i] == b'}' {
+            return false;
+        }
         if b[i] == b'{' {
-            if b[i + 1] == b'{' {
-                i += 1;
-            } else if b[i + 1] != b'}' && b[i + 1] != b':' {
-                return true;
+            let one = i + 4 < b.len() && b[i + 1] == b':' && b[i + 2] == b'.' && b[i + 3] == b'1';
+            i += if one { 4 } else { 1 };
+            if i >= b.len() || b[i] != b'}' {
+                return false;
             }
+            found += 1;
         }
         i += 1;
     }
-    false
+    found == places
 }
 
 /// `entry!(Warn, Stream, "no packets from {}", name(x))`: a [`Line`] of that level and area. The
@@ -632,12 +754,15 @@ pub const fn captures(form: &str) -> bool {
 #[macro_export]
 macro_rules! entry {
     ($level:ident, $area:ident, $form:literal $(, $part:expr)* $(,)?) => {{
-        const { assert!(!$crate::line::captures($form), "put the values after the words") };
+        const {
+            let parts: &[&str] = &[$(stringify!($part)),*];
+            assert!($crate::line::fits($form, parts.len()), "put the values after the words")
+        };
         $crate::line::Line::made(
             $crate::line::Level::$level,
             $crate::line::Area::$area,
             $form,
-            format_args!($form $(, $crate::line::Shown(&$part))*),
+            &[$(&$part),*],
         )
     }};
 }
@@ -776,7 +901,7 @@ mod tests {
 
     #[test]
     fn a_value_named_in_the_words_is_seen() {
-        assert!(captures("a {x}") && captures("{0}") && captures("{{{x}"));
-        assert!(!captures("a {} {:.1} {{x}} {"));
+        assert!(!fits("a {x}", 1) && !fits("{0}", 1) && !fits("{{{x}", 1) && !fits("a {", 1));
+        assert!(fits("a {} {:.1} b", 2) && !fits("a {}", 2) && fits("a", 0));
     }
 }

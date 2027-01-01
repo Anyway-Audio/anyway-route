@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 use anyway_control_face::numbers::{caps, clock_role};
 use anyway_control_face::routes::RoutesFacts;
 use anyway_control_face::wire::{
-    AlertEntry, CheckEntry, ClockEntry, ClockHeardEntry, ClockPointEntry, DanteBlocksEntry,
-    DantePresenceEntry, EventEntry, FoundDeviceEntry, HealthEntry, LinkHealthEntry,
-    OutputGroupEntry, ReportEntry, StreamSeenEntry, WireTime,
+    AlertDetailsEntry, AlertEntry, CheckEntry, ClockEntry, ClockHeardEntry, ClockPointEntry,
+    DanteBlocksEntry, DantePresenceEntry, DetailEntry, EventEntry, FoundDeviceEntry, HealthEntry,
+    LinkHealthEntry, OutputGroupEntry, PartEntry, ReportEntry, StreamSeenEntry, WireTime,
 };
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,

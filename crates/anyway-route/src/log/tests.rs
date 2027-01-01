@@ -653,6 +653,7 @@ fn alert(kind: AlertKind, endpoint: u32, text: &str) -> Line {
         text: text.into(),
         said: None,
         marked: None,
+        parts: Vec::new(),
     };
     alert.line("alert: ")
 }
