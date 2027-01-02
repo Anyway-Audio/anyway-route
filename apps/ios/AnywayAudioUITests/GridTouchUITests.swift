@@ -85,7 +85,8 @@ final class GridTouchUITests: XCTestCase {
         let cell = crossing(app, "Laptop play 1 → Console In 4")
         XCTAssertTrue(cell.waitForExistence(timeout: 5))
         cell.tap()
-        XCTAssertTrue(acted(app), "the tap after a scroll was refused: \(cell.label)")
+        // Which it was: held back (the status line says the grid moved), or never heard.
+        XCTAssertTrue(acted(app), "the tap after a scroll was \(refused(app) ? "refused" : "lost"): \(cell.label)")
         XCTAssertFalse(refused(app))
     }
 
