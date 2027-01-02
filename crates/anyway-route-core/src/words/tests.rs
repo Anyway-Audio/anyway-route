@@ -542,7 +542,7 @@ fn a_screens_sentence_in_pirate_takes_the_same_values() {
     assert_eq!(tag, "en-x-pirate");
     let of = |key: &str| all.iter().find(|x| x.0 == key).unwrap().1;
     let its = &[("a", "Stage amps"), ("count", "3")];
-    assert_eq!(fill(of("dante_more"), its), "Stage amps and 3 more");
+    assert_eq!(fill(of("dante_more"), its), "Stage amps an’ 3 more");
 }
 
 /// `words/sent.txt`: the numbers that engines send, with the kind of each detail in order (`*`: a

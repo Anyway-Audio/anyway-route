@@ -301,7 +301,7 @@ impl<'a> Iterator for Branches<'a> {
 pub fn parts<'a>(
     branch: &'a str,
     count: Option<&'a str>,
-    put: &mut dyn FnMut(Part<'a>) -> Option<()>,
+    put: &mut impl FnMut(Part<'a>) -> Option<()>,
 ) -> Result<(), Broken> {
     let mut rest = branch;
     loop {
@@ -356,8 +356,8 @@ pub fn parts<'a>(
 pub fn read<'a>(
     text: &'a str,
     plural: Plural,
-    count: &dyn Fn(&str) -> Option<i64>,
-    put: &mut dyn FnMut(Part<'a>) -> Option<()>,
+    count: &impl Fn(&str) -> Option<i64>,
+    put: &mut impl FnMut(Part<'a>) -> Option<()>,
 ) -> Result<(), Broken> {
     let sentence = Sentence::of(text)?;
     let Some(name) = sentence.count else {

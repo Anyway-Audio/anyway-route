@@ -27,6 +27,14 @@ listed at its end.
   (GetAlertDetails, AnywayEngine 3.40), so that a screen can show it in another language. The numbers
   are in `words/sent.txt` and never change.
 
+### Added: a choice of language on the page
+
+- **"Language"** in Settings, on the page. English stays as it was. The only other choice so far is Pirate, a joke in tone only,
+  which shows that the page can be read in another language; names, numbers and addresses stay as they are.
+- The browser remembers the choice. Without one, the page takes the first language the browser asks for that there is.
+  A language is fetched from the engine when it is chosen, so it works without the internet. What an engine writes into
+  its history stays in English.
+
 ### Changed: clocks are leader and follower
 
 - **Every word of ours says leader and follower:** the page, alerts, the event log, error messages and documents.
