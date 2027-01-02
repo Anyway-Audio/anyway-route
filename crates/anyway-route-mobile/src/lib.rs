@@ -8,6 +8,8 @@
 
 uniffi::setup_scaffolding!();
 
+use anyway_route_app::report::{Failed, Part, ReportEngine, ReportFile};
+
 pub mod api;
 pub mod listen_life;
 pub mod pairing;
@@ -120,6 +122,57 @@ pub struct CoreConfig {
     /// the network around reaches the core.
     #[uniffi(default = false)]
     pub loopback_only: bool,
+}
+
+/// An engine "Report" may ask. `why`: it cannot answer ("" when it may).
+#[uniffi::remote(Record)]
+pub struct ReportEngine {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub why: String,
+}
+
+/// One engine's part of the report.
+#[uniffi::remote(Record)]
+pub struct Part {
+    pub title: String,
+    pub text: String,
+}
+
+/// An engine that gave no report.
+#[uniffi::remote(Record)]
+pub struct Failed {
+    pub name: String,
+    pub host: String,
+    pub why: String,
+}
+
+/// A report made: what may be sent (`text`, saved as `name`), and the code list
+/// (`list`, as `list_name`), which is not for sending.
+#[derive(uniffi::Record)]
+pub struct ReportMade {
+    pub name: String,
+    pub text: String,
+    pub list_name: String,
+    pub list: String,
+    pub head: String,
+    pub parts: Vec<Part>,
+    pub failed: Vec<Failed>,
+}
+
+impl From<ReportFile> for ReportMade {
+    fn from(f: ReportFile) -> ReportMade {
+        ReportMade {
+            name: f.name(),
+            text: f.text(),
+            list_name: f.list_name(),
+            list: f.list,
+            head: f.head,
+            parts: f.parts,
+            failed: f.failed,
+        }
+    }
 }
 
 /// Told when anything the core shows may have changed: re-read. Called from a core thread, at
@@ -263,6 +316,21 @@ impl MobileCore {
     /// the main thread.
     pub fn identify(&self, device: String) -> Result<(), CoreError> {
         self.0.identify(device)
+    }
+
+    /// The engines "Report" offers, and why one cannot answer.
+    pub fn report_engines(&self) -> Vec<ReportEngine> {
+        self.0.report_engines()
+    }
+
+    /// "Report" of the engines `ids`. Waits up to 20 s for each: call it off the main thread.
+    pub fn report(&self, ids: Vec<String>) -> ReportMade {
+        self.0.report(ids).into()
+    }
+
+    /// "N of M engines answered" while a report is being made; else "".
+    pub fn report_progress(&self) -> String {
+        self.0.report_progress()
     }
 
     /// "Ready check": the verdict, the devices seen, the Dante devices, then "level\tdevices\tfact"

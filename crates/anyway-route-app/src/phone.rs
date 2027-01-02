@@ -22,6 +22,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::api::*;
+use crate::report::{ReportEngine, ReportFile};
 use crate::route_view::RouteView;
 use crate::take::Lock;
 use crate::{
@@ -413,6 +414,8 @@ pub struct MobileCore {
     /// How many times SAP was joined again (for tests).
     sap_joins: std::sync::atomic::AtomicU64,
     control: control::Control,
+    /// See [`MobileCore::report_progress`].
+    report_said: Mutex<String>,
     runtime: Option<tokio::runtime::Runtime>,
     coalescer: Coalescer,
     /// Where the phone is now: whose subnet a search tries.
@@ -516,6 +519,7 @@ impl MobileCore {
             sap: Mutex::new(sap),
             sap_joins: std::sync::atomic::AtomicU64::new(0),
             control,
+            report_said: Mutex::new(String::new()),
             runtime: Some(runtime),
             coalescer,
             here,
@@ -833,6 +837,38 @@ impl MobileCore {
     pub fn identify(&self, device: String) -> Result<(), CoreError> {
         let made = self.control.identify_now(&device);
         self.used(&device, made)
+    }
+
+    /// The engines "Report" offers ([`Control::report_engines`]).
+    pub fn report_engines(&self) -> Vec<ReportEngine> {
+        self.control.report_engines()
+    }
+
+    /// "Report" ([`Control::report`]) of the engines `ids`, by the phone's clock. Waits for
+    /// every engine: call it off the main thread.
+    pub fn report(&self, ids: Vec<String>) -> ReportFile {
+        let progress = |done: usize, of: usize| {
+            let said = format!(
+                "{done} of {of} engine{} answered",
+                if of == 1 { "" } else { "s" }
+            );
+            *self.report_said() = said;
+        };
+        progress(0, ids.len());
+        let file = self.control.report(&ids, &progress, "phone");
+        self.report_said().clear();
+        file
+    }
+
+    /// How far the report being made has come; "" when none is.
+    pub fn report_progress(&self) -> String {
+        self.report_said().clone()
+    }
+
+    fn report_said(&self) -> MutexGuard<'_, String> {
+        self.report_said
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// "Ready check" ([`Control::ready`]), with what waits for TAKE and the set of ID `set`,

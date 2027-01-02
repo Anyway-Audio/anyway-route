@@ -43,6 +43,10 @@ gtk = "0.19"
 libc = "0.2"
 webkit2gtk = { version = "3", features = ["v2_40"] }
 
+# The save dialog for a report the page hands over (src/system/mod.rs); on Linux GTK's own.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.16", default-features = false }
+
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2.5.5"
 
@@ -67,3 +71,19 @@ tauri-build = "2.8.1"
 lto = true
 codegen-units = 1
 strip = true
+
+# As the engines' workspace builds (../../Cargo.toml): the apps' core needs what is not released
+# yet. Take out with it.
+[patch.crates-io]
+anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "4d992669769707e025098f0f8f693a6d62c95c70" }
+anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "4d992669769707e025098f0f8f693a6d62c95c70" }
+anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "4d992669769707e025098f0f8f693a6d62c95c70" }
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ee2cf1841db8b26bcd3d1d69323759c03e072446" }

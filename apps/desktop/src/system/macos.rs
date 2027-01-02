@@ -21,10 +21,11 @@ use objc2_foundation::{
     ns_string,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKFrameInfo, WKMediaCaptureType, WKNavigation,
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKNavigationType, WKPermissionDecision, WKSecurityOrigin,
-    WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKContentRuleList, WKContentRuleListStore, WKDownload, WKFrameInfo, WKMediaCaptureType,
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKPermissionDecision,
+    WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
+    WKWindowFeatures,
 };
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
@@ -142,6 +143,33 @@ define_class!(
             // SAFETY: as above.
             unsafe {
                 msg_send![&*self.ivars().wry, webView: view, decidePolicyForNavigationResponse: response, decisionHandler: handler]
+            }
+        }
+
+        // Without these two WebKit drops a download; wry's delegate gives it to shell's handler.
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_download(
+            &self,
+            view: &WKWebView,
+            action: &WKNavigationAction,
+            download: &WKDownload,
+        ) {
+            // SAFETY: as above.
+            unsafe {
+                msg_send![&*self.ivars().wry, webView: view, navigationAction: action, didBecomeDownload: download]
+            }
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_download(
+            &self,
+            view: &WKWebView,
+            response: &WKNavigationResponse,
+            download: &WKDownload,
+        ) {
+            // SAFETY: as above.
+            unsafe {
+                msg_send![&*self.ivars().wry, webView: view, navigationResponse: response, didBecomeDownload: download]
             }
         }
 

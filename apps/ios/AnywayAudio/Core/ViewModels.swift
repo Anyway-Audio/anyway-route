@@ -991,6 +991,34 @@ struct Question: Decodable, Equatable, Sendable {
     let text: String
 }
 
+/// An engine "Report" may ask. `why`: it cannot answer ("" when it may).
+struct ReportChoice: Equatable, Sendable, Identifiable {
+    let id: String
+    let name: String
+    let host: String
+    let why: String
+}
+
+/// A report the core made: what may be sent (`text`, saved as `name`), and the code list
+/// (`list`), which is not for sending. `head` and `parts` are `text`, to read.
+struct ReportDoc: Equatable, Sendable {
+    struct Part: Equatable, Sendable {
+        let title: String
+        let text: String
+    }
+    struct Failed: Equatable, Sendable {
+        let name: String
+        let why: String
+    }
+    let name: String
+    let text: String
+    let listName: String
+    let list: String
+    let head: String
+    let parts: [Part]
+    let failed: [Failed]
+}
+
 /// The core's "Ready check": the verdict, the devices seen, the Dante devices, then
 /// "level\tdevices\tfact" lines (3 a fault, 0 not checked, 2 a warning), read as the page does.
 struct ReadyCheck: Equatable, Sendable {

@@ -11,6 +11,9 @@
 //! From one engine's page to another's the way is over the app's own page, which says where it goes
 //! and stands until the new page is there. While a page is being left it has no wish that counts.
 
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
 use tauri::Url;
 
 /// The path of a request of the app's own page.
@@ -134,6 +137,14 @@ impl Guard {
         self.to.as_ref().is_some_and(|p| same_origin(url, p))
     }
 
+    /// The name to offer, if the page shown may have the bytes at `from`, suggested as `name`,
+    /// saved where the person says: its report's two files, and nothing else.
+    pub fn may_save(&self, from: &Url, name: &str) -> Option<String> {
+        let of = Url::parse(from.path()).ok()?;
+        let own = self.at == At::Page && from.scheme() == "blob" && self.is_page(&of);
+        own.then(|| report_name(name)).flatten()
+    }
+
     /// What becomes of the shown page's wish to go to `to`.
     pub fn judge(&self, to: &Url) -> Go {
         if same_origin(to, &self.own) {
@@ -180,6 +191,94 @@ fn engine_page(url: &str) -> Option<Url> {
 
 /// The same scheme, host and port. Written out, since a scheme of the app's own (`tauri:`) has an
 /// opaque origin, equal to none.
+/// `name` if it is one of the report's (page/report.mjs), less the number the web engine adds
+/// to a name that is taken.
+fn report_name(name: &str) -> Option<String> {
+    let name = name.strip_suffix(".txt")?;
+    let numbered = name.strip_suffix(')').and_then(|n| n.rsplit_once(" ("));
+    let name = match numbered {
+        Some((name, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => name,
+    };
+    let rest = name.strip_prefix("anyway-route-report-")?;
+    let time = rest.strip_suffix("-names-KEEP-PRIVATE").unwrap_or(rest);
+    let whole = time.len() == 14 && time.bytes().all(|b| b.is_ascii_digit());
+    whole.then(|| format!("{name}.txt"))
+}
+
+/// How often a page may have the save dialog up: one at a time, the report's two files in
+/// [`SAVE_QUIET`], and none for that long after a "Cancel". A page that keeps asking would
+/// otherwise keep the person from the app.
+#[derive(Default)]
+pub struct Saves {
+    open: bool,
+    /// When each of the last was asked.
+    asked: Vec<Instant>,
+    refused: Option<Instant>,
+}
+
+const SAVE_QUIET: Duration = Duration::from_secs(10);
+
+impl Saves {
+    /// Whether a dialog may open now; [`Saves::answered`] then says how it ended.
+    pub fn ask(&mut self, now: Instant) -> bool {
+        let recent = |t: &Instant| now.saturating_duration_since(*t) < SAVE_QUIET;
+        self.asked.retain(recent);
+        let may = !self.open && self.asked.len() < 2 && !self.refused.as_ref().is_some_and(recent);
+        if may {
+            self.open = true;
+            self.asked.push(now);
+        }
+        may
+    }
+
+    pub fn answered(&mut self, now: Instant, saved: bool) {
+        self.open = false;
+        if !saved {
+            self.refused = Some(now);
+        }
+    }
+}
+
+/// A download's file until the person says where it goes: in a new folder that only this user can
+/// read, and removed with its folder when dropped.
+pub struct Held(PathBuf);
+
+const HELD: &str = "anyway-save-";
+
+impl Held {
+    pub fn new(root: &Path, name: &str) -> Option<Held> {
+        let folder = root.join(format!("{HELD}{}", token()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&folder).ok()?;
+        Some(Held(folder.join(name)))
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.0
+    }
+
+    /// Removes what an earlier run left in `root`: one that ended with its dialog up.
+    pub fn sweep(root: &Path) {
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let ours = entry.file_name().to_string_lossy().starts_with(HELD);
+            // Not what a link of that name leads to.
+            if ours && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = self.0.parent().map(std::fs::remove_dir);
+    }
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
@@ -286,6 +385,85 @@ mod tests {
                 assert_eq!(g.judge(&to), Go::Out(to.clone()), "{other}");
             }
         }
+    }
+
+    #[test]
+    fn only_the_reports_two_files_of_the_page_shown_are_saved() {
+        const REPORT: &str = "anyway-route-report-20270101212000.txt";
+        const LIST: &str = "anyway-route-report-20270101212000-names-KEEP-PRIVATE.txt";
+        let blob = url("blob:http://192.0.2.10:8080/0f0f");
+        for own in OWN {
+            let mut g = guard(own);
+            // Over the app's own page nothing is saved.
+            assert_eq!(g.may_save(&blob, REPORT), None);
+            at_page(&mut g);
+            assert_eq!(g.may_save(&blob, REPORT).as_deref(), Some(REPORT));
+            assert_eq!(g.may_save(&blob, LIST).as_deref(), Some(LIST));
+            // The web engine numbers a name that the Downloads folder has already.
+            let again = REPORT.replace(".txt", " (2).txt");
+            assert_eq!(g.may_save(&blob, &again).as_deref(), Some(REPORT));
+            for other in [
+                "blob:http://192.0.2.11:8080/0f0f",
+                "blob:https://192.0.2.10:8080/0f0f",
+                "blob:null/0f0f",
+                "http://192.0.2.10:8080/anyway-route-report-20270101212000.txt",
+                "data:text/plain,x",
+            ] {
+                assert_eq!(g.may_save(&url(other), REPORT), None, "{other}");
+            }
+            for name in [
+                "report.txt",
+                "anyway-route-report-.txt",
+                "anyway-route-report-2027.txt",
+                "anyway-route-report-20270101212000.command",
+                "anyway-route-report-20270101212000.txt.command",
+                "anyway-route-report-2027010121200x.txt",
+                "../anyway-route-report-20270101212000.txt",
+            ] {
+                assert_eq!(g.may_save(&blob, name), None, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_cannot_keep_the_save_dialog_up() {
+        let at = Instant::now();
+        let after = |s| at + Duration::from_secs(s);
+        let mut saves = Saves::default();
+        // One at a time.
+        assert!(saves.ask(after(0)));
+        assert!(!saves.ask(after(0)));
+        // Two files saved, as the report has; no third at once.
+        saves.answered(after(1), true);
+        assert!(saves.ask(after(1)));
+        saves.answered(after(2), true);
+        assert!(!saves.ask(after(3)));
+        assert!(saves.ask(after(11)));
+        // After a "Cancel" nothing for a while, whatever the page asks.
+        saves.answered(after(12), false);
+        assert!(!saves.ask(after(13)) && !saves.ask(after(21)));
+        assert!(saves.ask(after(23)));
+    }
+
+    #[test]
+    fn a_held_download_leaves_nothing_behind() {
+        let root = std::env::temp_dir().join(format!("anyway-held-test-{}", token()));
+        std::fs::create_dir(&root).unwrap();
+        // Dropped, as on every way out of a dialog.
+        let one = Held::new(&root, "a.txt").unwrap();
+        std::fs::write(one.file(), "x").unwrap();
+        let folder = one.file().parent().unwrap().to_path_buf();
+        drop(one);
+        assert!(!folder.exists());
+        // Left by a program that ended with its dialog up: gone at the next start.
+        let left = Held::new(&root, "b.txt").unwrap();
+        std::fs::write(left.file(), "x").unwrap();
+        let folder = left.file().parent().unwrap().to_path_buf();
+        std::mem::forget(left);
+        std::fs::create_dir(root.join("another")).unwrap();
+        Held::sweep(&root);
+        assert!(!folder.exists() && root.join("another").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
