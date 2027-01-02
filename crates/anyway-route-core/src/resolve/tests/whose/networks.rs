@@ -65,7 +65,7 @@ fn second(u: &U) -> Option<StreamInfo> {
 
 /// Whether what plays is confirmed as its own, or an alert says that it is not (rule 22). With
 /// nothing known of its unit, its name announced there, or its description, is enough.
-fn is_said(r: &Resolver) -> bool {
+fn is_said(r: &Resolver, second_alone: bool) -> bool {
     let s = &r.subs[&1];
     let Some(j) = s
         .joined
@@ -91,7 +91,8 @@ fn is_said(r: &Resolver) -> bool {
     // DNS-SD finds the very device it is known by where it sends.
     let device = j.from.iter().flatten().any(|a| s.device_at.contains(a));
     // An announcement of its name gives the second path's sender, while that plays alone.
-    let second = j.from[1].filter(|_| j.from[0].is_none());
+    // (The session may still wait for the first path's sender, which is silent.)
+    let second = j.from[1].filter(|_| j.from[0].is_none() || second_alone);
     let given = second.zip(at[1]).is_some_and(|(b, at)| {
         let its = |a: &Source| a.stream.name == s.name && is_at(a, at);
         r.sources
@@ -519,7 +520,7 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
         }
 
         // At every moment: who plays and is not confirmed as its own has an alert.
-        unsaid = if plays.is_some() && !is_said(&r) {
+        unsaid = if plays.is_some() && !is_said(&r, got[0].is_none()) {
             unsaid + 1
         } else {
             0
