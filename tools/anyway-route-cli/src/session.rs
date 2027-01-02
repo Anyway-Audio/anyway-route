@@ -13,6 +13,21 @@ pub(super) fn session(
     address: Ipv4Addr,
     carried: Option<Patch>,
 ) -> Result<Ended, Line> {
+    let agent = as_the_agent(run, std::env::var("XPC_SERVICE_NAME").ok().as_deref());
+    let console = follows_console(run, &program.storage.patch, agent);
+    // Only for the agent (--wait-for-ports, or launchd's job): else a taken port ends the
+    // program, as it always has.
+    if agent
+        && !wait_for_ports(
+            &needed_ports(run, address),
+            &program.stop,
+            &mut say_waiting,
+            &at_screen,
+            &|| program.watchdog.rest(),
+        )
+    {
+        return Ok(Ended::Stopped);
+    }
     let listed = program.interfaces();
     let local: Vec<Ipv4Addr> = listed.iter().map(|(_, a)| *a).collect();
     // The engine's interface's name, for the firewall's zone.
@@ -524,6 +539,8 @@ pub(super) fn session(
         let writes = stored_mode == Mode::Normal && store_held_here;
         let mut looks = places::Looks::new(core.clone(), address, clock);
         let mut replaced = false;
+        let mut watch_console = console.then(ConsoleWatch::default);
+        let mut away = false;
         // The places of the others, kept: not by a small device, nor one that writes nothing.
         let keeping = places_kept
             .filter(|_| writes && run.profile != ProfileArg::Small)
@@ -531,6 +548,15 @@ pub(super) fn session(
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
+            // This user left the Mac's screen: the engine gives the network and the card up
+            // for the user who is there, and waits for this one to be back.
+            if let Some(w) = watch_console.as_mut() {
+                if w.look(clock.now_ms(), at_screen()) {
+                    say_waiting(leaving_for_screen(nobody_at_screen()));
+                    away = true;
+                    break;
+                }
+            }
             if looks.turn(dir, here, writes).await {
                 replaced = true;
                 break;
@@ -605,7 +631,7 @@ pub(super) fn session(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         watchdog.disarm();
-        if moved.is_none() && !replaced {
+        if moved.is_none() && !replaced && !away {
             journal::tell("stopping".into());
             sd.send("STOPPING=1");
         }
@@ -632,7 +658,7 @@ pub(super) fn session(
             browsing.abort();
             let _ = browsing.await;
         }
-        Ok::<(Option<Ipv4Addr>, bool), Line>((moved, replaced))
+        Ok::<(Option<Ipv4Addr>, bool, bool), Line>((moved, replaced, away))
     })?;
     program.rechosen = rechosen;
     if let Some(c) = claimer.take() {
@@ -643,14 +669,14 @@ pub(super) fn session(
     // DNS-SD started), the same happens as `run`'s locals are dropped: the runtime, declared
     // after it, first, with every task's handle.
     drop(dnssd);
+    // Only a read-only engine's patch is carried: any other is in its file, or (a file that
+    // could not be read) must be read again, never saved over.
+    let carry =
+        |core: &Shared| (mode == Mode::ReadOnly).then(|| Box::new(lock(core).patch().clone()));
     Ok(match ended {
-        (_, true) => Ended::Replaced,
-        (None, _) => Ended::Stopped,
-        // Only a read-only engine's patch is carried: any other is in its file, or (a file
-        // that could not be read) must be read again, never saved over.
-        (Some(to), _) => Ended::Readdressed(
-            to,
-            (mode == Mode::ReadOnly).then(|| Box::new(lock(&core).patch().clone())),
-        ),
+        (_, true, _) => Ended::Replaced,
+        (_, _, true) => Ended::Away(carry(&core)),
+        (None, ..) => Ended::Stopped,
+        (Some(to), ..) => Ended::Readdressed(to, carry(&core)),
     })
 }

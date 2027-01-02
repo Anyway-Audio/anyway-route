@@ -51,6 +51,7 @@ use anyway_stream_audio::InputProbe;
 use clap::{Args, Parser, Subcommand};
 
 mod claim;
+mod console;
 mod control_net;
 mod dante;
 mod dnssd;
@@ -75,6 +76,7 @@ mod summary;
 mod supervise;
 mod versions;
 
+use console::*;
 use interface::InterfaceArg;
 use output::{Lines, To};
 
@@ -290,6 +292,10 @@ enum Ended {
     Readdressed(Ipv4Addr, Option<Box<Patch>>),
     /// The place of this computer changed: the engine is started again, in it or silent.
     Replaced,
+    /// This user left the Mac's screen (macOS, on the Anyway Card, as the package's agent): the
+    /// engine stopped, and the next waits for this user to be back before it binds anything. In
+    /// read-only mode, with the patch it held.
+    Away(Option<Box<Patch>>),
 }
 
 /// What carries from one engine's run to the next, within one program.
@@ -435,17 +441,35 @@ fn run(mut run: Run) -> Result<(), Line> {
     }
     let mut address = None;
     let mut carried = None;
+    let agent = as_the_agent(&run, std::env::var("XPC_SERVICE_NAME").ok().as_deref());
     loop {
-        let at = match address.take() {
-            Some(a) => a,
-            None => match wait_for_address(&run.interface, run.wait_interface, &program)? {
-                Some(a) => a,
-                None => return Ok(()),
+        // On the Anyway Card under launchd: the network and the card are the screen's user's,
+        // so an engine whose user is not at the screen waits before it binds anything; the
+        // address is read after that wait, so a change meanwhile is seen.
+        let at = match start_address(
+            address.take(),
+            &mut || {
+                !follows_console(&run, &program.storage.patch, agent)
+                    || wait_for_console(
+                        &at_screen,
+                        &nobody_at_screen,
+                        &program.stop,
+                        &mut say_waiting,
+                        &|| program.watchdog.rest(),
+                    )
             },
+            &mut || wait_for_address(&run.interface, run.wait_interface, &program),
+        )? {
+            Some(a) => a,
+            None => return Ok(()),
         };
         places::before_start(&run, &mut program, at);
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
+            Ended::Away(patch) => {
+                address = resume_address(&run.interface, at);
+                carried = patch.map(|p| *p);
+            }
             Ended::Replaced => {
                 output::line(
                     To::Out,
@@ -476,6 +500,8 @@ fn main() -> ExitCode {
     let command = Cli::parse().command.unwrap_or_else(default_command);
     match command {
         Command::Devices => devices(),
+        #[cfg(target_os = "macos")]
+        Command::CardVersion => card_version(),
         Command::Status => {
             newer::status(&default_path());
             ExitCode::SUCCESS

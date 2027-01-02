@@ -2465,3 +2465,243 @@ fn an_own_send_is_heard_at_listen_until_the_page_goes() {
         serving.abort();
     });
 }
+
+#[test]
+fn the_engine_leaves_the_network_after_two_seconds_away_from_the_screen() {
+    let mut watch = ConsoleWatch::default();
+    assert!(!watch.look(0, Some(false)));
+    assert!(!watch.look(1_999, Some(false)));
+    assert!(watch.look(2_000, Some(false)));
+    // A flicker (a fast switch there and back) is not enough.
+    let mut watch = ConsoleWatch::default();
+    assert!(!watch.look(0, Some(false)));
+    assert!(!watch.look(1_000, Some(true)));
+    assert!(!watch.look(2_500, Some(false)));
+    assert!(!watch.look(4_000, Some(false)));
+    assert!(watch.look(4_500, Some(false)));
+    // Unknown (no console to look at): never left for.
+    let mut watch = ConsoleWatch::default();
+    assert!(!watch.look(0, None));
+    assert!(!watch.look(10_000, None));
+}
+
+#[test]
+fn the_package_agent_is_known_by_its_launchd_label_whatever_its_arguments() {
+    // An agent written by an older package (no --wait-for-ports) running this program.
+    let Some(Command::Run(run)) = parse(&["run", "--card", "virtual"]).unwrap().command else {
+        panic!("run")
+    };
+    assert!(as_the_agent(&run, Some("audio.anyway.route")));
+    assert!(!as_the_agent(&run, None));
+    assert!(!as_the_agent(&run, Some("0")));
+    assert!(!as_the_agent(&run, Some("com.example.other")));
+    let Some(Command::Run(run)) = parse(&["run", "--wait-for-ports"]).unwrap().command else {
+        panic!("run")
+    };
+    assert!(as_the_agent(&run, None));
+}
+
+#[test]
+fn the_address_is_read_after_the_wait_for_the_screen_not_before() {
+    let order = std::cell::RefCell::new(Vec::new());
+    let at = Ipv4Addr::new(192, 0, 2, 9);
+    let got = start_address::<String>(
+        None,
+        &mut || {
+            order.borrow_mut().push("screen");
+            true
+        },
+        &mut || {
+            order.borrow_mut().push("read");
+            Ok(Some(at))
+        },
+    );
+    assert_eq!(got, Ok(Some(at)));
+    assert_eq!(*order.borrow(), ["screen", "read"]);
+    // A stop during the wait: nothing read.
+    order.borrow_mut().clear();
+    let got = start_address::<String>(None, &mut || false, &mut || {
+        order.borrow_mut().push("read");
+        Ok(Some(at))
+    });
+    assert_eq!(got, Ok(None));
+    assert!(order.borrow().is_empty());
+}
+
+#[test]
+fn after_a_wait_for_the_screen_a_named_interface_is_read_again() {
+    let at = Ipv4Addr::new(192, 0, 2, 7);
+    assert_eq!(resume_address(&InterfaceArg::Name("en0".into()), at), None);
+    assert_eq!(resume_address(&InterfaceArg::Address(at), at), Some(at));
+}
+
+#[test]
+fn at_the_login_window_the_wait_says_nobody_is_at_the_screen() {
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let at = || Some(looks.fetch_add(1, Ordering::SeqCst) >= 2);
+    let mut said: Vec<Line> = Vec::new();
+    assert!(wait_for_console(
+        &at,
+        &|| true,
+        &AtomicBool::new(false),
+        &mut |l| said.push(l),
+        &|| {}
+    ));
+    let said: String = said.iter().map(|l| format!("{l}\n")).collect();
+    assert!(said.contains("nobody is at the Mac's screen"), "{said}");
+    assert!(!said.contains("another user"), "{said}");
+    let leaving = leaving_for_screen(true).to_string();
+    assert!(
+        leaving.starts_with("nobody is at the Mac's screen"),
+        "{leaving}"
+    );
+    assert!(leaving_for_screen(false)
+        .to_string()
+        .starts_with("another user"));
+}
+
+#[test]
+fn the_engine_waits_for_the_screen_before_it_takes_the_network() {
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let at = || {
+        let n = looks.fetch_add(1, Ordering::SeqCst);
+        Some(n >= 3)
+    };
+    let stop = AtomicBool::new(false);
+    let mut said: Vec<Line> = Vec::new();
+    assert!(wait_for_console(
+        &at,
+        &|| false,
+        &stop,
+        &mut |l| said.push(l),
+        &|| {}
+    ));
+    let said: String = said.iter().map(|l| format!("{l}\n")).collect();
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert!(
+        lines[0].contains("another user is at the Mac's screen"),
+        "{said}"
+    );
+    assert!(lines[1].contains("at the Mac's screen again"), "{said}");
+    // At the screen, or not known: no wait, nothing said.
+    let mut said: Vec<Line> = Vec::new();
+    assert!(wait_for_console(
+        &|| Some(true),
+        &|| false,
+        &stop,
+        &mut |l| said.push(l),
+        &|| {}
+    ));
+    assert!(wait_for_console(
+        &|| None,
+        &|| false,
+        &stop,
+        &mut |l| said.push(l),
+        &|| {}
+    ));
+    assert!(said.is_empty());
+    // A stop ends the wait.
+    let stop = AtomicBool::new(true);
+    assert!(!wait_for_console(
+        &|| Some(false),
+        &|| false,
+        &stop,
+        &mut |_| {},
+        &|| {}
+    ));
+}
+
+#[test]
+fn a_port_in_use_is_seen_and_a_free_one_is_not() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = held.local_addr().unwrap();
+    assert_eq!(taken_port(&[at]), Some(at));
+    drop(held);
+    assert_eq!(taken_port(&[at]), None);
+    assert_eq!(
+        taken_port(&[SocketAddr::from((Ipv4Addr::LOCALHOST, 0))]),
+        None
+    );
+}
+
+#[test]
+fn the_wait_for_a_port_doubles_from_one_second_to_thirty() {
+    let mut wait = PORT_WAIT.0;
+    let mut waits = vec![wait.as_secs()];
+    for _ in 0..6 {
+        wait = next_port_wait(wait);
+        waits.push(wait.as_secs());
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+}
+
+#[test]
+fn a_held_port_is_waited_for_said_once_and_the_engine_starts_when_it_is_free() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = held.local_addr().unwrap();
+    let freer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2_500));
+        drop(held);
+    });
+    let stop = AtomicBool::new(false);
+    let mut said: Vec<Line> = Vec::new();
+    let started = std::time::Instant::now();
+    assert!(wait_for_ports(
+        &[at],
+        &stop,
+        &mut |l| said.push(l),
+        &|| None,
+        &|| {}
+    ));
+    assert!(started.elapsed() >= Duration::from_millis(2_500));
+    freer.join().unwrap();
+    let said: String = said.iter().map(|l| format!("{l}\n")).collect();
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "said once taken, once free: {said}");
+    assert!(lines[0].contains("in use by another program"), "{said}");
+    assert!(lines[1].contains("is free"), "{said}");
+}
+
+#[test]
+fn a_port_is_looked_at_again_at_once_when_this_user_comes_back_to_the_screen() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = held.local_addr().unwrap();
+    let started = std::time::Instant::now();
+    let freer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(3_200));
+        drop(held);
+    });
+    // Away until 3.5 s, then back: waits of 1 and 2 s, then the next (4 s) is cut short.
+    let at_screen = move || Some(started.elapsed() >= Duration::from_millis(3_500));
+    let stop = AtomicBool::new(false);
+    assert!(wait_for_ports(
+        &[at],
+        &stop,
+        &mut |_| {},
+        &at_screen,
+        &|| {}
+    ));
+    freer.join().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(5_000),
+        "{:?}: not looked at again on coming back",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_stop_ends_the_wait_for_a_port() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = held.local_addr().unwrap();
+    let stop = AtomicBool::new(true);
+    let mut said: Vec<Line> = Vec::new();
+    assert!(!wait_for_ports(
+        &[at],
+        &stop,
+        &mut |l| said.push(l),
+        &|| None,
+        &|| {}
+    ));
+    drop(held);
+}
