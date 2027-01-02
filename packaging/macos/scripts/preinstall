@@ -7,16 +7,36 @@
 # script says so), the driver in place is removed first, whatever build it was (one installed
 # by hand with Anyway Stream's install.sh, of another shared-memory layout, say), so that only
 # the package's files are in the bundle; and a legacy Paradiso.driver (the card's old name) is
-# removed too: two cards would both be offered. Core Audio is restarted by the postinstall.
-# docs/packaging/macos.md.
+# removed too: two cards would both be offered. A driver that cannot be removed stops the
+# install (its files and the new ones would be mixed). The Anyway Card's driver in place is kept
+# aside until the postinstall (see below). Core Audio is restarted, and the new
+# driver checked, by the postinstall. docs/packaging/macos.md.
 
-set -u
+set -eu
+# Only the system's own commands.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 here=$(cd "$(dirname "$0")" && pwd)
 [ -f "$here/with-driver" ] || exit 0
 hal=/Library/Audio/Plug-Ins/HAL
+# The driver in place is kept aside, not removed: when the install fails before its
+# postinstall, that driver is still there to put back (postinstall puts it back when the new
+# one is missing, else drops it). Outside HAL, so Core Audio never loads it.
+aside=/Library/Audio/Plug-Ins/Anyway.driver.before-install
+if [ -e "$hal/Anyway.driver" ] && [ ! -L "$hal/Anyway.driver" ]; then
+  if ! /bin/rm -rf "$aside" || ! /bin/mv "$hal/Anyway.driver" "$aside"; then
+    echo "anyway-route: the driver in place, $hal/Anyway.driver, could not be moved aside: the install stops here" >&2
+    exit 1
+  fi
+  echo "anyway-route: kept the driver that was in place aside, in $aside"
+fi
 for d in Anyway.driver Paradiso.driver; do
   if [ -e "$hal/$d" ] || [ -L "$hal/$d" ]; then
-    /bin/rm -rf "$hal/$d" && echo "anyway-route: removed the driver that was in place, $hal/$d"
+    if ! /bin/rm -rf "$hal/$d"; then
+      echo "anyway-route: the driver in place, $hal/$d, could not be removed: the install stops here" >&2
+      exit 1
+    fi
+    echo "anyway-route: removed the driver that was in place, $hal/$d"
   fi
 done
 exit 0

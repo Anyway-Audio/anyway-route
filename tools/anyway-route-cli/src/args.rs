@@ -30,6 +30,12 @@ pub(super) enum Command {
     Run(Box<Run>),
     /// Lists the output and input devices
     Devices,
+    /// Says which Anyway Card driver Core Audio runs now (its version, as the driver gives it)
+    /// and whether it is the one this program is built for. Exit status 0: it is; 1: it is
+    /// another; 2: it could not be read (not installed, or Core Audio did not answer within
+    /// 3 s). The package's installer runs it after it restarts Core Audio.
+    #[cfg(target_os = "macos")]
+    CardVersion,
     /// Prints the link a phone pairs with, and its QR code, for the Anyway app to scan: the
     /// engine's name and the addresses its AES70 listener is reached at (the routing page shows
     /// the same code)
@@ -370,6 +376,12 @@ pub(super) struct Run {
     /// --discovery)
     #[arg(long)]
     pub(super) no_announce: bool,
+    /// When a port the engine cannot go without (its AES70 port, or the web or WebSocket port
+    /// asked for) is in use by another program, wait for it, saying so once, rather than end.
+    /// For a supervisor that starts the program again whenever it ends (launchd's agent has it):
+    /// another user's Anyway Route on the same Mac then does not make it start again in a loop
+    #[arg(long)]
+    pub(super) wait_for_ports: bool,
     /// Never ask anyway.audio for the newest version from this computer, whatever the switch on
     /// the page says. (Otherwise one engine of a system asks once a day, with curl. It sends
     /// nothing about you, and nothing is downloaded or installed)
