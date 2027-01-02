@@ -44,7 +44,7 @@
 //! change read from the patch file. AnywayEngine's GetEvents carries `who`.
 
 use crate::entry;
-use crate::line::{self, Area, Line};
+use crate::line::{self, Line};
 use std::collections::VecDeque;
 
 /// The version of the kinds' numbering.
@@ -134,10 +134,10 @@ pub enum Kind {
         to: String,
     },
     AlertRaised {
-        text: String,
+        text: Line,
     },
     AlertCleared {
-        text: String,
+        text: Line,
     },
     /// The engine's clock role was set (version 2).
     ClockRoleSet {
@@ -217,10 +217,27 @@ impl Kind {
                 entry!(Warn, Clock, "PTP leader changed from {} to {}", from, to)
             }
             Kind::Clock { event } => event.line(),
-            Kind::EngineStarted | Kind::EngineStopping | Kind::ClockRoleSet { .. } => {
-                Line::ours(&self.text()).of(Area::Clock)
+            Kind::EngineStarted => {
+                let version = line::Built(env!("CARGO_PKG_VERSION"));
+                entry!(Info, Clock, "engine started, version {}", version)
             }
-            Kind::AlertRaised { .. } | Kind::AlertCleared { .. } => self.text().into(),
+            Kind::EngineStopping => entry!(Info, Clock, "engine stopping"),
+            Kind::ClockRoleSet { from, to } => {
+                let (to_words, from) = (to.words(), from.words());
+                match to.priority1() {
+                    Some(p) => entry!(
+                        Info,
+                        Clock,
+                        "clock role set to {} (priority1 {}), was {}",
+                        to_words,
+                        p,
+                        from
+                    ),
+                    None => entry!(Info, Clock, "clock role set to {}, was {}", to_words, from),
+                }
+            }
+            Kind::AlertRaised { text } => entry!(Info, Engine, "alert: {}", text),
+            Kind::AlertCleared { text } => entry!(Info, Engine, "alert cleared: {}", text),
         }
     }
 }
@@ -366,20 +383,8 @@ mod tests {
         assert!(leader.text().contains("from none to 00-1D"));
         assert_eq!(Kind::EngineStarted.number(), 1);
         assert_eq!(Kind::EngineStopping.number(), 2);
-        assert_eq!(
-            Kind::AlertRaised {
-                text: String::new()
-            }
-            .number(),
-            5
-        );
-        assert_eq!(
-            Kind::AlertCleared {
-                text: String::new()
-            }
-            .number(),
-            6
-        );
+        assert_eq!(Kind::AlertRaised { text: "".into() }.number(), 5);
+        assert_eq!(Kind::AlertCleared { text: "".into() }.number(), 6);
         assert_eq!(Source::PatchFile.as_str(), "patch-file");
         assert_eq!(Source::Aes70.as_str(), "aes70");
     }

@@ -689,7 +689,11 @@ fn a_document_that_takes_lines_away_is_said_with_who_gave_it() {
         assert!(said.contains(part), "{said}");
     }
     let alert = r.alert(AlertKind::LinesTakenAway).unwrap();
-    for part in ["Amp 1 removed", "Rack from 192.0.2.77", "dante.toml.before"] {
+    for part in [
+        "Amp 1, Amp 2 removed, by a document",
+        "Rack from 192.0.2.77",
+        "dante.toml.before",
+    ] {
         assert!(alert.contains(part), "{alert}");
     }
     // The way back on this computer.
@@ -810,7 +814,7 @@ fn two_versions_of_a_line_are_said_until_a_person_settles_it() {
     r.run(1_000);
     let said = r.alert(AlertKind::LineVersions).unwrap();
     assert!(
-        said.contains("It carries Ours channel 1, nothing;") && said.contains("Theirs channel 1"),
+        said.contains("channel 1: Ours channel 1; the other version: Theirs channel 1"),
         "{said}"
     );
     r.route(uid, 1, Some(("Ours", 1)));

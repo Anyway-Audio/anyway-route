@@ -34,7 +34,7 @@ text is made with `entry!` as any line is: where its words are a sentence here, 
 themselves (`crates/anyway-route-core/src/words/parts.rs`). A line put into another is a sentence of its own. The places
 stand in `about.json` in the order of the English; one that stands there twice says `"again": true`. A test fails for an
 alert whose words are not here. Only the clock's alerts have constructors in `crates/anyway-route-core/src/words.rs`. The kinds of a place are `name`, `literal` (an identity or address), `count`,
-`duration` (nanoseconds; `how` is `ms1`, `us0`, `s0` or `min0`) and `decimal` (thousandths; `d1` or `d`). An example in square
+`duration` (nanoseconds; `how` is `ms1`, `us0`, `s0`, `min0` or `len`) and `decimal` (thousandths; `d1` or `d`). An example in square
 brackets makes the place a list. Once a release has answered GetAlertDetails, a number's places, their order and kind
 never change.
 

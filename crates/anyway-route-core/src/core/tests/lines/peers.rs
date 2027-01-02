@@ -586,11 +586,13 @@ fn two_engines_both_ordering_blocks_apart_keep_one_order_and_name_the_other() {
         let order = n.alerts_of(i, AlertKind::LineVersions, "the order of blocks");
         assert_eq!(order.len(), 1, "{i}: {order:?}");
         assert!(
-            order[0].contains("It is Lobby, Stage amps, Foyer;"),
+            order[0].contains("In use: Lobby, Stage amps, Foyer"),
             "{order:?}"
         );
         assert!(
-            order[0].contains("Pi 2 chose Foyer, Lobby, Stage amps."),
+            order[0].contains(
+                "The other version: Foyer, Lobby, Stage amps. The other version is from Pi 2"
+            ),
             "{i}: {order:?}"
         );
     }

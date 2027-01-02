@@ -973,10 +973,10 @@ version = "9.0.0"
         // 600,000 since 2027-01-01: the choice of a language, and what finds a sentence in it
         // (589,900 with them).
         assert!(built_in < 600_000, "{built_in} bytes of page built in");
-        // The languages have a limit of their own (Pirate alone: 21,500). scripts/page.sh holds each to
+        // The languages have a limit of their own (Pirate alone: 32,600). scripts/page.sh holds each to
         // language_gzip_max.
         assert!(
-            languages < 30_000,
+            languages < 40_000,
             "{languages} bytes of languages built in"
         );
     }

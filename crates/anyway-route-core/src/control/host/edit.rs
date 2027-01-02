@@ -52,6 +52,15 @@ pub fn refused(e: Refused) -> FaceRefused {
     }
 }
 
+/// The core's own words for a refusal, and their numbers.
+pub(super) fn reason(e: &Refused) -> ReasonEntry {
+    let line = e.line();
+    ReasonEntry {
+        text: line.to_string(),
+        parts: part_entries(&line.numbers()),
+    }
+}
+
 /// Whether `id` is a send's endpoint (else a subscription's or a path's).
 pub(super) fn is_send(core: &Core, id: u32) -> bool {
     core.patch().send(id).is_some()
@@ -64,7 +73,12 @@ pub(crate) fn edit(
     now: &FaceTime,
     change: Change,
     peer: Option<SocketAddr>,
+    why: &mut Option<ReasonEntry>,
 ) -> Result<Applied, FaceRefused> {
+    let mut refused = |e: Refused| {
+        *why = Some(reason(&e));
+        refused(e)
+    };
     let (now_ms, unix_ms) = (now.mono_ms, now.epoch_ms());
     let r: Result<Applied, Refused> = {
         let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
@@ -222,7 +236,7 @@ pub(crate) fn edit(
                 Ok(false) => return Err(FaceRefused::OutOfRange),
                 Err(e) => Err(e),
             },
-            Change::Take(t) => return routes::take(core, now_ms, unix_ms, t),
+            Change::Take(t) => return routes::take(core, now_ms, unix_ms, t, &mut refused),
             // Whether it is protected matters to who may: the face has asked.
             Change::PutSet { set, .. } => return routes::put_set(core, unix_ms, set),
             Change::TakePlace { place, known } => {
@@ -230,10 +244,10 @@ pub(crate) fn edit(
             }
             Change::SetPlacePlays(on) => return routes::set_place_plays(core, unix_ms, on),
             Change::SetLinkOffset { id, us } => {
-                return sound::set_delay(core, now_ms, unix_ms, id.0, us)
+                return sound::set_delay(core, now_ms, unix_ms, id.0, us, &mut refused)
             }
             Change::SetSenderAddress { id, at } => {
-                return sound::set_send_address(core, now_ms, unix_ms, id.0, at)
+                return sound::set_send_address(core, now_ms, unix_ms, id.0, at, &mut refused)
             }
             // Not kept by the engine: it has no phantom power; it is
             // restarted by its service manager, and its patch file is its own to reset.

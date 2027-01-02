@@ -642,7 +642,13 @@ impl Says {
         let line = match &self.marked {
             Some(line) => line.said(),
             None if detail.is_empty() => words.said(),
-            None => None,
+            // A reason that came as a text.
+            None => words.said().and_then(|mut all| {
+                let of = crate::words::of_plain(detail);
+                let found = !of.is_empty();
+                all.extend(of);
+                found.then_some(all)
+            }),
         };
         line.unwrap_or_else(|| {
             #[cfg(test)]

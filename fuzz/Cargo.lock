@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "anyway-control-client"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-device"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -23,7 +23,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-discovery"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 dependencies = [
  "anyway-control-model",
 ]
@@ -31,7 +31,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-face"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 dependencies = [
  "anyway-control-device",
  "anyway-control-discovery",
@@ -41,12 +41,12 @@ dependencies = [
 [[package]]
 name = "anyway-control-model"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 
 [[package]]
 name = "anyway-control-net"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -62,7 +62,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-nmos"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 dependencies = [
  "serde",
  "serde_json",
@@ -72,7 +72,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-ocp1"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"
 dependencies = [
  "anyway-control-model",
 ]
@@ -709,4 +709,4 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[patch.unused]]
 name = "anyway-control-web"
 version = "0.1.0-beta.15"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26bcd3d1d69323759c03e072446#ee2cf1841db8b26bcd3d1d69323759c03e072446"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=bb4682485e51d75e187c0d0bf79f059b43b93aa0#bb4682485e51d75e187c0d0bf79f059b43b93aa0"

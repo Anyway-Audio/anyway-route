@@ -1279,13 +1279,6 @@
     "note": "Card: the virtual sound card of Anyway Route.",
     "places": []
   },
-  "alert_spare_back": {
-    "number": 1095,
-    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
-    "places": [
-      { "name": "output", "kind": "name", "example": "Stage box" }
-    ]
-  },
   "alert_profile_no_room": {
     "number": 1096,
     "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
@@ -1363,18 +1356,6 @@
       { "name": "over", "kind": "count", "example": 3 }
     ]
   },
-  "alert_profile_ordinary": {
-    "number": 1105,
-    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
-    "places": []
-  },
-  "alert_more": {
-    "number": 1106,
-    "note": "More of the same is not named.",
-    "places": [
-      { "name": "more", "kind": "count", "example": 3 }
-    ]
-  },
   "alert_why_same_route": {
     "number": 1107,
     "note": "What to do: a channel of a Dante output block.",
@@ -1424,11 +1405,6 @@
       { "name": "id", "kind": "literal", "example": "192.0.2.20" },
       { "name": "address", "kind": "literal", "example": "192.0.2.20" }
     ]
-  },
-  "alert_unit_was": {
-    "number": 1114,
-    "note": "Stands between two devices: the one that plays now, and the one of before.",
-    "places": []
   },
   "alert_channel": {
     "number": 1115,
@@ -1784,18 +1760,6 @@
       { "name": "rules", "kind": "count", "example": 3 }
     ]
   },
-  "alert_lines_elsewhere": {
-    "number": 1166,
-    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
-    "places": [
-      { "name": "computer", "kind": "name", "example": "Stage box" }
-    ]
-  },
-  "alert_lines_unheard": {
-    "number": 1167,
-    "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
-    "places": []
-  },
   "alert_lines_old_copy": {
     "number": 1168,
     "note": "A reason in an alert, after its headline. What stands in the places is named by people, or is an address.",
@@ -1879,25 +1843,6 @@
       { "name": "version", "kind": "count", "example": 3 }
     ]
   },
-  "alert_line_removed": {
-    "number": 1179,
-    "note": "Dante output blocks.",
-    "places": [
-      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
-    ]
-  },
-  "alert_lines_by_document": {
-    "number": 1180,
-    "note": "After \"removed\": another computer's list of the blocks was newer.",
-    "places": [
-      { "name": "computer", "kind": "name", "example": "Stage box" }
-    ]
-  },
-  "alert_lines_by_another": {
-    "number": 1181,
-    "note": "After \"removed\": another computer's list of the blocks was newer.",
-    "places": []
-  },
   "alert_line_on": {
     "number": 1182,
     "note": "Which Dante output blocks it is about; what is said of them follows.",
@@ -1916,11 +1861,6 @@
   "alert_why_right_one_or": {
     "number": 1184,
     "note": "What to do. \"It is the right one\" is a button, \"Dante out\" a tab.",
-    "places": []
-  },
-  "alert_lines_other_id": {
-    "number": 1185,
-    "note": "After \"Rack sends to the Dante devices\".",
     "places": []
   },
   "alert_clocks": {
@@ -1971,61 +1911,6 @@
   "alert_lines_after_restart": {
     "number": 1192,
     "note": "Devices of one name.",
-    "places": []
-  },
-  "alert_order_two": {
-    "number": 1193,
-    "note": "Names of blocks in two orders, and of the other computer.",
-    "places": [
-      { "name": "ours", "kind": "name", "example": ["Stage box", "Truck"] },
-      { "name": "by", "kind": "name", "example": "Stage box" },
-      { "name": "theirs", "kind": "name", "example": ["Stage box", "Truck"] }
-    ]
-  },
-  "alert_order_overtaken": {
-    "number": 1194,
-    "note": "Names of blocks in two orders.",
-    "places": [
-      { "name": "before", "kind": "name", "example": ["Stage box", "Truck"] },
-      { "name": "steps", "kind": "count", "example": 3 },
-      { "name": "now", "kind": "name", "example": ["Stage box", "Truck"] }
-    ]
-  },
-  "alert_line_changed_twice": {
-    "number": 1195,
-    "note": "What it carries follows.",
-    "places": [
-      { "name": "block", "kind": "name", "example": "Stage box" }
-    ]
-  },
-  "alert_line_chose": {
-    "number": 1196,
-    "note": "What the other computer chose follows.",
-    "places": [
-      { "name": "computer", "kind": "name", "example": "Stage box" }
-    ]
-  },
-  "alert_line_another_chose": {
-    "number": 1197,
-    "note": "What the other computer chose follows.",
-    "places": []
-  },
-  "alert_line_settle": {
-    "number": 1198,
-    "note": "What to do.",
-    "places": []
-  },
-  "alert_lines_by_document_at": {
-    "number": 1199,
-    "note": "After \"removed\": another computer's list of the blocks was newer.",
-    "places": [
-      { "name": "computer", "kind": "name", "example": "Stage box" },
-      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
-    ]
-  },
-  "alert_lines_by_others": {
-    "number": 1200,
-    "note": "After \"removed\": another computer's list of the blocks was newer.",
     "places": []
   },
   "alert_unit_untold": {
@@ -3958,12 +3843,6 @@
       { "name": "value", "kind": "name", "example": "Stage box" }
     ]
   },
-  "page_device_2": {
-    "note": "The panel Sets.",
-    "places": [
-      { "name": "value", "kind": "name", "example": "Stage box" }
-    ]
-  },
   "page_the_set_is_not_there_any": {
     "note": "The panel Sets.",
     "places": []
@@ -4907,13 +4786,6 @@
     "note": "The screen Join two networks.",
     "places": []
   },
-  "page_of_in_use": {
-    "note": "The screen Join two networks.",
-    "places": [
-      { "name": "count", "kind": "name", "example": "3" },
-      { "name": "most", "kind": "name", "example": "3" }
-    ]
-  },
   "page_not_possible": {
     "note": "The screen Join two networks.",
     "places": [
@@ -5780,12 +5652,6 @@
   "page_add": {
     "note": "Drawn by the page itself.",
     "places": []
-  },
-  "page_added": {
-    "note": "Drawn by the page itself.",
-    "places": [
-      { "name": "value", "kind": "name", "example": "Stage box" }
-    ]
   },
   "page_is_silent_for_a_moment_while": {
     "note": "Drawn by the page itself.",
@@ -6869,12 +6735,6 @@
       { "name": "count", "kind": "count", "example": 3 }
     ]
   },
-  "page_from_hosts": {
-    "note": "The matrix: where a stream is sent from.",
-    "places": [
-      { "name": "addresses", "kind": "literal", "example": "192.0.2.20" }
-    ]
-  },
   "page_set_restored": {
     "note": "The panel Sets: what became of a set.",
     "places": [
@@ -7030,5 +6890,4209 @@
   "page_not_seen_by_a_set": {
     "note": "The panel Sets, after “Not seen”: what a set does not hold.",
     "places": []
+  },
+  "history_a_dante_output_block_cannot_carry_a": {
+    "number": 1215,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_a_new_identity_is_taken": {
+    "number": 1216,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_a_set_was_deleted": {
+    "number": 1217,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_another_engine_of_the_chain_is_to": {
+    "number": 1219,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_conflict_another_source_has_this_name_staying": {
+    "number": 1222,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_conflict_two_sources_have_this_name": {
+    "number": 1223,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_disabled": {
+    "number": 1224,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_discovery_refused": {
+    "number": 1225,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_failed_socket_closed": {
+    "number": 1226,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_found": {
+    "number": 1227,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_held_over_this_devices_limit": {
+    "number": 1228,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_it_is_the_unit_it_was_known": {
+    "number": 1229,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_its_own_device_sends_now_going_back": {
+    "number": 1230,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_joining_the_last_known_description": {
+    "number": 1231,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_missing": {
+    "number": 1232,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_missing_not_announced_yet_still_looking": {
+    "number": 1233,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_engine_found_here_has_that_id": {
+    "number": 1234,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_input_device": {
+    "number": 1235,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_other_source_has_this_name": {
+    "number": 1236,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_output_device": {
+    "number": 1237,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_outputs": {
+    "number": 1238,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_off_the_streams_clock": {
+    "number": 1239,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_packets_are_failing_to_leave": {
+    "number": 1240,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_packets_leave_again": {
+    "number": 1241,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_path_2_down": {
+    "number": 1242,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_receiving": {
+    "number": 1243,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_second_path_not_played_its_description_cannot": {
+    "number": 1244,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_second_path_removed": {
+    "number": 1245,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_sending_again": {
+    "number": 1246,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_dante_output_blocks_here_were_kept": {
+    "number": 1247,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_ptp_clock_stepped_resynchronising": {
+    "number": 1248,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_has_a_wired_network_or": {
+    "number": 1249,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_has_an_input_device_or": {
+    "number": 1250,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_has_no_input_device_to": {
+    "number": 1251,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_needs_a_wired_network_to": {
+    "number": 1252,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_engine_serves_as_the_ptp_leader": {
+    "number": 1253,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_new_unit_is_accepted": {
+    "number": 1254,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_order_names_a_block_twice_or": {
+    "number": 1255,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_patch_file_is_being_saved_again": {
+    "number": 1256,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_patch_file_is_not_written_in": {
+    "number": 1257,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_sound_card_is_now_the_hardware": {
+    "number": 1258,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_speakers_have_outputs_of_their_own": {
+    "number": 1259,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_virtual_card_has_no_input_so": {
+    "number": 1260,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_there_is_room_for_its_audio_now": {
+    "number": 1261,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_this_computer_is_silent_from_now_on": {
+    "number": 1262,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_this_computer_is_to_play_in_its": {
+    "number": 1263,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_timed_by_ptp": {
+    "number": 1264,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_timed_by_the_streams_clock": {
+    "number": 1265,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_waiting_for_a_ptp_clock": {
+    "number": 1266,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "event_engine_started": {
+    "number": 1267,
+    "note": "An event.",
+    "places": [
+      { "name": "version", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "event_alert": {
+    "number": 1268,
+    "note": "The first word of an event; the alert stands after it as sentences of its own.",
+    "places": []
+  },
+  "event_alert_cleared": {
+    "number": 1269,
+    "note": "The first words of an event; the alert that ended stands after it as sentences of its own.",
+    "places": []
+  },
+  "refused_over_limit_streams": {
+    "number": 1270,
+    "note": "Why a change was refused.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "on", "kind": "count", "example": 3 },
+      { "name": "off", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_over_limit_sends": {
+    "number": 1271,
+    "note": "Why a change was refused.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "on", "kind": "count", "example": 3 },
+      { "name": "off", "kind": "count", "example": 3 }
+    ]
+  },
+  "event_engine_stopping": {
+    "number": 1272,
+    "note": "An event.",
+    "places": []
+  },
+  "alert_was_device_at": {
+    "number": 1095,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "device", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_was_device": {
+    "number": 1105,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "device", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_device": {
+    "number": 1106,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "device", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_was_a_unit_with_no_known_id": {
+    "number": 1114,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_was_a_unit_with_no_known_id_2": {
+    "number": 1166,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_was_a_unit_with_no_known_id_3": {
+    "number": 1167,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_a_unit_with_no_known_id_session": {
+    "number": 1179,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_a_unit_with_no_known_id_at": {
+    "number": 1180,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_a_unit_with_no_known_id": {
+    "number": 1181,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_was_a_unit_with_no_known_id_4": {
+    "number": 1185,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": []
+  },
+  "alert_more_not_listed": {
+    "number": 1193,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_profile_ordinary_raises_these_limits": {
+    "number": 1194,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "keep": ["--profile"],
+    "places": []
+  },
+  "alert_the_first_one_is_back": {
+    "number": 1195,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_sends_to_the_dante_devices_and_nothing": {
+    "number": 1196,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_sends_to_the_dante_devices_and_it": {
+    "number": 1197,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_sends_to_the_dante_devices_by_that": {
+    "number": 1198,
+    "note": "A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_removed_by_a_document_from": {
+    "number": 1199,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_and_more_removed_by_a_document_from": {
+    "number": 1200,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 },
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_removed_by_a_document_from_from": {
+    "number": 1218,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_and_more_removed_by_a_document_from_2": {
+    "number": 1220,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 },
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_removed_by_a_document_from_another_computer": {
+    "number": 1221,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_and_more_removed_by_a_document_from_3": {
+    "number": 1273,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_removed_by_another_computers_document": {
+    "number": 1274,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_and_more_removed_by_another_computers_document": {
+    "number": 1275,
+    "note": "Dante output blocks that another computer's list of them, which was newer, took away.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_was_changed_on_two_engines_while_they": {
+    "number": 1276,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_channel_channel_the_other_version_channel": {
+    "number": 1277,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "its", "kind": "count", "example": 3 },
+      { "name": "other", "kind": "name", "example": "Stage box" },
+      { "name": "others", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_channel_nothing_the_other_version_channel": {
+    "number": 1278,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "other", "kind": "name", "example": "Stage box" },
+      { "name": "others", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_channel_channel_the_other_version_nothing": {
+    "number": 1279,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "its", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_the_two_carry_the_same_and_differ": {
+    "number": 1280,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_the_other_version_is_from": {
+    "number": 1281,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_the_other_version_is_from_another_computer": {
+    "number": 1282,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_the_other_version_is_from_this_computer": {
+    "number": 1283,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_route_any_channel_of_it_again_as": {
+    "number": 1284,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_who_carries_the_dante_output_blocks_was": {
+    "number": 1285,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_the_other_version": {
+    "number": 1286,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "names", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_choose_again": {
+    "number": 1287,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_the_order_of_blocks_was_changed_on": {
+    "number": 1288,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_in_use": {
+    "number": 1289,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "alert_in_use_and_more": {
+    "number": 1290,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_the_other_version_and_more": {
+    "number": 1291,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_in_use_none_named": {
+    "number": 1292,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_the_other_version_none_named": {
+    "number": 1293,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_was_changed_here_and_a_document_more": {
+    "number": 1294,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "changes", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_the_order_of_blocks_was_changed_here": {
+    "number": 1295,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "changes", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_was_to_carry_the_dante_output_blocks": {
+    "number": 1296,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "changes", "kind": "count", "example": 3 },
+      { "name": "now", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_look_whether_that_is_right_and_route": {
+    "number": 1297,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_look_whether_that_is_right_and_choose": {
+    "number": 1298,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": []
+  },
+  "alert_channel_channel_was_channel": {
+    "number": 1299,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "its", "kind": "count", "example": 3 },
+      { "name": "was", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_channel_channel_was_nothing": {
+    "number": 1300,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "its", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_channel_nothing_was_channel": {
+    "number": 1301,
+    "note": "Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "was", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_is_missing": {
+    "number": 1302,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_is_bytes_larger_than_a_patch_file": {
+    "number": 1303,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "bytes", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_cannot_read": {
+    "number": 1304,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_cannot_parse": {
+    "number": 1305,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_and_cannot_parse": {
+    "number": 1306,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_and_cannot_read": {
+    "number": 1307,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_contradicts_itself": {
+    "number": 1308,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_is_version_newer_than_this_program_understands": {
+    "number": 1309,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "version", "kind": "count", "example": 3 },
+      { "name": "newest", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_says_version_but_has_a_checksum_line": {
+    "number": 1310,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "version", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_says_version_but_does_not_match_its": {
+    "number": 1311,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "version", "kind": "count", "example": 3 },
+      { "name": "sum", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "line", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_has_a_checksum_line_that_cannot_be": {
+    "number": 1312,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_does_not_match_its_checksum_line_crc32": {
+    "number": 1313,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "sum", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "line", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_it_could_not_be_set_aside_so": {
+    "number": 1314,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": []
+  },
+  "alert_nothing_is_written_in_this_mode": {
+    "number": 1315,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": []
+  },
+  "alert_the_file_is_not_damaged_it_may": {
+    "number": 1316,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": []
+  },
+  "alert_damaged_copies_are_kept_already_remove_them": {
+    "number": 1317,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_the_patch_file_could_not_be_read": {
+    "number": 1318,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": []
+  },
+  "alert_it_would_not_be_read_again_the": {
+    "number": 1319,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_is_larger_than_bytes": {
+    "number": 1320,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "bytes", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_has_another_address_or_session_for": {
+    "number": 1321,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "line", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_could_not_be_written": {
+    "number": 1322,
+    "note": "Why a file is not read, is not written, or is read as it is. \"why\" is the system's or the file reader's own text.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_says_domain_this_engine_stays_on_ptp": {
+    "number": 1323,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "keep": ["--ptp-domain"],
+    "places": [
+      { "name": "system", "kind": "name", "example": "Stage box" },
+      { "name": "domain", "kind": "count", "example": 3 },
+      { "name": "ours", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_asks_for_a_heartbeat_only_every_s": {
+    "number": 1324,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": [
+      { "name": "system", "kind": "name", "example": "Stage box" },
+      { "name": "interval", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_now_before_the_engine_may_have_been": {
+    "number": 1325,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": [
+      { "name": "system", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_the_registry_refuses_this_engine": {
+    "number": 1326,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": [
+      { "name": "registry", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "status", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_the_registry_refuses_of_entries": {
+    "number": 1327,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": [
+      { "name": "registry", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "many", "kind": "count", "example": 3 },
+      { "name": "all", "kind": "count", "example": 3 },
+      { "name": "entries", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "status", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_the_registry_refuses_of_entries_and_more": {
+    "number": 1328,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": [
+      { "name": "registry", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "many", "kind": "count", "example": 3 },
+      { "name": "all", "kind": "count", "example": 3 },
+      { "name": "entries", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 },
+      { "name": "status", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_controllers_there_do_not_see_it": {
+    "number": 1329,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": []
+  },
+  "alert_controllers_there_see_it_as_it_was": {
+    "number": 1330,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": []
+  },
+  "alert_controllers_there_do_not_see_them": {
+    "number": 1331,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": []
+  },
+  "alert_controllers_there_see_them_as_they_were": {
+    "number": 1332,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": []
+  },
+  "alert_controllers_there_do_not_see_them_or": {
+    "number": 1333,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": []
+  },
+  "alert_the_registrys_own_log_says_why": {
+    "number": 1334,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": []
+  },
+  "alert_the_engine_is_registered_with_now_and": {
+    "number": 1335,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": [
+      { "name": "registry", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_the_engine_is_registered_with_now_and_2": {
+    "number": 1336,
+    "note": "What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.",
+    "places": [
+      { "name": "registry", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "alert_leads_too": {
+    "number": 1337,
+    "note": "Two networks joined by this computer.",
+    "places": [
+      { "name": "clock", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_says_it_leads_and_gives_no_time": {
+    "number": 1338,
+    "note": "Two networks joined by this computer.",
+    "places": [
+      { "name": "clock", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_a_name_has_no_control_characters": {
+    "number": 1339,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_a_name_has_at_most_characters": {
+    "number": 1340,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_a_network_needs_a_name": {
+    "number": 1341,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_it_is_brought_over_already": {
+    "number": 1342,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_no_such_stream": {
+    "number": 1343,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_not_one_device_sends_a_stream_of": {
+    "number": 1344,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_the_files_of_this_engine_are_fixed": {
+    "number": 1345,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_the_order_is_too_long": {
+    "number": 1346,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_the_two_networks_need_different_names": {
+    "number": 1347,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_the_two_times_are_further_apart_now": {
+    "number": 1348,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_this_is_not_asked_any_more": {
+    "number": 1349,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_too_many_streams_are_kept_remove_one": {
+    "number": 1350,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_two_networks_are_joined_already": {
+    "number": 1351,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": []
+  },
+  "history_of_in_use": {
+    "number": 1352,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": [
+      { "name": "used", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_stream_has_channels": {
+    "number": 1353,
+    "note": "Why what was asked for on the screen Join two networks is refused.",
+    "places": [
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_name_is_longer_than_bytes": {
+    "number": 1354,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_name_holds_a_control_character": {
+    "number": 1355,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_label_is_longer_than_bytes": {
+    "number": 1356,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_label_holds_a_control_character": {
+    "number": 1357,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_identity_is_longer_than_bytes": {
+    "number": 1358,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_identity_holds_a_control_character": {
+    "number": 1359,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_stream_is_longer_than_bytes": {
+    "number": 1360,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_stream_holds_a_control_character": {
+    "number": 1361,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_output_is_longer_than_bytes": {
+    "number": 1362,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_output_holds_a_control_character": {
+    "number": 1363,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_input_is_longer_than_bytes": {
+    "number": 1364,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_input_holds_a_control_character": {
+    "number": 1365,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_device_is_longer_than_bytes": {
+    "number": 1366,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_device_holds_a_control_character": {
+    "number": 1367,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_unit_is_longer_than_bytes": {
+    "number": 1368,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_unit_holds_a_control_character": {
+    "number": 1369,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_model_is_longer_than_bytes": {
+    "number": 1370,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_model_holds_a_control_character": {
+    "number": 1371,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_id_is_longer_than_bytes": {
+    "number": 1372,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_id_holds_a_control_character": {
+    "number": 1373,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_encoding_is_longer_than_bytes": {
+    "number": 1374,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_encoding_holds_a_control_character": {
+    "number": 1375,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_input_device_is_longer_than_bytes": {
+    "number": 1376,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_input_device_holds_a_control_character": {
+    "number": 1377,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_outputs_name_is_empty": {
+    "number": 1378,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_inputs_name_is_empty": {
+    "number": 1379,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_location_holds_a_control_character_a": {
+    "number": 1380,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_location_is_only_spaces": {
+    "number": 1381,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_location_is_longer_than_bytes": {
+    "number": 1382,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_description_is_longer_than_bytes": {
+    "number": 1383,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_too_many_subscriptions_at_most": {
+    "number": 1384,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_no_output": {
+    "number": 1385,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_no_subscription_or_send": {
+    "number": 1386,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "id", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_stream_name_is_empty": {
+    "number": 1387,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_output_appears_twice_in_the_map": {
+    "number": 1388,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_bad_channel": {
+    "number": 1389,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_bad_id": {
+    "number": 1390,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "id", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_too_many_sends_at_most_of_them": {
+    "number": 1391,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "unicast", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_no_input": {
+    "number": 1392,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "input", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_a_send_takes_1_to_sources": {
+    "number": 1393,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_another_send_has_this_name": {
+    "number": 1394,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_inputs_are_already_set": {
+    "number": 1395,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_outputs_are_already_set": {
+    "number": 1396,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_outputs_and_inputs_are_the_hardware": {
+    "number": 1397,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_too_many_routes_in_one_take_at": {
+    "number": 1398,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_output_is_named_twice_in_one_take": {
+    "number": 1399,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_stream_named_for_output_has_no": {
+    "number": 1400,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_output_no_longer_plays_what_it_did": {
+    "number": 1401,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_is_not_a_group_or_address_a": {
+    "number": 1402,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "refused_the_port_is_0": {
+    "number": 1403,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_patch_is_pinned_pinned_the_patch": {
+    "number": 1404,
+    "note": "Why a change somebody asked for was refused.",
+    "keep": ["--pinned"],
+    "places": []
+  },
+  "refused_this_engine_serves_no_ptp_clock_no": {
+    "number": 1405,
+    "note": "Why a change somebody asked for was refused.",
+    "keep": ["--no-serve", "--send-own-clock"],
+    "places": []
+  },
+  "refused_the_patch_could_not_be_saved": {
+    "number": 1406,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_the_trusted_leader_list_is_refused": {
+    "number": 1407,
+    "note": "Why a change somebody asked for was refused.",
+    "places": []
+  },
+  "refused_is_over_this_devices_limit_no_room": {
+    "number": 1408,
+    "note": "Why a change somebody asked for was refused.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" },
+      { "name": "channels", "kind": "count", "example": 3 },
+      { "name": "needs", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "free", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "most", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "refused_of_dante_output_blocks_in_use": {
+    "number": 1409,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "used", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_dante_output_blocks_carry_different_sources": {
+    "number": 1410,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_there_would_be_dante_output_blocks_and": {
+    "number": 1411,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "blocks", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "over", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_dante_output_blocks_would_carry_different": {
+    "number": 1412,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "sources", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "over", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_audio_of_the_dante_output_blocks": {
+    "number": 1413,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "needs", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "most", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "refused_carries_the_source_the_one_at_take": {
+    "number": 1414,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "refused_the_dante_output_blocks_could_not_be": {
+    "number": 1415,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_there_is_no_such_dante_output_block": {
+    "number": 1416,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_dante_output_block_has_no_channel": {
+    "number": 1417,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_a_dante_output_block_has_1_to": {
+    "number": 1418,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_a_dante_output_block_has_1_2": {
+    "number": 1419,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_delay_is_5_or_10_ms": {
+    "number": 1420,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_the_chain_is_not_one_that_can": {
+    "number": 1421,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_it_has_a_block_already": {
+    "number": 1422,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_it_announces_no_device_id_so_it": {
+    "number": 1423,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_streams_name_is_empty_too_long": {
+    "number": 1424,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_streams_description_is_empty_too_long": {
+    "number": 1425,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_another_device_has_that_name_by_now": {
+    "number": 1426,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_looking_for_other_blocks_first_s": {
+    "number": 1427,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_these_are_another_systems_blocks_to_take": {
+    "number": 1428,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "system", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "refused_is_not_announced_from_there": {
+    "number": 1429,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_it_has_another_address_session_or_number": {
+    "number": 1430,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_its_counts_of_changes_are_out_of": {
+    "number": 1431,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_it_has_no_blocks": {
+    "number": 1432,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_it_is_longer_than_bytes": {
+    "number": 1433,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_another_block_has_the_address_of_too": {
+    "number": 1434,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_carries_the_dante_output_blocks_add_it": {
+    "number": 1435,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_carries_the_dante_output_blocks_add_it_2": {
+    "number": 1436,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_sends_them_and_one_engine_does_stop": {
+    "number": 1437,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "refused_one_engine_carries_the_dante_output_blocks": {
+    "number": 1438,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_one_engine_carries_the_dante_output_blocks_2": {
+    "number": 1439,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_this_engine_has_no_network_address": {
+    "number": 1440,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_this_engine_carries_no_dante_output_blocks": {
+    "number": 1441,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_a_blocks_name_is_1_to_bytes": {
+    "number": 1442,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_a_channels_label_is_up_to_bytes": {
+    "number": 1443,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_a_name_like_is_taken_dante_controller": {
+    "number": 1444,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_of_dante_output_blocks_on_add_a": {
+    "number": 1445,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "used", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_of_dante_output_channels_on_add_a": {
+    "number": 1446,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "used", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_it_is_the_home_of_give_them": {
+    "number": 1447,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_it_is_the_only_engine_that_can": {
+    "number": 1448,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_cannot_send_now_it_has_no_ptp": {
+    "number": 1449,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_no_engine_has_room_for_and_its": {
+    "number": 1450,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_version_of_the_dante_output_blocks_is": {
+    "number": 1451,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "version", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_no_dante_output_block_was_added": {
+    "number": 1452,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_no_dante_output_block_was_taken_over": {
+    "number": 1453,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_chain_of_the_dante_output_blocks": {
+    "number": 1454,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_order_of_the_dante_output_blocks": {
+    "number": 1455,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_who_carries_the_dante_output_blocks_was": {
+    "number": 1456,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_dante_output_blocks_were_not_changed": {
+    "number": 1457,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_dante_output_block_was_not_changed": {
+    "number": 1458,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_the_dante_output_block_was_not_removed": {
+    "number": 1459,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_channel_was_not_changed": {
+    "number": 1460,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_channel_was_not_labelled": {
+    "number": 1461,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_channel_was_not_labelled_2": {
+    "number": 1462,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_was_not_given_another_delay": {
+    "number": 1463,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_was_not_given_another_home": {
+    "number": 1464,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_was_not_renamed": {
+    "number": 1465,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_a_document_of_the_dante_output_blocks": {
+    "number": 1466,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": []
+  },
+  "refused_a_document_of_the_dante_output_blocks_2": {
+    "number": 1467,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "refused_a_document_of_the_dante_output_blocks_3": {
+    "number": 1468,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "refused_did_not_take_this_engines_dante_output": {
+    "number": 1469,
+    "note": "Why a change of the Dante output blocks was refused.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_added": {
+    "number": 1470,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_removed": {
+    "number": 1471,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_source_set": {
+    "number": 1472,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_channels_mapped": {
+    "number": 1473,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_enabled": {
+    "number": 1474,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_disabled": {
+    "number": 1475,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_renamed": {
+    "number": 1476,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_second_path_added": {
+    "number": 1477,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_second_path_removed": {
+    "number": 1478,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_delay_set": {
+    "number": 1479,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_address_set": {
+    "number": 1480,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_subscription_in_the_patch_file": {
+    "number": 1481,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_added": {
+    "number": 1482,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_removed": {
+    "number": 1483,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_source_set": {
+    "number": 1484,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_channels_mapped": {
+    "number": 1485,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_enabled": {
+    "number": 1486,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_disabled": {
+    "number": 1487,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_renamed": {
+    "number": 1488,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_second_path_added": {
+    "number": 1489,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_second_path_removed": {
+    "number": 1490,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_delay_set": {
+    "number": 1491,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_address_set": {
+    "number": 1492,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_send_in_the_patch_file": {
+    "number": 1493,
+    "note": "An event: what was changed of a stream received (subscription) or a stream sent (send).",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "event_ptp_leader_changed_from_to": {
+    "number": 1494,
+    "note": "The PTP clock.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "to", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "event_clock_role_set_to_automatic_by_quality": {
+    "number": 1495,
+    "note": "The PTP clock.",
+    "places": []
+  },
+  "event_clock_role_set_to_automatic_by_quality_2": {
+    "number": 1496,
+    "note": "The PTP clock.",
+    "places": []
+  },
+  "event_clock_role_set_to_automatic_by_quality_3": {
+    "number": 1497,
+    "note": "The PTP clock.",
+    "places": []
+  },
+  "event_clock_role_set_to_pinned_primary_priority1": {
+    "number": 1498,
+    "note": "The PTP clock.",
+    "places": [
+      { "name": "priority", "kind": "count", "example": 3 }
+    ]
+  },
+  "event_clock_role_set_to_pinned_primary_priority1_2": {
+    "number": 1499,
+    "note": "The PTP clock.",
+    "places": [
+      { "name": "priority", "kind": "count", "example": 3 }
+    ]
+  },
+  "event_clock_role_set_to_pinned_primary_priority1_3": {
+    "number": 1500,
+    "note": "The PTP clock.",
+    "places": [
+      { "name": "priority", "kind": "count", "example": 3 }
+    ]
+  },
+  "event_clock_role_set_to_pinned_backup_priority1": {
+    "number": 1501,
+    "note": "The PTP clock.",
+    "places": [
+      { "name": "priority", "kind": "count", "example": 3 }
+    ]
+  },
+  "event_clock_role_set_to_pinned_backup_priority1_2": {
+    "number": 1502,
+    "note": "The PTP clock.",
+    "places": [
+      { "name": "priority", "kind": "count", "example": 3 }
+    ]
+  },
+  "event_clock_role_set_to_pinned_backup_priority1_3": {
+    "number": 1503,
+    "note": "The PTP clock.",
+    "places": [
+      { "name": "priority", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_check_igmp_querier_not_looked_for_check_igmp": {
+    "number": 1504,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_multicast_ptp_received": {
+    "number": 1505,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_multicast_no_ptp_from_another_device_received": {
+    "number": 1506,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_cable_network_interface_not_read": {
+    "number": 1507,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_network_wi_fi_use_a_cable": {
+    "number": 1508,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_cable_no_link_check_cable_and_switch": {
+    "number": 1509,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_cable_speed_not_known": {
+    "number": 1510,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_cable_mbit_s_use_a_port_and": {
+    "number": 1511,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": [
+      { "name": "speed", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_check_cable_mbit_s_energy_saving_eee_not": {
+    "number": 1512,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": [
+      { "name": "speed", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_check_ptp_clock_not_read_yet": {
+    "number": 1513,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_ptp_clock_leader": {
+    "number": 1514,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_ptp_clock_locked_to_the_leader": {
+    "number": 1515,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_ptp_clock_not_locked_check_the_leader": {
+    "number": 1516,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_ptp_clock_free_running_no_leader_check": {
+    "number": 1517,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_ptp_clock_none_runs": {
+    "number": 1518,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_sound_output_no_device_connect_or_choose": {
+    "number": 1519,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_sound_card_stands_still_check_the_sound": {
+    "number": 1520,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_sound_card_runs": {
+    "number": 1521,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_sound_card_not_known_whether_it_runs": {
+    "number": 1522,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_patch_file_not_saved_check_the_disk": {
+    "number": 1523,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_patch_file_read_only_changes_are_lost": {
+    "number": 1524,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_patch_file_pinned": {
+    "number": 1525,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_patch_file_saved": {
+    "number": 1526,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_patch_file_no_save_since_the_start": {
+    "number": 1527,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_discovery_this_device_is_not_announced_check": {
+    "number": 1528,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_discovery_devices_found": {
+    "number": 1529,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_discovery_no_other_device_found": {
+    "number": 1530,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_message_address_none_set": {
+    "number": 1531,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_check_message_address_not_tried": {
+    "number": 1532,
+    "note": "A line of the panel Ready check: what was looked at, and what to do.",
+    "places": []
+  },
+  "history_for_the_dante_output_blocks": {
+    "number": 1533,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_played_sends_to_its_address_and": {
+    "number": 1534,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_played_sends_to_its_address_and_2": {
+    "number": 1535,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_played_sends_to_its_address_and_3": {
+    "number": 1536,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_played_is_one_of_several_that": {
+    "number": 1537,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_played_yet_sends_to_its_address": {
+    "number": 1538,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_not_played_is_announced_at_its_address": {
+    "number": 1539,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_played_its_address_was_s_before": {
+    "number": 1540,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_played_is_announced_from_another_address": {
+    "number": 1541,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_not_played_sends_to_its_addresses_and": {
+    "number": 1542,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "source", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_and_others_send_to_s_address_and": {
+    "number": 1543,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "source", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "history_s_address_was_s_before_which_of": {
+    "number": 1544,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_another_is_announced_at_by_staying_at": {
+    "number": 1545,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 },
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_is_announced_at_its_address_too_playing": {
+    "number": 1546,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_is_announced_by_for": {
+    "number": 1547,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "by", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "for", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_is_announced_by_for_not_followed": {
+    "number": 1548,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "by", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "for", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_played_by_its_address_is_announced_there": {
+    "number": 1549,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_back_to": {
+    "number": 1550,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_moved_to": {
+    "number": 1551,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_joining_it_as_it_was_described": {
+    "number": 1552,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_all_its_channels_are_sent": {
+    "number": 1553,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_joined_on_ptp": {
+    "number": 1554,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_another_unit_has_the_name": {
+    "number": 1555,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_a_unit_that_cannot_be_told_to": {
+    "number": 1556,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_unit_replaced": {
+    "number": 1557,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_not_told_to_be_its_own": {
+    "number": 1558,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_what_was_not_told_to_be_its": {
+    "number": 1559,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_its_device_is_announced_from_another_address": {
+    "number": 1560,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_nothing_speaks_against_what_plays": {
+    "number": 1561,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_changing_over_to_its_device_at": {
+    "number": 1562,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_receiving_again_after_s": {
+    "number": 1563,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_missing_for_s_joining_again_and_every": {
+    "number": 1564,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 },
+      { "name": "every", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_silent_at_every_address_with_this_name": {
+    "number": 1565,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_its_sender_sends_channels_now_before_check": {
+    "number": 1566,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "now", "kind": "count", "example": 3 },
+      { "name": "before", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_channel_is_not_sent_now_playing_the": {
+    "number": 1567,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "channels", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_channels_are_not_sent_now_playing_the": {
+    "number": 1568,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "channels", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_held_no_room_for_its_audio_channels": {
+    "number": 1569,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_held_no_room_for_its_audio_channel": {
+    "number": 1570,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_resyncing_resyncs_in_the_last_10_s": {
+    "number": 1571,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "resyncs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_path_down": {
+    "number": 1572,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "path", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_path_back": {
+    "number": 1573,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "path", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_path_down_what_it_brings_disagrees_with": {
+    "number": 1574,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "path", "kind": "count", "example": 3 },
+      { "name": "other", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_path_down_another_sender_is_on_it": {
+    "number": 1575,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "path", "kind": "count", "example": 3 },
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_format_mismatch_channels_at_most_are_received": {
+    "number": 1576,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "channels", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_format_mismatch_hz": {
+    "number": 1577,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "rate", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_format_mismatch_channel_of": {
+    "number": 1578,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_now_subscribed_to_was": {
+    "number": 1579,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_announcements_are_held_new_ones_are_not": {
+    "number": 1580,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_not_received": {
+    "number": 1581,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_not_switched_on": {
+    "number": 1582,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_set_again_with_nothing_changed_s_after": {
+    "number": 1583,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_set_again_with_nothing_changed_s_after_2": {
+    "number": 1584,
+    "note": "A line of the history: a stream received.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_set_again_with_nothing_changed_joined_again": {
+    "number": 1585,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_set_again_with_nothing_changed_opened_again": {
+    "number": 1586,
+    "note": "A line of the history: a stream received.",
+    "places": []
+  },
+  "history_timed_by_ptp_domain": {
+    "number": 1587,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "domain", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_timed_by_its_own_clock": {
+    "number": 1588,
+    "note": "A line of the history: a stream sent.",
+    "places": []
+  },
+  "history_timed_by_its_own_clock_high_latency": {
+    "number": 1589,
+    "note": "A line of the history: a stream sent.",
+    "places": []
+  },
+  "history_timed_by_its_own_clock_a_send": {
+    "number": 1590,
+    "note": "A line of the history: a stream sent.",
+    "places": []
+  },
+  "history_unsupported_format_at_hz_frames_a_packet": {
+    "number": 1591,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "encoding", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "rate", "kind": "count", "example": 3 },
+      { "name": "frames", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_conflict_another_origin_announces_a_stream_at": {
+    "number": 1592,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_input_is_picked_and_the_input_device": {
+    "number": 1593,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "input", "kind": "count", "example": 3 },
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_already_sends_to_s_address_not_sent": {
+    "number": 1594,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_sends_this_computer_stands_by": {
+    "number": 1595,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_sends_too_one_of_the_two_gives": {
+    "number": 1596,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_sends_to_s_address_no_more": {
+    "number": 1597,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_sends_to_s_address_too_goes_on": {
+    "number": 1598,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "block", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "history_failed": {
+    "number": 1599,
+    "note": "A line of the history: a stream sent.",
+    "places": []
+  },
+  "history_trying_again_every_s": {
+    "number": 1600,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_listening_whether_somebody_else_sends_to": {
+    "number": 1601,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_opening_again_at": {
+    "number": 1602,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_opening_again_on_the_same_session_and": {
+    "number": 1603,
+    "note": "A line of the history: a stream sent.",
+    "places": []
+  },
+  "history_opening_to": {
+    "number": 1604,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_sending_to": {
+    "number": 1605,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_renamed_was": {
+    "number": 1606,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_now_sent_to_was": {
+    "number": 1607,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 },
+      { "name": "was", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "was_port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_now_carries_inputs": {
+    "number": 1608,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "inputs", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_inputs_was": {
+    "number": 1609,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "inputs", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "before", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_send_goes_to_for_the_session_from": {
+    "number": 1610,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "to", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_send_to_ended": {
+    "number": 1611,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "to", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_session_from_is_no_longer_open": {
+    "number": 1612,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_session_from_set_its_keep_alive": {
+    "number": 1613,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "time", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_session_from_turned_its_keep_alive": {
+    "number": 1614,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "session", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_send_in_the_patch_file_goes_to": {
+    "number": 1615,
+    "note": "A line of the history: a stream sent.",
+    "keep": ["AES70"],
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_send_switched_off_it_would_now_send": {
+    "number": 1616,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_send_switched_off_with_no_virtual_card": {
+    "number": 1617,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_send_takes_input_which_is_back": {
+    "number": 1618,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "input", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_send_takes_input_which_is_kept_in": {
+    "number": 1619,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "input", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_channel_on_output_is_back": {
+    "number": 1620,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_channel_on_output_is_kept_in_the": {
+    "number": 1621,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_made_the_default_send_of_inputs_to": {
+    "number": 1622,
+    "note": "A line of the history: a stream sent.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "inputs", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "group", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "port", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_dropout_without_audio_from": {
+    "number": 1623,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "since", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_1_packet_received_packets_received": {
+    "number": 1624,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "packets", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_lost_late_reordered": {
+    "number": 1625,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "lost", "kind": "count", "example": 3 },
+      { "name": "late", "kind": "count", "example": 3 },
+      { "name": "reordered", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_1_resync_resyncs": {
+    "number": 1626,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "resyncs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_no_dropouts": {
+    "number": 1627,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_1_dropout_dropouts": {
+    "number": 1628,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "dropouts", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_without_audio_in_all": {
+    "number": 1629,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 }
+    ]
+  },
+  "history_the_last_not_said_before_the_latest": {
+    "number": 1630,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "dropouts", "kind": "count", "example": 3 },
+      { "name": "since", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_1_packet_not_received_the_sender_may": {
+    "number": 1631,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "packets", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_1_packet_lost_packets_lost": {
+    "number": 1632,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "packets", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_1_packet_lost_by_then_packets_lost": {
+    "number": 1633,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "packets", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_too_late_to_play": {
+    "number": 1634,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "packets", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_sender_restarted_its_packet_numbers_jumped": {
+    "number": 1635,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_the_sender_restarted": {
+    "number": 1636,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_until_it_stopped_receiving": {
+    "number": 1637,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_and_the_playout_resynced": {
+    "number": 1638,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_while_its_packets_arrived": {
+    "number": 1639,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_1_more_dropout_since_the_last_such": {
+    "number": 1640,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "dropouts", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_latest_from": {
+    "number": 1641,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "since", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_stopped_receiving_after_s": {
+    "number": 1642,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "seconds", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_once_more_since_the_last_such_line": {
+    "number": 1643,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_more_times_since_the_last_such_line": {
+    "number": 1644,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "times", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_it_stopped_receiving_once_more_not_said": {
+    "number": 1645,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_it_stopped_receiving_more_times_not_said": {
+    "number": 1646,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "times", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_removed_since_the_engine_started": {
+    "number": 1647,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_the_engine_is_stopping_since_it_started": {
+    "number": 1648,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_nothing_of_it_is_played_though_its": {
+    "number": 1649,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_nothing_of_it_is_played_though_its_2": {
+    "number": 1650,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": []
+  },
+  "history_nothing_of_streams_is_played_though_their": {
+    "number": 1651,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_nothing_of_more_streams_is_played_though": {
+    "number": 1652,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_all_streams_are_played_again_after": {
+    "number": 1653,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_all_streams_are_played_again_or_received": {
+    "number": 1654,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_last_of_streams_is_played_again": {
+    "number": 1655,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_last_of_streams_is_played_again_2": {
+    "number": 1656,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_last_of_streams_are_played_again": {
+    "number": 1657,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "left", "kind": "count", "example": 3 },
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_last_of_streams_are_played_again_2": {
+    "number": 1658,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "left", "kind": "count", "example": 3 },
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_1_of_streams_is_played_again_are": {
+    "number": 1659,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "back", "kind": "count", "example": 3 },
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "left", "kind": "count", "example": 3 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_1_of_streams_is_played_again_or": {
+    "number": 1660,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "back", "kind": "count", "example": 3 },
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "left", "kind": "count", "example": 3 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_1_of_streams_is_played_again_1": {
+    "number": 1661,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "back", "kind": "count", "example": 3 },
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_1_of_streams_is_played_again_or_2": {
+    "number": 1662,
+    "note": "A line of the history: how long nothing was heard, and the packets counted.",
+    "places": [
+      { "name": "back", "kind": "count", "example": 3 },
+      { "name": "streams", "kind": "count", "example": 3 },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_output_channel_was_channel": {
+    "number": 1663,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 },
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "was", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_output_channel_was_nothing": {
+    "number": 1664,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 },
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_output_nothing_was_channel": {
+    "number": 1665,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 },
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "was", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_took_1_route_took_routes": {
+    "number": 1666,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "routes", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_took_1_route_undo_took_routes_undo": {
+    "number": 1667,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "routes", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_took_1_route_nmos_channel_map_took": {
+    "number": 1668,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "routes", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_took_1_route_took_routes_2": {
+    "number": 1669,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "routes", "kind": "count", "example": 3 },
+      { "name": "set", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_set_saved": {
+    "number": 1670,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "set", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_set_deleted": {
+    "number": 1671,
+    "note": "A line of the history: what an output plays, after a change.",
+    "places": [
+      { "name": "set", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_saved": {
+    "number": 1672,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_kept_in_memory_only_read_only": {
+    "number": 1673,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["--read-only"],
+    "places": []
+  },
+  "history_nothing_is_changed": {
+    "number": 1674,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_and_the_patch_is_saved_again": {
+    "number": 1675,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_running_on_patch_toml_previous_in_its": {
+    "number": 1676,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["patch.toml.previous"],
+    "places": []
+  },
+  "history_nothing_is_written_in_this_mode_so": {
+    "number": 1677,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_damaged_file_is_kept_as": {
+    "number": 1678,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_there_was_no_file_to_set_aside": {
+    "number": 1679,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_but_the_patch_could_not_be_saved": {
+    "number": 1680,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_so_the_next_start_reads_patch_toml": {
+    "number": 1681,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["patch.toml.previous"],
+    "places": []
+  },
+  "history_the_damaged_file_could_not_be_set": {
+    "number": 1682,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_so_it_is_left_alone_and_changes": {
+    "number": 1683,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_patch_file_could_not_be_read": {
+    "number": 1684,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_starting_with_an_empty_patch_that_takes": {
+    "number": 1685,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_bad_file_is_kept_as": {
+    "number": 1686,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_bad_file_is_kept_as_and": {
+    "number": 1687,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "other", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_starting_with_an_empty_patch_and_leaving": {
+    "number": 1688,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_changes_are_refused": {
+    "number": 1689,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_nothing_is_written_in_this_mode_changes": {
+    "number": 1690,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_patch_file_was_changed_since_anyway": {
+    "number": 1691,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_it_is_read_as_it_is_and": {
+    "number": 1692,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_patch_file_is_version_read_as": {
+    "number": 1693,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["patch.toml.previous"],
+    "places": [
+      { "name": "version", "kind": "count", "example": 3 },
+      { "name": "now", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_patch_file_is_version_read_as_2": {
+    "number": 1694,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["patch.toml.previous"],
+    "places": [
+      { "name": "version", "kind": "count", "example": 3 },
+      { "name": "now", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_something_already_exists_at_patch_toml_v": {
+    "number": 1695,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["patch.toml.v"],
+    "places": [
+      { "name": "version", "kind": "count", "again": true, "example": 3 }
+    ]
+  },
+  "history_and_with_the_first_save_the_version": {
+    "number": 1696,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["patch.toml.v"],
+    "places": [
+      { "name": "version", "kind": "count", "again": true, "example": 3 }
+    ]
+  },
+  "history_the_patch_file_is_version_now_which": {
+    "number": 1697,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "version", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_file_as_it_was_is_kept": {
+    "number": 1698,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["patch.toml"],
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "copy", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_file_as_it_was_is_not": {
+    "number": 1699,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "files", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_sends_switched_off_below_are_still": {
+    "number": 1700,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_default_send_could_not_be_saved": {
+    "number": 1701,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_it_is_made_at_the_next_start": {
+    "number": 1702,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_default_send_could_not_be_made": {
+    "number": 1703,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_new_patch_could_not_be_saved": {
+    "number": 1704,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_engine_is_now_named_was_saved": {
+    "number": 1705,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_engines_location_is_now_was_none": {
+    "number": 1706,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "location", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_engines_location_is_now_was_saved": {
+    "number": 1707,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "location", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_engines_location_was_cleared_was_saved": {
+    "number": 1708,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_streams_objects_label_is_now": {
+    "number": 1709,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "label", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_device_objects_label_is_now": {
+    "number": 1710,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "label", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_engine_objects_label_is_now": {
+    "number": 1711,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "label", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_sound_device_is_now_as_the": {
+    "number": 1712,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_sound_input_device_is_now_as": {
+    "number": 1713,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_sound_device_has_outputs_saved": {
+    "number": 1714,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "outputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_sound_input_device_has_inputs_saved": {
+    "number": 1715,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_sound_card_is_now_the_systems": {
+    "number": 1716,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["AES70"],
+    "places": [
+      { "name": "outputs", "kind": "count", "example": 3 },
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_sound_card_is_now_a_null": {
+    "number": 1717,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "keep": ["AES70"],
+    "places": [
+      { "name": "outputs", "kind": "count", "example": 3 },
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_sound_card_is_used_up_to": {
+    "number": 1718,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_another_device_of_that_name_is_here": {
+    "number": 1719,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_sound_output_is_not_offered_no": {
+    "number": 1720,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "device", "kind": "name", "example": "Stage box" },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_output_added_saved": {
+    "number": 1721,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_input_added_saved": {
+    "number": 1722,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "input", "kind": "count", "example": 3 },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_output_is_now_named_was_saved": {
+    "number": 1723,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 },
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_input_is_now_named_was_saved": {
+    "number": 1724,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "input", "kind": "count", "example": 3 },
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_output_removed_saved": {
+    "number": 1725,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "output", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_input_removed_saved": {
+    "number": 1726,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "input", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_place_of_device_is_to_be": {
+    "number": 1727,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "device", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_place_is_not_taken": {
+    "number": 1728,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_place_is_not_taken_that_computer": {
+    "number": 1729,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_it_could_not_be_saved": {
+    "number": 1730,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_ptp_step_held_accepted_by_ms_domain": {
+    "number": 1731,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "by", "kind": "decimal", "how": "d1", "example": 1500 },
+      { "name": "domain", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_trusted_ptp_leaders_off_the_best_clock": {
+    "number": 1732,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_trusted_ptp_leaders_only_may_lead_and": {
+    "number": 1733,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "clocks", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_trusted_ptp_leaders_on_with_no_clock": {
+    "number": 1734,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_from": {
+    "number": 1735,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_ravenna_sessions_are_not_looked_for": {
+    "number": 1736,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_ravenna_sessions_found_the_most_this_engine": {
+    "number": 1737,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "sessions", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_ravenna_sessions_found_fewer_than_the_this": {
+    "number": 1738,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "sessions", "kind": "count", "example": 3 },
+      { "name": "most", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_discovery_could_not_start": {
+    "number": 1739,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_virtual_card_made_again_outputs": {
+    "number": 1740,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "outputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_virtual_card_made_again_with_outputs": {
+    "number": 1741,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "outputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_virtual_card_made_again_inputs": {
+    "number": 1742,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_virtual_card_opened_inputs": {
+    "number": 1743,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_virtual_card_opened_again_inputs": {
+    "number": 1744,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_output_device_lost": {
+    "number": 1745,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_input_device_lost": {
+    "number": 1746,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_output_device_opened_outputs": {
+    "number": 1747,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "outputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_output_device_opened_again_outputs": {
+    "number": 1748,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "outputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_output_device_opened": {
+    "number": 1749,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_output_device_opened_again": {
+    "number": 1750,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_input_device_opened_inputs": {
+    "number": 1751,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_input_device_opened_again_inputs": {
+    "number": 1752,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "inputs", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_outputs_could_not_be_saved": {
+    "number": 1753,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_inputs_could_not_be_saved": {
+    "number": 1754,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_engine_recovered_from_a_fault": {
+    "number": 1755,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_the_engine_recovered_from_a_fault_while": {
+    "number": 1756,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_while_closing_the_send_it_was_withdrawn": {
+    "number": 1757,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_while_closing_the_send_and_again_withdrawing": {
+    "number": 1758,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_sends_timed_by_ptp_wait_for_it": {
+    "number": 1759,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": []
+  },
+  "history_and_are_joined_by_this_computer": {
+    "number": 1760,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "home", "kind": "name", "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_and_are_no_longer_joined": {
+    "number": 1761,
+    "note": "A line of the history: the engine, its files and its sound devices.",
+    "places": [
+      { "name": "home", "kind": "name", "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_dante_output_blocks_are_carried_by": {
+    "number": 1762,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_a_document_from_another_computer": {
+    "number": 1763,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": []
+  },
+  "history_a_document_from": {
+    "number": 1764,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_a_document_from_from": {
+    "number": 1765,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_is_for_another_unit": {
+    "number": 1766,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_was_changed_on_both_computers": {
+    "number": 1767,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_added": {
+    "number": 1768,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_added_channels_silent_until_something_is_routed": {
+    "number": 1769,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_added_channel_silent_until_something_is_routed": {
+    "number": 1770,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channels", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_delay_to_dante_ms": {
+    "number": 1771,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_renamed": {
+    "number": 1772,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "before", "kind": "name", "example": "Stage box" },
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_channel_no_label": {
+    "number": 1773,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_channel_labelled": {
+    "number": 1774,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "label", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_channel_channel": {
+    "number": 1775,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "its", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_channel_nothing": {
+    "number": 1776,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_its_home_is": {
+    "number": 1777,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "home", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_channel_is_the_one_at_now_was": {
+    "number": 1778,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "count", "example": 3 },
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "was", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_set_up_in_dante_controller_as_a": {
+    "number": 1779,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_to_be_set_up_in_dante_controller": {
+    "number": 1780,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_more_changes": {
+    "number": 1781,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "changes", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_two_devices_are_named_this_is_the": {
+    "number": 1782,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_chain_of_the_dante_output_blocks": {
+    "number": 1783,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computers", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "history_the_chain_of_the_dante_output_blocks_2": {
+    "number": 1784,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computers", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_order_of_the_dante_output_blocks": {
+    "number": 1785,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "history_the_order_of_the_dante_output_blocks_2": {
+    "number": 1786,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_takes_over": {
+    "number": 1787,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] }
+    ]
+  },
+  "history_takes_over_and_more": {
+    "number": 1788,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "blocks", "kind": "name", "example": ["Stage box", "Truck"] },
+      { "name": "more", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_takes_over_it_was_the_home_of": {
+    "number": 1789,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_takes_the_place_of_one_below_it": {
+    "number": 1790,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_the_dante_output_blocks_are_rebalanced_each": {
+    "number": 1791,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": []
+  },
+  "history_renamed_was_2": {
+    "number": 1792,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_another_unit_answers_to_check_its_subscription": {
+    "number": 1793,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_not_here": {
+    "number": 1794,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "history_by_name_only_check": {
+    "number": 1795,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": []
+  },
+  "history_opened_late": {
+    "number": 1796,
+    "note": "A line of the history: the Dante output blocks.",
+    "places": []
+  },
+  "page_and_more": {
+    "note": "After the first names of a list: how many others there are.",
+    "places": [
+      { "name": "more", "kind": "name", "example": "3" }
+    ]
+  },
+  "history_removed": {
+    "number": 1797,
+    "note": "A Dante output block was taken away.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "alert_its_packets_come_too_late_for_a": {
+    "number": 1798,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_its_packets_come_too_late_for_a_2": {
+    "number": 1799,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_its_packets_come_up_to_ms_late": {
+    "number": 1800,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "late", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_about_of_its_audio_comes_too_late": {
+    "number": 1801,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "share", "kind": "count", "example": 3 },
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_less_than_1_of_its_audio_comes": {
+    "number": 1802,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_about_of_its_audio_comes_too_late_2": {
+    "number": 1803,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "share", "kind": "count", "example": 3 },
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_less_than_1_of_its_audio_comes_2": {
+    "number": 1804,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "delay", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_about_of_its_audio_is_lost_on": {
+    "number": 1805,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "share", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_less_than_1_of_its_audio_is": {
+    "number": 1806,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": []
+  },
+  "alert_the_packets_of_from_are_ms_late": {
+    "number": 1807,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "block", "kind": "name", "example": "Stage box" },
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "late", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_is_sent_with_fewer_channels_than_are": {
+    "number": 1808,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "source", "kind": "name", "example": "Stage box" },
+      { "name": "channels", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "last", "kind": "count", "example": 3 }
+    ]
+  },
+  "alert_sends_to_s_address_and_nothing_says": {
+    "number": 1809,
+    "note": "Why a channel of a Dante output block loses audio.",
+    "places": [
+      { "name": "from", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "source", "kind": "name", "again": true, "example": "Stage box" }
+    ]
+  },
+  "history_channels_and_are_not_sent_now_playing": {
+    "number": 1810,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "channels", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "last", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_starting_with_an_empty_patch_that_takes_2": {
+    "number": 1811,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_starting_with_an_empty_patch_that_takes_3": {
+    "number": 1812,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "other", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_played_again_after": {
+    "number": 1813,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "length", "kind": "duration", "how": "len", "example": 1300000000 }
+    ]
+  },
+  "history_does_not_read_which_output_the_speakers": {
+    "number": 1814,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" },
+      { "name": "why", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_this_computer_has_a_new_identity_device": {
+    "number": 1815,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "device", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_this_computer_has_taken_the_place_of": {
+    "number": 1816,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "device", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_place_taken_in_could_not_be": {
+    "number": 1817,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_the_next_start_tries_again": {
+    "number": 1818,
+    "note": "A line of the history.",
+    "places": []
+  },
+  "history_the_file_of_this_computers_place_does": {
+    "number": 1819,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "file", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "history_whether_its_place_was_taken_is_not": {
+    "number": 1820,
+    "note": "A line of the history.",
+    "places": []
+  },
+  "history_the_place_is_not_taken_it_could": {
+    "number": 1821,
+    "note": "A line of the history.",
+    "places": []
+  },
+  "history_nobody_can_be_heard_at_its_address": {
+    "number": 1822,
+    "note": "A line of the history.",
+    "places": []
+  },
+  "history_its_thread_did_not_end_within_ms": {
+    "number": 1823,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "time", "kind": "count", "example": 3 }
+    ]
+  },
+  "history_the_thread_left_behind_has_ended_after": {
+    "number": 1824,
+    "note": "A line of the history.",
+    "places": [
+      { "name": "send", "kind": "name", "example": "Stage box" },
+      { "name": "seconds", "kind": "decimal", "how": "d1", "example": 1500 }
+    ]
+  },
+  "refused_the_rules_of_the_dante_output_blocks": {
+    "number": 1825,
+    "note": "Why a document of the Dante output blocks is not taken.",
+    "places": [
+      { "name": "rules", "kind": "literal", "example": "192.0.2.20" }
+    ]
   }
 }

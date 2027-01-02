@@ -13,6 +13,8 @@ use crate::{Source, ABOUT, EN};
 /// The most characters of a sentence, or of one form of it, where `about.json` names no other.
 pub const ROOM: usize = 300;
 /// How the key of a sentence begins that a screen alone shows (the apps, the page, and its panel of Dante devices).
+/// What the engine sends by number: an alert, an event, a line of the history, a refusal.
+pub const SENT: [&str; 4] = ["alert_", "event_", "history_", "refused_"];
 pub const SCREEN: [&str; 3] = ["app_", "dante_", "page_"];
 /// The most details a message has (`DETAILS_MAX` in the core).
 const DETAILS_MAX: usize = 12;
@@ -71,6 +73,7 @@ pub enum How {
     Us0,
     S0,
     Min0,
+    Len,
     D1,
     D,
 }
@@ -115,10 +118,10 @@ pub fn source(source: &Source) -> Vec<String> {
             continue;
         };
         let of_screen = SCREEN.iter().any(|s| key.starts_with(s));
-        let known = key.starts_with("alert_") || of_screen;
+        let known = SENT.iter().any(|s| key.starts_with(s)) || of_screen;
         if !is_name(key) || !known {
             fault(format!(
-                "a key is a to z, 0 to 9 and _, and so far begins with alert_, {}",
+                "a key is a to z, 0 to 9 and _, and so far begins with alert_, event_, history_, refused_, {}",
                 SCREEN.join(" or ")
             ));
         }

@@ -110,7 +110,8 @@ wasm_total_gzip_max=452000
 # Since 2026-12-26 the page is built without its comments.
 page_mjs_gzip_max=88000
 # The most one language may weigh, gzipped: fetched only by who chose it, but built into the program.
-language_gzip_max=30000
+# 40,000 since 2027-01-01 (30,000 before): every sentence of the engine is in it, 826 (Pirate: 32,589).
+language_gzip_max=40000
 
 mode=build
 case "${1:-}" in

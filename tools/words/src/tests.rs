@@ -443,7 +443,9 @@ fn made_up(files: &Files) -> Vec<(String, String)> {
         let made = made.replace(" still on ", " immer noch auf ");
         let same = made == *english;
         let made = match same {
-            true if english.contains(", plural,") => english.replace("{count} ", "{count} Ü "),
+            true if english.contains(", plural,") => english
+                .replace("one {", "one {Ü ")
+                .replace("other {", "other {Ü "),
             true => format!("Ü {made}"),
             false => made,
         };
@@ -676,7 +678,11 @@ fn a_screens_own_sentence_has_no_number() {
     for (key, number, why) in [
         ("dante_a", "\"number\": 1000, ", "has no number"),
         ("alert_a", "", "needs a number"),
-        ("other_a", "", "begins with alert_, app_ or dante_ or page_"),
+        (
+            "other_a",
+            "",
+            "begins with alert_, event_, history_, refused_, app_ or dante_ or page_",
+        ),
     ] {
         let faults = make(&files(key, number, "to {who}")).faults;
         assert!(faults.iter().any(|f| f.contains(why)), "{faults:?}");

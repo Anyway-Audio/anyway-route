@@ -19,7 +19,7 @@ pub struct Told {
 }
 
 /// What stands in the places, by name.
-type Values<'a> = Vec<(&'a str, &'a str)>;
+pub(super) type Values<'a> = Vec<(&'a str, &'a str)>;
 
 /// Takes `text` apart as `parts` say, a place as short as it can be.
 fn fits<'a>(parts: &[Part<'a>], text: &'a str, values: &mut Values<'a>) -> bool {
@@ -54,7 +54,7 @@ fn fits<'a>(parts: &[Part<'a>], text: &'a str, values: &mut Values<'a>) -> bool 
 
 /// What stands in the places of `english`, if `text` is that sentence or one branch of its plural;
 /// and how many bytes are the sentence's own words.
-fn values<'a>(english: &'a str, text: &'a str) -> Option<(Values<'a>, usize)> {
+pub(super) fn values<'a>(english: &'a str, text: &'a str) -> Option<(Values<'a>, usize)> {
     // Most are another sentence, which is seen at once.
     let begins = &english[..english.find('{').unwrap_or(english.len())];
     if !text.starts_with(begins) {

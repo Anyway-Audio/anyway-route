@@ -15,6 +15,7 @@ use anyway_control_face::{FaceTime, HistoryLine, Source, TimeSource};
 
 use crate::entry;
 use crate::line::{id, name, person, Level, Line, Sink};
+use crate::words::Said;
 
 pub const HISTORY_LEN: usize = 1000;
 
@@ -61,6 +62,8 @@ pub fn face_time(mono_ms: u64, unix_ms: u64) -> FaceTime {
 
 pub struct History {
     ring: anyway_control_face::History,
+    /// What each line of the ring says, by number; empty where it has none.
+    said: VecDeque<Vec<Said>>,
     log: Option<Arc<dyn Sink>>,
     /// The numbers of the lines that tell of a fault or need attention, as far as the ring goes.
     urgent: VecDeque<u64>,
@@ -100,6 +103,7 @@ impl History {
     pub fn new(log: Option<Arc<dyn Sink>>) -> History {
         History {
             ring: anyway_control_face::History::new(HISTORY_LEN),
+            said: VecDeque::new(),
             log,
             urgent: VecDeque::new(),
             last: BTreeMap::new(),
@@ -137,6 +141,10 @@ impl History {
             .insert(subscription, (self.source.clone(), line.to_string()));
         let source = self.source.clone();
         let (level, text) = (line.level, line.to_string());
+        if self.said.len() == HISTORY_LEN {
+            self.said.pop_front();
+        }
+        self.said.push_back(line.numbers());
         if let Some(log) = &self.log {
             log.line(subscription, by(line, &source));
         }
@@ -149,6 +157,13 @@ impl History {
             }
         }
         self.ring.lines().next_back()
+    }
+
+    /// What the line that reads `text` says, by number.
+    pub fn said(&self, text: &str) -> Option<&[Said]> {
+        let mut all = self.ring.lines().rev().zip(self.said.iter().rev());
+        let found = all.find(|(l, said)| l.line == text && !said.is_empty());
+        found.map(|(_, said)| said.as_slice())
     }
 
     /// Hands a line to the program's log alone, with who made it.
@@ -349,7 +364,7 @@ mod tests {
     #[test]
     fn a_line_carries_who_made_it_and_its_time() {
         let mut h = History::new(None);
-        h.add(1_700_000_000_123, 0, "by the engine");
+        h.add(1_700_000_000_123, 0, "by the engine".to_string());
         let who = Source {
             kind: 3,
             principal: "00112233aabbccdd".into(),
@@ -358,7 +373,7 @@ mod tests {
             peer: "192.0.2.9:50000".into(),
         };
         h.set_source(who.clone());
-        h.add(1_700_000_000_456, 4, "by a controller");
+        h.add(1_700_000_000_456, 4, "by a controller".to_string());
         h.set_source(Source::device());
         let lines: Vec<_> = h.ring().lines().collect();
         assert_eq!(lines[0].source, Source::device());
