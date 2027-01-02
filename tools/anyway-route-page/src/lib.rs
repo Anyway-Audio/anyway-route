@@ -19,6 +19,7 @@ pub mod ready;
 pub mod route;
 pub mod sets;
 pub mod updates;
+pub mod words;
 
 #[cfg(test)]
 mod tests;

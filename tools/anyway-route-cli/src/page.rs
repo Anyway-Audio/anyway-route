@@ -90,6 +90,17 @@ pub static EMBEDDED: &[File] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../page/networks.mjs.gz"),
     ),
+    // Another language than English, fetched when it is chosen.
+    File::gzip(
+        "/words.mjs",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/words.mjs.gz"),
+    ),
+    File::gzip(
+        "/words-en-x-pirate.json",
+        "application/json",
+        include_bytes!("../page/words-en-x-pirate.json.gz"),
+    ),
 ];
 
 /// No page is built into this program (built without the feature `page`).
@@ -751,7 +762,7 @@ mod tests {
             EMBEDDED.iter().filter(|f| f.gzip).count(),
             "a gzip copy of every file"
         );
-        assert_eq!(seen, 10, "a gzip copy of every file page.sh builds");
+        assert_eq!(seen, 12, "a gzip copy of every file page.sh builds");
         // The walk itself: two members, an empty member first, and bytes after the end are
         // each told from one member.
         let empty = [
@@ -856,6 +867,7 @@ version = "9.0.0"
         let replace = page_gzip::without_comments(include_str!("../../../page/replace.mjs"));
         let report = page_gzip::without_comments(include_str!("../../../page/report.mjs"));
         let networks = page_gzip::without_comments(include_str!("../../../page/networks.mjs"));
+        let words = page_gzip::without_comments(include_str!("../../../page/words.mjs"));
         let with_id = |source: &[u8]| {
             std::str::from_utf8(source)
                 .unwrap()
@@ -901,6 +913,11 @@ version = "9.0.0"
                 networks.as_bytes(),
             ),
             (
+                "words.mjs",
+                include_bytes!("../page/words.mjs"),
+                words.as_bytes(),
+            ),
+            (
                 "favicon.svg",
                 include_bytes!("../page/favicon.svg"),
                 include_bytes!("../../../page/favicon.svg"),
@@ -931,6 +948,8 @@ version = "9.0.0"
             "/page.mjs",
             "/replace.mjs",
             "/report.mjs",
+            "/words-en-x-pirate.json",
+            "/words.mjs",
         ];
         assert_eq!(EMBEDDED.len(), paths.len() + 1);
         for path in paths {
@@ -942,13 +961,24 @@ version = "9.0.0"
             assert_eq!(plain.is_some(), path == "/index.html", "{path}");
         }
         // What the plain copies would add to the program (about 1.4 MB) is not in it.
-        let built_in: usize = EMBEDDED.iter().map(|f| f.bytes.len()).sum();
+        let language = |f: &&File| f.path.starts_with("/words-");
+        let size = |files: Vec<&File>| files.iter().map(|f| f.bytes.len()).sum::<usize>();
+        let (languages, page): (Vec<_>, Vec<_>) = EMBEDDED.iter().partition(language);
+        let (built_in, languages) = (size(page), size(languages));
         // 560,000 since 2026-12-31: the saved sets, and a take as one call (540,576 with them).
         // 580,000 since 2027-01-01: Ready check, a Dante source in steps, SDP, the newest version and
         // replacing a computer (570,746 with them).
         // 585,000 since 2027-01-01: what two joined networks are in the matrix, a trace and a tab of
         // their own (581,950 with them).
-        assert!(built_in < 585_000, "{built_in} bytes of page built in");
+        // 600,000 since 2027-01-01: the choice of a language, and what finds a sentence in it
+        // (589,900 with them).
+        assert!(built_in < 600_000, "{built_in} bytes of page built in");
+        // The languages have a limit of their own (Pirate alone: 21,500). scripts/page.sh holds each to
+        // language_gzip_max.
+        assert!(
+            languages < 30_000,
+            "{languages} bytes of languages built in"
+        );
     }
 
     #[cfg(not(feature = "page"))]

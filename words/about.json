@@ -2117,5 +2117,4918 @@
     "places": [
       { "name": "file", "kind": "literal", "example": "192.0.2.20" }
     ]
+  },
+  "page_language": {
+    "note": "Settings of the page: before a list of languages, each by its own name.",
+    "places": []
+  },
+  "page_turned_off": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_stream_is_found_not_playing": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_two_sources_on_the_network_carry": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_its_format_cannot_be_played_here": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_this_computer_has_no_sound_device": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_no_outputs_are_given_to_it": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_held_over_this_devices_limit": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_no_longer_has_it": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_refused_it_a_bad": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_has_no_room_for": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_could_not_save_its": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_does_not_do_that": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engines_patch_is_pinned_or": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_did_not_answer_in": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_does_not_let_this": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_engine_answered": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_engine_has_not_been_read": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_this_engines_state_is_being_read": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_out": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_in": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_send_2": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_a_name_cannot_be_empty": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_a_name_cannot_hold_a_control": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_a_name_holds_at_most_255": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_a_name_holds_at_most_255_2": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_matrix_moved_as_you_pressed": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_stream_has_no_name": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_streams_name_holds_a_control": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_the_streams_name_is_longer_than": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_that_route_is_not_there": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_channel_takes_an_input": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_channels_take_inputs": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_the_card_no_longer_has_give": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "which", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_that_send_is_gone": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_this_engine_has_no_such_input": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_no_such_channel": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_a_send_carries_at_most_channels": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_a_send_needs_an_input_on": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_no_name": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_primary": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_backup": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_auto": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_leader": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_follower": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_locking": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_idle": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": []
+  },
+  "page_devices_the_engines_found_are_shown": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "most", "kind": "name", "example": "3" },
+      { "name": "passed_over", "kind": "name", "example": "Stage box" },
+      { "name": "most2", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_fault_state": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_fault_2": {
+    "note": "What an engine or the page answers, on several screens.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_dante_output_blocks": {
+    "note": "Tab Alerts.",
+    "places": []
+  },
+  "page_patch_file": {
+    "note": "Tab Alerts.",
+    "places": []
+  },
+  "page_sound_output": {
+    "note": "Tab Alerts.",
+    "places": []
+  },
+  "page_use": {
+    "note": "Tab Alerts.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_use_the_first_one": {
+    "note": "Tab Alerts.",
+    "places": []
+  },
+  "page_clocks": {
+    "note": "Tab Alerts.",
+    "places": []
+  },
+  "page_domain": {
+    "note": "Tab Alerts.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ptp_clock_not_locked": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dropouts_possible": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_leader_changed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_no_audio_received": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_no_packets": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_sync_lost": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_the_stream_is_timed_by_ptp": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_playout_not_stable": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_repeated_resync_dropouts_possible": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_packets_arrive_late": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_patch_file_damaged": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_running_on_the_previous_copy": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_patch_file_not_readable": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_running_with_an_empty_patch": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_changes_not_saved": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_read_only_lost_at_a_restart": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_patch_pinned": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_changes_are_refused": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_patch_file_edited_by_hand": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_stream_list_full": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_not_all_streams_are_listed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_device_list_full": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_not_all_devices_are_listed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dns_sd_announcement_incomplete": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_leader_changes_repeatedly": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_two_hosts_send_as_ptp_leader": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_leader_time_jumped": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_path_delay_jumped": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_clock_role_changed_remotely": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_traffic_too_high": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_step_held": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_running_on_the_time_before_the": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_ptp_leader_refused": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_not_in_the_trusted_leader_list": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_source_replaced_at_its_address": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_silent": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_source_unit_replaced": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_not_confirmed_as_the_right_unit": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_duplicate_device_id": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_nmos_system_changed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_nmos_system_on_another_ptp_domain": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_nmos_heartbeat_interval_too_long": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_address_shared_by_two_devices": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_patch_exceeds_device_limits": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_not_all_of_it_runs": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_nmos_registration_refused": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_audio_stops_repeatedly": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_source_not_confirmed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_possibly_another_device": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_channels_missing_in_stream": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_output_not_present": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_output_not_opened": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_lost_at_a_restart": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_playing_on_spare_output": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_address_shared": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_receiver_replaced": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_no_audio": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_source_on_another_clock": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_duplicate_name": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_file_fault": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_source_not_confirmed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_outputs_removed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_two_versions": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_output_packets_lost": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_previous_stream_still_received": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_another_ptp_program_on_this_computer": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_duplicate_device_name": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_replaced_device_is_back": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_place_taken_by_another_computer": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_joined_network_no_cable": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_joined_network_another_clock_leads": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_joined_network_time_not_followed": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_source": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_trace": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_details": {
+    "note": "An alert’s lines, tab Alerts.",
+    "places": []
+  },
+  "page_dante_out": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_this_engine_has_no_such_dante": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_does_not_hear": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_on_the_network": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_state_unknown": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_the_page_cannot_reach_this_engine": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_silent_2": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_device_view_aes67_config": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_enabled": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_rtp_multicast_address_prefix": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_routing": {
+    "note": "The panel Dante out.",
+    "places": []
+  },
+  "page_ns": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "ns", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_s": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ms": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_ptp_clock_runs_until_a": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_follows": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_offset": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_jitter": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_steadiness": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_timestamping": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_not_reachable": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_not_reported_by_this_device": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_not_read_yet": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_unknown": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_leading_it_serves_as_a_ptp": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_following_locked": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_following_not_locked_yet": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_alone_free_running_no_leader": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_idle_2": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_no_ptp_clock": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_domain_2": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "words", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_nobody_it_leads": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_offsetscaledlogvariance": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_a_dante_device_anyway_cannot_set": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_not_an_anyway_engine_anyway_cannot": {
+    "note": "Tab Clocks.",
+    "keep": ["clock.toml"],
+    "places": []
+  },
+  "page_are_both_pinned_in_domain_the": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" },
+      { "name": "kept", "kind": "name", "example": "Stage box" },
+      { "name": "domain", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_announces_priority1_as_a_pinned_clock": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" },
+      { "name": "value3", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_follow": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" },
+      { "name": "value3", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_rank": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_rival": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_it_leads_but_ranks_above_it": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_idle_3": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_role": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_rank_2": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_unknown_its_clock_only_follows_or": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_of_clocks_seen_in_domain": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" },
+      { "name": "value3", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_quality": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_class_accuracy_variance_priority1_priority2": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" },
+      { "name": "value3", "kind": "name", "example": "Stage box" },
+      { "name": "value4", "kind": "name", "example": "Stage box" },
+      { "name": "value5", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_warning": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_unknown_not_reported_by_this_engine": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_to": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_path_delay": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_jitter_last_minute": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_leader_changes": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_last_s": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_locked_s_of": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "locked", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_path_delay_last_s": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_jitter_last_s": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_unknown_leader": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "id", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_won_by_priority_priority1": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "p", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_won_by_quality_class_accuracy_priority1": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "cls", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "p", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_unknown_leader_2": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "id", "kind": "name", "example": "Stage box" },
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_priority1_over_a_better_clock_class": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "p", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_priority1_not_a_pin": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "p", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_leader_by_priority": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_alarm": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_class_accuracy_variance_priority1": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" },
+      { "name": "value3", "kind": "name", "example": "Stage box" },
+      { "name": "value4", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_set_by": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_other_clock": {
+    "note": "Tab Clocks.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_domain_3": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_never_lead": {
+    "note": "Tab Clocks.",
+    "places": []
+  },
+  "page_network": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_dante_device": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_device_view": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_device_restart": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_if_asked": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_routing_device_create_multicast_flow": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_create": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_matrix": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_route": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_not_visible_from_here": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_not_found_now": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_found_by": {
+    "note": "Receiving a Dante source: the computers that see the device.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_aes67_flow_announced_takes_up": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_after_the_flow": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_plays_on": {
+    "note": "Receiving a Dante source: the computers whose outputs play it.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_routed": {
+    "note": "The steps to receive a Dante source.",
+    "places": []
+  },
+  "page_nmos_scheduled": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_the_device": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_a_paired_controller": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_a_site_member": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_an_engine": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_source_2": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_viewer": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_operator": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_admin": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_role_2": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_normal": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_initializing": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_updating": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_fault_3": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_shutdown": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_state": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_being_read": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_this_engine_is_being_read": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_pinned_its_patch_file_decides_and": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_locked_by_another_controller": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_your_access_is_viewer_changes_need": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_needs_admin": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_your_access_is_operator_this_needs": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_now": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "now", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_page": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_metrics": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_model": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_version": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_device_id": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_address": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_uptime": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_state_2": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_access": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_patch": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_pinned": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_out_missing": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "ch", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_path_1_down": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_path_2_down": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_ch": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" },
+      { "name": "value3", "kind": "name", "example": "Stage box" },
+      { "name": "value4", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_virtual_card_in_out": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_sound_device_in_out": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_card": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_input_delay": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_endpoint": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "id", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_a_dante_device_it_is": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_device_is_gone": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_is_an_aes70_device_not_an": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_being_read": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_has_not_answered_yet": {
+    "note": "A device’s page.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_source": {
+    "note": "A device’s page: its channels.",
+    "places": []
+  },
+  "page_ptp_leader": {
+    "note": "A device’s page: its channels.",
+    "places": []
+  },
+  "page_ptp_locked": {
+    "note": "A device’s page: its channels.",
+    "places": []
+  },
+  "page_ptp_not_locked": {
+    "note": "A device’s page: its channels.",
+    "places": []
+  },
+  "page_ptp_free_running": {
+    "note": "A device’s page: its channels.",
+    "places": []
+  },
+  "page_no_ptp": {
+    "note": "A device’s page: its channels.",
+    "places": []
+  },
+  "page_remove": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_remove_all": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_checking": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_live": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_connecting": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_not_reachable_2": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_of_live": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "live", "kind": "name", "example": "Stage box" },
+      { "name": "total", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_answer": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_lost": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_no_device": {
+    "note": "The connection, top right.",
+    "places": []
+  },
+  "page_no_answer_from": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_connection_to_lost": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_connecting_to": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_connected_to_live": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_connected_to_live_of_devices_live": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "live", "kind": "name", "example": "Stage box" },
+      { "name": "total", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_of_devices_live": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "live", "kind": "name", "example": "Stage box" },
+      { "name": "total", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_1_of_computers_runs_an_older": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "live", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_of_computers_run_an_older_version": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "live", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_since": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_another_device_answers_here_now_also": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "now", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_connected_to_now_was": {
+    "note": "The connection, top right.",
+    "places": [
+      { "name": "now", "kind": "name", "example": "Stage box" },
+      { "name": "was", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_location": {
+    "note": "A device’s location.",
+    "places": []
+  },
+  "page_use_2": {
+    "note": "A device’s location.",
+    "places": [
+      { "name": "text", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_in_use_by": {
+    "note": "A device’s location.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_keep": {
+    "note": "A device’s location.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_let_go_to_trace": {
+    "note": "The button LOCKED and its line.",
+    "places": []
+  },
+  "page_edits_wait_for_take": {
+    "note": "The button LOCKED and its line.",
+    "places": []
+  },
+  "page_let_go_to_disconnect": {
+    "note": "The button LOCKED and its line.",
+    "places": []
+  },
+  "page_let_go_to_connect": {
+    "note": "The button LOCKED and its line.",
+    "places": []
+  },
+  "page_cannot_route": {
+    "note": "The button LOCKED and its line.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_off": {
+    "note": "The button LOCKED and its line.",
+    "places": []
+  },
+  "page_listen": {
+    "note": "The button LOCKED and its line.",
+    "places": []
+  },
+  "page_out_2": {
+    "note": "The button LOCKED and its line.",
+    "places": [
+      { "name": "output", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_not_reachable": {
+    "note": "The button LOCKED and its line.",
+    "places": []
+  },
+  "page_jack": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_has_only_output_now": {
+    "note": "The matrix.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "has", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_not_here": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_could_not_be_opened": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_this_device": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_no_aes67_flow": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_to_hear_it_here_turn_on": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_not_sending": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_khz": {
+    "note": "The matrix.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_found_on_the_network": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_another_stream_has_this_name_picked": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_no_streams": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_no_sends": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_on_no_output": {
+    "note": "The matrix.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_phone": {
+    "note": "The matrix.",
+    "places": []
+  },
+  "page_format_not_read": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_encoding_not_read": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_profile_not_read": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_encrypted_stream": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": []
+  },
+  "page_sample_rate_too_high": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": []
+  },
+  "page_channels_at_most_64": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": []
+  },
+  "page_no_text": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": []
+  },
+  "page_bytes_at_most": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": []
+  },
+  "page_is_already_known": {
+    "note": "Adding a stream by its description (SDP).",
+    "places": []
+  },
+  "page_not_ready": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ready": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ready_2": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_not_checked": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_multicast": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_igmp_querier": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_cable": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ptp_clock": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_sound": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_patch_file_2": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_discovery": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_message_address": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_check": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_read": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_device": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_state_3": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_state_not_normal": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_version_2": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_devices_2": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ptp_leaders": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_versions": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_changes_waiting_for_take": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_device_list_open_the_set": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_not_seen_in_set": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_routes": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_alerts": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_state_not_known": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_packets_late_or_lost": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_late_packets_not_counted_yet": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_little_headroom": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_headroom_not_read": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_not_locked": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_no_leader": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_leader_not_known": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_in_domain": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_dante_blocks": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_dante_block_not_sent": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_dante_no_spare": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_dante": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_does_not_stand_by": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_own_checks_update_needed": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_own_checks": {
+    "note": "The panel Ready check.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_own_checks_list_cut_short": {
+    "note": "The panel Ready check.",
+    "places": []
+  },
+  "page_at": {
+    "note": "A computer replaced.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_it_is_right": {
+    "note": "A computer replaced.",
+    "places": []
+  },
+  "page_change_over": {
+    "note": "A computer replaced.",
+    "places": []
+  },
+  "page_to_the_one_at": {
+    "note": "A computer replaced.",
+    "places": [
+      { "name": "to", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_accept_this_unit": {
+    "note": "A computer replaced.",
+    "places": []
+  },
+  "page_to_its_device_at": {
+    "note": "A computer replaced.",
+    "places": [
+      { "name": "to", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_play_it": {
+    "note": "A computer replaced.",
+    "places": []
+  },
+  "page_its_the_same_device_play_it": {
+    "note": "A computer replaced.",
+    "places": []
+  },
+  "page_now_uses_this_address": {
+    "note": "A computer replaced.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_a_name_holds_at_most_64": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_as_now": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_differ": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_available": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_found_2": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_has_no_channel": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_out_3": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "output", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_at_2": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_device_2": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_the_set_is_not_there_any": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_loading": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_matched_by_name_only": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_all": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_all_routes_now": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_planned_changes": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_device_here_can_keep_sets": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_sets_loaded": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_nothing_to_undo": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_nothing_to_save_no_receive_is": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_replace": {
+    "note": "The panel Sets.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_renamed": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_not_protected": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_protected": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_there_is_a_set_named": {
+    "note": "The panel Sets.",
+    "places": []
+  },
+  "page_no_input_device": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_an_input_picked_is_beyond_the": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_failed_trying_again": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_a_format_it_cannot_send": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_another_device_announces_its_address": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_another_device_announces_its_name": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_looking_for_the_stream_or_no": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_its_state_is_not_known": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_the_last_minute": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_the_last_s": {
+    "note": "The state of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_packet_lost": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_packets_lost": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_gap_played": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_gaps_played": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_playing_with_dropouts_in": {
+    "note": "The state of a route.",
+    "places": [
+      { "name": "total", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_playing": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_its_subscription_is_turned_off": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_no_outputs": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_no_sound_arriving": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_error": {
+    "note": "The state of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_its_state_has_not_been_read": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_nothing_connected": {
+    "note": "The state of a route.",
+    "places": []
+  },
+  "page_khz_2": {
+    "note": "A stream’s facts.",
+    "places": [
+      { "name": "encoding", "kind": "name", "example": "Stage box" },
+      { "name": "khz", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_changed_since": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_previous": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_response_from": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_another_send_is_called": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_cannot_tell_them_apart": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_this_engine_has_no_such_output": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_it_is_not_certain_that_this": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_press_again_to_change_it": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_is_another_device_now": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_is_being_read_2": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_was_removed": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_edit": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_in_2": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_undone": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_not_undone": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_not_available_2": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_direct": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_take": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_connected_take_waits": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_the_last_take_waits_for": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_the_list_has_just_changed": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_wait_take_or_cancel_first": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_cancelled": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_not_received_by": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_has_no_room_for_it": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_another_change_on_this_device_failed": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_no_answer_2": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_taken": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "all", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_of_taken": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "all", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_before": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "out", "kind": "name", "example": "Stage box" },
+      { "name": "before", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_locks_in_30_s": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_each_press_switches_at_once": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_planned_off": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_planned_on": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_also_starts": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_drop": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_planned": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_nothing_changes_until_take": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_plan_again": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_of_changes_failed": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_done": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_current": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_current_route_not_confirmed": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_taken_2": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_taken": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": []
+  },
+  "page_also_started": {
+    "note": "Edit, TAKE and the list of what is planned.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_the_card_no_longer_has_this": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_found_on_the_network": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_sent_on": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_receive_2": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_reported": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_dante_output_block": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_this_dante_output_block_was_removed": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_the_card_no_longer_has_this_2": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_listen_2": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_received_anywhere": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_no_send_carries_it": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_level": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_dante_2": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_playing_lost_late": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_0_received_in_2_s_since": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_its_other_receive": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_its_other_receives": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_after_a_problem": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_this_phone_2": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_packet_timed": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_upstream_to_where_the_sound_starts": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_starts": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_ends": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_also_from": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_open": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_alert": {
+    "note": "The trace of a route.",
+    "places": []
+  },
+  "page_downstream_receive": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "receives", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_downstream_receive_2": {
+    "note": "The trace of a route.",
+    "places": [
+      { "name": "receives", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ch_2": {
+    "note": "Tab Tree.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_look_for_new_versions": {
+    "note": "Settings, and the order of updating.",
+    "places": []
+  },
+  "page_one_computer_asks_anyway_audio_once": {
+    "note": "Settings, and the order of updating.",
+    "keep": ["anyway.audio"],
+    "places": []
+  },
+  "page_the_site_sees_an_internet_address": {
+    "note": "Settings, and the order of updating.",
+    "places": []
+  },
+  "page_update_order_one_at_a_time": {
+    "note": "Settings, and the order of updating.",
+    "places": []
+  },
+  "page_update_its_package_then_anyway_route": {
+    "note": "Settings, and the order of updating.",
+    "places": []
+  },
+  "page_no_answer_yet": {
+    "note": "Settings, and the order of updating.",
+    "places": []
+  },
+  "page_never_asks_set_on_the_computer": {
+    "note": "Settings, and the order of updating.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_cant_ask_no_curl_on_the": {
+    "note": "Settings, and the order of updating.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_never_asks_not_a_released_version": {
+    "note": "Settings, and the order of updating.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_out_this_system_runs": {
+    "note": "Settings, and the order of updating.",
+    "places": [
+      { "name": "newest", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_newest": {
+    "note": "Settings, and the order of updating.",
+    "places": [
+      { "name": "newest", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_newest_asked": {
+    "note": "Settings, and the order of updating.",
+    "places": [
+      { "name": "newest", "kind": "name", "example": "Stage box" },
+      { "name": "when", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_newest_asked_by": {
+    "note": "Settings, and the order of updating.",
+    "places": [
+      { "name": "newest", "kind": "name", "example": "Stage box" },
+      { "name": "when", "kind": "name", "example": "Stage box" },
+      { "name": "by", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_anyway_route": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_reload": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_views": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_cancel": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_undo": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_list": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_sets": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_all_devices": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_ready_check": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_dante_out_2": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_8_ms": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_from_the_other_network": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_close": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_pair_a_phone": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_qr_code_to_pair_a_phone": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_scan_with_the_anyway_app_it": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_settings": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_hide": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_show_the_update_order": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_hide_this_version": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_show_versions": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_signal_tree": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_problems_only": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_from_here": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_from_here_device": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_lost_and_late_the_last_2": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_trust_leaders": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_networks": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_alerts_2": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_computers_that_do_not_answer": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_alerts_ended": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_clear": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_alerts_acknowledged": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_report": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_events": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_events_newest_first": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_keep_2": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_this_page_needs_javascript_and_webassembly": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_source_agpl": {
+    "note": "The page’s fixed words.",
+    "places": []
+  },
+  "page_from_in": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "from", "kind": "name", "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_other_device": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_since_2": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "text", "kind": "name", "example": "Stage box" },
+      { "name": "time", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_over": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_to_2": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" },
+      { "name": "home", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_read_2": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_done_2": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_under_way": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_no_computer_here_can_join_networks": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_at_3": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_computer": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_no_answer_from_this_computer": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_make_the_primary_clock": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_set_as_the_preferred_leader_at": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_computer": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_is_in_one_network_joining_needs": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_port": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_look_at_this_network": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_name": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_name_2": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "heading", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_network": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_the_other_network": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_when_joined": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_later": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_after_a_time_jump": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_time_jump_follows_by_itself": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_time_jump_ask_first": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_join": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_not_now": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_since_3": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_to_do": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_plug_in_the_cable": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "computer", "kind": "name", "example": "Stage box" },
+      { "name": "split", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_brought_over_to": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "home", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_stream": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_plays_2": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_ends_what_plays_it_in_goes": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "home", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_accept_this_device": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_streams_in": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_find": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_of_in_use": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" },
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_not_possible": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_brought_over": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_bring_over": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "first", "kind": "name", "example": "Stage box" },
+      { "name": "min", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_bring_over_2": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_none": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_no_streams_in_yet": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_brought_over_from_go_silent": {
+    "note": "The screen Join two networks.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_end_join": {
+    "note": "The screen Join two networks.",
+    "places": []
+  },
+  "page_maker": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_firmware": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_in_calls_of_its_own": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_reported_by": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" },
+      { "name": "who", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_lost_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_late": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "late", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_missing_s": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "missing_seconds", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_in_the_last_minute": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_nothing_lost_in_the_last_minute": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_graded_yet": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_heard_another_page_listens_or": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_press_again_to_play": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_last_heard": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "reason", "kind": "name", "example": "Stage box" },
+      { "name": "time", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_answer_nothing_was_sent": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_give_the_second_paths_address_as": {
+    "note": "Drawn by the page itself.",
+    "keep": ["a.b.c.d:port"],
+    "places": []
+  },
+  "page_that_subscription_is_gone": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_it_has_a_second_path_already": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_that_is_the_first_paths_address": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_this_engine_has_no_redundant_set": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_a_route_of_it_is_on": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_it_has_no_second_path": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_none_of_them_plays_on_no": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_take_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_a_name_must_be_text": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_a_name_holds_at_most_bytes": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_a_label_cannot_hold_a_comma": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_tree": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_kind": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_leader_followed_by": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "clock", "kind": "name", "example": "Stage box" },
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_another_send_has_that_name": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_a_send_carries_1_to_channels": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_this_engine_has_no_inputs": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_no_channel_with_an_input_would": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_outputs_and_inputs_are_the": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_0_to": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "most", "kind": "name", "example": "3" },
+      { "name": "output", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_that_send_or_subscription_is_gone": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_this_has_changed_meanwhile_nothing_changed": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_another_send_is_called_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_pages_files_are_from_two": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_modules_first_part_is_of": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_modules_second_part_is_of": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_modules_glue_is_of_another": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_trace": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_this_view": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_could_not_be_loaded_trying_again": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "view", "kind": "name", "example": "Stage box" },
+      { "name": "error", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_loading_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_engine_serving_this_page_is": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "engine", "kind": "name", "example": "Stage box" },
+      { "name": "engine2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_the_engine_serves_a_newer_copy": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_still_waiting_for_the_engine_to": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_page_cannot_reach_that_engine": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_input_send_channel": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "input", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_removing_subscriptions_that_play_on_no": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_closed": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_it_changed_since": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_locked_a_tap_looks": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_keep_holding_each_press_switches_at": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_undo_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_changed_since_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "sum", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_locks_in": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_unfold": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_fold": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_sends": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "words", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_folded": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_unfold_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_add_dante_output_block": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_no_outputs_no_sends": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_being_read_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_more_of": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "do", "kind": "name", "example": "Stage box" },
+      { "name": "more", "kind": "name", "example": "Stage box" },
+      { "name": "more2", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_done_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "error", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_being_read_try_again_in": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_nothing_to_do": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_is_not_reachable_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_on_takes_over_from": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "was", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_route_changed_as_you_pressed": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_page_moved_as_you_pressed": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_page_of": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "home", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_replace_a_computer": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_join_two_networks": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_loaded_no_connection_to_the": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_locked_unlock_to_edit": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_save_set": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_load_sets": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_faults": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_checked_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_warnings": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_devices_3": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_seen": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_seen": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_dante_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "dante", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_dante_receivers_receivers_of_other_makers": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "dante", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_kept_on": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_now_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_name_set": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_no_sets_saved": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_undo_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "undo", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_download": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_load": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_what": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_contents": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_on": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_left_out": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_replace_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_save": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_routes_only_no_names_clocks_or": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_new": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_replaced": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_recall": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_saved": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_recall_is_planned_in_edit_not": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_nothing_differs": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_and_what_is_planned": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_replace_with_what_plays_now": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "planned", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_delete": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_set_is_protected": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_delete_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_available_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_differs": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_now_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "was", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_save_over": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_unprotect": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_protect": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_nothing_planned": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_not_a_file_of_sets": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_all_sets": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_no_answer_nothing_was_sent_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_done_4": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" },
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_clock_role": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_forget_trusted": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_trusted": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_forget_the_trusted_clocks_a_leader": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_trusted_clocks_forgotten": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_forget": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_clock_role_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_clock_role_done": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_clock_role_not_done": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_play_here_or_new_identity": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_speakers": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "engine", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ended": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "time", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_acknowledged": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" },
+      { "name": "acked_open", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_alerts_standing": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "standing", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_alerts_cleared": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_events_cleared": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_subscription": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "id", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_remove_on": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "name2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_on_no_output_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "all", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_remove_the_on_that_play_on": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "all", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_remove_on_it_plays_on_no": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_remove_the_on_that_play_on_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "what", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_remove_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "what", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_add_dante_output_block_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_rebalance": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_engines": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_blocks_have_changed_meanwhile_look": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_order_of_the_blocks": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_place_of_alt_and_an_arrow": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "place", "kind": "name", "example": "Stage box" },
+      { "name": "count", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_move_up": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_move_down": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_rank_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_secondary": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_take_over_now": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_takes_over": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_take_over": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_remove_from_the_engines_that_send": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_remove_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_add_an_engine": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_home": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_add": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_added": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_silent_for_a_moment_while": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "ms", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_delay_ms": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "ms", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_change": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_it_is_the_right_one": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_the_device_that_sends_it_now": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "stream", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_size": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_sent_by": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_delay": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_labels": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_channel": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_once_in_dante_controller": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_without_a_label": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_renamed_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "was", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_why_it_is_red": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_use_ms": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "ms", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_delay_to_dante_ms": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "ms", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_this_block_with_a_short_gap": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_location": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_locations_in_use": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_engine_name": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_read_only": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_replace_this_computer": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_shows_which_computer_this_is_for": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_device_3": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_channels": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_address_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_new_address_for": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_stream_description_of": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_channel_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_in_missing": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "index", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_changes_the_sound_now": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_name_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_on_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_sends_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_inputs": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_description": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_copy": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_stream_description_sdp_of": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_new_send_name": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_new_send": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_new_send_channels": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_new_send_first_input": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_from": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_add_the_new_send": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_remove_the_second_path_of": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_second_path": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_a_second_path_st_2022_7": {
+    "note": "Drawn by the page itself.",
+    "keep": ["a.b.c.d:port"],
+    "places": []
+  },
+  "page_delay_in_milliseconds": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_plays_at_1_to_250_ms": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "delay", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_label": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_add_the_stream_described": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_paste_a_stream_description_sdp": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_receives": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_label_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_outputs": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_path_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_count": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_hardware": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_output": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_input": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_name_4": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "out", "kind": "name", "example": "Stage box" },
+      { "name": "index", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_engines_clock_is_not_read": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_history_newest_first": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_history": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_stream_description_copied": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_copy_not_done_refused_by_the": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_added_to_the_matrix": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "said", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_a_stream_description": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_help": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_done": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "state", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_read_only_dante_device": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_read_only_not_an_anyway_engine": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_receive_steps": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_format": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_destination": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_seen_by": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_identity": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_followed_by": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_channel_not_done": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "channel", "kind": "name", "example": "3" },
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_location_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_rename_to_what_receives_it_by": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "was", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_renaming_a_send": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_rename": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_delay_not_done_1_to_250": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_delay_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "typed", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_address_not_done_a_b_c": {
+    "note": "Drawn by the page itself.",
+    "keep": ["a.b.c.d:port"],
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_send_to_what_receives_it_goes": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_address_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_ch_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_channels_to": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "was", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_this_send": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_drop_of_what_receives_goes_silent": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "which", "kind": "name", "example": "Stage box" },
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "was", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_drop_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_give_channels_what_receives_it_drops": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "value2", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_turn_off_everything_that_receives_it": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_turn_off_its_outputs_go_silent": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_turn_off": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_drop_channel_of_what_receives_it": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "value", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_to_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "was", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_take_away": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_renamed_3": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "output", "kind": "name", "example": "Stage box" },
+      { "name": "id", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_add_a_second_path_for_at": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_add_a_second_path_for_at_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_second_path_2": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_a_second_path": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_an_input": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_a_new_send": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_remove_the_second_path_of_it": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_second_path_removed": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_removing_a_second_path": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_identify_10_s": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_tone": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_a_quiet_tone_for_10_s": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_play_the_tone": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_nothing_to_show": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_identify_not_done_that_computer_has": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_identify_not_done": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_give_a_new_address_what_receives": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_new_address": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_new_address_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_feeds_it": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_it_feeds": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_from_here_one_step_each_way": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "device_name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_late_2": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_send_receive_where_it_goes": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_in_the_last_2_s": {
+    "note": "Drawn by the page itself.",
+    "places": []
+  },
+  "page_levels_of_of_devices": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "followed", "kind": "name", "example": "Stage box" },
+      { "name": "of", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_anyway_devices": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_opened_not_on_the_local": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_more_not_opened_at_most": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "not_opened", "kind": "name", "example": "Stage box" },
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_cannot_start_the_control_engine_did": {
+    "note": "Drawn by the page itself.",
+    "places": [
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_system_file_from_this_engine": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_answers_at_nothing_changed": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "other", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_not_done_the_reason_is_in": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_the_place_has_bytes_a_page": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "count", "kind": "name", "example": "3" },
+      { "name": "most", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_sets_and_dante_output_blocks_to": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "title", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_dante_output_blocks_too_large_for": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_looking_for_on_the_network": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_is_now": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "was", "kind": "name", "example": "Stage box" },
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_file": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_needs_an_update": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_in_use": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_broken": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_broken_computer": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_on_3": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_new_computer": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_choose": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_taken_over": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_audio": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_received_stream": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_with_their_routes_channel_names_and": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_ptp_role_dante_output_blocks_device": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_state_of": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_kept_on_the_new_computer": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_sound_device_start_options": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_becomes_its_own_sends_end_must": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "name2", "kind": "name", "example": "Stage box" },
+      { "name": "name3", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_new_computer_chosen": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_place": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_taken_by_another_computer": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_address_not_known": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_plays_3": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "key", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_the_other_address": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_plays_as_again_the_computer_at": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "name2", "kind": "name", "example": "Stage box" },
+      { "name": "address", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_plays_4": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_play_here": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_new_2": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "key", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_becomes_a_new_computer_with_no": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_new_identity": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_is_a_new_computer": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_new_identity_2": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_two_computers_with_one_identity": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_silent_3": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "key", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_the_computer_at_stops_playing_and": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "host", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_at_is_silent": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "host", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_silence": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_silence_this_one": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_not_in_the_system_file": {
+    "note": "The screen Replace a computer.",
+    "places": [
+      { "name": "names", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_kept": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_save_system": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_load_system": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_the_file_holds_all_names_addresses": {
+    "note": "The screen Replace a computer.",
+    "places": []
+  },
+  "page_kb": {
+    "note": "The screen Report.",
+    "places": [
+      { "name": "number", "kind": "name", "example": "3" }
+    ]
+  },
+  "page_no_report": {
+    "note": "The screen Report.",
+    "places": [
+      { "name": "who", "kind": "name", "example": "Stage box" },
+      { "name": "why", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_the_same_code_is_the_same": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_never_send_this_file_it_says": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_a_code_that_is_not_here": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_does_not_answer": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_its_version_gives_no_report_needs": {
+    "note": "The screen Report.",
+    "places": [
+      { "name": "version", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_no_report_from": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_save_report": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_save_code_list": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_new_report": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_names_addresses_and_identities_are_replaced": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_of_answered": {
+    "note": "The screen Report.",
+    "places": [
+      { "name": "done", "kind": "name", "example": "Stage box" },
+      { "name": "many", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_make_report": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_no_engine_chosen": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_log_versions_computer_network_clock_routes": {
+    "note": "The screen Report.",
+    "places": []
+  },
+  "page_count_computers": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_devices": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_devices_seen": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_engines": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_other_devices": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_sends": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_streams": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_subscriptions": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_packets_lost": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_gaps": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_resyncs": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_outputs": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_count_days": {
+    "note": "How many there are; part of a list of facts.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_ready_not": {
+    "note": "The panel Ready check: how many faults it found.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_ready_yes": {
+    "note": "The panel Ready check: nothing is wrong.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_ready_unchecked": {
+    "note": "The panel Ready check: nothing is wrong, and some could not be checked.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_not_checked_count": {
+    "note": "The panel Ready check: over the list of them.",
+    "places": [
+      { "name": "count", "kind": "count", "example": 3 }
+    ]
+  },
+  "page_from_hosts": {
+    "note": "The matrix: where a stream is sent from.",
+    "places": [
+      { "name": "addresses", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "page_set_restored": {
+    "note": "The panel Sets: what became of a set.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_set_replaced": {
+    "note": "The panel Sets: what became of a set.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_set_deleted": {
+    "note": "The panel Sets: what became of a set.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_set_saved": {
+    "note": "The panel Sets: what became of a set.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" }
+    ]
+  },
+  "page_receive_arrow": {
+    "note": "At the matrix’s corner: the columns.",
+    "places": []
+  },
+  "page_send_arrow": {
+    "note": "At the matrix’s corner: the rows.",
+    "places": []
+  },
+  "page_word_on": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_off": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_unknown": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_none": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_yes": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_no": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_lost": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_late": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_playing": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_sending": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_receives": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_sends": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_software": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_hardware": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_loading": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_today": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_yesterday": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_refused": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_planned": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_pinned": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_replaced": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_differs": {
+    "note": "A state or a value, by itself.",
+    "places": []
+  },
+  "page_word_identify": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_word_priority2": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_word_priority1": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_word_anyway_route_engine": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_word_move": {
+    "note": "A device’s page.",
+    "places": []
+  },
+  "page_found_by_word": {
+    "note": "Receiving a Dante source: before the computers that see the device.",
+    "places": []
+  },
+  "page_plays_on_word": {
+    "note": "Receiving a Dante source: before the computers whose outputs play it.",
+    "places": []
+  },
+  "page_word_connected": {
+    "note": "The connection, top right: a part of its state.",
+    "places": []
+  },
+  "page_not_seen_by_a_set": {
+    "note": "The panel Sets, after “Not seen”: what a set does not hold.",
+    "places": []
   }
 }

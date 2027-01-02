@@ -7,39 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use words::files::Object;
-use words::{exchange, make, same, Files, OF_SCREEN, TABLE};
+use words::{exchange, make, same, Files};
 
 const USAGE: &str =
     "scripts/words.sh                        checks words/, and makes what is made from it
 scripts/words.sh --check                only checks
+scripts/words.sh inline [FILE ...]     the page's sentences that are in no language file yet
+scripts/words.sh page DIR               the languages as the page fetches them (scripts/page.sh)
 scripts/words.sh same LANG KEY          the translation still says what the English says (LANG: all)
 scripts/words.sh export LANG FILE       an XLIFF file for a translator
 scripts/words.sh import LANG FILE [EN]  takes an XLIFF or JSON file that came back; EN: the en.json
                                         the translators had, for a JSON file";
-
-fn read(top: &Path) -> Result<Files, String> {
-    let mut files = Files::new();
-    for dir in ["words", "words/seen"] {
-        let Ok(entries) = std::fs::read_dir(top.join(dir)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".json") {
-                let text = std::fs::read_to_string(entry.path());
-                files.insert(
-                    format!("{dir}/{name}"),
-                    text.map_err(|e| format!("{name}: {e}"))?,
-                );
-            }
-        }
-    }
-    for made in [TABLE, OF_SCREEN] {
-        let text = std::fs::read_to_string(top.join(made)).unwrap_or_default();
-        files.insert(made.into(), text);
-    }
-    Ok(files)
-}
 
 fn write(top: &Path, files: &Files) -> Result<(), String> {
     for (path, text) in files {
@@ -78,7 +56,7 @@ fn all(top: &Path, files: &Files, check: bool) -> Result<(), String> {
 }
 
 fn run(top: &Path, args: &[String]) -> Result<(), String> {
-    let mut files = read(top)?;
+    let mut files = words::files::from_disk(top)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let load = |path: &str| {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -87,6 +65,24 @@ fn run(top: &Path, args: &[String]) -> Result<(), String> {
     match args[..] {
         [] => all(top, &files, false),
         ["--check"] => all(top, &files, true),
+        ["inline", ref paths @ ..] => {
+            for (path, texts) in words::inline::inline(&files)? {
+                if paths.is_empty() || paths.contains(&path.as_str()) {
+                    for t in texts {
+                        println!("{path}:{}: {}", t.line, t.sentence());
+                    }
+                }
+            }
+            Ok(())
+        }
+        ["page", dir] => {
+            let made = words::page(&files).map_err(|f| f.join("\n"))?;
+            for (name, text) in made {
+                std::fs::write(Path::new(dir).join(&name), text)
+                    .map_err(|e| format!("{dir}/{name}: {e}"))?;
+            }
+            Ok(())
+        }
         ["same", tag, key] => {
             let new = same(&files, tag, key)?;
             write(top, &new)?;

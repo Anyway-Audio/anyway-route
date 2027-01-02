@@ -4,7 +4,7 @@
 #
 # Builds the routing page into one directory, for
 #   anyway-route run --interface <address> --web <port> --page DIR
-# The page's own index.html, page.css, page.mjs, replace.mjs, networks.mjs, report.mjs and favicon.svg (page/), and beside them
+# The page's own index.html, page.css, page.mjs, replace.mjs, networks.mjs, report.mjs, words.mjs and favicon.svg (page/), the languages (words-<tag>.json, from words/), and beside them
 # anyway-control-web's WebAssembly module and its wasm-bindgen glue
 # (anyway_control_web_bg.wasm, anyway_control_web.js; --target web), built
 # from tools/anyway-route-page; and a gzipped copy of each (name.gz,
@@ -46,7 +46,7 @@
 # laptop, another Linux machine, and a build host of another kind, Alpine's musl; a Mac is to
 # be checked).
 #
-# Only the eighteen names it writes are removed and written in DIR; a DIR holding
+# Only the names it writes are removed and written in DIR; a DIR holding
 # anything else is refused, and so is a symbolic link. Needs the target
 # wasm32-unknown-unknown (rustup target add wasm32-unknown-unknown), the
 # wasm-bindgen CLI of the version in Cargo.lock
@@ -58,13 +58,13 @@ set -euo pipefail
 here="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
-NAMES=(index.html page.css page.mjs replace.mjs networks.mjs report.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
+NAMES=(index.html page.css page.mjs replace.mjs networks.mjs report.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm words.mjs words-en-x-pirate.json)
 # The module's exports that are not part of the first load: the device page, the trace, the signal
 # tree, the Dante output blocks (the list, one opened, a new order), the
 # list of what waits for TAKE, a take as one call and its answer, and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
 # calling one before the page has loaded that part traps (page.mjs: REST_EXPORTS, needRest).
 # Moving a name here is a change to the page as well: page.mjs must load the rest before it.
-REST_EXPORTS=(lock_list lock_ready lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_danteSource routeview_blockView routeview_blockOrder routeview_traceView routeview_tree routeview_updates locationParse locationQuestion locationSuggest pastePlan)
+REST_EXPORTS=(lock_list lock_ready lock_sets lock_setsBytes lock_call lock_answer routeview_devicePage routeview_danteOut routeview_danteSource routeview_blockView routeview_blockOrder routeview_traceView routeview_tree routeview_updates locationParse locationQuestion locationSuggest pastePlan pickPlan freeSetId missingInputs wordsTake wordsSay)
 # The Binaryen release the module is split with: another version gives other bytes.
 binaryen_version=133
 # The toolchain the page is built with: the workspace's rust-version, so that
@@ -109,6 +109,8 @@ wasm_total_gzip_max=452000
 # (zopfli). 84,611 since 2026-12-25, when the module took over the reading of answers (87,157 before).
 # Since 2026-12-26 the page is built without its comments.
 page_mjs_gzip_max=88000
+# The most one language may weigh, gzipped: fetched only by who chose it, but built into the program.
+language_gzip_max=30000
 
 mode=build
 case "${1:-}" in
@@ -184,6 +186,15 @@ if [ "$mode" = check ]; then
         exit 1
     fi
     echo "page.mjs: $mjs bytes gzipped, at most $page_mjs_gzip_max"
+    for n in "${NAMES[@]}"; do
+        case "$n" in words-*) ;; *) continue ;; esac
+        its="$(wc -c <"$embedded/$n.gz" | tr -d ' ')"
+        if [ "$its" -gt "$language_gzip_max" ]; then
+            echo "error: $n is $its bytes gzipped, over the $language_gzip_max this allows (scripts/page.sh, language_gzip_max)" >&2
+            exit 1
+        fi
+        echo "$n (on demand): $its bytes gzipped, at most $language_gzip_max"
+    done
     exit 0
 fi
 
@@ -373,7 +384,7 @@ sha() {
 }
 # How it is split is part of it (the tool's release, and the functions moved): the same source
 # split otherwise is another build.
-page_id="$( (cd page && sha index.html page.css page.mjs replace.mjs networks.mjs report.mjs favicon.svg) | cat - <(cd "$pkg" && sha anyway_control_web.js anyway_control_web_bg.wasm) <(printf 'binaryen %s\n' "$binaryen_version") <(cd "$split" && sha rest.names) | sha | cut -c1-16)"
+page_id="$( (cd page && sha index.html page.css page.mjs replace.mjs networks.mjs report.mjs favicon.svg words.mjs ../words/en.json ../words/en-x-pirate.json) | cat - <(cd "$pkg" && sha anyway_control_web.js anyway_control_web_bg.wasm) <(printf 'binaryen %s\n' "$binaryen_version") <(cd "$split" && sha rest.names) | sha | cut -c1-16)"
 case "$page_id" in
     *[!0-9a-f]* | "") echo "error: the page's ID could not be worked out" >&2; exit 1 ;;
 esac
@@ -400,8 +411,10 @@ CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -
 "$target_dir/release/page-gzip" --no-comments page/page.mjs |
     sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" >"$out/page.mjs"
 # Screens of their own, each fetched when it is opened: not in the first load.
-for n in replace networks report; do "$target_dir/release/page-gzip" --no-comments "page/$n.mjs" >"$out/$n.mjs"; done
+for n in replace networks report words; do "$target_dir/release/page-gzip" --no-comments "page/$n.mjs" >"$out/$n.mjs"; done
 sed "s/^<meta name=\"anyway-page\" content=\"\">\$/<meta name=\"anyway-page\" content=\"$page_id\">/" page/index.html >"$out/index.html"
+# The languages (words/*.json), each fetched when it is chosen.
+CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" run -q --locked --release -p words -- page "$out"
 cp -- "$split/first.wasm" "$out/anyway_control_web_bg.wasm"
 cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
 # The glue is generated from anyway-control-web (AGPL-3.0-or-later), which wasm-bindgen

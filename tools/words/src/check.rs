@@ -126,8 +126,8 @@ pub fn source(source: &Source) -> Vec<String> {
             None if of_screen => {
                 let plain = |p: &Place| p.how == How::Plain && !p.is_list();
                 let plural = Sentence::of(english).is_ok_and(|s| s.count.is_some());
-                if plural || !about.places.iter().all(plain) {
-                    fault("a screen's own sentence has plain places so far, and no plural".into());
+                if plural && !key.starts_with("page_") || !about.places.iter().all(plain) {
+                    fault("a screen's own sentence has plain places so far, and a plural only as page_".into());
                 }
             }
             None => fault("the engine sends it, so it needs a number".into()),

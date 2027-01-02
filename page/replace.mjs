@@ -30,6 +30,8 @@ const long = (bytes) => {
 };
 const text = (s) => new TextEncoder().encode(s);
 
+import { dayIn } from "./page.mjs";
+
 /** TakePlace's inputs: the place as the system file has it, and the highest number known of it. */
 export function placeBytes(inputBytes, { id, number = 0, version = "", patch, labels = "" }, known) {
   return join(inputBytes(["b", 1], ["a", id], ["Q", number], ["s", version]), long(text(patch)), long(text(labels)), inputBytes(["Q", known]));
@@ -71,7 +73,7 @@ export const counts = (patch) => ({
 const [AGE_MS, BUSY_MS] = [2000, 500];
 
 const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
-const when = (ms) => (ms ? new Date(ms).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
+const when = (ms) => (ms ? dayIn(ms) : "");
 
 /** The screen, in the page's own parts (`page`: el, network, inputBytes,
  * refusalText, queueDraw; `used(peer)`: how many streams it receives). */

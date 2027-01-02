@@ -5,27 +5,13 @@ use std::collections::BTreeSet;
 
 use super::exchange::{decode, import, read_json, read_xliff, write_xliff, Unit};
 use super::reader::Plural;
+use super::reader::Sentence;
 use super::*;
 
 /// The repository's own files.
 fn ours() -> Files {
     let top = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
-    let mut files = Files::new();
-    for dir in ["words", "words/seen"] {
-        for entry in std::fs::read_dir(format!("{top}{dir}")).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            if name.ends_with(".json") {
-                let path = format!("{dir}/{name}");
-                let text = std::fs::read_to_string(format!("{top}{path}")).unwrap();
-                files.insert(path, text);
-            }
-        }
-    }
-    for made in [TABLE, OF_SCREEN] {
-        let text = std::fs::read_to_string(format!("{top}{made}")).unwrap();
-        files.insert(made.into(), text);
-    }
-    files
+    files::from_disk(top.as_ref()).unwrap()
 }
 
 /// What `scripts/words.sh --check` does, so that CI does it too.
@@ -456,7 +442,12 @@ fn made_up(files: &Files) -> Vec<(String, String)> {
         let made = made.replace(" has only ", " hat nur ");
         let made = made.replace(" still on ", " immer noch auf ");
         let same = made == *english;
-        (key.clone(), if same { format!("Ü {made}") } else { made })
+        let made = match same {
+            true if english.contains(", plural,") => english.replace("{count} ", "{count} Ü "),
+            true => format!("Ü {made}"),
+            false => made,
+        };
+        (key.clone(), made)
     })
     .collect()
 }
@@ -690,4 +681,109 @@ fn a_screens_own_sentence_has_no_number() {
         let faults = make(&files(key, number, "to {who}")).faults;
         assert!(faults.iter().any(|f| f.contains(why)), "{faults:?}");
     }
+}
+
+/// What a screen does with the files: each English sentence, its places filled, is found again by
+/// its words, and its own translation comes back with the same in its places.
+#[test]
+fn every_sentence_is_found_by_its_english() {
+    let files = ours();
+    let source = Source::read(&files).unwrap();
+    let pirate = Object::<String>::read("", &files[&file_of(PIRATE)]).unwrap();
+    let mut flat = Vec::new();
+    for (key, english) in &source.english.0 {
+        flat.extend([english.as_str(), pirate.get(key).unwrap()]);
+    }
+    let mut told = told::Told::none();
+    told.take(PIRATE, &flat.join("\0"), "");
+    let mut wrong = Vec::new();
+    for (key, english) in &source.english.0 {
+        for n in [1, 3] {
+            let filled = |sentence: &str| {
+                let mut out = String::new();
+                let places = &source.about.get(key).unwrap().places;
+                reader::read(
+                    sentence,
+                    language(PIRATE).unwrap().plural,
+                    &|_| Some(n),
+                    &mut |p| {
+                        match p {
+                            reader::Part::Text(t) => out.push_str(t),
+                            reader::Part::Place(name) => {
+                                let at = places.iter().position(|p| p.name == name);
+                                let count = Sentence::of(english).unwrap().count == Some(name);
+                                match at {
+                                    _ if count => out.push_str(&n.to_string()),
+                                    Some(at) if places[at].is_list() => {
+                                        out.push_str(&vec!["Xq"; n as usize].join(", "));
+                                    }
+                                    at => out.push_str(&format!("Xq{}", at.unwrap_or(9))),
+                                }
+                            }
+                        }
+                        Some(())
+                    },
+                )
+                .unwrap();
+                out
+            };
+            let (text, own) = (filled(english), filled(pirate.get(key).unwrap()));
+            // One that is a place alone stays as it is.
+            let said = told.say(&text).unwrap_or_else(|| text.clone());
+            if said != own {
+                wrong.push(format!("{key}: {text}: {said}, not {own}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+#[test]
+fn a_sentence_of_the_page_in_no_language_file_is_seen() {
+    let rust = r##"
+        // "a comment is none"
+        let a = format!("the device {name} is gone, {:.1} ms", x); let c = '"'; let r = r#"raw "text here" too"#;
+        const B: &str = "Two words\tThree small words"; put("state"); x.expect("no such thing");
+        mod tests { "not this one" }"##;
+    let of = |js| {
+        let all = inline::texts(rust, js);
+        let all = all.iter().map(|t| (t.line, t.sentence()));
+        all.collect::<Vec<_>>()
+    };
+    let text = |line, t: &str| (line, t.to_string());
+    assert_eq!(
+        of(false)[..3],
+        [
+            text(3, "the device {name} is gone, {value} ms"),
+            text(4, "Two words"),
+            text(4, "Three small words")
+        ]
+    );
+    let js = r#"el("p", "quiet small", `${p.identity.name} sends ${n === 1 ? "one stream" : `${n} streams`}`); /"a b/.test('Is it?');"#;
+    let all = inline::texts(js, true);
+    let all: Vec<String> = all.iter().map(inline::Text::sentence).collect();
+    assert_eq!(
+        all,
+        [
+            "one stream",
+            "{value} streams",
+            "{name} sends {value}",
+            "Is it?"
+        ]
+    );
+
+    let mut files = Files::from([
+        (
+            EN.to_string(),
+            r#"{"page_a": "one stream", "page_b": "{x} sends {y}"}"#.to_string(),
+        ),
+        ("page/a.mjs".to_string(), js.to_string()),
+    ]);
+    let (now, more) = inline::count(&files).unwrap();
+    assert!(
+        now.ends_with("\n   2 page/a.mjs\n") && more.is_empty(),
+        "{now}"
+    );
+    files.insert(inline::INLINE.into(), now.replace("   2 ", "   1 "));
+    assert_eq!(inline::count(&files).unwrap().1.len(), 1);
 }
