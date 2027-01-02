@@ -324,6 +324,79 @@ fn a_wrong_device_never_plays() {
     assert_eq!(c.patch().subscriptions, before.subscriptions);
 }
 
+/// Two devices send one name, and each is picked in turn. Both are announced, also where they have
+/// one address and discovery puts one behind the other: so a route that lost its last output goes,
+/// and the next pick is never made on what the other one left.
+#[test]
+fn a_route_to_one_of_two_of_a_name_goes_with_its_last_output() {
+    for (case, hosts) in [[13, 14], [14, 13], [13, 13]].into_iter().enumerate() {
+        for early in [0, 1] {
+            let d = Dir::new(&format!("takes-twin-goes-{case}-{early}"));
+            let mut c = show(&d);
+            let session = |i: usize| 21 + i as u64;
+            for i in [early, 1 - early] {
+                announce(&mut c, "Twin", hosts[i], session(i));
+            }
+            found_at(&mut c, &[(3, hosts[0]), (4, hosts[1])]);
+            let case = format!("{hosts:?}, {early} first");
+            // As the page adds one: a description of its address alone.
+            let bare = |i: usize| {
+                let group = format!("239.69.{}.{}", hosts[i], session(i));
+                [
+                    "v=0\r\no=- 0 0 IN IP4 ",
+                    &group,
+                    "\r\ns=Twin\r\nc=IN IP4 ",
+                    &group,
+                    "/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n",
+                ]
+                .concat()
+            };
+            // Of two at one address the earlier is not to be had by a take: it may be gone.
+            if hosts[0] == hosts[1] && early == 1 {
+                continue;
+            }
+            let mut s = sub(c.patch().next_id(), "Twin", &[(1, 1)], None);
+            s.follow = Some(c.follow_of("Twin", Some(&bare(0))));
+            s.paths[0].sdp = Some(bare(0));
+            c.add(1, 1_000, s).unwrap();
+            for (n, output) in [1, 2].into_iter().enumerate() {
+                let it = of(at(key("Twin", 1), hosts[1], session(1)), 4);
+                let a = ask(&mut c, n as u8 + 1, vec![to(output, it)]);
+                assert_eq!(results(&a), [(output, DONE, DEVICE)], "{case}");
+                let twins = c.patch().subscriptions.iter().filter(|s| s.name == "Twin");
+                let on: Vec<_> = twins
+                    .map(|s| (session_of(s).map(|x| x.1), s.map.len()))
+                    .collect();
+                assert_eq!(on, [(Some(session(1)), n + 1)], "{case}");
+            }
+        }
+    }
+}
+
+/// A route switched off is on no stream: its description says which of the two it is to, so a pick
+/// of the other one makes a route of its own.
+#[test]
+fn a_pick_never_lands_on_a_route_switched_off_to_the_other_of_its_name() {
+    let d = Dir::new("takes-twin-off");
+    let mut c = show(&d);
+    announce(&mut c, "Twin", 13, 21);
+    let mut first = stream("Twin");
+    first.origin = Ipv4Addr::new(192, 0, 2, 13);
+    first.session_id = 21;
+    first.destination = Ipv4Addr::new(239, 69, 13, 21);
+    let mut s = sub(c.patch().next_id(), "Twin", &[(1, 1)], Some(&first));
+    s.enabled = false;
+    let id = c.add(1, 1_000, s).unwrap();
+    announce(&mut c, "Twin", 13, 22);
+    found_at(&mut c, &[(3, 13), (4, 13)]);
+    let a = ask(&mut c, 1, vec![to(2, of(at(key("Twin", 1), 13, 22), 4))]);
+    assert_eq!(results(&a), [(2, DONE, DEVICE)]);
+    let (on, _) = c.patch().playing(2).unwrap();
+    assert_eq!(session_of(on).map(|x| x.1), Some(22));
+    assert_ne!(on.id, id);
+    assert!(!c.patch().get(id).unwrap().enabled);
+}
+
 /// Two engines of one computer have one address, by which a stream's device is told: this one's own
 /// ID says nothing of what the other sends.
 #[test]

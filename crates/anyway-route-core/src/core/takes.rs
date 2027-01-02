@@ -329,14 +329,22 @@ impl<'a> Streams<'a> {
             (j.destination, j.port) != (h.stream.destination, h.stream.port)
                 && !resolver.described_by(s.id).is_empty()
         });
-        if self.named(&s.name).count() == 1 && !elsewhere {
-            return true;
-        }
         let stored = || {
             let sdp = s.paths.first()?.sdp.as_deref()?;
             let sdp = anyway_stream_proto::sdp::Sdp::parse(sdp).ok()?;
             sdp.streams().into_iter().next()
         };
+        // One that is off, or has no outputs, is joined to none: its description tells.
+        let elsewhere = elsewhere
+            || resolver.joined(s.id).is_none()
+                && stored().is_some_and(|d| {
+                    let mut all = resolver.announced_as(&s.name);
+                    (d.destination, d.port) != (h.stream.destination, h.stream.port)
+                        && all.any(|a| (a.destination, a.port) == (d.destination, d.port))
+                });
+        if self.named(&s.name).count() == 1 && !elsewhere {
+            return true;
+        }
         let joined = self.core.resolver.joined(s.id).map(|(j, _)| j.clone());
         joined.or_else(stored).is_some_and(|j| match j.session_id {
             0 => (j.destination, j.port) == (h.stream.destination, h.stream.port),
@@ -460,7 +468,8 @@ impl Core {
         let edit = self
             .patch
             .routed(&made, &sources, &|s, at| streams.is(s, found[at]))
-            .and_then(|copy| {
+            .and_then(|mut copy| {
+                self.drop_emptied(&mut copy);
                 let outputs = moved(&self.patch, &copy).into_iter().map(|(o, ..)| o);
                 let played = self.patch.played_in(&copy, outputs);
                 self.patch.edited(copy, played)
@@ -620,7 +629,7 @@ impl Core {
                 });
             }
         }
-        let edit = undone(&self.patch, undo, &back)
+        let edit = undone(&self.patch, undo, &back, &|n| self.resolver.is_announced(n))
             .and_then(|copy| {
                 let outputs = moved(&self.patch, &copy).into_iter().map(|(o, ..)| o);
                 let played = self.patch.played_in(&copy, outputs);
@@ -857,7 +866,12 @@ pub(crate) fn new_id() -> [u8; 16] {
 /// themselves as they were: one that is gone is made again as it was, with a new ID (an ID is
 /// never used twice), and one that the Take turned on is off again when nobody has put anything
 /// else on it.
-fn undone(patch: &Patch, undo: &Undo, back: &[(u16, On)]) -> Result<Patch, PatchError> {
+fn undone(
+    patch: &Patch,
+    undo: &Undo,
+    back: &[(u16, On)],
+    announced: &dyn Fn(&str) -> bool,
+) -> Result<Patch, PatchError> {
     let mut copy = patch.clone();
     let was = |id: u32| undo.before.iter().find(|s| s.id == id);
     for s in &mut copy.subscriptions {
@@ -922,8 +936,9 @@ fn undone(patch: &Patch, undo: &Undo, back: &[(u16, On)]) -> Result<Patch, Patch
         let empty = |s: &Subscription| s.map.is_empty();
         was(id).is_some_and(empty) || patch.get(id).is_some_and(empty)
     };
+    let stays = |s: &Subscription| s.follow == Some(Follow::Sdp) && !announced(&s.name);
     copy.subscriptions
-        .retain(|s| !s.map.is_empty() || s.follow == Some(Follow::Sdp) || idle(s.id));
+        .retain(|s| !s.map.is_empty() || stays(s) || idle(s.id));
     // One made again keeps its redundant set, unless another has it by now.
     for id in remade {
         let set = copy.get(id).map_or(0, |s| s.redundant_set);

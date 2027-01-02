@@ -1816,7 +1816,10 @@ impl Core {
         set: Option<&str>,
     ) -> Result<RoutesEdit, Refused> {
         let of = set.map(|s| entry!(Info, Control, " ({})", line::name(s)));
-        let edit = self.patch.with_routes(lines)?;
+        let mut edit = self.patch.with_routes(lines)?;
+        if self.drop_emptied(&mut edit.patch) > 0 {
+            edit = self.patch.edited(edit.patch, edit.outputs)?;
+        }
         let of = of.unwrap_or("".into());
         self.take_edit(now_ms, unix_ms, edit, &[], of, Core::upsert, true)
     }
@@ -1837,6 +1840,17 @@ impl Core {
         let edit = self.patch.with_map(lines)?;
         let of = " (NMOS channel map)".into();
         self.take_edit(now_ms, unix_ms, edit, sends, of, Core::upsert_set, told)
+    }
+
+    /// Removes from `copy` what it leaves without outputs and the patch kept only for its
+    /// description ([`Patch::with_routes`]), where its name is announced: a click brings it back.
+    /// Returns how many.
+    fn drop_emptied(&self, copy: &mut Patch) -> usize {
+        let had = |id: u32| self.patch.get(id).is_some_and(|s| !s.map.is_empty());
+        let before = copy.subscriptions.len();
+        copy.subscriptions
+            .retain(|s| !s.map.is_empty() || !had(s.id) || !self.resolver.is_announced(&s.name));
+        before - copy.subscriptions.len()
     }
 
     #[allow(clippy::too_many_arguments)]
