@@ -79,6 +79,7 @@ for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md THIRD-PARTY-
 done
 mkdir "$w/scripts-engine"
 cp "$here/product/engine/"* "$w/scripts-engine/"
+install -m 0755 "$here/start-console-agent.sh" "$w/scripts-engine/"
 
 # --- The app.
 mkdir -p "$w/root-app/Applications" "$w/root-app/usr/local/share/doc/anyway"
@@ -121,6 +122,11 @@ if [ -n "$driver" ]; then
   component_plist Library/Audio/Plug-Ins/HAL/Anyway.driver >"$w/card.plist"
   mkdir "$w/scripts-card"
   cp "$here/product/card/"* "$w/scripts-card/"
+  # The card is put in as the single package puts it: the same files, never copies in the
+  # source. Its preinstall removes a driver only when told the package carries one.
+  install -m 0755 "$here/scripts/preinstall" "$here/put-back-driver.sh" "$here/restart-core-audio.sh" \
+    "$here/start-console-agent.sh" "$w/scripts-card/"
+  : >"$w/scripts-card/with-driver"
 fi
 
 # --- The Distribution file: without a driver, no choice for the card.

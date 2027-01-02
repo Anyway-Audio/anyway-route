@@ -62,7 +62,7 @@ driver=${DRIVER:-}
 cp "$here/scripts/"* "$scripts/"
 # Run as root by the postinstall from the package's own scripts (Installer's root-owned copy),
 # never from /usr/local, which a user may be able to write.
-install -m 0755 "$here/restart-core-audio.sh" "$scripts/"
+install -m 0755 "$here/restart-core-audio.sh" "$here/put-back-driver.sh" "$here/start-console-agent.sh" "$scripts/"
 set -- --root "$root" --scripts "$scripts" --identifier audio.anyway.route.pkg \
   --version "$version" --install-location / --ownership recommended
 if [ -n "$driver" ]; then
