@@ -81,9 +81,9 @@ export function speak(core, tag, file, root) {
   };
   const walk = (n) => {
     if (n.nodeType === 3) return text(n);
-    if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEXTAREA)$/.test(n.tagName)) return;
+    if (n.nodeType !== 1) return;
     for (const name of SAID) if (n.hasAttribute(name)) attribute(n, name);
-    for (const c of n.childNodes) walk(c);
+    if (!/^(SCRIPT|STYLE|TEXTAREA)$/.test(n.tagName)) for (const c of n.childNodes) walk(c);
   };
   root.documentElement.lang = tag;
   root.documentElement.dir = file.dir;

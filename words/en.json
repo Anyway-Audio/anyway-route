@@ -1371,5 +1371,7 @@
   "page_word_anyway_route_engine": "Anyway Route engine",
   "page_word_move": "Move",
   "page_found_by_word": "Found by",
-  "page_plays_on_word": "Plays on"
+  "page_plays_on_word": "Plays on",
+  "page_word_connected": "connected",
+  "page_not_seen_by_a_set": "Dante receivers, receivers of other makers, loudspeakers"
 }

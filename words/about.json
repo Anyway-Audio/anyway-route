@@ -7022,5 +7022,13 @@
   "page_plays_on_word": {
     "note": "Receiving a Dante source: before the computers whose outputs play it.",
     "places": []
+  },
+  "page_word_connected": {
+    "note": "The connection, top right: a part of its state.",
+    "places": []
+  },
+  "page_not_seen_by_a_set": {
+    "note": "The panel Sets, after “Not seen”: what a set does not hold.",
+    "places": []
   }
 }

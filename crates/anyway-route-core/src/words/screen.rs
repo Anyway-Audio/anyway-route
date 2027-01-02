@@ -1145,6 +1145,8 @@ pub const PAGE_WORD_ANYWAY_ROUTE_ENGINE: &str = "Anyway Route engine";
 pub const PAGE_WORD_MOVE: &str = "Move";
 pub const PAGE_FOUND_BY_WORD: &str = "Found by";
 pub const PAGE_PLAYS_ON_WORD: &str = "Plays on";
+pub const PAGE_WORD_CONNECTED: &str = "connected";
+pub const PAGE_NOT_SEEN_BY_A_SET: &str = "Dante receivers, receivers of other makers, loudspeakers";
 
 /// By tag, then by key.
 pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
@@ -2307,5 +2309,7 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_word_move", "Arr! Move"),
         ("page_found_by_word", "Arr! Found by"),
         ("page_plays_on_word", "Arr! Plays on"),
+        ("page_word_connected", "Arr! connected"),
+        ("page_not_seen_by_a_set", "Dante receivers, receivers o’ other makers, loudspeakers"),
     ]),
 ];

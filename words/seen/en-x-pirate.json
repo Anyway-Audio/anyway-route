@@ -1371,5 +1371,7 @@
   "page_word_anyway_route_engine": "1a76036319e47db5 2ae097db0a999981",
   "page_word_move": "379c18aec5654894 1224ae3a47716680",
   "page_found_by_word": "7a9a395fcad2822c cd730bdf10efd3b0",
-  "page_plays_on_word": "eb543a844ffd89f9 af7e93115a74df0d"
+  "page_plays_on_word": "eb543a844ffd89f9 af7e93115a74df0d",
+  "page_word_connected": "304f38944119e310 265c9345df5f3b9c",
+  "page_not_seen_by_a_set": "ce5bd8085d8ae137 51ec9b07eb9a36b6"
 }
