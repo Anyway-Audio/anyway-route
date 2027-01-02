@@ -83,6 +83,12 @@ listed at its end.
   stand for is a second file, for you alone. The page sends nothing anywhere.
 - **New over AES70:** GetReport (AnywayDevice 3.18) answers, with at most 256 KiB (64 KiB with `--profile small`).
 
+### Fixed: a sender known only from a gateway's word, taken back
+
+- A gateway's announcement named a stream's sender, and was then corrected or withdrawn. Once a
+  device announced that name itself, a receive could go on playing the earlier sender under it.
+  It now goes by what is announced.
+
 ### Fixed: levels of sound devices opened directly
 
 - **The outputs of a sound device opened directly have levels**: the engine started without `--card`, and every sound output
