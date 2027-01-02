@@ -49,8 +49,21 @@ if grep -l 'coreaudiod\|Anyway.driver' "$t/kit/scripts-engine/"* 2>/dev/null; th
 if grep -l '/Applications\|Anyway.app' "$t/kit/scripts-engine/"* "$t/kit/scripts-card/"* 2>/dev/null; then fail "a script touches the app"; fi
 [ ! -e "$t/kit/scripts-app" ] || fail "the app has scripts"
 for s in "$t"/kit/scripts-*/* "$t/kit/root-engine/usr/local/share/anyway-route/"*.sh; do
+  [ "${s##*/}" = with-driver ] && continue # a sign for the preinstall, not a script
   [ -x "$s" ] || fail "$s is not executable"
   sh -n "$s" || fail "$s: syntax"
+done
+# The card is put in as the single package puts it: its preinstall (the driver kept aside), its
+# put-back and its checked restart of Core Audio are the same files, not copies that can drift.
+c=$t/kit/scripts-card
+cmp -s "$c/preinstall" "$here/scripts/preinstall" || fail "the card's preinstall is not the single package's"
+[ -f "$c/with-driver" ] || fail "the card's preinstall is not told there is a driver"
+for f in put-back-driver.sh restart-core-audio.sh start-console-agent.sh; do
+  cmp -s "$c/$f" "$here/$f" || fail "no $f, or another one, in the card's scripts"
+done
+cmp -s "$t/kit/scripts-engine/start-console-agent.sh" "$here/start-console-agent.sh" || fail "no start-console-agent.sh in the engine's scripts"
+for w in put-back-driver.sh 'restart-core-audio.sh" loaded' start-console-agent.sh; do
+  grep -q -F "$w" "$c/postinstall" || fail "the card's postinstall does not run $w"
 done
 # The two templates: plain, and for the card.
 l=$t/kit/root-engine/usr/local/share/anyway-route/launchd

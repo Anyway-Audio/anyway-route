@@ -123,6 +123,12 @@ Not released yet: `packaging/macos/build-product.sh` builds it, release.yml's jo
 (a run by hand with `desktop_packages`, unsigned, never published) tries the build. Today's
 single package above stays the release until the app is.
 
+The card is put in as the single package puts it (above): the same preinstall keeps the driver in
+place aside, and the same scripts put it back if the new one is not there and check that Core
+Audio runs the new one. Both installers run `start-agent.sh` for the user at the screen only from
+a path no other user can write. The single package alone starts again the agents of other
+logged-in users, and its `uninstall.sh` alone checks that Core Audio let the removed driver go.
+
 One file, `anyway-<version>-aarch64-apple-darwin.pkg`, made with `productbuild` from three
 packages and a Distribution file (`packaging/macos/product/Distribution.in`). The first screen
 installs everything; **Customize** shows three ticks, all on:
@@ -131,7 +137,7 @@ installs everything; **Customize** shows three ticks, all on:
 |---|---|---|
 | Anyway (the app) | `audio.anyway.desktop.pkg` | `/Applications/Anyway.app` |
 | Engine | `audio.anyway.route.pkg` | `/usr/local/bin/anyway-route`, the agent's templates, `start-agent.sh`, `uninstall.sh`, the documents; the postinstall starts the agent |
-| Sound card | `audio.anyway.card.pkg` | `/Library/Audio/Plug-Ins/HAL/Anyway.driver`; the preinstall removes the driver in place, the postinstall restarts Core Audio |
+| Sound card | `audio.anyway.card.pkg` | `/Library/Audio/Plug-Ins/HAL/Anyway.driver`; the preinstall keeps the driver in place aside, the postinstall restarts Core Audio and checks it |
 
 - **Each part on its own.** The app has no scripts. The engine's scripts never touch Core Audio
   or the app. The card's never touch the app; it only changes the engine's agent over to the

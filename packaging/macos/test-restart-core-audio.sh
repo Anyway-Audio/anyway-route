@@ -348,9 +348,9 @@ check ls-fails "the program is not run" not_called "anyway-route"
 for kind in plain acl acl-xattr ls-fails; do
   world "post-$kind"
   [ "$kind" = plain ] || echo "$w/bin" >"$w/state/$kind"
-  sed -n '/^roots_up() {$/,/^}$/p' "$here/scripts/postinstall" |
+  sed -n '/^roots_up() {$/,/^}$/p' "$here/start-console-agent.sh" |
     sed -e "s|/bin/ls|$w/bin/ls|g" -e "s|/usr/bin/stat|$w/bin/stat|g" >"$w/roots.sh"
-  [ -s "$w/roots.sh" ] || { echo "FAIL post-$kind: no roots_up in postinstall"; failures=$((failures + 1)); continue; }
+  [ -s "$w/roots.sh" ] || { echo "FAIL post-$kind: no roots_up in start-console-agent.sh"; failures=$((failures + 1)); continue; }
   got=$(sh -c '. "$1"; roots_up "$2" && echo trusted || echo refused' sh "$w/roots.sh" "$w/bin/start-agent.sh")
   if [ "$kind" = plain ]; then want=trusted; else want=refused; fi
   check "post-$kind" "postinstall: start-agent.sh $want" is "$got" "$want"
@@ -362,7 +362,8 @@ run sideways
 check usage "refused with status 2" is "$status" 2
 
 # 15. Every script run as root sets its own PATH (sudo keeps the caller's).
-for f in "$here/restart-core-audio.sh" "$here/uninstall.sh" "$here/scripts/preinstall" "$here/scripts/postinstall"; do
+for f in "$here/restart-core-audio.sh" "$here/uninstall.sh" "$here/scripts/preinstall" "$here/scripts/postinstall" \
+  "$here/put-back-driver.sh" "$here/start-console-agent.sh" "$here/product/card/postinstall" "$here/product/uninstall.sh"; do
   out=$(grep -c '^PATH=/usr/bin:/bin:/usr/sbin:/sbin$' "$f" || true)
   w="$base/usage"
   check path "$(basename "$f") sets PATH" is "$out" 1
@@ -377,9 +378,9 @@ pre_world() {
   printf '#!/bin/sh\nexec /bin/rm "$@"\n' >"$w/bin/rm"
   printf '#!/bin/sh\nexec /bin/mv "$@"\n' >"$w/bin/mv"
   chmod 0755 "$w/bin/"*
-  for f in preinstall postinstall; do
+  for f in scripts/preinstall put-back-driver.sh; do
     sed -e "s|/Library/Audio/Plug-Ins|$w/Plug-Ins|g" -e "s|/bin/rm |$w/bin/rm |g" -e "s|/bin/mv |$w/bin/mv |g" \
-      "$here/scripts/$f" >"$w/scripts/$f"
+      "$here/$f" >"$w/scripts/$(basename "$f")"
   done
 }
 pre_world pre-aside
@@ -390,18 +391,15 @@ check pre-aside "exits 0" is "$status" 0
 check pre-aside "the driver in place is moved aside" is "$(cat "$w/Plug-Ins/Anyway.driver.before-install/Contents/v" 2>/dev/null)" old
 check pre-aside "and is not in HAL" is "$([ -e "$w/Plug-Ins/HAL/Anyway.driver" ] && echo there || echo gone)" gone
 # The install failed before the new driver landed: put back.
-sed -n '/^put_back() {$/,/^}$/p' "$w/scripts/postinstall" >"$w/put_back.sh"
-check pre-aside "postinstall has put_back" is "$([ -s "$w/put_back.sh" ] && echo yes)" yes
-if [ -s "$w/put_back.sh" ]; then
-  sh -c '. "$1"; put_back' sh "$w/put_back.sh" >/dev/null 2>&1 || true
-  check pre-aside "no new driver: the old one put back" is "$(cat "$w/Plug-Ins/HAL/Anyway.driver/Contents/v" 2>/dev/null)" old
-  # The new driver in place: the old copy is dropped.
-  mkdir -p "$w/Plug-Ins/Anyway.driver.before-install/Contents"
-  rm -rf "$w/Plug-Ins/HAL/Anyway.driver"; mkdir -p "$w/Plug-Ins/HAL/Anyway.driver/Contents" && echo new >"$w/Plug-Ins/HAL/Anyway.driver/Contents/v"
-  sh -c '. "$1"; put_back' sh "$w/put_back.sh" >/dev/null 2>&1 || true
-  check pre-aside "the new driver kept" is "$(cat "$w/Plug-Ins/HAL/Anyway.driver/Contents/v")" new
-  check pre-aside "the old copy dropped" is "$([ -e "$w/Plug-Ins/Anyway.driver.before-install" ] && echo there || echo gone)" gone
-fi
+put_back() { sh "$w/scripts/put-back-driver.sh" >/dev/null 2>&1 || true; }
+put_back
+check pre-aside "no new driver: the old one put back" is "$(cat "$w/Plug-Ins/HAL/Anyway.driver/Contents/v" 2>/dev/null)" old
+# The new driver in place: the old copy is dropped.
+mkdir -p "$w/Plug-Ins/Anyway.driver.before-install/Contents"
+rm -rf "$w/Plug-Ins/HAL/Anyway.driver"; mkdir -p "$w/Plug-Ins/HAL/Anyway.driver/Contents" && echo new >"$w/Plug-Ins/HAL/Anyway.driver/Contents/v"
+put_back
+check pre-aside "the new driver kept" is "$(cat "$w/Plug-Ins/HAL/Anyway.driver/Contents/v")" new
+check pre-aside "the old copy dropped" is "$([ -e "$w/Plug-Ins/Anyway.driver.before-install" ] && echo there || echo gone)" gone
 
 # 18. postinstall starts again the package agent of each other user logged in (two here,
 # one refused), and writes into nobody's home.

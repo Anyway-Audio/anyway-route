@@ -22,22 +22,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 share=/usr/local/share/anyway-route
 # The Anyway Card: Core Audio loads a driver only when it starts. The script is the package's
 # own, beside this one (never one under /usr/local, which a user may be able to write).
-# The driver preinstall kept aside: put back when the new one is not in place (an install that
-# went wrong), else dropped.
-put_back() {
-  hal=/Library/Audio/Plug-Ins/HAL
-  aside=/Library/Audio/Plug-Ins/Anyway.driver.before-install
-  [ -e "$aside" ] || return 0
-  if [ -d "$hal/Anyway.driver/Contents" ]; then
-    /bin/rm -rf "$aside"
-  else
-    /bin/rm -rf "$hal/Anyway.driver"
-    /bin/mv "$aside" "$hal/Anyway.driver" &&
-      echo "anyway-route: the new driver is not in place; the one from before is put back"
-  fi
-}
 if [ -f "$here/with-driver" ]; then
-  put_back
+  /bin/sh "$here/put-back-driver.sh"
   /bin/sh "$here/restart-core-audio.sh" loaded ||
     echo "anyway-route: Core Audio was not restarted: restart the Mac to finish the install."
 fi
@@ -68,38 +54,5 @@ restart_agents() {
   done
 }
 restart_agents "$(/usr/bin/stat -f %u /dev/console 2>/dev/null || echo 0)"
-user=$(/usr/bin/stat -f %Su /dev/console 2>/dev/null || true)
-case "$user" in
-  "" | root | loginwindow | _mbsetupuser)
-    echo "anyway-route: nobody is signed in at the screen; run $share/start-agent.sh as the user who runs it"
-    exit 0
-    ;;
-esac
-uid=$(/usr/bin/id -u "$user") || exit 0
-# Whether $1 and every folder above it are root's alone (no group or other write, no ACL):
-# else another user could change what is run as $user here.
-roots_up() {
-  p=$1
-  while :; do
-    # An ACL is told by ls's entry lines (" 0: ..."), not by the mode's last character (@
-    # when there is an extended attribute too). ls failing is a refusal.
-    acl=$(/bin/ls -lde "${p:-/}" 2>/dev/null) || return 1
-    [ -n "$acl" ] || return 1
-    [ "$(printf '%s\n' "$acl" | /usr/bin/wc -l)" -eq 1 ] || return 1
-    if printf '%s\n' "$acl" | /usr/bin/grep -q -E ' [0-9]+: '; then return 1; fi
-    set -- $(/usr/bin/stat -f '%u %Lp' "${p:-/}" 2>/dev/null || echo "x x")
-    [ "$1" = 0 ] || return 1
-    case "$2" in *[!0-7]* | "") return 1 ;; esac
-    [ $((0$2 & 022)) -eq 0 ] || return 1
-    [ -n "$p" ] || return 0
-    p=${p%/*}
-  done
-}
-if ! roots_up "$share/start-agent.sh"; then
-  echo "anyway-route: $share/start-agent.sh or a folder above it can be written by a user other than root, so it is not run; reinstall Anyway Route"
-  exit 0
-fi
-# As that user, in that user's launchd domain.
-/bin/launchctl asuser "$uid" /usr/bin/sudo -H -u "$user" /bin/sh "$share/start-agent.sh" ||
-  echo "anyway-route: the agent was not started; run $share/start-agent.sh as $user"
+/bin/sh "$here/start-console-agent.sh"
 exit 0

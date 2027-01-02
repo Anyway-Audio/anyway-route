@@ -13,6 +13,9 @@
 # Support/Anyway Route) and output log, and the app's settings, are kept.
 
 set -u
+# sudo keeps the caller's PATH: only the system's own commands.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 label=audio.anyway.route
 [ "$(id -u)" = 0 ] || { echo "run it with sudo: sudo sh $0" >&2; exit 1; }
 parts=${*:-app engine card}
@@ -47,6 +50,8 @@ if has card; then
       esac
     fi
   fi
+  # A driver an install left aside when it stopped early.
+  rm -rf /Library/Audio/Plug-Ins/Anyway.driver.before-install
   pkgutil --forget audio.anyway.card.pkg >/dev/null 2>&1 || true
 fi
 
