@@ -28,6 +28,7 @@
 //! is meant to be shown with one decimal. In the engine's English names stand as they are:
 //! nothing there cleans them, so it is set as text on a screen, never as HTML.
 
+mod parts;
 pub mod reader;
 /// The sentences that a screen alone shows (`dante_`, `page_`): they have no number, and no engine sends them.
 #[rustfmt::skip]
@@ -35,6 +36,8 @@ pub mod screen;
 // Made by scripts/words.sh.
 #[rustfmt::skip]
 mod table;
+
+pub(crate) use parts::said;
 
 use crate::entry;
 use crate::line::{self, Line};
@@ -221,6 +224,8 @@ pub enum How {
     /// `d1`: thousandths with one decimal, to the nearest on the f64 value, an exact half to the
     /// even digit.
     D1,
+    /// `d`: thousandths with the decimals it needs.
+    D,
 }
 
 impl How {
@@ -233,6 +238,7 @@ impl How {
             How::S0 => "s0",
             How::Min0 => "min0",
             How::D1 => "d1",
+            How::D => "d",
         }
     }
 
@@ -240,7 +246,7 @@ impl How {
         match self {
             How::Plain => matches!(kind, Kind::Name | Kind::Literal | Kind::Count),
             How::Ms1 | How::Us0 | How::S0 | How::Min0 => kind == Kind::Duration,
-            How::D1 => kind == Kind::Decimal,
+            How::D1 | How::D => kind == Kind::Decimal,
         }
     }
 
@@ -254,6 +260,7 @@ impl How {
             How::S0 => format!("{:.0} s", n / 1e9),
             How::Min0 => format!("{:.0} min", n / 6e10),
             How::D1 => format!("{:.1}", n / 1e3),
+            How::D => format!("{}", n / 1e3),
         }
     }
 }
@@ -273,6 +280,9 @@ const LEADER_REFUSED: u16 = 1011;
 const STILL_HEARD: u16 = 1012;
 const STILL_HEARD_MANY: u16 = 1013;
 const ANOTHER_PTP: u16 = 1014;
+const AS_IT_IS: u16 = 1015;
+const NAMES: u16 = 1083;
+const NAMES_MORE: u16 = 1084;
 
 /// The most details a message has, a list's included: what a controller is given.
 pub const DETAILS_MAX: usize = 12;
@@ -341,6 +351,9 @@ impl Said {
         self.pieces(&IN_ENGLISH, &mut |kind, text| {
             let piece = match kind {
                 Some(Kind::Name) => entry!(Info, Engine, "{}", line::name(text)),
+                Some(Kind::Literal) if self.message == AS_IT_IS => {
+                    entry!(Info, Engine, "{}", line::other(text))
+                }
                 // A PTP domain is a literal too, and nobody's.
                 Some(Kind::Literal) if text.parse::<u8>().is_err() => {
                     entry!(Info, Engine, "{}", line::id(text))
@@ -349,7 +362,7 @@ impl Said {
             };
             line = std::mem::replace(&mut line, Line::ours("")).followed_by(piece);
         })?;
-        Some(line)
+        Some(line.of_said(self.clone()))
     }
 
     /// Gives the sentence to `put` piece by piece, each detail with its kind. `None` when it
@@ -540,6 +553,11 @@ impl Said {
             .literal(1, &domain.to_string())
     }
 
+    /// What a system or a library says, or a file's reader: in its own words, in every language.
+    pub fn as_it_is(text: &str) -> Said {
+        Said::new(AS_IT_IS).literal(0, text)
+    }
+
     pub fn another_ptp() -> Said {
         Said::new(ANOTHER_PTP)
     }
@@ -569,7 +587,7 @@ fn whole(n: u64) -> i64 {
 
 /// `x` in thousandths: the nearest that reads as `x` does with one decimal. (The nearest alone
 /// would round twice: 12.3496 is 12.350 in thousandths, which reads 12.4 or 12.3 by chance.)
-fn thousandths(x: f64) -> i64 {
+pub(crate) fn thousandths(x: f64) -> i64 {
     let near = (x * 1e3).round() as i64;
     let reads = format!("{x:.1}");
     [near, near.saturating_sub(1), near.saturating_add(1)]

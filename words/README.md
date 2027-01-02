@@ -1,6 +1,6 @@
 # The sentences, and their languages
 
-Everything a person reads from the engine by number is written here; so far that is the clock's alerts, and that a stream is still heard. The words of the page's panel **Dante** and what the routing page says around its matrix are here too: their keys begin with `dante_` and `page_`, they have no number, as no engine sends them, and they go to `words/screen.rs` of the core. They have plain places so far, and no plural. Those that stand in `page/index.html` name their key there (`data-word`), and `page/tests/words.test.mjs` compares the two.
+Everything a person reads from the engine by number is written here: all alerts, as GetAlertDetails sends them. The words of the page's panel **Dante** and what the routing page says around its matrix are here too: their keys begin with `dante_` and `page_`, they have no number, as no engine sends them, and they go to `words/screen.rs` of the core. They have plain places so far, and no plural. Those that stand in `page/index.html` name their key there (`data-word`), and `page/tests/words.test.mjs` compares the two.
 
 | File | What it is |
 |---|---|
@@ -9,6 +9,7 @@ Everything a person reads from the engine by number is written here; so far that
 | `en-x-pirate.json` | Pirate, ours too. It never goes to a translator. |
 | `de.json`, `ja.json` ... | A language a file, with only what is translated. What is missing shows in English. |
 | `es.json`, `fr.json` | What two countries share. `es-MX.json`, `es-ES.json`, `fr-CA.json` and `fr-FR.json` hold only what differs. |
+| `sent.txt` | The numbers engines send, and the kinds of their details. Lines are added, never changed. Before its first release a wrong line may be taken out by hand. |
 | `seen/` | Which English each translation was made from. Written for you; never sent to anybody. |
 
 **After any change here, run `scripts/words.sh`.** It checks everything, says in words what is wrong, and writes what is
@@ -27,9 +28,12 @@ needs a network.
 again. If a translation still says the same (you corrected a spelling), say so: `scripts/words.sh same all KEY`. If the
 *meaning* changes, make a new key and a new number instead.
 
-**To add a sentence**, add it to `en.json`, `about.json` with the next free number, and Pirate; then a constructor in
-`crates/anyway-route-core/src/words.rs`. The kinds of a place are `name`, `literal` (an identity or address), `count`,
-`duration` (nanoseconds; `how` is `ms1`, `us0`, `s0` or `min0`) and `decimal` (thousandths; `d1`). An example in square
+**To add a sentence**, add it to `en.json` and `about.json` with the next free number, and to Pirate if you can. An alert's
+text is made with `entry!` as any line is: where its words are a sentence here, its number and details go out by
+themselves (`crates/anyway-route-core/src/words/parts.rs`). A line put into another is a sentence of its own. The places
+stand in `about.json` in the order of the English; one that stands there twice says `"again": true`. A test fails for an
+alert whose words are not here. Only the clock's alerts have constructors in `crates/anyway-route-core/src/words.rs`. The kinds of a place are `name`, `literal` (an identity or address), `count`,
+`duration` (nanoseconds; `how` is `ms1`, `us0`, `s0` or `min0`) and `decimal` (thousandths; `d1` or `d`). An example in square
 brackets makes the place a list. Once a release has answered GetAlertDetails, a number's places, their order and kind
 never change.
 

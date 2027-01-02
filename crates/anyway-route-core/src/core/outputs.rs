@@ -15,7 +15,7 @@ use super::{Core, Notice};
 use crate::entry;
 use crate::health::{AlertKind, SPARE_NAME};
 use crate::levels::LevelPlan;
-use crate::line;
+use crate::line::{self, Line};
 use crate::patch::{
     output_key, KnownOutput, MapEntry, BLOCK_OUTPUTS, MAX_KNOWN_CHANNELS, MAX_KNOWN_OUTPUTS,
     SPEAKERS_BLOCK,
@@ -787,10 +787,10 @@ impl Core {
         };
         let card = self.outputs.card_away.filter(|_| self.outputs.offered);
         if card.is_some() && long(card) && self.has_enabled_route(0) {
-            away.push(format!("{} is not here", self.card_word()));
+            away.push(entry!(Error, Sound, "{} is not here", self.card_word()));
         }
         if self.outputs.awaited && self.routes_on_app(true) {
-            away.push("Speakers: no sound output here yet".to_string());
+            away.push("Speakers: no sound output here yet".into());
         }
         for group in self.output_groups() {
             let mine = group.first..group.first + group.channels;
@@ -814,12 +814,25 @@ impl Core {
                 _ if group.only.is_some() => {
                     let only = group.only.unwrap_or(0);
                     let s = if only == 1 { "" } else { "s" };
-                    away.push(format!("{name} has only {only} output{s} now"));
+                    let name = line::name(name);
+                    away.push(entry!(
+                        Error,
+                        Sound,
+                        "{} has only {} output{} now",
+                        name,
+                        only,
+                        s
+                    ));
                 }
                 _ if !group.there => {
                     if group.block == SPEAKERS_BLOCK && group.now.is_empty() {
                         if now_ms.saturating_sub(offered) >= CHOSEN_BY_MS {
-                            away.push(format!("{name}: no output chosen"));
+                            away.push(entry!(
+                                Error,
+                                Sound,
+                                "{}: no output chosen",
+                                line::name(name)
+                            ));
                         }
                         continue;
                     }
@@ -827,11 +840,23 @@ impl Core {
                         continue;
                     }
                     away.push(match now.map_or(0, |n| n.alike) {
-                        n @ 2.. => format!("{name} is not here, and {n} others have its name"),
-                        _ => format!("{name} is not here"),
+                        n @ 2.. => entry!(
+                            Error,
+                            Sound,
+                            "{} is not here, and {} others have its name",
+                            line::name(name),
+                            n
+                        ),
+                        _ => entry!(Error, Sound, "{} is not here", line::name(name)),
                     });
                 }
-                OutputState::Failed(why) => failed.push(format!("{name}: {why}")),
+                OutputState::Failed(why) => failed.push(entry!(
+                    Error,
+                    Sound,
+                    "{}: {}",
+                    line::name(name),
+                    line::other(why)
+                )),
                 _ if was => {
                     let name = name.strip_suffix(SPARE_NAME).unwrap_or(&name);
                     let back = now.is_some_and(|n| n.was_back);
@@ -840,7 +865,7 @@ impl Core {
                     } else {
                         ""
                     };
-                    spares.push(format!("{name}{back}"));
+                    spares.push(entry!(Warn, Sound, "{}{}", line::name(name), back));
                 }
                 _ => {}
             }
@@ -851,7 +876,7 @@ impl Core {
             (AlertKind::SparePlays, spares),
         ] {
             let on = !which.is_empty();
-            let (changes, moved) = self.health.hold(kind, on, unix_ms, which.join("; "));
+            let (changes, moved) = self.health.hold(kind, on, unix_ms, Line::joined(which));
             self.take_held(unix_ms, changes, moved);
         }
     }

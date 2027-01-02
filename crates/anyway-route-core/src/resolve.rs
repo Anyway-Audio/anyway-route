@@ -1982,7 +1982,7 @@ pub fn channels_words(channels: &[u16]) -> String {
     channels_line(channels).into()
 }
 
-fn channels_line(channels: &[u16]) -> Line {
+pub(crate) fn channels_line(channels: &[u16]) -> Line {
     match channels {
         [] => "no channel".into(),
         [one] => entry!(Info, Stream, "channel {}", one),

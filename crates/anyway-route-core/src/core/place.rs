@@ -87,8 +87,8 @@ impl Core {
         self.places.silent = true;
         self.places.other = other.to_string();
         let detail = match other {
-            "" => "it was seen at an earlier start".to_string(),
-            at => format!("it answers at {at}"),
+            "" => "it was seen at an earlier start".into(),
+            at => entry!(Error, Network, "it answers at {}", line::id(at)),
         };
         let (changes, moved) = self
             .health
@@ -97,7 +97,7 @@ impl Core {
         // Opened as pinned, so that nothing is written; nobody asked for that (--pinned).
         let (changes, moved) = self
             .health
-            .hold(AlertKind::Pinned, false, unix_ms, String::new());
+            .hold(AlertKind::Pinned, false, unix_ms, "".into());
         self.take_held(unix_ms, changes, moved);
         self.place_states();
     }

@@ -711,8 +711,9 @@ objects by role, as the routing page does, is not affected. AnywayDevice is clas
 (version 2 added GetInstance, 3 the checks and the report), AnywayEngine class version 7 (version 2 added AcknowledgeAlert,
 ClearEvents and the metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16;
 version 4 added the groups of outputs, GetOutputGroups and MoveSpeakers, methods 3.17 and 3.18;
-version 5 the Dante lines, methods 3.19 to 3.27, and GetAlertDetails, 3.40, which this engine
-answers NotImplemented; version 6 the word that a line's receiver is set up, SetDanteSetUp,
+version 5 the Dante lines, methods 3.19 to 3.27, and GetAlertDetails, 3.40, which gives each
+standing alert as numbered sentences with their details (`words/sent.txt` lists the numbers, which
+never change; `words/en.json` has the English); version 6 the word that a line's receiver is set up, SetDanteSetUp,
 3.28; version 7 the Dante output blocks, methods 3.29 to 3.38 and property 3.13, which replace
 the lines' own members: this engine answers NotImplemented to GetDanteLines, AddDanteLine,
 AcceptDanteReceiver, SetDanteDelay and SetDanteSetUp, and raises DanteBlocks in place of

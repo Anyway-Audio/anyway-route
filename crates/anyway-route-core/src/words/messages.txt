@@ -118,3 +118,1202 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   another PTP program runs on this computer: only one of them should serve
   another PTP program runs on this computer: only one of them should serve
   note: To serve: to give the time to other devices. Two programs on one computer may not hear each other, and then both give it.
+
+1015 alert_as_it_is
+  0 words: 2 literal
+  {words}
+  192.0.2.20
+  note: What a system, a library or a file's reader says, in its own words: nothing to translate. It stands after the sentence it belongs to.
+
+1016 alert_silence
+  silence: no packets
+  silence: no packets
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1017 alert_sync_lost
+  sync lost: the PTP lock it is timed by is gone
+  sync lost: the PTP lock it is timed by is gone
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1018 alert_resyncing
+  resyncing: the playout keeps jumping
+  resyncing: the playout keeps jumping
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1019 alert_margin_low
+  margin low: packets arrive close to when they are played
+  margin low: packets arrive close to when they are played
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1020 alert_patch_recovered
+  the patch file was damaged: the engine runs on its previous copy
+  the patch file was damaged: the engine runs on its previous copy
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1021 alert_patch_unreadable
+  the patch file cannot be read: the engine runs with an empty patch
+  the patch file cannot be read: the engine runs with an empty patch
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1022 alert_changes_not_kept
+  read-only: changes are kept in memory only, and lost at a restart
+  read-only: changes are kept in memory only, and lost at a restart
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1023 alert_pinned
+  pinned: the patch file decides, and changes are refused
+  pinned: the patch file decides, and changes are refused
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1024 alert_patch_edited
+  the patch file was edited by hand (or damaged and still whole): read as it is
+  the patch file was edited by hand (or damaged and still whole): read as it is
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1025 alert_streams_seen_full
+  the streams seen are more than the engine lists: some are not listed
+  the streams seen are more than the engine lists: some are not listed
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1026 alert_devices_found_full
+  the devices found are more than the engine lists: some are not listed
+  the devices found are more than the engine lists: some are not listed
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1027 alert_keys_not_announced
+  DNS-SD does not carry this engine's device ID, capabilities and state as they are
+  DNS-SD does not carry this engine's device ID, capabilities and state as they are
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1028 alert_clock_role_changed
+  clock role set from another host
+  clock role set from another host
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1029 alert_address_taken
+  silent, not playing another device
+  silent, not playing another device
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1030 alert_unit_replaced
+  unit replaced: check that it is the right one
+  unit replaced: check that it is the right one
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1031 alert_same_device_id
+  Another device has this device's ID
+  Another device has this device's ID
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1032 alert_nmos_other_system
+  another NMOS system than the last time
+  another NMOS system than the last time
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1033 alert_nmos_system_ptp_domain
+  the NMOS system uses another PTP domain
+  the NMOS system uses another PTP domain
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1034 alert_nmos_slow_heartbeat
+  NMOS controllers may lose sight of this engine
+  NMOS controllers may lose sight of this engine
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1035 alert_address_shared
+  two devices share an address
+  two devices share an address
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1036 alert_patch_over_profile
+  the patch holds more than this device runs: some of it is not running
+  the patch holds more than this device runs: some of it is not running
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1037 alert_nmos_registry_refuses
+  NMOS
+  NMOS
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1038 alert_sound_given_up
+  the sound keeps standing still
+  the sound keeps standing still
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1039 alert_may_be_another
+  another device may be playing
+  another device may be playing
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1040 alert_channels_missing
+  channels not sent
+  channels not sent
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1041 alert_output_away
+  silent
+  silent
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1042 alert_output_failed
+  silent, could not be opened
+  silent, could not be opened
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1043 alert_patch_not_saved
+  changes are not saved, and lost at a restart
+  changes are not saved, and lost at a restart
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1044 alert_spare_plays
+  a spare plays
+  a spare plays
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1045 alert_line_address_shared
+  another device sends to a Dante output block's address
+  another device sends to a Dante output block's address
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1046 alert_line_receiver
+  another unit answers to the name of a Dante output block's receiver
+  another unit answers to the name of a Dante output block's receiver
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1047 alert_line_silent
+  a Dante output block is silent
+  a Dante output block is silent
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1048 alert_line_other_clock
+  a Dante output block's source is on another clock
+  a Dante output block's source is on another clock
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1049 alert_line_name_taken
+  two Dante output blocks are named alike
+  two Dante output blocks are named alike
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1050 alert_lines_file
+  the file of the Dante output blocks
+  the file of the Dante output blocks
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1051 alert_line_source
+  a Dante output block may carry another device
+  a Dante output block may carry another device
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1052 alert_lines_taken_away
+  Dante output blocks were taken away
+  Dante output blocks were taken away
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1053 alert_line_versions
+  two versions of a Dante output block
+  two versions of a Dante output block
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1054 alert_line_loses
+  a Dante output block loses audio
+  a Dante output block loses audio
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1055 alert_two_of_one_name
+  two devices have one name
+  two devices have one name
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1056 alert_original_back
+  the device that another stands in for is back
+  the device that another stands in for is back
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1057 alert_place_taken
+  silent: another computer has this one's place
+  silent: another computer has this one's place
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1058 alert_join_no_cable
+  no cable to the joined network
+  no cable to the joined network
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1059 alert_join_other_clock
+  another clock leads in the joined network
+  another clock leads in the joined network
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1060 alert_join_not_followed
+  time not followed in the joined network
+  time not followed in the joined network
+  note: The headline of an alert. What it is about, or why, can follow as a sentence of its own.
+
+1061 alert_why_address_again
+  0 stream: 1 name
+  1 other: 1 name
+  {stream} fell silent, and its address was {other}'s before: which of them sends there now cannot be told
+  Stage box fell silent, and its address was Stage box's before: which of them sends there now cannot be told
+  note: Two devices; nothing says whose the sound is.
+
+1062 alert_why_not_played
+  not played
+  not played
+  note: After a sentence that says why.
+
+1063 alert_why_route_again
+  Route it again to play it
+  Route it again to play it
+  note: What to do: the stream is to be routed again, in the matrix.
+
+1064 alert_why_gone
+  0 stream: 1 name
+  1 other: 1 name
+  {stream} is gone; its address is now used by {other}
+  Stage box is gone; its address is now used by Stage box
+  note: Two streams by their names.
+
+1065 alert_why_same_device
+  If it is the same device, take its new name to play it
+  If it is the same device, take its new name to play it
+  note: What to do. The button beside it takes the new name.
+
+1066 alert_why_same_by_id
+  the same device by its ID
+  the same device by its ID
+  note: After "is gone; its address is now used by": both have one device ID.
+
+1067 alert_why_same_by_session
+  announced as the same session
+  announced as the same session
+  note: After "is gone; its address is now used by": both announce one SDP session.
+
+1068 alert_why_announced_at
+  0 stream: 1 name
+  1 group: 2 literal
+  2 port: 3 count
+  {stream} is announced at {group}:{port} now, and nothing is received at the address it was set to
+  Stage box is announced at 192.0.2.20:3 now, and nothing is received at the address it was set to
+  note: An address and its port.
+
+1069 alert_why_newcomer
+  0 address: 2 literal
+  1 stream: 1 name
+  2 seconds: 3 count
+  {address} sends to {stream}'s address, and nothing says yet that it is {stream}: not played yet. It plays by itself once it has sent for {seconds} s, unless another name is announced there
+  192.0.2.20 sends to Stage box's address, and nothing says yet that it is Stage box: not played yet. It plays by itself once it has sent for 3 s, unless another name is announced there
+  note: Who sends is not known yet.
+
+1070 alert_why_moved
+  0 stream: 1 name
+  1 address: 2 literal
+  {stream} is announced from another address, {address}, which sends, and nothing tells whether it is the same device (its address may have changed): not played
+  Stage box is announced from another address, 192.0.2.20, which sends, and nothing tells whether it is the same device (its address may have changed): not played
+  note: The sender's IP address is new.
+
+1071 alert_why_left
+  0 address: 2 literal
+  1 stream: 1 name
+  {address} sends to {stream}'s address, but the device that sent {stream} is found at another address: not played
+  192.0.2.20 sends to Stage box's address, but the device that sent Stage box is found at another address: not played
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1072 alert_why_not_its
+  0 address: 2 literal
+  1 stream: 1 name
+  {address} sends to {stream}'s addresses, but it is not the one that sent {stream}: not played
+  192.0.2.20 sends to Stage box's addresses, but it is not the one that sent Stage box: not played
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1073 alert_why_another
+  0 address: 2 literal
+  1 stream: 1 name
+  {address} sends to {stream}'s address, but it is another device than the one that sent {stream}: not played
+  192.0.2.20 sends to Stage box's address, but it is another device than the one that sent Stage box: not played
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1074 alert_also_sending
+  0 address: 2 literal
+  Also sending: {address}
+  Also sending: 192.0.2.20
+  note: The address of the other device that sends the same stream.
+
+1075 alert_why_shared
+  0 other: 1 name
+  1 stream: 1 name
+  {other} is announced at the address {stream} plays from; if {stream} stops, it is not played again until one of them has another address
+  Stage box is announced at the address Stage box plays from; if Stage box stops, it is not played again until one of them has another address
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1076 alert_why_new_session
+  0 stream: 1 name
+  1 from: 2 literal
+  2 at: 2 literal
+  {stream} plays from {from} as a new session: another device may have that address now, or its own has two addresses and started again. Its device is found at {at}
+  Stage box plays from 192.0.2.20 as a new session: another device may have that address now, or its own has two addresses and started again. Its device is found at 192.0.2.20
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1077 alert_why_channel_gone
+  0 stream: 1 name
+  1 channel: 3 count
+  {stream} is sent with fewer channels than are used here: channel {channel} is not there, and the outputs on it are silent. Its channels may have moved up: check what the others play
+  Stage box is sent with fewer channels than are used here: channel 3 is not there, and the outputs on it are silent. Its channels may have moved up: check what the others play
+  note: One channel's number.
+
+1078 alert_streams_waiting
+  0 listed: 3 count
+  1 waiting: 3 count
+  {listed} announcements listed, the most; {waiting} more heard and waiting
+  3 announcements listed, the most; 3 more heard and waiting
+  note: Announcements of streams on the network.
+
+1079 alert_streams_waiting_more
+  0 listed: 3 count
+  1 waiting: 3 count
+  {listed} announcements listed, the most; more than {waiting} more heard and waiting
+  3 announcements listed, the most; more than 3 more heard and waiting
+  note: Announcements of streams on the network.
+
+1080 alert_sap_full
+  0 sessions: 3 count
+  1 seconds: 3 count
+  the SAP directory is full ({sessions} sessions) or dropped new sessions in the last {seconds} s, so some SAP streams are not seen
+  the SAP directory is full (3 sessions) or dropped new sessions in the last 3 s, so some SAP streams are not seen
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1081 alert_devices_found
+  0 found: 3 count
+  1 listed: 3 count
+  {found} found, the first {listed} listed
+  3 found, the first 3 listed
+  note: Devices on the network.
+
+1082 alert_devices_found_more
+  0 found: 3 count
+  1 listed: 3 count
+  at least {found} found, the first {listed} listed
+  at least 3 found, the first 3 listed
+  note: Devices on the network.
+
+1083 alert_names
+  0 names: 1 name, a list
+  {names}
+  Stage box, Truck
+  note: The names of the devices or outputs that the headline is about.
+
+1084 alert_names_more
+  0 names: 1 name, a list
+  1 more: 3 count
+  {names} and {more} more
+  Stage box, Truck and 3 more
+  note: The first names, and how many others there are.
+
+1085 alert_sound_ended
+  the engine was ended for it 3 times, which did not help; it goes on without that. Look at the sound device, or at what keeps this computer busy
+  the engine was ended for it 3 times, which did not help; it goes on without that. Look at the sound device, or at what keeps this computer busy
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1086 alert_place_seen
+  it was seen at an earlier start
+  it was seen at an earlier start
+  note: The other computer that has this one's place.
+
+1087 alert_place_answers
+  0 address: 2 literal
+  it answers at {address}
+  it answers at 192.0.2.20
+  note: The other computer that has this one's place.
+
+1088 alert_output_gone
+  0 output: 1 name
+  {output} is not here
+  Stage box is not here
+  note: A sound output of this computer.
+
+1089 alert_output_gone_alike
+  0 output: 1 name
+  1 others: 3 count
+  {output} is not here, and {others} others have its name
+  Stage box is not here, and 3 others have its name
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1090 alert_output_fewer
+  0 output: 1 name
+  1 channels: 3 count
+  {channels, plural, one {{output} has only {channels} output now} other {{output} has only {channels} outputs now}}
+  Stage box has only 3 outputs now
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1091 alert_output_none_chosen
+  0 output: 1 name
+  {output}: no output chosen
+  Stage box: no output chosen
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1092 alert_output_none_yet
+  Speakers: no sound output here yet
+  Speakers: no sound output here yet
+  note: Speakers is the name of the computer's own sound output in Route.
+
+1093 alert_output_app_away
+  App is not here
+  App is not here
+  note: App: the virtual sound card of Anyway Route.
+
+1094 alert_output_card_away
+  Card is not here
+  Card is not here
+  note: Card: the virtual sound card of Anyway Route.
+
+1095 alert_spare_back
+  0 output: 1 name
+  {output}, and the first one is back
+  Stage box, and the first one is back
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1096 alert_profile_no_room
+  0 streams: 1 name, a list
+  1 memory: 2 literal
+  not played, with no room for their audio: {streams} (all streams together may take {memory} MB: use fewer of their channels here, or switch off others)
+  not played, with no room for their audio: Stage box, Truck (all streams together may take 192.0.2.20 MB: use fewer of their channels here, or switch off others)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1097 alert_profile_no_room_more
+  0 streams: 1 name, a list
+  1 more: 3 count
+  2 memory: 2 literal
+  not played, with no room for their audio: {streams} and {more} more (all streams together may take {memory} MB: use fewer of their channels here, or switch off others)
+  not played, with no room for their audio: Stage box, Truck and 3 more (all streams together may take 192.0.2.20 MB: use fewer of their channels here, or switch off others)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1098 alert_profile_part
+  0 streams: 1 name, a list
+  playing in part, with no room for the audio of all the channels chosen: {streams}
+  playing in part, with no room for the audio of all the channels chosen: Stage box, Truck
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1099 alert_profile_part_more
+  0 streams: 1 name, a list
+  1 more: 3 count
+  playing in part, with no room for the audio of all the channels chosen: {streams} and {more} more
+  playing in part, with no room for the audio of all the channels chosen: Stage box, Truck and 3 more
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1100 alert_profile_most
+  0 streams: 1 name, a list
+  the most is taken by {streams}
+  the most is taken by Stage box, Truck
+  note: Memory. Each name with its size.
+
+1101 alert_profile_not_played
+  0 streams: 1 name, a list
+  1 most: 3 count
+  2 over: 3 count
+  not played: {streams} (it plays {most} streams: switch off or remove {over} for them to play)
+  not played: Stage box, Truck (it plays 3 streams: switch off or remove 3 for them to play)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1102 alert_profile_not_played_more
+  0 streams: 1 name, a list
+  1 more: 3 count
+  2 most: 3 count
+  3 over: 3 count
+  not played: {streams} and {more} more (it plays {most} streams: switch off or remove {over} for them to play)
+  not played: Stage box, Truck and 3 more (it plays 3 streams: switch off or remove 3 for them to play)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1103 alert_profile_not_sent
+  0 streams: 1 name, a list
+  1 most: 3 count
+  2 over: 3 count
+  not sent: {streams} (it sends {most}: switch off or remove {over} for them to be sent)
+  not sent: Stage box, Truck (it sends 3: switch off or remove 3 for them to be sent)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1104 alert_profile_not_sent_more
+  0 streams: 1 name, a list
+  1 more: 3 count
+  2 most: 3 count
+  3 over: 3 count
+  not sent: {streams} and {more} more (it sends {most}: switch off or remove {over} for them to be sent)
+  not sent: Stage box, Truck and 3 more (it sends 3: switch off or remove 3 for them to be sent)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1105 alert_profile_ordinary
+  or start it with --profile ordinary
+  or start it with --profile ordinary
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1106 alert_more
+  0 more: 3 count
+  and {more} more
+  and 3 more
+  note: More of the same is not named.
+
+1107 alert_why_same_route
+  0 stream: 1 name
+  If it is the same device, route {stream} to the channel
+  If it is the same device, route Stage box to the channel
+  note: What to do: a channel of a Dante output block.
+
+1108 alert_why_right_one
+  If it is the right one, press It is the right one at the block, in Dante out
+  If it is the right one, press It is the right one at the block, in Dante out
+  note: What to do. "It is the right one" is a button, "Dante out" a tab.
+
+1109 alert_why_route_right
+  route the right one to the channel
+  route the right one to the channel
+  note: What to do: a channel of a Dante output block.
+
+1110 alert_why_both
+  0 a: 1 name
+  1 b: 1 name
+  {a} and {b} are both announced at one address, and nothing tells which of them sends: not played
+  Stage box and Stage box are both announced at one address, and nothing tells which of them sends: not played
+  note: Two streams.
+
+1111 alert_why_plays_unannounced
+  0 plays: 2 literal
+  1 sends: 2 literal
+  2 stream: 1 name
+  {plays} plays, which no announcement gives, and {sends} sends too, which {stream} is announced from
+  192.0.2.20 plays, which no announcement gives, and 192.0.2.20 sends too, which Stage box is announced from
+  note: Two addresses, and a stream's name.
+
+1112 alert_unit_unknown
+  0 address: 2 literal
+  1 session: 2 literal
+  a unit with no known ID at {address}, session {session}
+  a unit with no known ID at 192.0.2.20, session 192.0.2.20
+  note: A device. The session is its SDP session's number.
+
+1113 alert_unit_device
+  0 id: 2 literal
+  1 address: 2 literal
+  device {id} at {address}
+  device 192.0.2.20 at 192.0.2.20
+  note: A device by its ID.
+
+1114 alert_unit_was
+  was
+  was
+  note: Stands between two devices: the one that plays now, and the one of before.
+
+1115 alert_channel
+  0 channel: 3 count
+  channel {channel}
+  channel 3
+  note: A channel of a Dante output block; what is said of it follows.
+
+1116 alert_why_no_audio
+  0 stream: 1 name
+  {stream}: no audio arrives
+  Stage box: no audio arrives
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1117 alert_why_two_named
+  0 stream: 1 name
+  two sources are named {stream}: route the right one again, or give one of them another name
+  two sources are named Stage box: route the right one again, or give one of them another name
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1118 alert_why_not_announced
+  0 stream: 1 name
+  {stream} is not announced on the network, and nothing comes from it
+  Stage box is not announced on the network, and nothing comes from it
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1119 alert_why_no_channel
+  0 stream: 1 name
+  1 channel: 3 count
+  {stream} has no channel {channel} now
+  Stage box has no channel 3 now
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1120 alert_why_other_clock
+  0 stream: 1 name
+  1 leader: 2 literal
+  2 domain: 3 count
+  3 ours: 2 literal
+  4 our_domain: 3 count
+  Different clocks: {stream} names the PTP leader {leader} in domain {domain}, this computer follows {ours} in domain {our_domain}
+  Different clocks: Stage box names the PTP leader 192.0.2.20 in domain 3, this computer follows 192.0.2.20 in domain 3
+  note: Two clocks' identities and their PTP domains.
+
+1121 alert_why_arrives
+  0 stream: 1 name
+  {stream} arrives, and is not sent
+  Stage box arrives, and is not sent
+  note: Why follows.
+
+1122 alert_why_none_in_time
+  none of its audio is there when it is to be sent
+  none of its audio is there when it is to be sent
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1123 alert_why_connecting
+  it is being connected
+  it is being connected
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1124 alert_why_opening
+  it is being opened
+  it is being opened
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1125 alert_why_waits_clock
+  waiting for the clock
+  waiting for the clock
+  note: The PTP clock.
+
+1126 alert_why_no_network
+  no network
+  no network
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1127 alert_why_needs_wire
+  needs a wired network
+  needs a wired network
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1128 alert_why_cannot_send
+  it cannot be sent
+  it cannot be sent
+  note: Why follows.
+
+1129 alert_why_no_packet
+  0 seconds: 3 count
+  no packet left for {seconds} s
+  no packet left for 3 s
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1130 alert_why_no_report
+  0 seconds: 3 count
+  no report from the send for {seconds} s
+  no report from the send for 3 s
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1131 alert_why_no_ptp
+  0 stream: 1 name
+  {stream} is not timed by PTP
+  Stage box is not timed by PTP
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1132 alert_why_ptp_unkept
+  0 stream: 1 name
+  {stream} is not timed by PTP: it names a PTP clock and does not keep to it
+  Stage box is not timed by PTP: it names a PTP clock and does not keep to it
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1133 alert_why_no_ptp_yet
+  its session is not timed by PTP yet
+  its session is not timed by PTP yet
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1134 alert_why_no_lock
+  0 stream: 1 name
+  {stream}: this computer had no PTP lock when it began to receive it, and begins again
+  Stage box: this computer had no PTP lock when it began to receive it, and begins again
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1135 alert_why_noisy_lock
+  0 stream: 1 name
+  {stream}: this computer's PTP lock was too unsteady when it began to receive it, and it begins again
+  Stage box: this computer's PTP lock was too unsteady when it began to receive it, and it begins again
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1136 alert_why_cannot_receive
+  0 stream: 1 name
+  {stream} cannot be received
+  Stage box cannot be received
+  note: Why follows.
+
+1137 alert_why_too_many
+  0 stream: 1 name
+  1 most: 3 count
+  {stream} is not received: the blocks carry {most} different sources already, the most
+  Stage box is not received: the blocks carry 3 different sources already, the most
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1138 alert_why_itself_block
+  0 stream: 1 name
+  {stream} is a Dante output block itself: route what that block carries
+  Stage box is a Dante output block itself: route what that block carries
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1139 alert_why_rate
+  0 stream: 1 name
+  1 rate: 3 count
+  {stream} is at {rate} Hz, and a Dante output block carries 48000 Hz only: set it to 48000 Hz
+  Stage box is at 3 Hz, and a Dante output block carries 48000 Hz only: set it to 48000 Hz
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1140 alert_why_format
+  0 stream: 1 name
+  {stream}: its format cannot be sent on
+  Stage box: its format cannot be sent on
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1141 alert_why_no_room
+  0 stream: 1 name
+  {stream}: this engine has no room for its audio: use fewer channels of the blocks' sources
+  Stage box: this engine has no room for its audio: use fewer channels of the blocks' sources
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1142 alert_why_long
+  0 stream: 1 name
+  1 ms: 5 decimal, d
+  {stream}: its packets are {ms} ms long
+  Stage box: its packets are 1.333 ms long
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1143 alert_why_choose_10
+  choose 10 ms
+  choose 10 ms
+  note: A delay, chosen for the Dante output block.
+
+1144 alert_why_long_set
+  too long for a Dante output block: set it to 1 ms
+  too long for a Dante output block: set it to 1 ms
+  note: After "its packets are 20 ms long".
+
+1145 alert_why_lost
+  its packets are lost on their way: look at the network between it and this computer
+  its packets are lost on their way: look at the network between it and this computer
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1146 alert_why_late
+  0 delay: 3 count
+  1 choose: 3 count
+  2 late: 3 count
+  its packets come too late for a delay of {delay} ms: choose {choose} ms (up to {late} ms late)
+  its packets come too late for a delay of 3 ms: choose 3 ms (up to 3 ms late)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1147 alert_why_address_deaf
+  it cannot be told whether somebody else sends to its address: nothing listens there
+  it cannot be told whether somebody else sends to its address: nothing listens there
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1148 alert_why_goes_unknown
+  whether it goes out is not known: the engine does not say
+  whether it goes out is not known: the engine does not say
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1149 alert_line_not_sent
+  0 blocks: 1 name, a list
+  {blocks} is not sent
+  Stage box, Truck is not sent
+  note: Why follows. A Dante output block, with its receiver in brackets.
+
+1150 alert_lines_not_sent
+  0 blocks: 1 name, a list
+  {blocks} not sent
+  Stage box, Truck not sent
+  note: Why follows. Dante output blocks.
+
+1151 alert_lines_not_sent_more
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  {blocks} and {more} more not sent
+  Stage box, Truck and 3 more not sent
+  note: Why follows. Dante output blocks.
+
+1152 alert_line_offline
+  0 block: 1 name
+  1 computer: 1 name
+  {block} is silent: {computer} is offline, no other engine can carry it
+  Stage box is silent: Stage box is offline, no other engine can carry it
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1153 alert_line_offline_full
+  0 block: 1 name
+  1 computer: 1 name
+  {block} is silent: {computer} is offline, and the engines left have no room for it
+  Stage box is silent: Stage box is offline, and the engines left have no room for it
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1154 alert_line_taken
+  0 address: 2 literal
+  1 block: 1 name
+  {address} already sends to {block}'s address, so {block} is not sent: switch the other one off, and it starts by itself
+  192.0.2.20 already sends to Stage box's address, so Stage box is not sent: switch the other one off, and it starts by itself
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1155 alert_line_intruder
+  0 address: 2 literal
+  1 block: 1 name
+  {address} sends to {block}'s address too. {block} goes on, and what its receiver plays is not known: switch the other one off
+  192.0.2.20 sends to Stage box's address too. Stage box goes on, and what its receiver plays is not known: switch the other one off
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1156 alert_line_both
+  0 address: 2 literal
+  1 block: 1 name
+  {address} and this computer both send {block}, and neither gives way: switch one off
+  192.0.2.20 and this computer both send Stage box, and neither gives way: switch one off
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1157 alert_line_copy
+  0 address: 2 literal
+  1 block: 1 name
+  {address} sends {block}, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off, or see Dante out on the page
+  192.0.2.20 sends Stage box, though only this computer is to: it carried the lines before, or its folder or disk is a copy of this one's. Switch it off, or see Dante out on the page
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1158 alert_line_copy_waits
+  0 block: 1 name
+  {block} is not sent beside it, and starts here by itself once that one has stopped
+  Stage box is not sent beside it, and starts here by itself once that one has stopped
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1159 alert_line_channel_silent
+  0 address: 2 literal
+  1 block: 1 name
+  2 channel: 3 count
+  3 stream: 1 name
+  {address} sends {block} with channel {channel} silent, and this computer has audio for it from {stream}: look at that computer's network
+  192.0.2.20 sends Stage box with channel 3 silent, and this computer has audio for it from Stage box: look at that computer's network
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1160 alert_line_packets
+  0 block: 1 name
+  1 address: 2 literal
+  2 arrive: 3 count
+  of 100 packets of {block} from {address} only {arrive} arrive here: look at the network between them, that computer's first
+  of 100 packets of Stage box from 192.0.2.20 only 3 arrive here: look at the network between them, that computer's first
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1161 alert_line_taken_over
+  0 block: 1 name
+  1 address: 2 literal
+  {block} has been taken over from {address} three times or more in ten minutes: that computer stands still again and again
+  Stage box has been taken over from 192.0.2.20 three times or more in ten minutes: that computer stands still again and again
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1162 alert_line_address_block
+  0 address: 2 literal
+  another block has its address, {address}
+  another block has its address, 192.0.2.20
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1163 alert_line_address_send
+  0 send: 1 name
+  the send "{send}" has its address
+  the send "Stage box" has its address
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1164 alert_lines_most
+  0 most: 3 count
+  this engine sends {most} Dante output blocks, the most: remove some
+  this engine sends 3 Dante output blocks, the most: remove some
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1165 alert_lines_rules
+  0 rules: 3 count
+  the Dante output blocks are made by rules {rules}, which this version does not know: it sends none
+  the Dante output blocks are made by rules 3, which this version does not know: it sends none
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1166 alert_lines_elsewhere
+  0 computer: 1 name
+  {computer} sends to the Dante devices
+  Stage box sends to the Dante devices
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1167 alert_lines_unheard
+  and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
+  and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1168 alert_lines_old_copy
+  0 computer: 1 name
+  {computer} sends other Dante output blocks and not this one, which its copy of them may not have: look there
+  Stage box sends other Dante output blocks and not this one, which its copy of them may not have: look there
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1169 alert_line_about
+  0 percent: 3 count
+  1 delay: 3 count
+  2 choose: 3 count
+  3 late: 3 count
+  about {percent} % of its audio comes too late for a delay of {delay} ms: choose {choose} ms (up to {late} ms late)
+  about 3 % of its audio comes too late for a delay of 3 ms: choose 3 ms (up to 3 ms late)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1170 alert_line_about_any
+  0 percent: 3 count
+  1 late: 3 count
+  about {percent} % of its audio comes up to {late} ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
+  about 3 % of its audio comes up to 3 ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1171 alert_line_less
+  0 delay: 3 count
+  1 choose: 3 count
+  2 late: 3 count
+  less than 1 % of its audio comes too late for a delay of {delay} ms: choose {choose} ms (up to {late} ms late)
+  less than 1 % of its audio comes too late for a delay of 3 ms: choose 3 ms (up to 3 ms late)
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1172 alert_line_less_any
+  0 late: 3 count
+  less than 1 % of its audio comes up to {late} ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
+  less than 1 % of its audio comes up to 3 ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1173 alert_line_leaves_late
+  0 percent: 3 count
+  about {percent} % of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help
+  about 3 % of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1174 alert_line_leaves_late_less
+  less than 1 % of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help
+  less than 1 % of its packets leave this computer too late for a Dante receiver: it is too busy, or the engine has no real-time priority. 10 ms do not help
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1175 alert_line_also_from
+  0 other: 1 name
+  1 stream: 1 name
+  {other} is announced at the address {stream} comes from
+  Stage box is announced at the address Stage box comes from
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1176 alert_lines_damaged
+  0 file: 2 literal
+  {file} is damaged
+  192.0.2.20 is damaged
+  note: A file.
+
+1177 alert_lines_unread
+  0 file: 2 literal
+  {file} cannot be read
+  192.0.2.20 cannot be read
+  note: A file.
+
+1178 alert_lines_newer
+  0 file: 2 literal
+  1 version: 3 count
+  {file} is version {version}, written by a newer Anyway Route: no Dante output block is sent, and none can be changed
+  192.0.2.20 is version 3, written by a newer Anyway Route: no Dante output block is sent, and none can be changed
+  note: A file.
+
+1179 alert_line_removed
+  0 blocks: 1 name, a list
+  {blocks} removed
+  Stage box, Truck removed
+  note: Dante output blocks.
+
+1180 alert_lines_by_document
+  0 computer: 1 name
+  by a document from {computer}
+  by a document from Stage box
+  note: After "removed": another computer's list of the blocks was newer.
+
+1181 alert_lines_by_another
+  by a document from another computer
+  by a document from another computer
+  note: After "removed": another computer's list of the blocks was newer.
+
+1182 alert_line_on
+  0 blocks: 1 name, a list
+  on {blocks}
+  on Stage box, Truck
+  note: Which Dante output blocks it is about; what is said of them follows.
+
+1183 alert_line_on_more
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  on {blocks} and {more} more
+  on Stage box, Truck and 3 more
+  note: Which Dante output blocks it is about; what is said of them follows.
+
+1184 alert_why_right_one_or
+  If it is the right one, press It is the right one at the block, in Dante out; if not, route the right one
+  If it is the right one, press It is the right one at the block, in Dante out; if not, route the right one
+  note: What to do. "It is the right one" is a button, "Dante out" a tab.
+
+1185 alert_lines_other_id
+  by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
+  by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
+  note: After "Rack sends to the Dante devices".
+
+1186 alert_clocks
+  0 clocks: 2 literal, a list
+  {clocks}
+  192.0.2.20
+  note: More clocks of the sentence before, where one sentence does not hold them all.
+
+1187 alert_why_announced_two
+  0 stream: 1 name
+  1 a: 2 literal
+  2 a_port: 3 count
+  3 b: 2 literal
+  4 b_port: 3 count
+  {stream} is announced at {a}:{a_port} and at {b}:{b_port} now, and nothing is received at the address it was set to
+  Stage box is announced at 192.0.2.20:3 and at 192.0.2.20:3 now, and nothing is received at the address it was set to
+  note: Addresses and their ports.
+
+1188 alert_line_name_elsewhere
+  0 block: 1 name
+  1 address: 2 literal
+  Another system has a Dante output block named like {block} too, at {address}
+  Another system has a Dante output block named like Stage box too, at 192.0.2.20
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1189 alert_line_names_two
+  0 block: 1 name
+  1 a: 2 literal
+  2 b: 2 literal
+  two blocks of this system are named like {block}, at {a} and {b}: they were named on two engines that were apart. Rename one
+  two blocks of this system are named like Stage box, at 192.0.2.20 and 192.0.2.20: they were named on two engines that were apart. Rename one
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1190 alert_lines_copy_used
+  the copy before it is used, and no block can be changed
+  the copy before it is used, and no block can be changed
+  note: After a file that cannot be read.
+
+1191 alert_lines_not_saved
+  which devices the Dante output blocks carry is not saved
+  which devices the Dante output blocks carry is not saved
+  note: Why follows.
+
+1192 alert_lines_after_restart
+  after a restart another one of the same name may be taken for one of them
+  after a restart another one of the same name may be taken for one of them
+  note: Devices of one name.
+
+1193 alert_order_two
+  0 ours: 1 name, a list
+  1 by: 1 name
+  2 theirs: 1 name, a list
+  the order of blocks was changed on two computers while they were apart. It is {ours}; {by} chose {theirs}. Choose again
+  the order of blocks was changed on two computers while they were apart. It is Stage box, Truck; Stage box chose Stage box, Truck. Choose again
+  note: Names of blocks in two orders, and of the other computer.
+
+1194 alert_order_overtaken
+  0 before: 1 name, a list
+  1 steps: 3 count
+  2 now: 1 name, a list
+  the order of blocks was {before} here; a document more than {steps} changes ahead came, and it is {now} now. Look whether that is right, and choose again
+  the order of blocks was Stage box, Truck here; a document more than 3 changes ahead came, and it is Stage box, Truck now. Look whether that is right, and choose again
+  note: Names of blocks in two orders.
+
+1195 alert_line_changed_twice
+  0 block: 1 name
+  {block} was changed on two engines while they were apart. It carries
+  Stage box was changed on two engines while they were apart. It carries
+  note: What it carries follows.
+
+1196 alert_line_chose
+  0 computer: 1 name
+  {computer} chose
+  Stage box chose
+  note: What the other computer chose follows.
+
+1197 alert_line_another_chose
+  another computer chose
+  another computer chose
+  note: What the other computer chose follows.
+
+1198 alert_line_settle
+  Route any channel of it again, as it should be, to settle it
+  Route any channel of it again, as it should be, to settle it
+  note: What to do.
+
+1199 alert_lines_by_document_at
+  0 computer: 1 name
+  1 address: 2 literal
+  by a document from {computer} from {address}
+  by a document from Stage box from 192.0.2.20
+  note: After "removed": another computer's list of the blocks was newer.
+
+1200 alert_lines_by_others
+  by another computer's document
+  by another computer's document
+  note: After "removed": another computer's list of the blocks was newer.
+
+1201 alert_unit_untold
+  0 address: 2 literal
+  1 stream: 1 name
+  {address} sends, and nothing says that it is {stream}
+  192.0.2.20 sends, and nothing says that it is Stage box
+  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+
+1202 alert_lines_copy_lost
+  the copy before it is used, so the last change may be lost
+  the copy before it is used, so the last change may be lost
+  note: After a file that is damaged.
+
+1203 alert_lines_both_lost
+  the lines are lost, and their receivers are to be subscribed to new ones
+  the lines are lost, and their receivers are to be subscribed to new ones
+  note: After two files that are damaged.
+
+1204 alert_lines_back
+  To have the lines back as they were before, stop Anyway Route here and copy dante.toml.before over dante.toml. Any change of the lines here ends this alert
+  To have the lines back as they were before, stop Anyway Route here and copy dante.toml.before over dante.toml. Any change of the lines here ends this alert
+  note: What to do. Two names of a file, never translated.
+
+1205 alert_role_auto
+  automatic (by quality)
+  automatic (by quality)
+  note: The clock role that was set. Who set it follows.
+
+1206 alert_role_primary
+  pinned primary
+  pinned primary
+  note: The clock role that was set. Who set it follows.
+
+1207 alert_role_backup
+  pinned backup
+  pinned backup
+  note: The clock role that was set. Who set it follows.
+
+1208 alert_role_by
+  0 who: 1 name
+  1 from: 2 literal
+  by {who} from {from}
+  by Stage box from 192.0.2.20
+  note: Who set the clock role, and the address.
+
+1209 alert_role_by_principal
+  0 who: 1 name
+  1 from: 2 literal
+  by principal {who} from {from}
+  by principal Stage box from 192.0.2.20
+  note: Who set the clock role, and the address. A principal is an account of AES70.
+
+1210 alert_role_by_anonymous
+  0 from: 2 literal
+  by anonymous from {from}
+  by anonymous from 192.0.2.20
+  note: Nobody signed in; the address.
+
+1211 alert_role_by_local
+  0 from: 2 literal
+  by a local user from {from}
+  by a local user from 192.0.2.20
+  note: The address.
+
+1212 alert_role_by_engine
+  0 from: 2 literal
+  by an engine from {from}
+  by an engine from 192.0.2.20
+  note: Another computer with Anyway Route; its address.
+
+1213 alert_role_by_session
+  0 from: 2 literal
+  by a session from {from}
+  by a session from 192.0.2.20
+  note: A controller that gave no name; its address.
+
+1214 alert_lines_did_not_read
+  0 file: 2 literal
+  {file} did not read
+  192.0.2.20 did not read
+  note: A file. What is lost follows.

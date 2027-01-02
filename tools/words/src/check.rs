@@ -38,6 +38,9 @@ pub struct Place {
     pub kind: Kind,
     #[serde(default)]
     pub how: How,
+    /// It stands in the English more than once.
+    #[serde(default)]
+    pub again: bool,
     pub example: Example,
 }
 
@@ -69,6 +72,7 @@ pub enum How {
     S0,
     Min0,
     D1,
+    D,
 }
 
 impl Kind {
@@ -176,7 +180,7 @@ fn places(places: &[Place]) -> Vec<String> {
         details += texts;
         let suits = match p.how {
             How::Plain => matches!(p.kind, Kind::Name | Kind::Literal | Kind::Count),
-            How::D1 => p.kind == Kind::Decimal,
+            How::D1 | How::D => p.kind == Kind::Decimal,
             _ => p.kind == Kind::Duration,
         };
         if !suits {
@@ -267,6 +271,7 @@ fn sentence(text: &str, about: &About, plural: Plural, english: Option<&str>) ->
                 .cloned(),
         );
     }
+    let again = |name: &String| about.places.iter().any(|p| p.name == *name && p.again);
     let mut cases = Vec::new();
     for (case, branch) in sentence.branches().flatten() {
         let mut fault = |what: String| faults.push(format!("{}{what}", case_name(case)));
@@ -294,7 +299,7 @@ fn sentence(text: &str, about: &About, plural: Plural, english: Option<&str>) ->
             if times == 0 && !spare {
                 fault(format!("{{{name}}} is missing"));
             }
-            if times > 1 && english.is_none() {
+            if times > 1 && english.is_none() && !again(name) {
                 fault(format!("{{{name}}} is there twice"));
             }
         }
@@ -314,7 +319,8 @@ fn sentence(text: &str, about: &About, plural: Plural, english: Option<&str>) ->
             }
         }
         for address in addresses(branch) {
-            if !english.is_some_and(|e| e.contains(address)) {
+            let kept = about.keep.iter().any(|k| k.contains(address));
+            if !kept && !english.is_some_and(|e| e.contains(address)) {
                 fault(format!("{address}: an address that is not in the English"));
             }
         }

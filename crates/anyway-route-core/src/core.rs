@@ -1004,7 +1004,7 @@ impl Core {
             Mode::Pinned => standing.push((AlertKind::Pinned, String::new())),
         }
         for (kind, detail) in standing {
-            let change = core.health.stand(kind, unix_ms, detail);
+            let change = core.health.stand(kind, unix_ms, detail.into());
             core.take_change(unix_ms, change);
         }
         let loaded: Vec<(u32, Named)> = core
@@ -1244,7 +1244,7 @@ impl Core {
     /// Raises, renews or clears the alert that says what of the patch does not run, by name,
     /// and what to do. The patch itself is never cut.
     fn say_not_running(&mut self, unix_ms: u64) {
-        let of = |ids: &BTreeSet<u32>| -> Vec<String> {
+        let of = |ids: &BTreeSet<u32>| -> Vec<Line> {
             let subs = self
                 .patch
                 .subscriptions
@@ -1254,37 +1254,39 @@ impl Core {
             let mine = subs
                 .chain(sends)
                 .filter(|(id, on, _)| *on && ids.contains(id));
-            mine.map(|(_, _, name)| format!("\"{name}\"")).collect()
+            mine.map(|(_, _, name)| entry!(Warn, File, "\"{}\"", line::name(name)))
+                .collect()
         };
-        let named = |names: &[String]| match names.len() {
-            n if n > NAMED_NOT_RUNNING => {
-                let first = names[..NAMED_NOT_RUNNING].join(", ");
-                format!("{first} and {} more", n - NAMED_NOT_RUNNING)
+        let named = |names: &[Line]| {
+            let first = line::joined(&names[..names.len().min(NAMED_NOT_RUNNING)], ", ");
+            match names.len().saturating_sub(NAMED_NOT_RUNNING) {
+                0 => entry!(Warn, File, "{}", first),
+                more => entry!(Warn, File, "{} and {} more", first, more),
             }
-            _ => names.join(", "),
         };
         let profile = self.patch.profile;
         let (played, sent) = (of(&self.running.subs_held), of(&self.running.sends_held));
         let mut parts = Vec::new();
         if !self.no_room.is_empty() {
-            parts.push(format!(
-                "not played, with no room for their audio: {} (all streams together may take {} MB: use fewer of their channels here, or switch off others)",
-                named(&of(&self.no_room)),
-                in_mb(profile.audio_bytes())
-            ));
+            parts.push(entry!(Warn, File, "not played, with no room for their audio: {} (all streams together may take {} MB: use fewer of their channels here, or switch off others)", named(&of(&self.no_room)), line::Built(in_mb(profile.audio_bytes()))));
         }
         if !self.change_waits.is_empty() {
-            parts.push(format!(
+            parts.push(entry!(
+                Warn,
+                File,
                 "playing in part, with no room for the audio of all the channels chosen: {}",
                 named(&of(&self.change_waits))
             ));
         }
         let most = self.take_the_most();
         if !parts.is_empty() && !most.is_empty() {
-            parts.push(format!("the most is taken by {}", most.join(", ")));
+            let most = line::joined(most.into_iter().map(line::name), ", ");
+            parts.push(entry!(Warn, File, "the most is taken by {}", most));
         }
         if !played.is_empty() {
-            parts.push(format!(
+            parts.push(entry!(
+                Warn,
+                File,
                 "not played: {} (it plays {} streams: switch off or remove {} for them to play)",
                 named(&played),
                 profile.subscriptions(),
@@ -1292,19 +1294,20 @@ impl Core {
             ));
         }
         if !sent.is_empty() {
-            parts.push(format!(
+            parts.push(entry!(
+                Warn,
+                File,
                 "not sent: {} (it sends {}: switch off or remove {} for them to be sent)",
                 named(&sent),
                 profile.sends(),
                 sent.len()
             ));
         }
-        let larger = match profile {
-            Profile::Ordinary => "",
-            Profile::Small => "; or start it with --profile ordinary",
-        };
-        let detail = format!("{}{larger}", parts.join("; "));
         let on = !parts.is_empty();
+        if on && !matches!(profile, Profile::Ordinary) {
+            parts.push("or start it with --profile ordinary".into());
+        }
+        let detail = Line::joined(parts);
         let kind = AlertKind::PatchOverProfile;
         let (changes, moved) = self.health.hold(kind, on, unix_ms, detail);
         self.take_held(unix_ms, changes, moved);
@@ -1348,7 +1351,9 @@ impl Core {
             self.history.log_only(0, line);
         }
         let (kind, on) = (AlertKind::PatchNotSaved, why.is_some());
-        let (changes, moved) = self.health.hold(kind, on, unix_ms, why.unwrap_or_default());
+        let (changes, moved) = self
+            .health
+            .hold(kind, on, unix_ms, why.unwrap_or_default().into());
         self.take_held(unix_ms, changes, moved);
     }
 
@@ -1562,29 +1567,36 @@ impl Core {
         let mut told = Vec::new();
         for s in &self.patch.subscriptions {
             let state = self.states.get(&s.id);
-            let taken = state
-                .and_then(|st| not_played(&s.name, st))
-                .map(String::from);
+            let name = line::name(&s.name);
+            let taken = state.and_then(|st| not_played(&s.name, st));
             let replaced = state.and_then(|st| {
-                let text = String::from(st.replaced.clone()?);
+                let text = st.replaced.clone()?;
                 Some(match st.beside {
-                    Some((_, other)) => format!("{text}. {}{other}", crate::health::ALSO_SENDING),
+                    Some((_, other)) => entry!(
+                        Warn,
+                        Stream,
+                        "{}. {}{}",
+                        text,
+                        crate::health::ALSO_SENDING,
+                        other
+                    ),
                     None => text,
                 })
             });
             let shared = state.and_then(|st| st.shared.as_ref()).map(|other| {
-                let name = &s.name;
-                format!("{other} is announced at the address {name} plays from; if {name} stops, it is not played again until one of them has another address")
+                entry!(Warn, Stream, "{} is announced at the address {} plays from; if {} stops, it is not played again until one of them has another address", line::name(other), name, name)
             });
             let another = state.and_then(|st| st.elsewhere).map(|(from, at)| {
-                let name = &s.name;
-                format!("{name} plays from {from} as a new session: another device may have that address now, or its own has two addresses and started again. {}{at}", crate::health::FOUND_AT)
+                entry!(Warn, Stream, "{} plays from {} as a new session: another device may have that address now, or its own has two addresses and started again. {}{}", name, from, crate::health::FOUND_AT, at)
             });
             let gone = state.filter(|st| !st.not_sent.is_empty()).map(|st| {
-                let are = if st.not_sent.len() == 1 { "is" } else { "are" };
-                let gone = crate::resolve::channels_words(&st.not_sent);
-                let name = &s.name;
-                format!("{name} is sent with fewer channels than are used here: {gone} {are} not there, and the outputs on it are silent. Its channels may have moved up: check what the others play")
+                match &st.not_sent[..] {
+                    [one] => entry!(Error, Stream, "{} is sent with fewer channels than are used here: channel {} is not there, and the outputs on it are silent. Its channels may have moved up: check what the others play", name, one),
+                    all => {
+                        let gone = crate::resolve::channels_line(all);
+                        entry!(Error, Stream, "{} is sent with fewer channels than are used here: {} are not there, and the outputs on it are silent. Its channels may have moved up: check what the others play", name, gone)
+                    }
+                }
             });
             for (kind, detail) in [
                 (AlertKind::ChannelsMissing, gone),
@@ -1593,11 +1605,7 @@ impl Core {
                 (AlertKind::UnitReplaced, replaced),
                 (AlertKind::AddressShared, shared),
             ] {
-                let on = detail.is_some();
-                told.push(
-                    self.health
-                        .hold_at(kind, s.id, on, unix_ms, detail.unwrap_or_default()),
-                );
+                told.push(self.health.hold_marked(kind, s.id, unix_ms, detail));
             }
         }
         for (changes, moved) in told {
@@ -2748,7 +2756,7 @@ impl Core {
         // ER 1009 5.14 over AES70: until secure control (F4) makes it an authenticated
         // Administer, a role set from another host is an alert naming who and from where.
         if let Some(by) = remote_session(&self.who) {
-            let detail = format!("{} by {by}", pin.words());
+            let detail = entry!(Warn, Clock, "{} by {}", pin.words(), by);
             let changes = self.health.role_changed(unix_ms, detail);
             self.take_held(unix_ms, changes, true);
         }
@@ -3763,21 +3771,22 @@ impl Core {
         let mut parts = Vec::new();
         if waiting > 0 || lost_some {
             let more = if lost_some { "more than " } else { "" };
-            parts.push(format!(
-                "{held} announcements listed, the most; {more}{waiting} more heard and waiting"
+            parts.push(entry!(
+                Warn,
+                Stream,
+                "{} announcements listed, the most; {}{} more heard and waiting",
+                held,
+                more,
+                waiting
             ));
         }
         if self.sap.outstanding {
-            parts.push(format!(
-                "the SAP directory is full ({SAP_MAX_SESSIONS} sessions) or dropped new \
-                 sessions in the last {} s, so some SAP streams are not seen",
-                SAP_DROPS_OUTSTANDING_MS / 1000
-            ));
+            parts.push(entry!(Warn, Stream, "the SAP directory is full ({} sessions) or dropped new sessions in the last {} s, so some SAP streams are not seen", SAP_MAX_SESSIONS, SAP_DROPS_OUTSTANDING_MS / 1000));
         }
         let on = !parts.is_empty();
         let (changes, moved) =
             self.health
-                .hold(AlertKind::StreamsSeenFull, on, unix_ms, parts.join("; "));
+                .hold(AlertKind::StreamsSeenFull, on, unix_ms, Line::joined(parts));
         self.take_held(unix_ms, changes, moved);
     }
 
@@ -3881,12 +3890,12 @@ impl Core {
         // Those that state this device's ID: the engine is never in its own list. Two systems
         // from one image, which only a person can tell from one another.
         let own = self.identity.aid;
-        let twins: Vec<String> = engines
+        let twins: Vec<line::Marked<String>> = engines
             .iter()
             .filter(|e| own != [0; 16] && e.aid == own)
             .map(|e| match (e.address.as_str(), e.ws_url.as_str()) {
-                ("", "") => e.name.clone(),
-                ("", at) | (at, _) => format!("{} at {at}", e.name),
+                ("", "") => line::name(e.name.clone()),
+                ("", at) | (at, _) => line::name(format!("{} at {at}", e.name)),
             })
             .collect();
         engines.truncate(most);
@@ -3901,16 +3910,24 @@ impl Core {
         } else {
             ""
         };
-        let detail = format!("{at_least}{found} found, the first {most} listed");
+        let detail = entry!(
+            Warn,
+            Discovery,
+            "{}{} found, the first {} listed",
+            at_least,
+            found,
+            most
+        );
         let (changes, moved) =
             self.health
                 .hold(AlertKind::DevicesFoundFull, found > most, unix_ms, detail);
         self.take_held(unix_ms, changes, moved);
         let more = twins.len().saturating_sub(crate::network::TWINS_SAID);
-        let mut detail = twins[..twins.len() - more].join(", ");
-        if more > 0 {
-            detail.push_str(&format!(" and {more} more"));
-        }
+        let first = line::joined(&twins[..twins.len() - more], ", ");
+        let detail = match more {
+            0 => entry!(Warn, Discovery, "{}", first),
+            more => entry!(Warn, Discovery, "{} and {} more", first, more),
+        };
         let (changes, moved) =
             self.health
                 .hold(AlertKind::SameDeviceId, !twins.is_empty(), unix_ms, detail);
@@ -4357,9 +4374,9 @@ impl Core {
             (AlertKind::SlowHeartbeat, slow),
         ] {
             let on = detail.is_some();
-            let (changes, moved) = self
-                .health
-                .hold(kind, on, unix_ms, detail.unwrap_or_default());
+            let (changes, moved) =
+                self.health
+                    .hold(kind, on, unix_ms, detail.unwrap_or_default().into());
             self.take_held(unix_ms, changes, moved);
         }
     }
@@ -4368,7 +4385,7 @@ impl Core {
     /// The alert stands while it does.
     pub fn nmos_refused(&mut self, unix_ms: u64, what: Option<String>) {
         let on = what.is_some();
-        let what = what.unwrap_or_default();
+        let what = what.unwrap_or_default().into();
         let (changes, moved) = self
             .health
             .hold(AlertKind::RegistryRefuses, on, unix_ms, what);
@@ -4383,7 +4400,7 @@ impl Core {
             AlertKind::KeysNotAnnounced,
             on,
             unix_ms,
-            why.unwrap_or_default(),
+            why.unwrap_or_default().into(),
         );
         self.take_held(unix_ms, changes, moved);
     }
@@ -4691,7 +4708,7 @@ fn trusted_words(list: &[String]) -> Line {
     }
 }
 
-fn remote_session(who: &FaceSource) -> Option<String> {
+fn remote_session(who: &FaceSource) -> Option<Line> {
     use anyway_control_face::numbers::{source_kind, via};
     if who.kind == source_kind::DEVICE || who.via == via::LOCAL {
         return None;
@@ -4702,16 +4719,16 @@ fn remote_session(who: &FaceSource) -> Option<String> {
         return None;
     }
     let name = if !who.name.is_empty() {
-        who.name.clone()
+        entry!(Warn, Control, "{}", line::person(&who.name))
     } else if !who.principal.is_empty() {
-        format!("principal {}", who.principal)
+        entry!(Warn, Control, "principal {}", line::person(&who.principal))
     } else {
         match who.kind {
-            source_kind::ANONYMOUS => "anonymous".to_string(),
-            source_kind::LOCAL => "a local user".to_string(),
-            source_kind::ENGINE => "an engine".to_string(),
-            _ => "a session".to_string(),
+            source_kind::ANONYMOUS => "anonymous".into(),
+            source_kind::LOCAL => "a local user".into(),
+            source_kind::ENGINE => "an engine".into(),
+            _ => "a session".into(),
         }
     };
-    Some(format!("{name} from {peer}"))
+    Some(entry!(Warn, Control, "{} from {}", name, peer))
 }

@@ -3620,9 +3620,37 @@ fn the_engines_own_objects_lock_and_the_managers_and_the_root_block_do_not() {
     assert_eq!(r, Ok(()));
 }
 
-/// The alerts of `kind` GetAlerts answers now.
+/// The alerts of `kind` GetAlerts answers now; GetAlertDetails says the same by numbers.
 fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<AlertEntry> {
+    use anyway_control_face::wire::AlertDetailsEntry;
     let (alerts,): (Vec<AlertEntry>,) = p.call(dev, e, en::GET_ALERTS, &()).unwrap();
+    let all: Result<(u32, u32, Vec<AlertDetailsEntry>), _> =
+        p.call(dev, e, en::GET_ALERT_DETAILS, &(0u32, 16u16));
+    let (total, _, details) = all.unwrap();
+    assert_eq!(total as usize, alerts.len());
+    for (a, d) in alerts.iter().zip(&details) {
+        assert_eq!((a.seq, &a.text), (d.seq, &d.text));
+        // The English puts some names in quotation marks.
+        let text = a.text.replace('"', "");
+        let mut rest = text.as_str();
+        for part in &d.parts {
+            let detail = |d: &DetailEntry| crate::words::Detail {
+                slot: d.slot,
+                kind: d.kind,
+                number: d.number,
+                text: d.text.clone(),
+            };
+            let said = crate::words::Said {
+                message: part.message,
+                details: part.details.iter().map(detail).collect(),
+            };
+            let english = said.english().expect("a number of the table's");
+            let english = english.replace('"', "");
+            let at = rest.find(&english);
+            let at = at.unwrap_or_else(|| panic!("{english:?} is not in {:?}", a.text));
+            rest = &rest[at + english.len()..];
+        }
+    }
     alerts
         .into_iter()
         .filter(|a| a.kind == kind.number())

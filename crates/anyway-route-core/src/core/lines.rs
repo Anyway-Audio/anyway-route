@@ -3083,7 +3083,9 @@ fn name_of(doc: &Document, id: Id, own: Id) -> Words {
 /// What every channel of a line carries, in words.
 fn all_of(line: &Line) -> Words {
     let all: Vec<Words> = (1..=line.channels).map(|c| carries(line, c)).collect();
-    entry!(Info, File, "{}", line::joined(&all, ", "))
+    let all = entry!(Info, File, "{}", line::joined(&all, ", "));
+    // Names and channels mixed: shown as it is.
+    entry!(Info, File, "{}", line::other(all.as_str()))
 }
 
 /// What was changed on this computer and is lost by the document `now` that came: it is too many
