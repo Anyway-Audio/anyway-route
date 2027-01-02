@@ -23,6 +23,7 @@ const long = (bytes) => {
   return join(n, bytes);
 };
 const text = (s) => new TextEncoder().encode(s);
+import { dayIn } from "./page.mjs";
 export function placeBytes(inputBytes, { id, number = 0, version = "", patch, labels = "" }, known) {
   return join(inputBytes(["b", 1], ["a", id], ["Q", number], ["s", version]), long(text(patch)), long(text(labels)), inputBytes(["Q", known]));
 }
@@ -54,7 +55,7 @@ export const counts = (patch) => ({
 });
 const [AGE_MS, BUSY_MS] = [2000, 500];
 const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
-const when = (ms) => (ms ? new Date(ms).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
+const when = (ms) => (ms ? dayIn(ms) : "");
 export function replaceScreen(page) {
   const { el, network, inputBytes, refusalText, queueDraw, used } = page;
   let system = null;

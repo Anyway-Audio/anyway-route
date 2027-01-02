@@ -36,6 +36,7 @@ pub mod screen;
 // Made by scripts/words.sh.
 #[rustfmt::skip]
 mod table;
+pub mod told;
 
 pub(crate) use parts::said;
 

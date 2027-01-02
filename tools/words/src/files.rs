@@ -3,6 +3,10 @@
 
 //! A JSON object in the order it was written, no key twice.
 
+use std::path::Path;
+
+use crate::inline::{counted, INLINE};
+use crate::{OF_SCREEN, TABLE};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -80,4 +84,47 @@ pub fn fingerprint(text: &str) -> String {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     });
     format!("{hash:016x}")
+}
+
+/// Every file this works on, from the repository at `top`.
+pub fn from_disk(top: &Path) -> Result<crate::Files, String> {
+    let mut files = crate::Files::new();
+    for dir in ["words", "words/seen"] {
+        let Ok(entries) = std::fs::read_dir(top.join(dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".json") {
+                let text = std::fs::read_to_string(entry.path());
+                files.insert(
+                    format!("{dir}/{name}"),
+                    text.map_err(|e| format!("{name}: {e}"))?,
+                );
+            }
+        }
+    }
+    for made in [TABLE, OF_SCREEN, INLINE] {
+        let text = std::fs::read_to_string(top.join(made)).unwrap_or_default();
+        files.insert(made.into(), text);
+    }
+    sources(top, "page", &mut files)?;
+    sources(top, "crates/anyway-route-core/src/view", &mut files)?;
+    sources(top, "crates/anyway-route-core/src", &mut files)?;
+    Ok(files)
+}
+
+/// What the page is made from (`inline`), from `dir` down.
+fn sources(top: &Path, dir: &str, files: &mut crate::Files) -> Result<(), String> {
+    let all = std::fs::read_dir(top.join(dir)).map_err(|e| format!("{dir}: {e}"))?;
+    for entry in all.flatten() {
+        let path = format!("{dir}/{}", entry.file_name().to_string_lossy());
+        if counted(&path) {
+            let text = std::fs::read_to_string(entry.path());
+            files.insert(path.clone(), text.map_err(|e| format!("{path}: {e}"))?);
+        } else if dir.ends_with("view") && entry.path().is_dir() {
+            sources(top, &path, files)?;
+        }
+    }
+    Ok(())
 }

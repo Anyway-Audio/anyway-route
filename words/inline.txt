@@ -1,0 +1,17 @@
+# Texts of the page that look like sentences and stand in no language file (scripts/words.sh inline
+# lists them). A number may only fall.
+   1 crates/anyway-route-core/src/view.rs
+   1 crates/anyway-route-core/src/view/blocks.rs
+   6 crates/anyway-route-core/src/view/clocks.rs
+   5 crates/anyway-route-core/src/view/dante_source.rs
+   2 crates/anyway-route-core/src/view/lock.rs
+   3 crates/anyway-route-core/src/view/matrix.rs
+   3 crates/anyway-route-core/src/view/paste.rs
+   1 crates/anyway-route-core/src/view/replaced.rs
+   2 crates/anyway-route-core/src/view/sets.rs
+   4 crates/anyway-route-core/src/view/take.rs
+   1 crates/anyway-route-core/src/view/trace_view.rs
+   1 crates/anyway-route-core/src/view/updates.rs
+   3 page/networks.mjs
+  97 page/page.mjs
+   4 page/report.mjs

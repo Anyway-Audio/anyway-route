@@ -6,6 +6,7 @@ const [AGE_MS, BUSY_MS] = [1500, 400];
 const LOST_MS = 8000;
 const LISTED = 40;
 const IDENTITY = /\b[0-9A-F]{2}(?:-[0-9A-F]{2}){7}\b/g;
+import { minuteIn } from "./page.mjs";
 export function readFacts(bytes) {
   const s = new TextDecoder().decode(bytes.subarray(2));
   return s ? JSON.parse(s) : {};
@@ -13,7 +14,6 @@ export function readFacts(bytes) {
 const LATE = "+8 ms";
 const SEP = "\u0001";
 const rowHead = (c) => `s${SEP}${c.name}\u0000${c.group}${SEP}`;
-const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 const counted = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 const partName = (c) => (c.first > 1 || c.name.startsWith(`${c.stream} ${c.first} (`) ? `${c.stream} ${c.first}–${c.first + c.channels - 1}` : c.stream);
 const senderOf = (c) => c.device || c.from;
@@ -84,7 +84,7 @@ export function joinedRows(v, list, folded, all, joins) {
   return out;
 }
 function netNote({ devices, leader, accuracy, fault }) {
-  if (fault) return { note: `${fault.text} since ${clock(fault.since_ms)}`, bad: true };
+  if (fault) return { note: `${fault.text} since ${minuteIn(fault.since_ms)}`, bad: true };
   const time = leader ? `time from ${leader}${accuracy && `, ${accuracy}`}` : "";
   return { note: [counted(devices, "device"), time].filter(Boolean).join(" · ") };
 }
@@ -317,7 +317,7 @@ export function networksScreen(page) {
     function joined(f) {
       const j = f.join;
       const { home } = j;
-      const since = j.fault ? [["Since", clock(j.fault.since_ms)]] : [];
+      const since = j.fault ? [["Since", minuteIn(j.fault.since_ms)]] : [];
       steps("", [...j.rows.slice(0, 2).map(fact), ...since, ...j.rows.slice(2).map(fact), ...(j.fault?.kind === "cable" ? [["To do", `Plug in the cable: ${f.computer}, ${j.port.split(",")[0]}`]] : [])]);
       if (j.asks) {
         say(j.asks.text, "what");

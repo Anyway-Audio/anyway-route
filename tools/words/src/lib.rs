@@ -7,10 +7,13 @@ use std::collections::BTreeMap;
 
 #[path = "../../../crates/anyway-route-core/src/words/reader.rs"]
 pub mod reader;
+#[path = "../../../crates/anyway-route-core/src/words/told.rs"]
+pub mod told;
 
 pub mod check;
 pub mod exchange;
 pub mod files;
+pub mod inline;
 #[cfg(test)]
 mod tests;
 
@@ -131,16 +134,50 @@ fn states(
     (all, now.write())
 }
 
-/// Checks everything, and makes the table and the files of what was seen.
-pub fn make(files: &Files) -> Made {
-    let mut made = Made::default();
-    let source = match Source::read(files) {
-        Ok(source) => source,
-        Err(faults) => {
-            made.faults = faults;
-            return made;
-        }
+/// The languages as the page fetches them: `words-<tag>.json`, each sentence with its English, by
+/// which the page finds it (the core's `words/told.rs`). What only the app says is left out.
+pub fn page(files: &Files) -> Result<Files, Vec<String>> {
+    let (source, languages) = read(files)?.0;
+    let mut out = Files::new();
+    let sources: Vec<&String> = files
+        .iter()
+        .filter(|f| inline::counted(f.0))
+        .map(|f| f.1)
+        .collect();
+    let drawn = |key: &str| {
+        let name = key.to_uppercase();
+        !key.starts_with("app_") || sources.iter().any(|s| s.contains(&name))
     };
+    for (tag, all) in languages {
+        let l = language(tag).unwrap_or(&ENGLISH);
+        let dir = if l.right_to_left { "rtl" } else { "ltr" };
+        let rows: Vec<String> = (source.english.0.iter())
+            .filter(|(key, _)| drawn(key))
+            .filter_map(|(key, english)| {
+                let row = (english, all.get(key)?);
+                Some(serde_json::to_string(&row).expect("texts"))
+            })
+            .collect();
+        let text = format!(
+            "{{\"dir\":{dir:?},\"decimal\":\"{}\",\"sentences\":[\n{}\n]}}\n",
+            l.decimal,
+            rows.join(",\n")
+        );
+        out.insert(format!("words-{tag}.json"), text);
+    }
+    Ok(out)
+}
+
+/// The source, and each language built in with the sentences it shows; and what came of reading
+/// them.
+type Read = (
+    (Source, Vec<(&'static str, BTreeMap<String, String>)>),
+    Made,
+);
+
+fn read(files: &Files) -> Result<Read, Vec<String>> {
+    let mut made = Made::default();
+    let source = Source::read(files)?;
     // The sentences to be shown, by file.
     let mut fit: BTreeMap<&str, BTreeMap<String, String>> = BTreeMap::new();
     for path in files.keys() {
@@ -201,11 +238,44 @@ pub fn make(files: &Files) -> Made {
         if missing > 0 {
             made.notes.push(format!("{}: {missing} in English", l.tag));
         }
+        // A screen finds a sentence by its English, so that two with one English can have but one
+        // translation there.
+        let mut first: BTreeMap<&str, &str> = BTreeMap::new();
+        for (key, english) in &source.english.0 {
+            let before = first.entry(english).or_insert(key);
+            if all.get(*before) != all.get(key) {
+                made.notes.push(format!(
+                    "{}: {key} and {before} are the same in English: a screen shows both as {before}",
+                    l.tag
+                ));
+            }
+        }
         languages.push((l.tag, all));
     }
+    Ok(((source, languages), made))
+}
+
+/// Checks everything, and makes the table and the files of what was seen.
+pub fn make(files: &Files) -> Made {
+    let ((source, languages), mut made) = match read(files) {
+        Ok(read) => read,
+        Err(faults) => {
+            return Made {
+                faults,
+                ..Made::default()
+            }
+        }
+    };
     made.files.insert(TABLE.into(), table(&source, &languages));
     made.files
         .insert(OF_SCREEN.into(), of_screen(&source, &languages));
+    match inline::count(files) {
+        Ok((now, more)) => {
+            made.files.insert(inline::INLINE.into(), now);
+            made.faults.extend(more);
+        }
+        Err(fault) => made.faults.push(fault),
+    }
     if !made.faults.is_empty() {
         made.files.clear();
     }
@@ -292,6 +362,10 @@ fn of_screen(source: &Source, languages: &[(&str, BTreeMap<String, String>)]) ->
     for (key, text) in &source.english.0 {
         if about(key).is_some_and(|a| a.number.is_none()) {
             keys.push(key);
+            // The page finds it by its English; nothing fills it in the core.
+            if reader::Sentence::of(text).is_ok_and(|s| s.count.is_some()) {
+                continue;
+            }
             let name = key.to_uppercase();
             out.push_str(&format!("pub const {name}: &str = {};\n", quoted(text)));
         }

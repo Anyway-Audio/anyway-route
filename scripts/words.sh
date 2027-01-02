@@ -7,12 +7,13 @@
 #   scripts/words.sh            checks them, and writes what is made from them
 #   scripts/words.sh --check    only checks (cargo test does the same)
 # Both end with scripts/check-words.sh, which refuses the clock words of before in any file.
+#   scripts/words.sh inline     the page's sentences that are in no language file yet
 #   scripts/words.sh help       the rest: same, export, import
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 cargo run -q --locked -p words -- "$@"
 case "${1:-}" in
-    export | help) ;;
+    export | inline | page | help) ;;
     --check) cargo test -q --locked -p anyway-route-core --lib words:: ;;
     *)
         ANYWAY_ROUTE_WRITE_MESSAGES=1 cargo test -q --locked -p anyway-route-core --lib words::
@@ -20,6 +21,6 @@ case "${1:-}" in
         ;;
 esac
 case "${1:-}" in
-    export | help) ;;
+    export | inline | page | help) ;;
     *) scripts/check-words.sh ;;
 esac

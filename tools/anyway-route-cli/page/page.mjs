@@ -299,9 +299,27 @@ export function parseAdaptation(bytes) {
   }
   return JSON.parse(core.parseAdaptation(data));
 }
+export const TONGUES = Object.freeze({ en: "English", "en-x-pirate": "Pirate" });
+export function tongueOf(chosen, asked = []) {
+  if (Object.hasOwn(TONGUES, chosen ?? "")) return chosen;
+  const all = Object.keys(TONGUES);
+  for (const tag of asked.map((t) => String(t).toLowerCase())) {
+    const has = all.find((t) => t.toLowerCase() === tag) ?? all.find((t) => !t.includes("-x-") && t.split("-")[0] === tag.split("-")[0]);
+    if (has) return has;
+  }
+  return "en";
+}
+let tongue = "en";
+export function timeIn(ms, how, day = false, language = tongue, asked = globalThis.navigator?.languages ?? []) {
+  const english = language.startsWith("en");
+  const tags = english ? [] : [...asked.filter((t) => t.split("-")[0] === language.split("-")[0]), language];
+  return new Date(ms).toLocaleString(tags, english && day ? { ...how, hour12: false } : how);
+}
+export const minuteIn = (ms) => timeIn(ms, { hour: "2-digit", minute: "2-digit" }, true);
+export const dayIn = (ms) => timeIn(ms, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }, true);
 export function formatHeard(ms) {
   if (typeof ms !== "number" || ms <= 0) return "never";
-  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return timeIn(ms, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 const SCHEDULED = /^(NMOS: (?:a|the) (?:channel map for|change of) (?:[a-z0-9, -]|"(?:[^"\\]|\\.)*")*?scheduled (?:for|at) )(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/;
 export function localTimes(line, now = Date.now()) {
@@ -309,7 +327,7 @@ export function localTimes(line, now = Date.now()) {
     const at = new Date(iso);
     if (Number.isNaN(at.getTime())) return all;
     const today = at.toDateString() === new Date(now).toDateString();
-    return before + (today ? formatHeard(at.getTime()) : `${at.toLocaleDateString()} ${formatHeard(at.getTime())}`);
+    return before + (today ? formatHeard(at.getTime()) : `${timeIn(at.getTime(), { year: "numeric", month: "numeric", day: "numeric" })} ${formatHeard(at.getTime())}`);
   });
 }
 export const CLOCK_ROLE = Object.freeze({ primary: 1, backup: 2, auto: 250 });
@@ -1205,12 +1223,12 @@ export function nameOnEnd(name, columns) {
   return room < 120 && [...name].length * 9 > room;
 }
 let core = null;
-export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "routeview_updates", "locationParse", "locationQuestion", "locationSuggest", "pastePlan"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "lock_ready", "lock_sets", "lock_setsBytes", "lock_call", "lock_answer", "routeview_devicePage", "routeview_danteOut", "routeview_danteSource", "routeview_blockView", "routeview_blockOrder", "routeview_traceView", "routeview_tree", "routeview_updates", "locationParse", "locationQuestion", "locationSuggest", "pastePlan", "pickPlan", "freeSetId", "missingInputs", "wordsTake", "wordsSay"]);
 export const REST_AFTER_MS = 3000;
 export const REST_RETRY_MS = 5000;
 export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
-export const PAGE_ID = "5c11ae335e7cab71";
+export const PAGE_ID = "08c82cf248c1f45f";
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
 export function pairFault(pageId, firstExports, restImports = []) {
   if (pageId === "") return "";
@@ -2860,6 +2878,11 @@ const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting
 const PHONE = "(max-width: 699px), (max-width: 999px) and (max-height: 499px)";
 const NARROW = "(max-width: 1199px)";
 function start() {
+  try {
+    tongue = tongueOf(localStorage.getItem("anyway-route-language"), navigator.languages);
+  } catch {
+    tongue = tongueOf("", navigator.languages);
+  }
   const $ = (id) => document.getElementById(id);
   const ui = {
     link: $("link"),
@@ -2987,7 +3010,7 @@ function start() {
   let listOpen = false;
   const live = () => network.peer(network.homeKey)?.link.state === "live" && !network.checking;
   const lockDo = (what, words = "", more = "", down = now()) => (lock ? lock.act(what, words, more, down, now(), live()) : "");
-  const clockNow = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const clockNow = () => minuteIn(Date.now());
   let locEdit = null;
   let pickAsked = null;
   const SINCE = "it changed since";
@@ -3295,18 +3318,20 @@ function start() {
     ui.setsLine.hidden = ui.setsGo.hidden || screen !== "phone" || list || !onMatrix();
     if (!ui.setsLine.hidden && ui.status.scrollWidth > ui.status.clientWidth) ui.setsLine.hidden = true;
   }
+  let words = null;
+  const inWords = (t) => (words ? words.say(t) : t);
   const text = (el, t) => {
-    const v = t ?? "";
+    const v = inWords(t ?? "");
     if (el.textContent !== v) el.textContent = v;
   };
   const attr = (el, name, v) => {
     if (v === null || v === undefined) el.removeAttribute(name);
-    else if (el.getAttribute(name) !== v) el.setAttribute(name, v);
+    else if (el.getAttribute(name) !== (v = inWords(v))) el.setAttribute(name, v);
   };
   const el = (tag, cls, t) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
-    if (t !== undefined) e.textContent = t;
+    if (t !== undefined) e.textContent = inWords(t);
     return e;
   };
   let soonTimer = 0;
@@ -4333,7 +4358,7 @@ function start() {
   function drawTraceBlock() {
     ui.block.classList.toggle("with-trace", tracedIn === "panel" || (traced !== null && screen === "desktop"));
   }
-  const traceTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const traceTime = (ms) => timeIn(ms, { hour: "2-digit", minute: "2-digit", second: "2-digit" }, true);
   function tapSaid(target, opener) {
     const t = tapOf(target);
     if (t.type !== "open") {
@@ -4746,7 +4771,7 @@ function start() {
       if (d.gone) out.push(el("p", "quiet", d.gone));
       steps("", d.rows.map(([id, words, info, state, plays]) => [plays ? "Now" : "", button(words, () => show({ at: "one", id }), "name set", ""), info, state]));
       if (d.kept.length && !d.rows.length && !setsReading) out.push(el("p", "quiet", "No sets saved."));
-      const first = new Date().toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+      const first = dayIn(Date.now());
       const none = kept ? off : "No device here can keep sets.";
       tools(
         button("Save set", () => show({ at: "save", first, scope: lockIs.planned ? "planned" : "" }), "box", none),
@@ -4779,7 +4804,7 @@ function start() {
       ]);
       tools(button("Load", () => changeSets("load", {}), "box"));
     } else {
-      const saved = new Date(d.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+      const saved = dayIn(d.at);
       const here = { at: "one", id: s.id, scope: s.scope };
       out.unshift(el("p", "sub", d.sub));
       steps("", [
@@ -7179,6 +7204,7 @@ function start() {
   }
   function draw() {
     if (!network) return;
+    words?.names([...network.peers.values()].map((p) => peerSnapshot(p)));
     look();
     drawIdentify(network.peer(network.homeKey));
     drawAll();
@@ -7339,7 +7365,7 @@ function start() {
     const u = updates;
     ui.newer.hidden = !u.out || kept("anyway-route-newer-hidden") === u.newest;
     text($("newer-text"), u.out);
-    ui.settings.hidden = u.on === null;
+    ui.look.parentElement.hidden = u.on === null;
     ui.look.checked = lookPressed ?? u.on === true;
     ui.look.disabled = mode === "locked" || lookPressed !== null;
     attr(ui.look.parentElement, "title", mode === "locked" ? LOCKED_WHY : u.title);
@@ -7365,6 +7391,20 @@ function start() {
     });
     act(`${updates.label}: ${on ? "on" : "off"}`, pressed, () => (lookPressed = null));
   });
+  for (const [tag, name] of Object.entries(TONGUES)) $("tongue").append(new Option(name, tag, false, tag === tongue));
+  $("tongue").addEventListener("change", () => {
+    keep("anyway-route-language", $("tongue").value);
+    location.reload();
+  });
+  async function speak(glue) {
+    const got = new Promise((done) => (needRest(done) ? done() : 0));
+    const [m, file] = await Promise.all([
+      import("./words.mjs"),
+      fetch(`words-${tongue}.json`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+      got,
+    ]);
+    if (needRest()) words = m.speak(glue, tongue, file, document);
+  }
   $("newer-hide").addEventListener("click", () => {
     keep("anyway-route-newer-hidden", updates.newest);
     ui.newer.hidden = true;
@@ -7521,6 +7561,7 @@ function start() {
         }
       });
       setTimeout(() => preloadRest(undefined, queueDraw), REST_AFTER_MS);
+      if (tongue !== "en") await Promise.race([speak(glue).then(queueDraw, () => (tongue = "en")), new Promise((r) => setTimeout(r, 5000))]);
       let edits = "";
       try {
         edits = sessionStorage.getItem("anyway-route-edits") ?? "";
