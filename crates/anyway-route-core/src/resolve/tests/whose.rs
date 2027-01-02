@@ -1844,6 +1844,39 @@ fn whom_a_gateway_gave_yields_to_whom_the_name_itself_gives() {
     assert_eq!(plays(&sim), Some(host(1)));
 }
 
+/// Rule 25: the same when the gateway has taken its word back meanwhile, or gives that stream
+/// another name now: nothing says any more that what plays is its own, and where another name is
+/// announced too it is not played. While no device announces the name itself, it plays on.
+/// (Seed 365001838 of the random networks, 2026-12-31.)
+#[test]
+fn whom_a_gateway_gave_is_not_confirmed_by_a_word_taken_back() {
+    for then in ["says it still", "another name", "withdrawn"] {
+        let mut sim = sim(&[sub(1, "Pulpit", None)]);
+        let by = format!("{} by 192.0.2.7", key(3, 33));
+        sim.found_as(&from("Pulpit", 3, 33, GROUP), &by);
+        on_air_for(&mut sim, 2_000, &[3]);
+        sim.found(&from("Vox", 4, 44, GROUP), 4);
+        on_air_for(&mut sim, 2_000, &[3]);
+        match then {
+            "another name" => drop(sim.found_as(&from("Drums", 3, 33, GROUP), &by)),
+            "withdrawn" => drop(sim.lost_as(&by)),
+            _ => {}
+        }
+        on_air_for(&mut sim, 10_000, &[3]);
+        assert_eq!(
+            plays(&sim),
+            Some(host(3)),
+            "{then}: nobody else has the name"
+        );
+        // A device that announces the name itself there, and is not heard.
+        sim.found(&from("Pulpit", 1, 11, GROUP), 1);
+        on_air_for(&mut sim, 2_000, &[3]);
+        assert_eq!(plays(&sim), None, "{then}");
+        on_air_for(&mut sim, 2_000, &[3, 1]);
+        assert_eq!(plays(&sim), Some(host(1)), "{then}");
+    }
+}
+
 /// The unit it stands in for turns up at another address, with DNS-SD's word: what plays is still
 /// another one, and that is still said (alert 33 is for the address its own unit had).
 #[test]

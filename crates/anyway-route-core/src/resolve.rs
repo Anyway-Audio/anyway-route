@@ -883,6 +883,8 @@ struct Sub {
     /// does not.
     goes_by: Option<String>,
     not_by: Option<String>,
+    /// The origin and session that the first of them gave, also when it is taken back.
+    goes_by_of: Option<(Ipv4Addr, u64)>,
     /// Rule 25: the other names that hosts announce for others, and where.
     hints: Vec<(Address, String)>,
     /// Rule 22: a sender that an announcement of its name gives, heard beside the one that plays,
@@ -1068,6 +1070,7 @@ impl Sub {
             device_at: Vec::new(),
             device_other: false,
             goes_by: None,
+            goes_by_of: None,
             not_by: None,
             hints: Vec::new(),
             back: None,
@@ -1298,7 +1301,7 @@ impl Sub {
         }
         if renamed || chosen || goes_by {
             (self.ever, self.namesake_said) = (false, false);
-            (self.goes_by, self.not_by) = (None, None);
+            (self.goes_by, self.not_by, self.goes_by_of) = (None, None, None);
             self.aliases.clear();
             self.named.clear();
         }
@@ -4930,10 +4933,15 @@ impl Resolver {
             if key.is_some() && key != sub.goes_by {
                 sub.lines.extend(admitted.map(|s| by_words(s, "")));
             }
-            // What only a gateway's word confirmed is not confirmed once that counts no more.
+            // What only a gateway's word confirmed is not confirmed once that counts no more: nor,
+            // when it has taken it back or gives another name now, once a device announces the name
+            // itself, and not for that stream.
             if admitted.is_none() {
                 let by = its().find(|s| Some(&s.key) == sub.goes_by.as_ref());
-                let of = by.map(|s| session(&s.stream));
+                let taken_back = sub.goes_by_of.filter(|of| {
+                    !told.is_empty() && !told.iter().any(|s| session(&s.stream) == *of)
+                });
+                let of = by.map(|s| session(&s.stream)).or(taken_back);
                 let its = |c: &Option<(Ipv4Addr, _)>| c.map(|(_, c)| c) == of && of.is_some();
                 if sub.confirmed.iter().any(its) {
                     (sub.confirmed, sub.certain) = ([None; 2], [false; 2]);
@@ -4959,6 +4967,8 @@ impl Resolver {
             sub.not_by = left.map(|s| s.key.clone());
             // Whom it went by is known on while somebody announces the name itself.
             sub.goes_by = key.or(sub.goes_by.take());
+            let by = its().find(|s| Some(&s.key) == sub.goes_by.as_ref());
+            sub.goes_by_of = by.map(|s| session(&s.stream)).or(sub.goes_by_of);
             if let Some(admitted) = admitted {
                 let mut all = self.sources.clone();
                 all.push(admitted.clone());
