@@ -213,3 +213,61 @@
 1212 literal	by an engine from 192.0.2.20
 1213 literal	by a session from 192.0.2.20
 1214 literal	192.0.2.20 did not read
+1215	a Dante output block cannot carry a Dante output block
+1216	a new identity is taken
+1217	a set was deleted
+1218	again
+1219	another engine of the chain is to send it: this one stands by
+1220	by a controller
+1221	by the engine
+1222	conflict: another source has this name; staying with the stream received
+1223	conflict: two sources have this name
+1224	disabled
+1225	discovery: refused
+1226	failed: socket closed
+1227	found
+1228	held: over this device's limit
+1229	it is the unit it was known by
+1230	its own device sends now: going back to it
+1231	joining the last known description
+1232	missing
+1233	missing: not announced yet; still looking
+1234	no engine found here has that ID
+1235	no input device
+1236	no other source has this name
+1237	no output device
+1238	no outputs
+1239	off the stream's clock
+1240	packets are failing to leave
+1241	packets leave again
+1242	path 2 down
+1243	receiving
+1244	second path not played: its description cannot be read
+1245	second path removed
+1246	sending again
+1247	the Dante output blocks here were kept by another engine: this one sends none of them until it is chosen to
+1248	the PTP clock stepped: resynchronising
+1249	the device has a wired network, or no send needs one
+1250	the device has an input device, or no send needs one
+1251	the device has no input device to send from
+1252	the device needs a wired network to send
+1253	the engine serves as the PTP leader: no other leader is on the network
+1254	the new unit is accepted
+1255	the order names a block twice, or one that is not there
+1256	the patch file is being saved again
+1257	the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file
+1258	the sound card is now the hardware device: its outputs and inputs are fixed; saved
+1259	the speakers have outputs of their own now: what plays on the card's outputs 1 and 2 was routed to Speakers 1 and 2 too, so it is heard as before
+1260	the virtual card has no input, so there is no send
+1261	there is room for its audio now
+1262	this computer is silent from now on
+1263	this computer is to play in its place again: looking for the other one on the network
+1264	timed by ptp
+1265	timed by the stream's clock
+1266	waiting for a PTP clock
+1267 literal	engine started, version 192.0.2.20
+1268	alert
+1269	alert cleared
+1270 name count count count	"Stage box" is over this device's limit. This device runs 3 streams and 3 are on: switch 3 off first
+1271 name count count count	"Stage box" is over this device's limit. This device runs 3 sends and 3 are on: switch 3 off first
+1272	engine stopping

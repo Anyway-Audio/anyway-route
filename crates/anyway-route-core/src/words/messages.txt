@@ -1317,3 +1317,302 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   {file} did not read
   192.0.2.20 did not read
   note: A file. What is lost follows.
+
+1215 history_a_dante_output_block_cannot_carry_a
+  a Dante output block cannot carry a Dante output block
+  a Dante output block cannot carry a Dante output block
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1216 history_a_new_identity_is_taken
+  a new identity is taken
+  a new identity is taken
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1217 history_a_set_was_deleted
+  a set was deleted
+  a set was deleted
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1218 history_again
+  again
+  again
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1219 history_another_engine_of_the_chain_is_to
+  another engine of the chain is to send it: this one stands by
+  another engine of the chain is to send it: this one stands by
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1220 history_by_a_controller
+  by a controller
+  by a controller
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1221 history_by_the_engine
+  by the engine
+  by the engine
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1222 history_conflict_another_source_has_this_name_staying
+  conflict: another source has this name; staying with the stream received
+  conflict: another source has this name; staying with the stream received
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1223 history_conflict_two_sources_have_this_name
+  conflict: two sources have this name
+  conflict: two sources have this name
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1224 history_disabled
+  disabled
+  disabled
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1225 history_discovery_refused
+  discovery: refused
+  discovery: refused
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1226 history_failed_socket_closed
+  failed: socket closed
+  failed: socket closed
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1227 history_found
+  found
+  found
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1228 history_held_over_this_devices_limit
+  held: over this device's limit
+  held: over this device's limit
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1229 history_it_is_the_unit_it_was_known
+  it is the unit it was known by
+  it is the unit it was known by
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1230 history_its_own_device_sends_now_going_back
+  its own device sends now: going back to it
+  its own device sends now: going back to it
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1231 history_joining_the_last_known_description
+  joining the last known description
+  joining the last known description
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1232 history_missing
+  missing
+  missing
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1233 history_missing_not_announced_yet_still_looking
+  missing: not announced yet; still looking
+  missing: not announced yet; still looking
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1234 history_no_engine_found_here_has_that_id
+  no engine found here has that ID
+  no engine found here has that ID
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1235 history_no_input_device
+  no input device
+  no input device
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1236 history_no_other_source_has_this_name
+  no other source has this name
+  no other source has this name
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1237 history_no_output_device
+  no output device
+  no output device
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1238 history_no_outputs
+  no outputs
+  no outputs
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1239 history_off_the_streams_clock
+  off the stream's clock
+  off the stream's clock
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1240 history_packets_are_failing_to_leave
+  packets are failing to leave
+  packets are failing to leave
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1241 history_packets_leave_again
+  packets leave again
+  packets leave again
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1242 history_path_2_down
+  path 2 down
+  path 2 down
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1243 history_receiving
+  receiving
+  receiving
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1244 history_second_path_not_played_its_description_cannot
+  second path not played: its description cannot be read
+  second path not played: its description cannot be read
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1245 history_second_path_removed
+  second path removed
+  second path removed
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1246 history_sending_again
+  sending again
+  sending again
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1247 history_the_dante_output_blocks_here_were_kept
+  the Dante output blocks here were kept by another engine: this one sends none of them until it is chosen to
+  the Dante output blocks here were kept by another engine: this one sends none of them until it is chosen to
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1248 history_the_ptp_clock_stepped_resynchronising
+  the PTP clock stepped: resynchronising
+  the PTP clock stepped: resynchronising
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1249 history_the_device_has_a_wired_network_or
+  the device has a wired network, or no send needs one
+  the device has a wired network, or no send needs one
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1250 history_the_device_has_an_input_device_or
+  the device has an input device, or no send needs one
+  the device has an input device, or no send needs one
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1251 history_the_device_has_no_input_device_to
+  the device has no input device to send from
+  the device has no input device to send from
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1252 history_the_device_needs_a_wired_network_to
+  the device needs a wired network to send
+  the device needs a wired network to send
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1253 history_the_engine_serves_as_the_ptp_leader
+  the engine serves as the PTP leader: no other leader is on the network
+  the engine serves as the PTP leader: no other leader is on the network
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1254 history_the_new_unit_is_accepted
+  the new unit is accepted
+  the new unit is accepted
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1255 history_the_order_names_a_block_twice_or
+  the order names a block twice, or one that is not there
+  the order names a block twice, or one that is not there
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1256 history_the_patch_file_is_being_saved_again
+  the patch file is being saved again
+  the patch file is being saved again
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1257 history_the_patch_file_is_not_written_in
+  the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file
+  the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1258 history_the_sound_card_is_now_the_hardware
+  the sound card is now the hardware device: its outputs and inputs are fixed; saved
+  the sound card is now the hardware device: its outputs and inputs are fixed; saved
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1259 history_the_speakers_have_outputs_of_their_own
+  the speakers have outputs of their own now: what plays on the card's outputs 1 and 2 was routed to Speakers 1 and 2 too, so it is heard as before
+  the speakers have outputs of their own now: what plays on the card's outputs 1 and 2 was routed to Speakers 1 and 2 too, so it is heard as before
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1260 history_the_virtual_card_has_no_input_so
+  the virtual card has no input, so there is no send
+  the virtual card has no input, so there is no send
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1261 history_there_is_room_for_its_audio_now
+  there is room for its audio now
+  there is room for its audio now
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1262 history_this_computer_is_silent_from_now_on
+  this computer is silent from now on
+  this computer is silent from now on
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1263 history_this_computer_is_to_play_in_its
+  this computer is to play in its place again: looking for the other one on the network
+  this computer is to play in its place again: looking for the other one on the network
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1264 history_timed_by_ptp
+  timed by ptp
+  timed by ptp
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1265 history_timed_by_the_streams_clock
+  timed by the stream's clock
+  timed by the stream's clock
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1266 history_waiting_for_a_ptp_clock
+  waiting for a PTP clock
+  waiting for a PTP clock
+  note: A line of the history: what happened to a stream, a send or the engine just now.
+
+1267 event_engine_started
+  0 version: 2 literal
+  engine started, version {version}
+  engine started, version 192.0.2.20
+  note: An event.
+
+1268 event_alert
+  alert
+  alert
+  note: The first word of an event; the alert stands after it as sentences of its own.
+
+1269 event_alert_cleared
+  alert cleared
+  alert cleared
+  note: The first words of an event; the alert that ended stands after it as sentences of its own.
+
+1270 refused_over_limit_streams
+  0 name: 1 name
+  1 most: 3 count
+  2 on: 3 count
+  3 off: 3 count
+  "{name}" is over this device's limit. This device runs {most} streams and {on} are on: switch {off} off first
+  "Stage box" is over this device's limit. This device runs 3 streams and 3 are on: switch 3 off first
+  note: Why a change was refused.
+
+1271 refused_over_limit_sends
+  0 name: 1 name
+  1 most: 3 count
+  2 on: 3 count
+  3 off: 3 count
+  "{name}" is over this device's limit. This device runs {most} sends and {on} are on: switch {off} off first
+  "Stage box" is over this device's limit. This device runs 3 sends and 3 are on: switch 3 off first
+  note: Why a change was refused.
+
+1272 event_engine_stopping
+  engine stopping
+  engine stopping
+  note: An event.

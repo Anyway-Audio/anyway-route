@@ -11,6 +11,11 @@ listed at its end.
 
 ### Added: on the page, a send's channel without an input, and one Remove a stream
 
+- Every text an engine gives a controller can be asked for by number, with its details, so that a
+  screen can show it in another language: history lines, events, device states, checks and the texts
+  of the Dante output blocks (AnywayDevice GetTextDetails, 3.19), and why a command was refused
+  (GetRefusal, 3.20). Needs Anyway Control's class version 4 of AnywayDevice; the English reads as
+  before. Many history lines have no number yet: for those the English is shown.
 - **"No input"** in the choice of a send's channel, on the device's page: the channel sends silence and those who receive
   it keep their channel numbers. Not for the only channel that has an input; on the last channel it drops the channel, asked first.
 - **A Remove for each stream on no output** under the matrix ("Console · Organ loft"), and one for all where there are more than

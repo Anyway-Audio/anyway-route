@@ -14,6 +14,7 @@ use crate::health::AlertKind;
 use crate::network::{ClockRole, PtpCounts};
 use crate::resolve::Fine;
 use crate::store::Mode;
+use crate::words::part_entries;
 
 /// When each thing was last seen, in now_ms. A look that stops coming grows old, and a reader takes an
 /// old one for "not checked".
@@ -83,6 +84,7 @@ impl Core {
             age: at.map_or(0, |at| {
                 u32::try_from(now_ms.saturating_sub(at) / 1000).unwrap_or(u32::MAX)
             }),
+            parts: part_entries(&crate::words::of_plain(&text)),
             text,
             ..CheckEntry::default()
         };

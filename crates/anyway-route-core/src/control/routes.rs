@@ -50,11 +50,12 @@ pub(super) fn take(
     now_ms: u64,
     unix_ms: u64,
     take: TakeEntry,
+    refused: &mut impl FnMut(crate::core::Refused) -> FaceRefused,
 ) -> Result<Applied, FaceRefused> {
     match core.take_routes(now_ms, unix_ms, &take) {
         Ok(answer) => Ok(Applied::Take(answer)),
         Err(TakeRefused::NoSuchSet) => Err(FaceRefused::Unknown),
-        Err(TakeRefused::Refused(e)) => Err(super::host::refused(e)),
+        Err(TakeRefused::Refused(e)) => Err(refused(e)),
     }
 }
 

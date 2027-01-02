@@ -218,6 +218,16 @@ pub(super) fn blocks(core: &Core, now_ms: u64) -> Option<DanteBlocksEntry> {
     })
 }
 
+/// Every text that [`blocks`] gives now, with what it was made from.
+pub(super) fn texts(core: &Core) -> Vec<crate::line::Line> {
+    let Some(now) = core.lines() else {
+        return Vec::new();
+    };
+    let of = |l: LineNow<'_>| l.channels.into_iter().filter_map(|c| c.1).chain(l.why);
+    let all = now.lines.into_iter().flat_map(of).chain(now.why_not);
+    all.collect()
+}
+
 /// `sender`: the engine heard sending it.
 fn block(l: LineNow<'_>, sender: Option<Id>) -> DanteBlockEntry {
     let of = l.line;

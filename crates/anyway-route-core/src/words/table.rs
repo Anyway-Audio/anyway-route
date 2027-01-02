@@ -1531,6 +1531,363 @@ pub const MESSAGES: &[Message] = &[
             Place { name: "file", kind: Kind::Literal, how: How::Plain, list: false },
         ],
     },
+    // history_a_dante_output_block_cannot_carry_a
+    Message {
+        number: 1215,
+        places: &[
+        ],
+    },
+    // history_a_new_identity_is_taken
+    Message {
+        number: 1216,
+        places: &[
+        ],
+    },
+    // history_a_set_was_deleted
+    Message {
+        number: 1217,
+        places: &[
+        ],
+    },
+    // history_again
+    Message {
+        number: 1218,
+        places: &[
+        ],
+    },
+    // history_another_engine_of_the_chain_is_to
+    Message {
+        number: 1219,
+        places: &[
+        ],
+    },
+    // history_by_a_controller
+    Message {
+        number: 1220,
+        places: &[
+        ],
+    },
+    // history_by_the_engine
+    Message {
+        number: 1221,
+        places: &[
+        ],
+    },
+    // history_conflict_another_source_has_this_name_staying
+    Message {
+        number: 1222,
+        places: &[
+        ],
+    },
+    // history_conflict_two_sources_have_this_name
+    Message {
+        number: 1223,
+        places: &[
+        ],
+    },
+    // history_disabled
+    Message {
+        number: 1224,
+        places: &[
+        ],
+    },
+    // history_discovery_refused
+    Message {
+        number: 1225,
+        places: &[
+        ],
+    },
+    // history_failed_socket_closed
+    Message {
+        number: 1226,
+        places: &[
+        ],
+    },
+    // history_found
+    Message {
+        number: 1227,
+        places: &[
+        ],
+    },
+    // history_held_over_this_devices_limit
+    Message {
+        number: 1228,
+        places: &[
+        ],
+    },
+    // history_it_is_the_unit_it_was_known
+    Message {
+        number: 1229,
+        places: &[
+        ],
+    },
+    // history_its_own_device_sends_now_going_back
+    Message {
+        number: 1230,
+        places: &[
+        ],
+    },
+    // history_joining_the_last_known_description
+    Message {
+        number: 1231,
+        places: &[
+        ],
+    },
+    // history_missing
+    Message {
+        number: 1232,
+        places: &[
+        ],
+    },
+    // history_missing_not_announced_yet_still_looking
+    Message {
+        number: 1233,
+        places: &[
+        ],
+    },
+    // history_no_engine_found_here_has_that_id
+    Message {
+        number: 1234,
+        places: &[
+        ],
+    },
+    // history_no_input_device
+    Message {
+        number: 1235,
+        places: &[
+        ],
+    },
+    // history_no_other_source_has_this_name
+    Message {
+        number: 1236,
+        places: &[
+        ],
+    },
+    // history_no_output_device
+    Message {
+        number: 1237,
+        places: &[
+        ],
+    },
+    // history_no_outputs
+    Message {
+        number: 1238,
+        places: &[
+        ],
+    },
+    // history_off_the_streams_clock
+    Message {
+        number: 1239,
+        places: &[
+        ],
+    },
+    // history_packets_are_failing_to_leave
+    Message {
+        number: 1240,
+        places: &[
+        ],
+    },
+    // history_packets_leave_again
+    Message {
+        number: 1241,
+        places: &[
+        ],
+    },
+    // history_path_2_down
+    Message {
+        number: 1242,
+        places: &[
+        ],
+    },
+    // history_receiving
+    Message {
+        number: 1243,
+        places: &[
+        ],
+    },
+    // history_second_path_not_played_its_description_cannot
+    Message {
+        number: 1244,
+        places: &[
+        ],
+    },
+    // history_second_path_removed
+    Message {
+        number: 1245,
+        places: &[
+        ],
+    },
+    // history_sending_again
+    Message {
+        number: 1246,
+        places: &[
+        ],
+    },
+    // history_the_dante_output_blocks_here_were_kept
+    Message {
+        number: 1247,
+        places: &[
+        ],
+    },
+    // history_the_ptp_clock_stepped_resynchronising
+    Message {
+        number: 1248,
+        places: &[
+        ],
+    },
+    // history_the_device_has_a_wired_network_or
+    Message {
+        number: 1249,
+        places: &[
+        ],
+    },
+    // history_the_device_has_an_input_device_or
+    Message {
+        number: 1250,
+        places: &[
+        ],
+    },
+    // history_the_device_has_no_input_device_to
+    Message {
+        number: 1251,
+        places: &[
+        ],
+    },
+    // history_the_device_needs_a_wired_network_to
+    Message {
+        number: 1252,
+        places: &[
+        ],
+    },
+    // history_the_engine_serves_as_the_ptp_leader
+    Message {
+        number: 1253,
+        places: &[
+        ],
+    },
+    // history_the_new_unit_is_accepted
+    Message {
+        number: 1254,
+        places: &[
+        ],
+    },
+    // history_the_order_names_a_block_twice_or
+    Message {
+        number: 1255,
+        places: &[
+        ],
+    },
+    // history_the_patch_file_is_being_saved_again
+    Message {
+        number: 1256,
+        places: &[
+        ],
+    },
+    // history_the_patch_file_is_not_written_in
+    Message {
+        number: 1257,
+        places: &[
+        ],
+    },
+    // history_the_sound_card_is_now_the_hardware
+    Message {
+        number: 1258,
+        places: &[
+        ],
+    },
+    // history_the_speakers_have_outputs_of_their_own
+    Message {
+        number: 1259,
+        places: &[
+        ],
+    },
+    // history_the_virtual_card_has_no_input_so
+    Message {
+        number: 1260,
+        places: &[
+        ],
+    },
+    // history_there_is_room_for_its_audio_now
+    Message {
+        number: 1261,
+        places: &[
+        ],
+    },
+    // history_this_computer_is_silent_from_now_on
+    Message {
+        number: 1262,
+        places: &[
+        ],
+    },
+    // history_this_computer_is_to_play_in_its
+    Message {
+        number: 1263,
+        places: &[
+        ],
+    },
+    // history_timed_by_ptp
+    Message {
+        number: 1264,
+        places: &[
+        ],
+    },
+    // history_timed_by_the_streams_clock
+    Message {
+        number: 1265,
+        places: &[
+        ],
+    },
+    // history_waiting_for_a_ptp_clock
+    Message {
+        number: 1266,
+        places: &[
+        ],
+    },
+    // event_engine_started
+    Message {
+        number: 1267,
+        places: &[
+            Place { name: "version", kind: Kind::Literal, how: How::Plain, list: false },
+        ],
+    },
+    // event_alert
+    Message {
+        number: 1268,
+        places: &[
+        ],
+    },
+    // event_alert_cleared
+    Message {
+        number: 1269,
+        places: &[
+        ],
+    },
+    // refused_over_limit_streams
+    Message {
+        number: 1270,
+        places: &[
+            Place { name: "name", kind: Kind::Name, how: How::Plain, list: false },
+            Place { name: "most", kind: Kind::Count, how: How::Plain, list: false },
+            Place { name: "on", kind: Kind::Count, how: How::Plain, list: false },
+            Place { name: "off", kind: Kind::Count, how: How::Plain, list: false },
+        ],
+    },
+    // refused_over_limit_sends
+    Message {
+        number: 1271,
+        places: &[
+            Place { name: "name", kind: Kind::Name, how: How::Plain, list: false },
+            Place { name: "most", kind: Kind::Count, how: How::Plain, list: false },
+            Place { name: "on", kind: Kind::Count, how: How::Plain, list: false },
+            Place { name: "off", kind: Kind::Count, how: How::Plain, list: false },
+        ],
+    },
+    // event_engine_stopping
+    Message {
+        number: 1272,
+        places: &[
+        ],
+    },
 ];
 
 pub const ENGLISH: &[(u16, &str)] = &[
@@ -1749,6 +2106,64 @@ pub const ENGLISH: &[(u16, &str)] = &[
     (1212, "by an engine from {from}"),
     (1213, "by a session from {from}"),
     (1214, "{file} did not read"),
+    (1215, "a Dante output block cannot carry a Dante output block"),
+    (1216, "a new identity is taken"),
+    (1217, "a set was deleted"),
+    (1218, "again"),
+    (1219, "another engine of the chain is to send it: this one stands by"),
+    (1220, "by a controller"),
+    (1221, "by the engine"),
+    (1222, "conflict: another source has this name; staying with the stream received"),
+    (1223, "conflict: two sources have this name"),
+    (1224, "disabled"),
+    (1225, "discovery: refused"),
+    (1226, "failed: socket closed"),
+    (1227, "found"),
+    (1228, "held: over this device's limit"),
+    (1229, "it is the unit it was known by"),
+    (1230, "its own device sends now: going back to it"),
+    (1231, "joining the last known description"),
+    (1232, "missing"),
+    (1233, "missing: not announced yet; still looking"),
+    (1234, "no engine found here has that ID"),
+    (1235, "no input device"),
+    (1236, "no other source has this name"),
+    (1237, "no output device"),
+    (1238, "no outputs"),
+    (1239, "off the stream's clock"),
+    (1240, "packets are failing to leave"),
+    (1241, "packets leave again"),
+    (1242, "path 2 down"),
+    (1243, "receiving"),
+    (1244, "second path not played: its description cannot be read"),
+    (1245, "second path removed"),
+    (1246, "sending again"),
+    (1247, "the Dante output blocks here were kept by another engine: this one sends none of them until it is chosen to"),
+    (1248, "the PTP clock stepped: resynchronising"),
+    (1249, "the device has a wired network, or no send needs one"),
+    (1250, "the device has an input device, or no send needs one"),
+    (1251, "the device has no input device to send from"),
+    (1252, "the device needs a wired network to send"),
+    (1253, "the engine serves as the PTP leader: no other leader is on the network"),
+    (1254, "the new unit is accepted"),
+    (1255, "the order names a block twice, or one that is not there"),
+    (1256, "the patch file is being saved again"),
+    (1257, "the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file"),
+    (1258, "the sound card is now the hardware device: its outputs and inputs are fixed; saved"),
+    (1259, "the speakers have outputs of their own now: what plays on the card's outputs 1 and 2 was routed to Speakers 1 and 2 too, so it is heard as before"),
+    (1260, "the virtual card has no input, so there is no send"),
+    (1261, "there is room for its audio now"),
+    (1262, "this computer is silent from now on"),
+    (1263, "this computer is to play in its place again: looking for the other one on the network"),
+    (1264, "timed by ptp"),
+    (1265, "timed by the stream's clock"),
+    (1266, "waiting for a PTP clock"),
+    (1267, "engine started, version {version}"),
+    (1268, "alert"),
+    (1269, "alert cleared"),
+    (1270, "\"{name}\" is over this device's limit. This device runs {most} streams and {on} are on: switch {off} off first"),
+    (1271, "\"{name}\" is over this device's limit. This device runs {most} sends and {on} are on: switch {off} off first"),
+    (1272, "engine stopping"),
 ];
 
 pub const EN_X_PIRATE: &[(u16, &str)] = &[
@@ -1967,6 +2382,64 @@ pub const EN_X_PIRATE: &[(u16, &str)] = &[
     (1212, "Arr! by an engine from {from}"),
     (1213, "Arr! by a session from {from}"),
     (1214, "{file} did not read, arr"),
+    (1215, "Arr! a Dante output block cannot carry a Dante output block"),
+    (1216, "a new identity be taken"),
+    (1217, "Arr! a set was deleted"),
+    (1218, "Arr! again"),
+    (1219, "another engine o’ the chain be to send it: this one stands by"),
+    (1220, "Arr! by a controller"),
+    (1221, "Arr! by the engine"),
+    (1222, "conflict: another source ’as this name; staying with the stream received"),
+    (1223, "Arr! conflict: two sources have this name"),
+    (1224, "Arr! disabled"),
+    (1225, "Arr! discovery: refused"),
+    (1226, "Arr! failed: socket closed"),
+    (1227, "Arr! found"),
+    (1228, "held: over this device’s limit"),
+    (1229, "it be the unit it was known by"),
+    (1230, "Arr! its own device sends now: going back to it"),
+    (1231, "Arr! joining the last known description"),
+    (1232, "Arr! missing"),
+    (1233, "Arr! missing: not announced yet; still looking"),
+    (1234, "no engine found here ’as that ID"),
+    (1235, "Arr! no input device"),
+    (1236, "no other source ’as this name"),
+    (1237, "Arr! no output device"),
+    (1238, "Arr! no outputs"),
+    (1239, "off the stream’s clock"),
+    (1240, "packets be failing to leave"),
+    (1241, "Arr! packets leave again"),
+    (1242, "Arr! path 2 down"),
+    (1243, "Arr! receiving"),
+    (1244, "Arr! second path not played: its description cannot be read"),
+    (1245, "Arr! second path removed"),
+    (1246, "sendin’ again"),
+    (1247, "the Dante output blocks here were kept by another engine: this one sends none o’ them until it be chosen to"),
+    (1248, "Arr! the PTP clock stepped: resynchronising"),
+    (1249, "the device ’as a wired seas o’ the network, or no send needs one"),
+    (1250, "the device ’as an input device, or no send needs one"),
+    (1251, "the device ’as no input device to send from"),
+    (1252, "the device needs a wired seas o’ the network to send"),
+    (1253, "the engine serves as the PTP leader: no other leader be on the seas o’ the network"),
+    (1254, "the new unit be accepted"),
+    (1255, "the order names a block twice, or one that be not there"),
+    (1256, "the patch file be being saved again"),
+    (1257, "the patch file be not written in this mode, so this happens at every start; to keep a send o’ the sound device on, put sends_on_card = false in the file"),
+    (1258, "the sound card be now the hardware device: its outputs an’ inputs be fixed; saved"),
+    (1259, "the speakers have outputs o’ their own now: what plays on the card’s outputs 1 an’ 2 was routed to Speakers 1 an’ 2 too, so it be heard as afore"),
+    (1260, "the virtual card ’as no input, so there be no send"),
+    (1261, "there be room for its audio now"),
+    (1262, "this ’ere computer be silent from now on"),
+    (1263, "this ’ere computer be to play in its place again: looking for the other one on the seas o’ the network"),
+    (1264, "Arr! timed by ptp"),
+    (1265, "timed by the stream’s clock"),
+    (1266, "waitin’ for a PTP clock"),
+    (1267, "Arr! engine started, version {version}"),
+    (1268, "Arr! alert"),
+    (1269, "Arr! alert cleared"),
+    (1270, "\"{name}\" be over this device’s limit. This device runs {most} streams an’ {on} be on: switch {off} off first"),
+    (1271, "\"{name}\" be over this device’s limit. This device runs {most} sends an’ {on} be on: switch {off} off first"),
+    (1272, "Arr! engine stopping"),
 ];
 
 /// The languages built in, by tag.

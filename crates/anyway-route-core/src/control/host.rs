@@ -15,8 +15,9 @@ use anyway_control_face::numbers::{caps, clock_role};
 use anyway_control_face::routes::RoutesFacts;
 use anyway_control_face::wire::{
     AlertDetailsEntry, AlertEntry, CheckEntry, ClockEntry, ClockHeardEntry, ClockPointEntry,
-    DanteBlocksEntry, DantePresenceEntry, DetailEntry, EventEntry, FoundDeviceEntry, HealthEntry,
-    LinkHealthEntry, OutputGroupEntry, PartEntry, ReportEntry, StreamSeenEntry, WireTime,
+    DanteBlocksEntry, DantePresenceEntry, EventEntry, FoundDeviceEntry, HealthEntry,
+    LinkHealthEntry, OutputGroupEntry, PartEntry, ReasonEntry, ReportEntry, StreamSeenEntry,
+    WireTime,
 };
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
@@ -43,6 +44,7 @@ use crate::patch::{
 use crate::profile::Profile;
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{SendFine, SendFlags, SendState};
+use crate::words::part_entries;
 
 pub use crate::core::ENGINE_CAPS;
 
@@ -98,6 +100,29 @@ impl HostCell for CoreCell {
 pub(super) struct EngineHost<'a> {
     pub(super) core: &'a mut Core,
     now: FaceTime,
+}
+
+impl EngineHost<'_> {
+    /// What one of this engine's texts says, by number.
+    fn said(&self, text: &str) -> Vec<crate::words::Said> {
+        if let Some(said) = self.core.history().said(text) {
+            return said.to_vec();
+        }
+        let events = self.core.events().newest(usize::MAX);
+        let mut events = events.filter(|e| e.kind.text() == text);
+        if let Some(e) = events.next() {
+            return e.kind.line().numbers();
+        }
+        let of_blocks = dante::texts(self.core);
+        if let Some(line) = of_blocks.iter().find(|l| *l == text) {
+            return line.numbers();
+        }
+        let mut states = self.core.face_device_states().iter();
+        match states.any(|s| s.text == text) {
+            true => crate::words::of_plain(text),
+            false => Vec::new(),
+        }
+    }
 }
 
 impl anyway_control_face::Host for EngineHost<'_> {
@@ -253,9 +278,21 @@ impl anyway_control_face::Host for EngineHost<'_> {
     ) -> Result<Applied, FaceRefused> {
         self.now = now.clone();
         // Its history lines and events carry who made it.
-        self.core.made_by(src.source(), |core| {
-            edit(core, &now, change, src.grant.peer)
-        })
+        let mut why = None;
+        let done = self.core.made_by(src.source(), |core| {
+            edit(core, &now, change, src.grant.peer, &mut why)
+        });
+        self.core.why_refused = why;
+        done
+    }
+
+    fn refusal(&mut self) -> Option<ReasonEntry> {
+        self.core.why_refused.take()
+    }
+
+    fn text_details(&self, texts: &[String]) -> Option<Vec<Vec<PartEntry>>> {
+        let parts = |t: &String| part_entries(&self.said(t));
+        Some(texts.iter().map(parts).collect())
     }
 
     fn take_notices(&mut self, out: &mut Vec<FaceNotice>) {
@@ -352,20 +389,75 @@ mod tests {
         let mapped: SocketAddr = "[::ffff:192.0.2.7]:50123".parse().unwrap();
         // Another host's address, no peer, refused; nothing made.
         assert_eq!(
-            edit(&mut core, &now, ask([192, 0, 2, 8]), Some(phone)),
+            edit(&mut core, &now, ask([192, 0, 2, 8]), Some(phone), &mut None),
             Err(FaceRefused::NotImplemented)
         );
         assert_eq!(
-            edit(&mut core, &now, ask([192, 0, 2, 7]), None),
+            edit(&mut core, &now, ask([192, 0, 2, 7]), None, &mut None),
             Err(FaceRefused::NotImplemented)
         );
         assert!(core.patch().sends.is_empty());
         // Its own, as IPv4 or IPv4-mapped IPv6: made.
         assert!(matches!(
-            edit(&mut core, &now, ask([192, 0, 2, 7]), Some(mapped)),
+            edit(
+                &mut core,
+                &now,
+                ask([192, 0, 2, 7]),
+                Some(mapped),
+                &mut None
+            ),
             Ok(Applied::Endpoint(_))
         ));
         assert_eq!(core.patch().sends.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A history line, an event, a device state and a refusal each have their numbers; a text that
+    /// is nobody's has none.
+    #[test]
+    fn every_kind_of_text_is_found_with_its_numbers() {
+        use anyway_control_face::Host as _;
+        let d = std::env::temp_dir().join(format!(
+            "anyway-route-texts-host-edit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&d);
+        let mut core = Core::open_with(
+            Store::at(d.join("patch.toml")),
+            None,
+            NewPatch {
+                name: "Anyway Route test".into(),
+                device: None,
+                outputs: vec!["Out 1".into()],
+                input_device: Some("Example Input".into()),
+                inputs: vec!["In 1".into(), "In 2".into()],
+                send_name: String::new(),
+                card: None,
+            },
+            SendRules::default(),
+            true,
+            0,
+            1_000,
+        );
+        core.say(1, 0, crate::entry!(Info, Engine, "receiving"));
+        core.log(
+            1,
+            0,
+            crate::event_log::Source::Engine,
+            crate::event_log::Kind::EngineStopping,
+        );
+        let now = FaceTime::mono(0);
+        let mut host = EngineHost {
+            core: &mut core,
+            now: now.clone(),
+        };
+        let texts = ["receiving", "engine stopping", "nobody said this"].map(String::from);
+        let all = host.text_details(&texts).unwrap();
+        assert_eq!(all.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 0]);
+        let none = Change::Remove(EndpointId(4_000_000));
+        assert!(host.apply(now, &ChangeSource::device(), none).is_err());
+        let why = host.refusal().unwrap();
+        assert_eq!(why.text, "no subscription or send 4000000");
+        assert!(host.refusal().is_none());
     }
 }

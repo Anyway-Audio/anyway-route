@@ -37,7 +37,18 @@ pub mod screen;
 #[rustfmt::skip]
 mod table;
 
-pub(crate) use parts::said;
+pub(crate) use parts::{of_plain, part_entries, said};
+
+/// For whoever adds sentences: what has no number yet, by its words, in the file named there.
+#[cfg(test)]
+pub(crate) fn without_number(form: &str, text: &str) {
+    if let Some(path) = std::env::var_os("ANYWAY_ROUTE_WITHOUT_NUMBER") {
+        use std::io::Write;
+        let mut file = std::fs::File::options();
+        let file = file.append(true).create(true).open(path);
+        let _ = writeln!(file.unwrap(), "{form}\t{text}");
+    }
+}
 
 use crate::entry;
 use crate::line::{self, Line};

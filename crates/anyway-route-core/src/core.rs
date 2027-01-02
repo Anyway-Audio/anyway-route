@@ -129,11 +129,54 @@ impl std::error::Error for Refused {}
 
 impl Refused {
     /// Its words, with the private parts marked where they are known.
-    fn line(&self) -> Line {
+    pub(crate) fn line(&self) -> Line {
         match self {
             Refused::Line(e) => e.line(),
-            Refused::Pinned => Line::ours(&self.to_string()).at(Level::Warn),
-            _ => entry!(Warn, Control, "{}", line::other(self)),
+            Refused::Held {
+                name,
+                played,
+                most,
+                on,
+                off,
+            } => match played {
+                true => entry!(
+                    Warn,
+                    Control,
+                    "\"{}\" is over this device's limit. This device runs {} streams and {} are on: switch {} off first",
+                    line::name(name),
+                    *most,
+                    *on,
+                    *off
+                ),
+                false => entry!(
+                    Warn,
+                    Control,
+                    "\"{}\" is over this device's limit. This device runs {} sends and {} are on: switch {} off first",
+                    line::name(name),
+                    *most,
+                    *on,
+                    *off
+                ),
+            },
+            Refused::NotSaved(why) => entry!(
+                Warn,
+                Control,
+                "the patch could not be saved: {}",
+                line::other(why)
+            ),
+            Refused::BadLeaders(why) => entry!(
+                Warn,
+                Control,
+                "the trusted-leader list is refused: {}",
+                line::other(why)
+            ),
+            // Words of ours and numbers; the address a send may not use is the asker's own.
+            Refused::Patch(_) | Refused::Pinned | Refused::CannotServe => {
+                let text = self.to_string();
+                let said = crate::words::of_plain(&text);
+                Line::ours(&text).at(Level::Warn).of(Area::Control).of_all(said)
+            }
+            Refused::NoRoom { .. } => entry!(Warn, Control, "{}", line::other(self)),
         }
     }
 }
@@ -322,6 +365,8 @@ pub struct Core {
     guards_generation: u64,
     /// The grandmasters the trusted-leader list refused lately, as the engine last read them.
     leaders_refused: Vec<String>,
+    /// Why the last change a controller asked for was refused, until it is read.
+    pub(crate) why_refused: Option<anyway_control_face::wire::ReasonEntry>,
     /// The clock's and the subscriptions' recent history, and the alerts.
     health: Health,
     /// Typed events: route changes, leader changes, alerts, start and stop.
@@ -961,6 +1006,7 @@ impl Core {
             guards_path,
             guards_generation: 0,
             leaders_refused: Vec::new(),
+            why_refused: None,
             clock_servable: true,
             health: Health::new(),
             events: EventLog::new(),
@@ -3507,7 +3553,7 @@ impl Core {
             Change::Raised(a) => {
                 let about = a.about();
                 self.say(unix_ms, about, a.line("alert: "));
-                let kind = Kind::AlertRaised { text: a.text };
+                let kind = Kind::AlertRaised { text: a.line("") };
                 self.log(unix_ms, about, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
             }
@@ -3515,7 +3561,7 @@ impl Core {
                 let about = a.about();
                 let line = a.line("alert cleared: ").at(Level::Info);
                 self.say(unix_ms, about, line);
-                let kind = Kind::AlertCleared { text: a.text };
+                let kind = Kind::AlertCleared { text: a.line("") };
                 self.log(unix_ms, about, Source::Engine, kind);
                 self.notices.push(Notice::Alerts);
             }

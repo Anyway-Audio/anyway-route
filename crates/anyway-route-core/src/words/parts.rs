@@ -9,6 +9,22 @@
 use super::table::ENGLISH;
 use super::{message, Kind, Said, MESSAGES, NAMES, NAMES_MORE};
 use crate::line::Seg;
+use anyway_control_face::wire::{DetailEntry, PartEntry};
+
+/// Numbers and details as the face carries them.
+pub(crate) fn part_entries(all: &[Said]) -> Vec<PartEntry> {
+    let detail = |d: &super::Detail| DetailEntry {
+        slot: d.slot,
+        kind: d.kind,
+        number: d.number,
+        text: d.text.clone(),
+    };
+    let part = |said: &Said| PartEntry {
+        message: said.message,
+        details: said.details.iter().map(detail).collect(),
+    };
+    all.iter().map(part).collect()
+}
 
 enum Piece {
     Text(String),
@@ -34,6 +50,28 @@ pub(crate) fn said(made: &[Seg]) -> Option<Vec<Said>> {
     }
     out.extend(sentence(&run)?);
     Some(out)
+}
+
+/// What a text says that is words of ours and whole numbers, and maybe a name after ": "; nothing
+/// where it has no number.
+pub(crate) fn of_plain(text: &str) -> Vec<Said> {
+    if let Some(one) = alone(text) {
+        return vec![one];
+    }
+    let mut made = Vec::new();
+    for run in text.split_inclusive(|c: char| !c.is_ascii_digit()) {
+        let words = run.trim_start_matches(|c: char| c.is_ascii_digit());
+        if let Ok(n) = run[..run.len() - words.len()].parse() {
+            made.push(Seg::Count(n));
+        }
+        made.push(Seg::Text(words.into()));
+    }
+    said(&made)
+        .or_else(|| {
+            let (words, other) = text.split_once(": ")?;
+            Some(vec![alone(words)?, Said::as_it_is(other)])
+        })
+        .unwrap_or_default()
 }
 
 fn flat(made: &[Seg], out: &mut Vec<Piece>) {
@@ -155,6 +193,8 @@ fn find(text: &str, values: &[&[Seg]]) -> Option<Said> {
     MESSAGES
         .iter()
         .filter(|m| m.places.len() == values.len())
+        // Most are out at their first words; the rest are written out and compared.
+        .filter(|m| begins(m.number, text))
         .find_map(|m| {
             let mut said = Said::new(m.number);
             for (slot, all) in (0u8..).zip(values) {
@@ -178,6 +218,16 @@ fn find(text: &str, values: &[&[Seg]]) -> Option<Said> {
             };
             same.then_some(said)
         })
+}
+
+fn begins(number: u16, text: &str) -> bool {
+    let of = ENGLISH.iter().find(|(n, _)| *n == number);
+    let first = of
+        .and_then(|(_, e)| e.split('{').next())
+        .unwrap_or_default();
+    let first = first.trim_start_matches(SIGNS).replace('"', "");
+    let words = first.trim_end_matches(|c: char| !c.is_alphabetic());
+    plain(text).starts_with(words)
 }
 
 /// Without the signs around it, and without the marks that a name stands in in the English.

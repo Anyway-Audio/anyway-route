@@ -720,6 +720,11 @@ AcceptDanteReceiver, SetDanteDelay and SetDanteSetUp, and raises DanteBlocks in 
 DanteLines; an engine of an earlier version answers the later methods BadMethod), their members
 at level 3. A method a class does not have answers BadMethod.
 
+AnywayDevice's class version 4 gives the other texts by number: GetTextDetails (3.19) for a history
+line, an event, a device state and the texts of the Dante output blocks, asked with the text as it
+was read, and GetRefusal (3.20) for why this session's last command was refused. The numbers are in
+`words/sent.txt`; a text without one answers no parts, and its English is shown.
+
 Every number, role, wire layout and TXT key is in the device core's register,
 anyway-control's `crates/anyway-control-face/NUMBERS.md` (constants in `src/numbers.rs`,
 `numbers.json` generated from them); a new member takes its number there first.

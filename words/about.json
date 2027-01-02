@@ -2117,5 +2117,307 @@
     "places": [
       { "name": "file", "kind": "literal", "example": "192.0.2.20" }
     ]
+  },
+  "history_a_dante_output_block_cannot_carry_a": {
+    "number": 1215,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_a_new_identity_is_taken": {
+    "number": 1216,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_a_set_was_deleted": {
+    "number": 1217,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_again": {
+    "number": 1218,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_another_engine_of_the_chain_is_to": {
+    "number": 1219,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_by_a_controller": {
+    "number": 1220,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_by_the_engine": {
+    "number": 1221,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_conflict_another_source_has_this_name_staying": {
+    "number": 1222,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_conflict_two_sources_have_this_name": {
+    "number": 1223,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_disabled": {
+    "number": 1224,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_discovery_refused": {
+    "number": 1225,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_failed_socket_closed": {
+    "number": 1226,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_found": {
+    "number": 1227,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_held_over_this_devices_limit": {
+    "number": 1228,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_it_is_the_unit_it_was_known": {
+    "number": 1229,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_its_own_device_sends_now_going_back": {
+    "number": 1230,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_joining_the_last_known_description": {
+    "number": 1231,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_missing": {
+    "number": 1232,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_missing_not_announced_yet_still_looking": {
+    "number": 1233,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_engine_found_here_has_that_id": {
+    "number": 1234,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_input_device": {
+    "number": 1235,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_other_source_has_this_name": {
+    "number": 1236,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_output_device": {
+    "number": 1237,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_no_outputs": {
+    "number": 1238,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_off_the_streams_clock": {
+    "number": 1239,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_packets_are_failing_to_leave": {
+    "number": 1240,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_packets_leave_again": {
+    "number": 1241,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_path_2_down": {
+    "number": 1242,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_receiving": {
+    "number": 1243,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_second_path_not_played_its_description_cannot": {
+    "number": 1244,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_second_path_removed": {
+    "number": 1245,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_sending_again": {
+    "number": 1246,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_dante_output_blocks_here_were_kept": {
+    "number": 1247,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_ptp_clock_stepped_resynchronising": {
+    "number": 1248,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_has_a_wired_network_or": {
+    "number": 1249,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_has_an_input_device_or": {
+    "number": 1250,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_has_no_input_device_to": {
+    "number": 1251,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_device_needs_a_wired_network_to": {
+    "number": 1252,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_engine_serves_as_the_ptp_leader": {
+    "number": 1253,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_new_unit_is_accepted": {
+    "number": 1254,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_order_names_a_block_twice_or": {
+    "number": 1255,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_patch_file_is_being_saved_again": {
+    "number": 1256,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_patch_file_is_not_written_in": {
+    "number": 1257,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_sound_card_is_now_the_hardware": {
+    "number": 1258,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_speakers_have_outputs_of_their_own": {
+    "number": 1259,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_the_virtual_card_has_no_input_so": {
+    "number": 1260,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_there_is_room_for_its_audio_now": {
+    "number": 1261,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_this_computer_is_silent_from_now_on": {
+    "number": 1262,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_this_computer_is_to_play_in_its": {
+    "number": 1263,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_timed_by_ptp": {
+    "number": 1264,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_timed_by_the_streams_clock": {
+    "number": 1265,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "history_waiting_for_a_ptp_clock": {
+    "number": 1266,
+    "note": "A line of the history: what happened to a stream, a send or the engine just now.",
+    "places": []
+  },
+  "event_engine_started": {
+    "number": 1267,
+    "note": "An event.",
+    "places": [
+      { "name": "version", "kind": "literal", "example": "192.0.2.20" }
+    ]
+  },
+  "event_alert": {
+    "number": 1268,
+    "note": "The first word of an event; the alert stands after it as sentences of its own.",
+    "places": []
+  },
+  "event_alert_cleared": {
+    "number": 1269,
+    "note": "The first words of an event; the alert that ended stands after it as sentences of its own.",
+    "places": []
+  },
+  "refused_over_limit_streams": {
+    "number": 1270,
+    "note": "Why a change was refused.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "on", "kind": "count", "example": 3 },
+      { "name": "off", "kind": "count", "example": 3 }
+    ]
+  },
+  "refused_over_limit_sends": {
+    "number": 1271,
+    "note": "Why a change was refused.",
+    "places": [
+      { "name": "name", "kind": "name", "example": "Stage box" },
+      { "name": "most", "kind": "count", "example": 3 },
+      { "name": "on", "kind": "count", "example": 3 },
+      { "name": "off", "kind": "count", "example": 3 }
+    ]
+  },
+  "event_engine_stopping": {
+    "number": 1272,
+    "note": "An event.",
+    "places": []
   }
 }

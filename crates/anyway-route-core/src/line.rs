@@ -235,10 +235,28 @@ impl Line {
         self
     }
 
+    /// The line of these sentences; of words without a number where there are none.
+    pub(crate) fn of_all(mut self, said: Vec<crate::words::Said>) -> Line {
+        if !said.is_empty() {
+            self.made = said.into_iter().map(Seg::Said).collect();
+        }
+        self
+    }
+
     /// The numbers and details of what it says, sentence by sentence; None where a part of it has
     /// no number (`words/`).
     pub fn said(&self) -> Option<Vec<crate::words::Said>> {
         crate::words::said(&self.made)
+    }
+
+    /// The same, and nothing where a part of it has no number: the English alone is shown then.
+    pub fn numbers(&self) -> Vec<crate::words::Said> {
+        let said = self.said().unwrap_or_default();
+        #[cfg(test)]
+        if said.is_empty() && !self.text.is_empty() {
+            crate::words::without_number(self.form.1, &self.text);
+        }
+        said
     }
 
     pub fn as_str(&self) -> &str {

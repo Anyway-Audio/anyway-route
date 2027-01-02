@@ -235,20 +235,10 @@ pub fn alert_entry(a: &Alert) -> AlertEntry {
 /// What an alert says, as numbers and details (`words/`). The face leaves out an entry over its
 /// bounds: a controller then shows the English.
 pub fn alert_details(a: &Alert) -> AlertDetailsEntry {
-    let detail = |d: &crate::words::Detail| DetailEntry {
-        slot: d.slot,
-        kind: d.kind,
-        number: d.number,
-        text: d.text.clone(),
-    };
-    let part = |said: &crate::words::Said| PartEntry {
-        message: said.message,
-        details: said.details.iter().map(detail).collect(),
-    };
     AlertDetailsEntry {
         seq: a.seq,
         text: a.text.clone(),
-        parts: a.parts.iter().map(part).collect(),
+        parts: part_entries(&a.parts),
     }
 }
 

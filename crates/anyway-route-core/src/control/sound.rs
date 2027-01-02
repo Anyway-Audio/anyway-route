@@ -9,7 +9,7 @@ use anyway_control_device::{Device, Handle};
 use anyway_control_face::{Applied, EndpointId, Latency, Refused as FaceRefused, SendAt};
 use anyway_control_net::device::DeviceHandle;
 
-use super::host::{refused, CoreCell};
+use super::host::CoreCell;
 use crate::core::identify::ENDS_AFTER_MS;
 use crate::core::AddressTaken;
 use crate::core::{lock, Core, Shared};
@@ -36,6 +36,7 @@ pub(super) fn set_delay(
     unix_ms: u64,
     id: u32,
     us: u32,
+    refused: &mut impl FnMut(crate::core::Refused) -> FaceRefused,
 ) -> Result<Applied, FaceRefused> {
     let chosen = (us != 0).then_some(us);
     if chosen.is_some_and(|us| !DELAY_US.contains(&us)) {
@@ -55,6 +56,7 @@ pub(super) fn set_send_address(
     unix_ms: u64,
     id: u32,
     at: SendAt,
+    refused: &mut impl FnMut(crate::core::Refused) -> FaceRefused,
 ) -> Result<Applied, FaceRefused> {
     match core.set_send_address(now_ms, unix_ms, id, at.group, at.port) {
         Ok(Ok(())) => Ok(Applied::Done),
