@@ -233,13 +233,7 @@ impl Kind {
                         p,
                         from
                     ),
-                    None => entry!(
-                        Info,
-                        Clock,
-                        "clock role set to {} (by quality), was {}",
-                        to_words,
-                        from
-                    ),
+                    None => entry!(Info, Clock, "clock role set to {}, was {}", to_words, from),
                 }
             }
             Kind::AlertRaised { text } => entry!(Info, Engine, "alert: {}", text),

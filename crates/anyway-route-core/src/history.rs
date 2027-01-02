@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn a_line_carries_who_made_it_and_its_time() {
         let mut h = History::new(None);
-        h.add(1_700_000_000_123, 0, "by the engine");
+        h.add(1_700_000_000_123, 0, "by the engine".to_string());
         let who = Source {
             kind: 3,
             principal: "00112233aabbccdd".into(),
@@ -373,7 +373,7 @@ mod tests {
             peer: "192.0.2.9:50000".into(),
         };
         h.set_source(who.clone());
-        h.add(1_700_000_000_456, 4, "by a controller");
+        h.add(1_700_000_000_456, 4, "by a controller".to_string());
         h.set_source(Source::device());
         let lines: Vec<_> = h.ring().lines().collect();
         assert_eq!(lines[0].source, Source::device());

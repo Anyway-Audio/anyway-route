@@ -253,8 +253,8 @@ impl Line {
     pub fn numbers(&self) -> Vec<crate::words::Said> {
         let said = self.said().unwrap_or_default();
         #[cfg(test)]
-        if said.is_empty() && !self.text.is_empty() {
-            crate::words::without_number(self.form.1, &self.text);
+        if !self.text.is_empty() && (said.is_empty() || matches!(self.made[..], [Seg::Other(_)])) {
+            crate::words::without_number(&self.made, &self.text);
         }
         said
     }

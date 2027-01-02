@@ -472,8 +472,9 @@ fn what_was_taken_away_stays_said_and_can_be_had_back() {
     let both = |r: &Rig| {
         let said = r.alert(AlertKind::LinesTakenAway).unwrap_or_default();
         for part in [
-            "Amp 1 removed",
-            "Amp 2 removed",
+            "Amp 1",
+            "Amp 2",
+            "removed, by ",
             "stop Anyway Route here and copy dante.toml.before over dante.toml",
         ] {
             assert!(said.contains(part), "{said}");
@@ -542,7 +543,7 @@ fn two_versions_that_say_the_same_are_not_said() {
     r.run(1_000);
     let said = r.alert(AlertKind::LineVersions).unwrap();
     assert!(
-        said.contains("another computer chose Theirs channel 1"),
+        said.contains("the other version: Theirs channel 1"),
         "{said}"
     );
 }

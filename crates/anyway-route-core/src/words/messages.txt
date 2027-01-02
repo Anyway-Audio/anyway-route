@@ -566,11 +566,12 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   Card is not here
   note: Card: the virtual sound card of Anyway Route.
 
-1095 alert_spare_back
-  0 output: 1 name
-  {output}, and the first one is back
-  Stage box, and the first one is back
-  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+1095 alert_was_device_at
+  0 device: 2 literal
+  1 address: 2 literal
+  was device {device} at {address}
+  was device 192.0.2.20 at 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
 1096 alert_profile_no_room
   0 streams: 1 name, a list
@@ -640,16 +641,17 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   not sent: Stage box, Truck and 3 more (it sends 3: switch off or remove 3 for them to be sent)
   note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
 
-1105 alert_profile_ordinary
-  or start it with --profile ordinary
-  or start it with --profile ordinary
-  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+1105 alert_was_device
+  0 device: 2 literal
+  was device {device}
+  was device 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1106 alert_more
-  0 more: 3 count
-  and {more} more
-  and 3 more
-  note: More of the same is not named.
+1106 alert_device
+  0 device: 2 literal
+  device {device}
+  device 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
 1107 alert_why_same_route
   0 stream: 1 name
@@ -696,10 +698,12 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   device 192.0.2.20 at 192.0.2.20
   note: A device by its ID.
 
-1114 alert_unit_was
-  was
-  was
-  note: Stands between two devices: the one that plays now, and the one of before.
+1114 alert_was_a_unit_with_no_known_id
+  0 address: 2 literal
+  1 session: 2 literal
+  was a unit with no known ID at {address}, session {session}
+  was a unit with no known ID at 192.0.2.20, session 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
 1115 alert_channel
   0 channel: 3 count
@@ -1017,16 +1021,17 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   the Dante output blocks are made by rules 3, which this version does not know: it sends none
   note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
 
-1166 alert_lines_elsewhere
-  0 computer: 1 name
-  {computer} sends to the Dante devices
-  Stage box sends to the Dante devices
-  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+1166 alert_was_a_unit_with_no_known_id_2
+  0 address: 2 literal
+  was a unit with no known ID at {address}
+  was a unit with no known ID at 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1167 alert_lines_unheard
-  and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
-  and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
-  note: A reason in an alert, after its headline. What stands in the places is named by people, or is an address.
+1167 alert_was_a_unit_with_no_known_id_3
+  0 session: 2 literal
+  was a unit with no known ID, session {session}
+  was a unit with no known ID, session 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
 1168 alert_lines_old_copy
   0 computer: 1 name
@@ -1101,22 +1106,22 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   192.0.2.20 is version 3, written by a newer Anyway Route: no Dante output block is sent, and none can be changed
   note: A file.
 
-1179 alert_line_removed
-  0 blocks: 1 name, a list
-  {blocks} removed
-  Stage box, Truck removed
-  note: Dante output blocks.
+1179 alert_a_unit_with_no_known_id_session
+  0 session: 2 literal
+  a unit with no known ID, session {session}
+  a unit with no known ID, session 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1180 alert_lines_by_document
-  0 computer: 1 name
-  by a document from {computer}
-  by a document from Stage box
-  note: After "removed": another computer's list of the blocks was newer.
+1180 alert_a_unit_with_no_known_id_at
+  0 address: 2 literal
+  a unit with no known ID at {address}
+  a unit with no known ID at 192.0.2.20
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1181 alert_lines_by_another
-  by a document from another computer
-  by a document from another computer
-  note: After "removed": another computer's list of the blocks was newer.
+1181 alert_a_unit_with_no_known_id
+  a unit with no known ID
+  a unit with no known ID
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
 1182 alert_line_on
   0 blocks: 1 name, a list
@@ -1136,10 +1141,10 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   If it is the right one, press It is the right one at the block, in Dante out; if not, route the right one
   note: What to do. "It is the right one" is a button, "Dante out" a tab.
 
-1185 alert_lines_other_id
-  by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
-  by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
-  note: After "Rack sends to the Dante devices".
+1185 alert_was_a_unit_with_no_known_id_4
+  was a unit with no known ID
+  was a unit with no known ID
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
 1186 alert_clocks
   0 clocks: 2 literal, a list
@@ -1187,55 +1192,55 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   after a restart another one of the same name may be taken for one of them
   note: Devices of one name.
 
-1193 alert_order_two
-  0 ours: 1 name, a list
-  1 by: 1 name
-  2 theirs: 1 name, a list
-  the order of blocks was changed on two computers while they were apart. It is {ours}; {by} chose {theirs}. Choose again
-  the order of blocks was changed on two computers while they were apart. It is Stage box, Truck; Stage box chose Stage box, Truck. Choose again
-  note: Names of blocks in two orders, and of the other computer.
+1193 alert_more_not_listed
+  0 more: 3 count
+  {more} more not listed
+  3 more not listed
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1194 alert_order_overtaken
-  0 before: 1 name, a list
-  1 steps: 3 count
-  2 now: 1 name, a list
-  the order of blocks was {before} here; a document more than {steps} changes ahead came, and it is {now} now. Look whether that is right, and choose again
-  the order of blocks was Stage box, Truck here; a document more than 3 changes ahead came, and it is Stage box, Truck now. Look whether that is right, and choose again
-  note: Names of blocks in two orders.
+1194 alert_profile_ordinary_raises_these_limits
+  --profile ordinary raises these limits
+  --profile ordinary raises these limits
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1195 alert_line_changed_twice
-  0 block: 1 name
-  {block} was changed on two engines while they were apart. It carries
-  Stage box was changed on two engines while they were apart. It carries
-  note: What it carries follows.
+1195 alert_the_first_one_is_back
+  0 name: 1 name
+  {name}, and the first one is back
+  Stage box, and the first one is back
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1196 alert_line_chose
+1196 alert_sends_to_the_dante_devices_and_nothing
   0 computer: 1 name
-  {computer} chose
-  Stage box chose
-  note: What the other computer chose follows.
+  {computer} sends to the Dante devices, and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
+  Stage box sends to the Dante devices, and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1197 alert_line_another_chose
-  another computer chose
-  another computer chose
-  note: What the other computer chose follows.
-
-1198 alert_line_settle
-  Route any channel of it again, as it should be, to settle it
-  Route any channel of it again, as it should be, to settle it
-  note: What to do.
-
-1199 alert_lines_by_document_at
+1197 alert_sends_to_the_dante_devices_and_it
   0 computer: 1 name
-  1 address: 2 literal
-  by a document from {computer} from {address}
-  by a document from Stage box from 192.0.2.20
-  note: After "removed": another computer's list of the blocks was newer.
+  {computer} sends to the Dante devices, and it is not heard on the network: switch it on, or add this engine under Engines, in Dante out on the page
+  Stage box sends to the Dante devices, and it is not heard on the network: switch it on, or add this engine under Engines, in Dante out on the page
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
 
-1200 alert_lines_by_others
-  by another computer's document
-  by another computer's document
-  note: After "removed": another computer's list of the blocks was newer.
+1198 alert_sends_to_the_dante_devices_by_that
+  0 computer: 1 name
+  {computer} sends to the Dante devices, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
+  Stage box sends to the Dante devices, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
+  note: A reason in an alert or a line of the history. What stands in the places is named by people, or is an address.
+
+1199 alert_removed_by_a_document_from
+  0 blocks: 1 name, a list
+  1 computer: 1 name
+  {blocks} removed, by a document from {computer}
+  Stage box, Truck removed, by a document from Stage box
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
+
+1200 alert_and_more_removed_by_a_document_from
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  2 computer: 1 name
+  {blocks} and {more} more removed, by a document from {computer}
+  Stage box, Truck and 3 more removed, by a document from Stage box
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
 
 1201 alert_unit_untold
   0 address: 2 literal
@@ -1333,25 +1338,33 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   a set was deleted
   note: A line of the history: what happened to a stream, a send or the engine just now.
 
-1218 history_again
-  again
-  again
-  note: A line of the history: what happened to a stream, a send or the engine just now.
+1218 alert_removed_by_a_document_from_from
+  0 blocks: 1 name, a list
+  1 computer: 1 name
+  2 address: 2 literal
+  {blocks} removed, by a document from {computer} from {address}
+  Stage box, Truck removed, by a document from Stage box from 192.0.2.20
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
 
 1219 history_another_engine_of_the_chain_is_to
   another engine of the chain is to send it: this one stands by
   another engine of the chain is to send it: this one stands by
   note: A line of the history: what happened to a stream, a send or the engine just now.
 
-1220 history_by_a_controller
-  by a controller
-  by a controller
-  note: A line of the history: what happened to a stream, a send or the engine just now.
+1220 alert_and_more_removed_by_a_document_from_2
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  2 computer: 1 name
+  3 address: 2 literal
+  {blocks} and {more} more removed, by a document from {computer} from {address}
+  Stage box, Truck and 3 more removed, by a document from Stage box from 192.0.2.20
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
 
-1221 history_by_the_engine
-  by the engine
-  by the engine
-  note: A line of the history: what happened to a stream, a send or the engine just now.
+1221 alert_removed_by_a_document_from_another_computer
+  0 blocks: 1 name, a list
+  {blocks} removed, by a document from another computer
+  Stage box, Truck removed, by a document from another computer
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
 
 1222 history_conflict_another_source_has_this_name_staying
   conflict: another source has this name; staying with the stream received
@@ -1616,3 +1629,3383 @@ most 1.5 of them off, and is meant to be shown with one decimal.
   engine stopping
   engine stopping
   note: An event.
+
+1273 alert_and_more_removed_by_a_document_from_3
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  {blocks} and {more} more removed, by a document from another computer
+  Stage box, Truck and 3 more removed, by a document from another computer
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
+
+1274 alert_removed_by_another_computers_document
+  0 blocks: 1 name, a list
+  {blocks} removed, by another computer's document
+  Stage box, Truck removed, by another computer's document
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
+
+1275 alert_and_more_removed_by_another_computers_document
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  {blocks} and {more} more removed, by another computer's document
+  Stage box, Truck and 3 more removed, by another computer's document
+  note: Dante output blocks that another computer's list of them, which was newer, took away.
+
+1276 alert_was_changed_on_two_engines_while_they
+  0 block: 1 name
+  {block} was changed on two engines while they were apart
+  Stage box was changed on two engines while they were apart
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1277 alert_channel_channel_the_other_version_channel
+  0 channel: 3 count
+  1 source: 1 name
+  2 its: 3 count
+  3 other: 1 name
+  4 others: 3 count
+  channel {channel}: {source} channel {its}; the other version: {other} channel {others}
+  channel 3: Stage box channel 3; the other version: Stage box channel 3
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1278 alert_channel_nothing_the_other_version_channel
+  0 channel: 3 count
+  1 other: 1 name
+  2 others: 3 count
+  channel {channel}: nothing; the other version: {other} channel {others}
+  channel 3: nothing; the other version: Stage box channel 3
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1279 alert_channel_channel_the_other_version_nothing
+  0 channel: 3 count
+  1 source: 1 name
+  2 its: 3 count
+  channel {channel}: {source} channel {its}; the other version: nothing
+  channel 3: Stage box channel 3; the other version: nothing
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1280 alert_the_two_carry_the_same_and_differ
+  The two carry the same, and differ in name, labels, home or delay
+  The two carry the same, and differ in name, labels, home or delay
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1281 alert_the_other_version_is_from
+  0 computer: 1 name
+  The other version is from {computer}
+  The other version is from Stage box
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1282 alert_the_other_version_is_from_another_computer
+  The other version is from another computer
+  The other version is from another computer
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1283 alert_the_other_version_is_from_this_computer
+  The other version is from this computer
+  The other version is from this computer
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1284 alert_route_any_channel_of_it_again_as
+  Route any channel of it again, as it should be, to settle it
+  Route any channel of it again, as it should be, to settle it
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1285 alert_who_carries_the_dante_output_blocks_was
+  0 computer: 1 name
+  who carries the Dante output blocks was changed on two engines while they were apart. It is {computer}
+  who carries the Dante output blocks was changed on two engines while they were apart. It is Stage box
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1286 alert_the_other_version
+  0 names: 1 name, a list
+  The other version: {names}
+  The other version: Stage box, Truck
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1287 alert_choose_again
+  Choose again
+  Choose again
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1288 alert_the_order_of_blocks_was_changed_on
+  the order of blocks was changed on two computers while they were apart
+  the order of blocks was changed on two computers while they were apart
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1289 alert_in_use
+  0 blocks: 1 name, a list
+  In use: {blocks}
+  In use: Stage box, Truck
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1290 alert_in_use_and_more
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  In use: {blocks} and {more} more
+  In use: Stage box, Truck and 3 more
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1291 alert_the_other_version_and_more
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  The other version: {blocks} and {more} more
+  The other version: Stage box, Truck and 3 more
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1292 alert_in_use_none_named
+  In use: none named
+  In use: none named
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1293 alert_the_other_version_none_named
+  The other version: none named
+  The other version: none named
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1294 alert_was_changed_here_and_a_document_more
+  0 block: 1 name
+  1 changes: 3 count
+  {block} was changed here, and a document more than {changes} changes ahead came in its place
+  Stage box was changed here, and a document more than 3 changes ahead came in its place
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1295 alert_the_order_of_blocks_was_changed_here
+  0 changes: 3 count
+  the order of blocks was changed here, and a document more than {changes} changes ahead came in its place
+  the order of blocks was changed here, and a document more than 3 changes ahead came in its place
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1296 alert_was_to_carry_the_dante_output_blocks
+  0 computer: 1 name
+  1 changes: 3 count
+  2 now: 1 name
+  {computer} was to carry the Dante output blocks, as chosen here; a document more than {changes} changes ahead came, and it is {now} now. Look whether that is right, and choose again
+  Stage box was to carry the Dante output blocks, as chosen here; a document more than 3 changes ahead came, and it is Stage box now. Look whether that is right, and choose again
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1297 alert_look_whether_that_is_right_and_route
+  Look whether that is right, and route any channel of it again
+  Look whether that is right, and route any channel of it again
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1298 alert_look_whether_that_is_right_and_choose
+  Look whether that is right, and choose again
+  Look whether that is right, and choose again
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1299 alert_channel_channel_was_channel
+  0 block: 1 name
+  1 channel: 3 count
+  2 source: 1 name
+  3 its: 3 count
+  4 was: 1 name
+  5 before: 3 count
+  {block} channel {channel}: {source} channel {its}, was {was} channel {before}
+  Stage box channel 3: Stage box channel 3, was Stage box channel 3
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1300 alert_channel_channel_was_nothing
+  0 block: 1 name
+  1 channel: 3 count
+  2 source: 1 name
+  3 its: 3 count
+  {block} channel {channel}: {source} channel {its}, was nothing
+  Stage box channel 3: Stage box channel 3, was nothing
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1301 alert_channel_nothing_was_channel
+  0 block: 1 name
+  1 channel: 3 count
+  2 was: 1 name
+  3 before: 3 count
+  {block} channel {channel}: nothing, was {was} channel {before}
+  Stage box channel 3: nothing, was Stage box channel 3
+  note: Two versions of the same settings, made on two computers that were apart. The sentences stand one after another.
+
+1302 alert_is_missing
+  0 file: 2 literal
+  {file} is missing
+  192.0.2.20 is missing
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1303 alert_is_bytes_larger_than_a_patch_file
+  0 file: 2 literal
+  1 bytes: 3 count
+  2 most: 3 count
+  {file} is {bytes} bytes, larger than a patch file can be ({most} bytes): it is not read
+  192.0.2.20 is 3 bytes, larger than a patch file can be (3 bytes): it is not read
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1304 alert_cannot_read
+  0 file: 2 literal
+  1 why: 2 literal
+  cannot read {file}: {why}
+  cannot read 192.0.2.20: 192.0.2.20
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1305 alert_cannot_parse
+  0 file: 2 literal
+  1 why: 2 literal
+  cannot parse {file}: {why}
+  cannot parse 192.0.2.20: 192.0.2.20
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1306 alert_and_cannot_parse
+  0 file: 2 literal
+  1 why: 2 literal
+  and cannot parse {file}: {why}
+  and cannot parse 192.0.2.20: 192.0.2.20
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1307 alert_and_cannot_read
+  0 file: 2 literal
+  1 why: 2 literal
+  and cannot read {file}: {why}
+  and cannot read 192.0.2.20: 192.0.2.20
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1308 alert_contradicts_itself
+  0 file: 2 literal
+  1 why: 2 literal
+  {file} contradicts itself: {why}
+  192.0.2.20 contradicts itself: 192.0.2.20
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1309 alert_is_version_newer_than_this_program_understands
+  0 file: 2 literal
+  1 version: 3 count
+  2 newest: 3 count
+  {file} is version {version}, newer than this program understands ({newest})
+  192.0.2.20 is version 3, newer than this program understands (3)
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1310 alert_says_version_but_has_a_checksum_line
+  0 file: 2 literal
+  1 version: 3 count
+  {file} says version {version} but has a checksum line that cannot be read: edited by hand, or damaged
+  192.0.2.20 says version 3 but has a checksum line that cannot be read: edited by hand, or damaged
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1311 alert_says_version_but_does_not_match_its
+  0 file: 2 literal
+  1 version: 3 count
+  2 sum: 2 literal
+  3 line: 2 literal
+  {file} says version {version} but does not match its checksum line (crc32 {sum}, the line says {line}): edited by hand without removing the line, or damaged
+  192.0.2.20 says version 3 but does not match its checksum line (crc32 192.0.2.20, the line says 192.0.2.20): edited by hand without removing the line, or damaged
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1312 alert_has_a_checksum_line_that_cannot_be
+  0 file: 2 literal
+  {file} has a checksum line that cannot be read: edited by hand, or damaged
+  192.0.2.20 has a checksum line that cannot be read: edited by hand, or damaged
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1313 alert_does_not_match_its_checksum_line_crc32
+  0 file: 2 literal
+  1 sum: 2 literal
+  2 line: 2 literal
+  {file} does not match its checksum line (crc32 {sum}, the line says {line}): edited by hand without removing the line, or damaged
+  192.0.2.20 does not match its checksum line (crc32 192.0.2.20, the line says 192.0.2.20): edited by hand without removing the line, or damaged
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1314 alert_it_could_not_be_set_aside_so
+  it could not be set aside, so changes are refused
+  it could not be set aside, so changes are refused
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1315 alert_nothing_is_written_in_this_mode
+  nothing is written in this mode
+  nothing is written in this mode
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1316 alert_the_file_is_not_damaged_it_may
+  the file is not damaged (it may be a newer program's), so it is left alone
+  the file is not damaged (it may be a newer program's), so it is left alone
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1317 alert_damaged_copies_are_kept_already_remove_them
+  0 most: 3 count
+  {most} damaged copies are kept already; remove them to let one more be kept
+  3 damaged copies are kept already; remove them to let one more be kept
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1318 alert_the_patch_file_could_not_be_read
+  the patch file could not be read, so it is left alone
+  the patch file could not be read, so it is left alone
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1319 alert_it_would_not_be_read_again_the
+  0 why: 2 literal
+  it would not be read again ({why}); the last good file is kept
+  it would not be read again (192.0.2.20); the last good file is kept
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1320 alert_is_larger_than_bytes
+  0 file: 2 literal
+  1 bytes: 3 count
+  {file} is larger than {bytes} bytes
+  192.0.2.20 is larger than 3 bytes
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1321 alert_has_another_address_or_session_for
+  0 file: 2 literal
+  1 line: 1 name
+  {file} has another address or session for {line}
+  192.0.2.20 has another address or session for Stage box
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1322 alert_could_not_be_written
+  0 file: 2 literal
+  1 why: 2 literal
+  {file} could not be written: {why}
+  192.0.2.20 could not be written: 192.0.2.20
+  note: Why a file is not read, is not written, or is read as it is. "why" is the system's or the file reader's own text.
+
+1323 alert_says_domain_this_engine_stays_on_ptp
+  0 system: 1 name
+  1 domain: 3 count
+  2 ours: 3 count
+  {system} says domain {domain}; this engine stays on {ours} (--ptp-domain)
+  Stage box says domain 3; this engine stays on 3 (--ptp-domain)
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1324 alert_asks_for_a_heartbeat_only_every_s
+  0 system: 1 name
+  1 interval: 3 count
+  {system} asks for a heartbeat only every {interval} s, and a registry may drop the engine in between. Once one has, the engine sends one every 5 s
+  Stage box asks for a heartbeat only every 3 s, and a registry may drop the engine in between. Once one has, the engine sends one every 5 s
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1325 alert_now_before_the_engine_may_have_been
+  0 system: 1 name
+  1 before: 1 name
+  now {system}, before {before}. The engine may have been moved; its routes and sends are as they were
+  now Stage box, before Stage box. The engine may have been moved; its routes and sends are as they were
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1326 alert_the_registry_refuses_this_engine
+  0 registry: 2 literal
+  1 status: 3 count
+  the registry {registry} refuses this engine ({status})
+  the registry 192.0.2.20 refuses this engine (3)
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1327 alert_the_registry_refuses_of_entries
+  0 registry: 2 literal
+  1 many: 3 count
+  2 all: 3 count
+  3 entries: 1 name, a list
+  4 status: 2 literal
+  the registry {registry} refuses {many} of {all} entries: {entries} ({status})
+  the registry 192.0.2.20 refuses 3 of 3 entries: Stage box, Truck (192.0.2.20)
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1328 alert_the_registry_refuses_of_entries_and_more
+  0 registry: 2 literal
+  1 many: 3 count
+  2 all: 3 count
+  3 entries: 1 name, a list
+  4 more: 3 count
+  5 status: 2 literal
+  the registry {registry} refuses {many} of {all} entries: {entries} and {more} more ({status})
+  the registry 192.0.2.20 refuses 3 of 3 entries: Stage box, Truck and 3 more (192.0.2.20)
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1329 alert_controllers_there_do_not_see_it
+  Controllers there do not see it
+  Controllers there do not see it
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1330 alert_controllers_there_see_it_as_it_was
+  Controllers there see it as it was before
+  Controllers there see it as it was before
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1331 alert_controllers_there_do_not_see_them
+  Controllers there do not see them
+  Controllers there do not see them
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1332 alert_controllers_there_see_them_as_they_were
+  Controllers there see them as they were before
+  Controllers there see them as they were before
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1333 alert_controllers_there_do_not_see_them_or
+  Controllers there do not see them, or see them as they were before
+  Controllers there do not see them, or see them as they were before
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1334 alert_the_registrys_own_log_says_why
+  The registry's own log says why
+  The registry's own log says why
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1335 alert_the_engine_is_registered_with_now_and
+  0 registry: 2 literal
+  The engine is registered with {registry} now, and has not sent it there either
+  The engine is registered with 192.0.2.20 now, and has not sent it there either
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1336 alert_the_engine_is_registered_with_now_and_2
+  0 registry: 2 literal
+  The engine is registered with {registry} now, and has not sent them there either
+  The engine is registered with 192.0.2.20 now, and has not sent them there either
+  note: What the NMOS system or registry on the network says. NMOS, heartbeat and registry are its own words.
+
+1337 alert_leads_too
+  0 clock: 1 name
+  {clock} leads too
+  Stage box leads too
+  note: Two networks joined by this computer.
+
+1338 alert_says_it_leads_and_gives_no_time
+  0 clock: 1 name
+  {clock} says it leads, and gives no time
+  Stage box says it leads, and gives no time
+  note: Two networks joined by this computer.
+
+1339 history_a_name_has_no_control_characters
+  a name has no control characters
+  a name has no control characters
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1340 history_a_name_has_at_most_characters
+  0 most: 3 count
+  a name has at most {most} characters
+  a name has at most 3 characters
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1341 history_a_network_needs_a_name
+  a network needs a name
+  a network needs a name
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1342 history_it_is_brought_over_already
+  it is brought over already
+  it is brought over already
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1343 history_no_such_stream
+  no such stream
+  no such stream
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1344 history_not_one_device_sends_a_stream_of
+  not one device sends a stream of this name
+  not one device sends a stream of this name
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1345 history_the_files_of_this_engine_are_fixed
+  The files of this engine are fixed
+  The files of this engine are fixed
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1346 history_the_order_is_too_long
+  the order is too long
+  the order is too long
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1347 history_the_two_networks_need_different_names
+  the two networks need different names
+  the two networks need different names
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1348 history_the_two_times_are_further_apart_now
+  the two times are further apart now than was shown: look again
+  the two times are further apart now than was shown: look again
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1349 history_this_is_not_asked_any_more
+  this is not asked any more
+  this is not asked any more
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1350 history_too_many_streams_are_kept_remove_one
+  too many streams are kept: remove one first
+  too many streams are kept: remove one first
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1351 history_two_networks_are_joined_already
+  two networks are joined already
+  two networks are joined already
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1352 history_of_in_use
+  0 used: 3 count
+  1 most: 3 count
+  {used} of {most} in use
+  3 of 3 in use
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1353 history_the_stream_has_channels
+  0 channels: 3 count
+  the stream has {channels} channels
+  the stream has 3 channels
+  note: Why what was asked for on the screen Join two networks is refused.
+
+1354 refused_the_name_is_longer_than_bytes
+  0 most: 3 count
+  the name is longer than {most} bytes
+  the name is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1355 refused_the_name_holds_a_control_character
+  the name holds a control character
+  the name holds a control character
+  note: Why a change somebody asked for was refused.
+
+1356 refused_the_label_is_longer_than_bytes
+  0 most: 3 count
+  the label is longer than {most} bytes
+  the label is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1357 refused_the_label_holds_a_control_character
+  the label holds a control character
+  the label holds a control character
+  note: Why a change somebody asked for was refused.
+
+1358 refused_the_identity_is_longer_than_bytes
+  0 most: 3 count
+  the identity is longer than {most} bytes
+  the identity is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1359 refused_the_identity_holds_a_control_character
+  the identity holds a control character
+  the identity holds a control character
+  note: Why a change somebody asked for was refused.
+
+1360 refused_the_stream_is_longer_than_bytes
+  0 most: 3 count
+  the stream is longer than {most} bytes
+  the stream is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1361 refused_the_stream_holds_a_control_character
+  the stream holds a control character
+  the stream holds a control character
+  note: Why a change somebody asked for was refused.
+
+1362 refused_the_output_is_longer_than_bytes
+  0 most: 3 count
+  the output is longer than {most} bytes
+  the output is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1363 refused_the_output_holds_a_control_character
+  the output holds a control character
+  the output holds a control character
+  note: Why a change somebody asked for was refused.
+
+1364 refused_the_input_is_longer_than_bytes
+  0 most: 3 count
+  the input is longer than {most} bytes
+  the input is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1365 refused_the_input_holds_a_control_character
+  the input holds a control character
+  the input holds a control character
+  note: Why a change somebody asked for was refused.
+
+1366 refused_the_device_is_longer_than_bytes
+  0 most: 3 count
+  the device is longer than {most} bytes
+  the device is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1367 refused_the_device_holds_a_control_character
+  the device holds a control character
+  the device holds a control character
+  note: Why a change somebody asked for was refused.
+
+1368 refused_the_unit_is_longer_than_bytes
+  0 most: 3 count
+  the unit is longer than {most} bytes
+  the unit is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1369 refused_the_unit_holds_a_control_character
+  the unit holds a control character
+  the unit holds a control character
+  note: Why a change somebody asked for was refused.
+
+1370 refused_the_model_is_longer_than_bytes
+  0 most: 3 count
+  the model is longer than {most} bytes
+  the model is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1371 refused_the_model_holds_a_control_character
+  the model holds a control character
+  the model holds a control character
+  note: Why a change somebody asked for was refused.
+
+1372 refused_the_id_is_longer_than_bytes
+  0 most: 3 count
+  the id is longer than {most} bytes
+  the id is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1373 refused_the_id_holds_a_control_character
+  the id holds a control character
+  the id holds a control character
+  note: Why a change somebody asked for was refused.
+
+1374 refused_the_encoding_is_longer_than_bytes
+  0 most: 3 count
+  the encoding is longer than {most} bytes
+  the encoding is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1375 refused_the_encoding_holds_a_control_character
+  the encoding holds a control character
+  the encoding holds a control character
+  note: Why a change somebody asked for was refused.
+
+1376 refused_the_input_device_is_longer_than_bytes
+  0 most: 3 count
+  the input device is longer than {most} bytes
+  the input device is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1377 refused_the_input_device_holds_a_control_character
+  the input device holds a control character
+  the input device holds a control character
+  note: Why a change somebody asked for was refused.
+
+1378 refused_the_outputs_name_is_empty
+  the output's name is empty
+  the output's name is empty
+  note: Why a change somebody asked for was refused.
+
+1379 refused_the_inputs_name_is_empty
+  the input's name is empty
+  the input's name is empty
+  note: Why a change somebody asked for was refused.
+
+1380 refused_the_location_holds_a_control_character_a
+  the location holds a control character (a newline, a tab, ...)
+  the location holds a control character (a newline, a tab, ...)
+  note: Why a change somebody asked for was refused.
+
+1381 refused_the_location_is_only_spaces
+  the location is only spaces
+  the location is only spaces
+  note: Why a change somebody asked for was refused.
+
+1382 refused_the_location_is_longer_than_bytes
+  0 most: 3 count
+  the location is longer than {most} bytes
+  the location is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1383 refused_the_description_is_longer_than_bytes
+  0 most: 3 count
+  the description is longer than {most} bytes
+  the description is longer than 3 bytes
+  note: Why a change somebody asked for was refused.
+
+1384 refused_too_many_subscriptions_at_most
+  0 most: 3 count
+  too many subscriptions (at most {most})
+  too many subscriptions (at most 3)
+  note: Why a change somebody asked for was refused.
+
+1385 refused_no_output
+  0 output: 3 count
+  no output {output}
+  no output 3
+  note: Why a change somebody asked for was refused.
+
+1386 refused_no_subscription_or_send
+  0 id: 3 count
+  no subscription or send {id}
+  no subscription or send 3
+  note: Why a change somebody asked for was refused.
+
+1387 refused_the_stream_name_is_empty
+  the stream name is empty
+  the stream name is empty
+  note: Why a change somebody asked for was refused.
+
+1388 refused_output_appears_twice_in_the_map
+  0 output: 3 count
+  output {output} appears twice in the map
+  output 3 appears twice in the map
+  note: Why a change somebody asked for was refused.
+
+1389 refused_bad_channel
+  0 channel: 3 count
+  bad channel {channel}
+  bad channel 3
+  note: Why a change somebody asked for was refused.
+
+1390 refused_bad_id
+  0 id: 3 count
+  bad id {id}
+  bad id 3
+  note: Why a change somebody asked for was refused.
+
+1391 refused_too_many_sends_at_most_of_them
+  0 most: 3 count
+  1 unicast: 3 count
+  too many sends (at most {most}, {unicast} of them to unicast addresses)
+  too many sends (at most 3, 3 of them to unicast addresses)
+  note: Why a change somebody asked for was refused.
+
+1392 refused_no_input
+  0 input: 3 count
+  no input {input}
+  no input 3
+  note: Why a change somebody asked for was refused.
+
+1393 refused_a_send_takes_1_to_sources
+  0 most: 3 count
+  a send takes 1 to {most} sources
+  a send takes 1 to 3 sources
+  note: Why a change somebody asked for was refused.
+
+1394 refused_another_send_has_this_name
+  another send has this name
+  another send has this name
+  note: Why a change somebody asked for was refused.
+
+1395 refused_the_inputs_are_already_set
+  the inputs are already set
+  the inputs are already set
+  note: Why a change somebody asked for was refused.
+
+1396 refused_the_outputs_are_already_set
+  the outputs are already set
+  the outputs are already set
+  note: Why a change somebody asked for was refused.
+
+1397 refused_the_outputs_and_inputs_are_the_hardware
+  the outputs and inputs are the hardware device's, fixed (only a virtual card's are set)
+  the outputs and inputs are the hardware device's, fixed (only a virtual card's are set)
+  note: Why a change somebody asked for was refused.
+
+1398 refused_too_many_routes_in_one_take_at
+  0 most: 3 count
+  too many routes in one take (at most {most})
+  too many routes in one take (at most 3)
+  note: Why a change somebody asked for was refused.
+
+1399 refused_output_is_named_twice_in_one_take
+  0 output: 3 count
+  output {output} is named twice in one take
+  output 3 is named twice in one take
+  note: Why a change somebody asked for was refused.
+
+1400 refused_the_stream_named_for_output_has_no
+  0 output: 3 count
+  the stream named for output {output} has no name a stream may have
+  the stream named for output 3 has no name a stream may have
+  note: Why a change somebody asked for was refused.
+
+1401 refused_output_no_longer_plays_what_it_did
+  0 output: 3 count
+  output {output} no longer plays what it did when the take was made up; nothing was changed
+  output 3 no longer plays what it did when the take was made up; nothing was changed
+  note: Why a change somebody asked for was refused.
+
+1402 refused_is_not_a_group_or_address_a
+  0 address: 2 literal
+  {address} is not a group or address a send may use
+  192.0.2.20 is not a group or address a send may use
+  note: Why a change somebody asked for was refused.
+
+1403 refused_the_port_is_0
+  the port is 0
+  the port is 0
+  note: Why a change somebody asked for was refused.
+
+1404 refused_the_patch_is_pinned_pinned_the_patch
+  the patch is pinned (--pinned): the patch file decides, and changes are refused
+  the patch is pinned (--pinned): the patch file decides, and changes are refused
+  note: Why a change somebody asked for was refused.
+
+1405 refused_this_engine_serves_no_ptp_clock_no
+  this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned
+  this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned
+  note: Why a change somebody asked for was refused.
+
+1406 refused_the_patch_could_not_be_saved
+  the patch could not be saved
+  the patch could not be saved
+  note: Why a change somebody asked for was refused.
+
+1407 refused_the_trusted_leader_list_is_refused
+  the trusted-leader list is refused
+  the trusted-leader list is refused
+  note: Why a change somebody asked for was refused.
+
+1408 refused_is_over_this_devices_limit_no_room
+  0 stream: 1 name
+  1 channels: 3 count
+  2 needs: 2 literal
+  3 free: 2 literal
+  4 most: 2 literal
+  {channels, plural, one {"{stream}" is over this device's limit: no room for its audio: {channels} channel is used here, which take {needs} MB, and {free} of its {most} MB for received audio are free} other {"{stream}" is over this device's limit: no room for its audio: {channels} channels are used here, which take {needs} MB, and {free} of its {most} MB for received audio are free}}
+  "Stage box" is over this device's limit: no room for its audio: 3 channels are used here, which take 192.0.2.20 MB, and 192.0.2.20 of its 192.0.2.20 MB for received audio are free
+  note: Why a change somebody asked for was refused.
+
+1409 refused_of_dante_output_blocks_in_use
+  0 used: 3 count
+  1 most: 3 count
+  {used} of {most} Dante output blocks in use
+  3 of 3 Dante output blocks in use
+  note: Why a change of the Dante output blocks was refused.
+
+1410 refused_the_dante_output_blocks_carry_different_sources
+  0 most: 3 count
+  the Dante output blocks carry {most} different sources already, the most
+  the Dante output blocks carry 3 different sources already, the most
+  note: Why a change of the Dante output blocks was refused.
+
+1411 refused_there_would_be_dante_output_blocks_and
+  0 blocks: 3 count
+  1 most: 3 count
+  2 over: 3 count
+  there would be {blocks} Dante output blocks, and this engine sends {most}: remove {over} first, or let another engine send them
+  there would be 3 Dante output blocks, and this engine sends 3: remove 3 first, or let another engine send them
+  note: Why a change of the Dante output blocks was refused.
+
+1412 refused_the_dante_output_blocks_would_carry_different
+  0 sources: 3 count
+  1 most: 3 count
+  2 over: 3 count
+  the Dante output blocks would carry {sources} different sources, and this engine receives {most} for them: take {over} away first, or let another engine send them
+  the Dante output blocks would carry 3 different sources, and this engine receives 3 for them: take 3 away first, or let another engine send them
+  note: Why a change of the Dante output blocks was refused.
+
+1413 refused_the_audio_of_the_dante_output_blocks
+  0 needs: 2 literal
+  1 most: 2 literal
+  the audio of the Dante output blocks' sources would take {needs} MB, and this engine has {most} MB for it: use fewer of their channels, or let another engine send the blocks
+  the audio of the Dante output blocks' sources would take 192.0.2.20 MB, and this engine has 192.0.2.20 MB for it: use fewer of their channels, or let another engine send the blocks
+  note: Why a change of the Dante output blocks was refused.
+
+1414 refused_carries_the_source_the_one_at_take
+  0 block: 1 name
+  1 source: 1 name
+  2 address: 2 literal
+  {block} carries the other {source}, the one at {address}: take that away there first, or give one of the two another name
+  Stage box carries the other Stage box, the one at 192.0.2.20: take that away there first, or give one of the two another name
+  note: Why a change of the Dante output blocks was refused.
+
+1415 refused_the_dante_output_blocks_could_not_be
+  the Dante output blocks could not be saved
+  the Dante output blocks could not be saved
+  note: Why a change of the Dante output blocks was refused.
+
+1416 refused_there_is_no_such_dante_output_block
+  there is no such Dante output block
+  there is no such Dante output block
+  note: Why a change of the Dante output blocks was refused.
+
+1417 refused_the_dante_output_block_has_no_channel
+  0 channel: 3 count
+  the Dante output block has no channel {channel}
+  the Dante output block has no channel 3
+  note: Why a change of the Dante output blocks was refused.
+
+1418 refused_a_dante_output_block_has_1_to
+  0 most: 3 count
+  1 channels: 3 count
+  a Dante output block has 1 to {most} channels, not {channels}
+  a Dante output block has 1 to 3 channels, not 3
+  note: Why a change of the Dante output blocks was refused.
+
+1419 refused_a_dante_output_block_has_1_2
+  0 channels: 3 count
+  a Dante output block has 1, 2, 4 or 8 channels, not {channels}
+  a Dante output block has 1, 2, 4 or 8 channels, not 3
+  note: Why a change of the Dante output blocks was refused.
+
+1420 refused_the_delay_is_5_or_10_ms
+  0 delay: 3 count
+  the delay is 5 or 10 ms, not {delay}
+  the delay is 5 or 10 ms, not 3
+  note: Why a change of the Dante output blocks was refused.
+
+1421 refused_the_chain_is_not_one_that_can
+  0 most: 3 count
+  the chain is not one that can be: 1 to {most} engines, each once, one primary at most
+  the chain is not one that can be: 1 to 3 engines, each once, one primary at most
+  note: Why a change of the Dante output blocks was refused.
+
+1422 refused_it_has_a_block_already
+  0 block: 1 name
+  it has a block already: {block}
+  it has a block already: Stage box
+  note: Why a change of the Dante output blocks was refused.
+
+1423 refused_it_announces_no_device_id_so_it
+  it announces no device ID, so it could not be told from another of its name
+  it announces no device ID, so it could not be told from another of its name
+  note: Why a change of the Dante output blocks was refused.
+
+1424 refused_the_streams_name_is_empty_too_long
+  the stream's name is empty, too long or not text
+  the stream's name is empty, too long or not text
+  note: Why a change of the Dante output blocks was refused.
+
+1425 refused_the_streams_description_is_empty_too_long
+  the stream's description is empty, too long or not text
+  the stream's description is empty, too long or not text
+  note: Why a change of the Dante output blocks was refused.
+
+1426 refused_another_device_has_that_name_by_now
+  another device has that name by now
+  another device has that name by now
+  note: Why a change of the Dante output blocks was refused.
+
+1427 refused_looking_for_other_blocks_first_s
+  0 seconds: 3 count
+  Looking for other blocks first ({seconds} s)
+  Looking for other blocks first (3 s)
+  note: Why a change of the Dante output blocks was refused.
+
+1428 refused_these_are_another_systems_blocks_to_take
+  0 system: 2 literal
+  these are another system's blocks ({system}): to take them, remove the blocks here first
+  these are another system's blocks (192.0.2.20): to take them, remove the blocks here first
+  note: Why a change of the Dante output blocks was refused.
+
+1429 refused_is_not_announced_from_there
+  0 source: 1 name
+  {source} is not announced from there
+  Stage box is not announced from there
+  note: Why a change of the Dante output blocks was refused.
+
+1430 refused_it_has_another_address_session_or_number
+  0 block: 1 name
+  it has another address, session or number for {block}, which never change
+  it has another address, session or number for Stage box, which never change
+  note: Why a change of the Dante output blocks was refused.
+
+1431 refused_its_counts_of_changes_are_out_of
+  its counts of changes are out of range
+  its counts of changes are out of range
+  note: Why a change of the Dante output blocks was refused.
+
+1432 refused_it_has_no_blocks
+  it has no blocks
+  it has no blocks
+  note: Why a change of the Dante output blocks was refused.
+
+1433 refused_it_is_longer_than_bytes
+  0 most: 3 count
+  it is longer than {most} bytes
+  it is longer than 3 bytes
+  note: Why a change of the Dante output blocks was refused.
+
+1434 refused_another_block_has_the_address_of_too
+  0 block: 1 name
+  another block has the address of {block} too: remove one of the two first
+  another block has the address of Stage box too: remove one of the two first
+  note: Why a change of the Dante output blocks was refused.
+
+1435 refused_carries_the_dante_output_blocks_add_it
+  0 computer: 1 name
+  {computer} carries the Dante output blocks: add it there
+  Stage box carries the Dante output blocks: add it there
+  note: Why a change of the Dante output blocks was refused.
+
+1436 refused_carries_the_dante_output_blocks_add_it_2
+  0 address: 2 literal
+  1 block: 1 name
+  {address} carries the Dante output blocks ({block}): add it there. When that engine is off for good, its blocks are forgotten here within five minutes
+  192.0.2.20 carries the Dante output blocks (Stage box): add it there. When that engine is off for good, its blocks are forgotten here within five minutes
+  note: Why a change of the Dante output blocks was refused.
+
+1437 refused_sends_them_and_one_engine_does_stop
+  0 address: 2 literal
+  {address} sends them, and one engine does: stop it there first, or switch it off
+  192.0.2.20 sends them, and one engine does: stop it there first, or switch it off
+  note: Why a change of the Dante output blocks was refused.
+
+1438 refused_one_engine_carries_the_dante_output_blocks
+  0 computer: 1 name
+  one engine carries the Dante output blocks, {computer}, and no document changes that
+  one engine carries the Dante output blocks, Stage box, and no document changes that
+  note: Why a change of the Dante output blocks was refused.
+
+1439 refused_one_engine_carries_the_dante_output_blocks_2
+  one engine carries the Dante output blocks: add them on the one that is to
+  one engine carries the Dante output blocks: add them on the one that is to
+  note: Why a change of the Dante output blocks was refused.
+
+1440 refused_this_engine_has_no_network_address
+  this engine has no network address
+  this engine has no network address
+  note: Why a change of the Dante output blocks was refused.
+
+1441 refused_this_engine_carries_no_dante_output_blocks
+  this engine carries no Dante output blocks
+  this engine carries no Dante output blocks
+  note: Why a change of the Dante output blocks was refused.
+
+1442 refused_a_blocks_name_is_1_to_bytes
+  0 most: 3 count
+  a block's name is 1 to {most} bytes of text
+  a block's name is 1 to 3 bytes of text
+  note: Why a change of the Dante output blocks was refused.
+
+1443 refused_a_channels_label_is_up_to_bytes
+  0 most: 3 count
+  a channel's label is up to {most} bytes of text, without a comma or a line break
+  a channel's label is up to 3 bytes of text, without a comma or a line break
+  note: Why a change of the Dante output blocks was refused.
+
+1444 refused_a_name_like_is_taken_dante_controller
+  0 name: 1 name
+  a name like {name} is taken: Dante Controller would list the two alike. Give the block another name
+  a name like Stage box is taken: Dante Controller would list the two alike. Give the block another name
+  note: Why a change of the Dante output blocks was refused.
+
+1445 refused_of_dante_output_blocks_on_add_a
+  0 used: 3 count
+  1 most: 3 count
+  2 computer: 1 name
+  {used} of {most} Dante output blocks on {computer}. Add a conductor, or put the block on another engine
+  3 of 3 Dante output blocks on Stage box. Add a conductor, or put the block on another engine
+  note: Why a change of the Dante output blocks was refused.
+
+1446 refused_of_dante_output_channels_on_add_a
+  0 used: 3 count
+  1 most: 3 count
+  2 computer: 1 name
+  {used} of {most} Dante output channels on {computer}. Add a conductor, or put the block on another engine
+  3 of 3 Dante output channels on Stage box. Add a conductor, or put the block on another engine
+  note: Why a change of the Dante output blocks was refused.
+
+1447 refused_it_is_the_home_of_give_them
+  0 blocks: 1 name
+  it is the home of {blocks}: give them another home first
+  it is the home of Stage box: give them another home first
+  note: Why a change of the Dante output blocks was refused.
+
+1448 refused_it_is_the_only_engine_that_can
+  0 blocks: 1 name
+  it is the only engine that can carry {blocks}: add another first
+  it is the only engine that can carry Stage box: add another first
+  note: Why a change of the Dante output blocks was refused.
+
+1449 refused_cannot_send_now_it_has_no_ptp
+  0 computer: 1 name
+  {computer} cannot send now: it has no PTP clock, or no wired network
+  Stage box cannot send now: it has no PTP clock, or no wired network
+  note: Why a change of the Dante output blocks was refused.
+
+1450 refused_no_engine_has_room_for_and_its
+  0 block: 1 name
+  no engine has room for {block} and its sources, though those below it went silent
+  no engine has room for Stage box and its sources, though those below it went silent
+  note: Why a change of the Dante output blocks was refused.
+
+1451 refused_version_of_the_dante_output_blocks_is
+  0 version: 3 count
+  version {version} of the Dante output blocks is not known here
+  version 3 of the Dante output blocks is not known here
+  note: Why a change of the Dante output blocks was refused.
+
+1452 refused_no_dante_output_block_was_added
+  no Dante output block was added
+  no Dante output block was added
+  note: Why a change of the Dante output blocks was refused.
+
+1453 refused_no_dante_output_block_was_taken_over
+  no Dante output block was taken over
+  no Dante output block was taken over
+  note: Why a change of the Dante output blocks was refused.
+
+1454 refused_the_chain_of_the_dante_output_blocks
+  the chain of the Dante output blocks was not changed
+  the chain of the Dante output blocks was not changed
+  note: Why a change of the Dante output blocks was refused.
+
+1455 refused_the_order_of_the_dante_output_blocks
+  the order of the Dante output blocks was not changed
+  the order of the Dante output blocks was not changed
+  note: Why a change of the Dante output blocks was refused.
+
+1456 refused_who_carries_the_dante_output_blocks_was
+  who carries the Dante output blocks was not changed
+  who carries the Dante output blocks was not changed
+  note: Why a change of the Dante output blocks was refused.
+
+1457 refused_the_dante_output_blocks_were_not_changed
+  the Dante output blocks were not changed
+  the Dante output blocks were not changed
+  note: Why a change of the Dante output blocks was refused.
+
+1458 refused_the_dante_output_block_was_not_changed
+  the Dante output block was not changed
+  the Dante output block was not changed
+  note: Why a change of the Dante output blocks was refused.
+
+1459 refused_the_dante_output_block_was_not_removed
+  the Dante output block was not removed
+  the Dante output block was not removed
+  note: Why a change of the Dante output blocks was refused.
+
+1460 refused_channel_was_not_changed
+  0 block: 1 name
+  1 channel: 3 count
+  {block} channel {channel} was not changed
+  Stage box channel 3 was not changed
+  note: Why a change of the Dante output blocks was refused.
+
+1461 refused_channel_was_not_labelled
+  0 block: 1 name
+  1 channel: 3 count
+  {block} channel {channel} was not labelled
+  Stage box channel 3 was not labelled
+  note: Why a change of the Dante output blocks was refused.
+
+1462 refused_channel_was_not_labelled_2
+  0 channel: 3 count
+  channel {channel} was not labelled
+  channel 3 was not labelled
+  note: Why a change of the Dante output blocks was refused.
+
+1463 refused_was_not_given_another_delay
+  0 block: 1 name
+  {block} was not given another delay
+  Stage box was not given another delay
+  note: Why a change of the Dante output blocks was refused.
+
+1464 refused_was_not_given_another_home
+  0 block: 1 name
+  {block} was not given another home
+  Stage box was not given another home
+  note: Why a change of the Dante output blocks was refused.
+
+1465 refused_was_not_renamed
+  0 block: 1 name
+  {block} was not renamed
+  Stage box was not renamed
+  note: Why a change of the Dante output blocks was refused.
+
+1466 refused_a_document_of_the_dante_output_blocks
+  a document of the Dante output blocks from another computer was not taken
+  a document of the Dante output blocks from another computer was not taken
+  note: Why a change of the Dante output blocks was refused.
+
+1467 refused_a_document_of_the_dante_output_blocks_2
+  0 computer: 1 name
+  a document of the Dante output blocks from {computer} was not taken
+  a document of the Dante output blocks from Stage box was not taken
+  note: Why a change of the Dante output blocks was refused.
+
+1468 refused_a_document_of_the_dante_output_blocks_3
+  0 computer: 1 name
+  1 address: 2 literal
+  a document of the Dante output blocks from {computer} from {address} was not taken
+  a document of the Dante output blocks from Stage box from 192.0.2.20 was not taken
+  note: Why a change of the Dante output blocks was refused.
+
+1469 refused_did_not_take_this_engines_dante_output
+  0 computer: 1 name
+  {computer} did not take this engine's Dante output blocks
+  Stage box did not take this engine's Dante output blocks
+  note: Why a change of the Dante output blocks was refused.
+
+1470 event_subscription_added
+  0 name: 1 name
+  subscription "{name}": added
+  subscription "Stage box": added
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1471 event_subscription_removed
+  0 name: 1 name
+  subscription "{name}": removed
+  subscription "Stage box": removed
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1472 event_subscription_source_set
+  0 name: 1 name
+  subscription "{name}": source set
+  subscription "Stage box": source set
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1473 event_subscription_channels_mapped
+  0 name: 1 name
+  subscription "{name}": channels mapped
+  subscription "Stage box": channels mapped
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1474 event_subscription_enabled
+  0 name: 1 name
+  subscription "{name}": enabled
+  subscription "Stage box": enabled
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1475 event_subscription_disabled
+  0 name: 1 name
+  subscription "{name}": disabled
+  subscription "Stage box": disabled
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1476 event_subscription_renamed
+  0 name: 1 name
+  subscription "{name}": renamed
+  subscription "Stage box": renamed
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1477 event_subscription_second_path_added
+  0 name: 1 name
+  subscription "{name}": second path added
+  subscription "Stage box": second path added
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1478 event_subscription_second_path_removed
+  0 name: 1 name
+  subscription "{name}": second path removed
+  subscription "Stage box": second path removed
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1479 event_subscription_delay_set
+  0 name: 1 name
+  subscription "{name}": delay set
+  subscription "Stage box": delay set
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1480 event_subscription_address_set
+  0 name: 1 name
+  subscription "{name}": address set
+  subscription "Stage box": address set
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1481 event_subscription_in_the_patch_file
+  0 name: 1 name
+  subscription "{name}": in the patch file
+  subscription "Stage box": in the patch file
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1482 event_send_added
+  0 name: 1 name
+  send "{name}": added
+  send "Stage box": added
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1483 event_send_removed
+  0 name: 1 name
+  send "{name}": removed
+  send "Stage box": removed
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1484 event_send_source_set
+  0 name: 1 name
+  send "{name}": source set
+  send "Stage box": source set
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1485 event_send_channels_mapped
+  0 name: 1 name
+  send "{name}": channels mapped
+  send "Stage box": channels mapped
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1486 event_send_enabled
+  0 name: 1 name
+  send "{name}": enabled
+  send "Stage box": enabled
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1487 event_send_disabled
+  0 name: 1 name
+  send "{name}": disabled
+  send "Stage box": disabled
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1488 event_send_renamed
+  0 name: 1 name
+  send "{name}": renamed
+  send "Stage box": renamed
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1489 event_send_second_path_added
+  0 name: 1 name
+  send "{name}": second path added
+  send "Stage box": second path added
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1490 event_send_second_path_removed
+  0 name: 1 name
+  send "{name}": second path removed
+  send "Stage box": second path removed
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1491 event_send_delay_set
+  0 name: 1 name
+  send "{name}": delay set
+  send "Stage box": delay set
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1492 event_send_address_set
+  0 name: 1 name
+  send "{name}": address set
+  send "Stage box": address set
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1493 event_send_in_the_patch_file
+  0 name: 1 name
+  send "{name}": in the patch file
+  send "Stage box": in the patch file
+  note: An event: what was changed of a stream received (subscription) or a stream sent (send).
+
+1494 event_ptp_leader_changed_from_to
+  0 from: 2 literal
+  1 to: 2 literal
+  PTP leader changed from {from} to {to}
+  PTP leader changed from 192.0.2.20 to 192.0.2.20
+  note: The PTP clock.
+
+1495 event_clock_role_set_to_automatic_by_quality
+  clock role set to automatic (by quality), was automatic (by quality)
+  clock role set to automatic (by quality), was automatic (by quality)
+  note: The PTP clock.
+
+1496 event_clock_role_set_to_automatic_by_quality_2
+  clock role set to automatic (by quality), was pinned primary
+  clock role set to automatic (by quality), was pinned primary
+  note: The PTP clock.
+
+1497 event_clock_role_set_to_automatic_by_quality_3
+  clock role set to automatic (by quality), was pinned backup
+  clock role set to automatic (by quality), was pinned backup
+  note: The PTP clock.
+
+1498 event_clock_role_set_to_pinned_primary_priority1
+  0 priority: 3 count
+  clock role set to pinned primary (priority1 {priority}), was automatic (by quality)
+  clock role set to pinned primary (priority1 3), was automatic (by quality)
+  note: The PTP clock.
+
+1499 event_clock_role_set_to_pinned_primary_priority1_2
+  0 priority: 3 count
+  clock role set to pinned primary (priority1 {priority}), was pinned primary
+  clock role set to pinned primary (priority1 3), was pinned primary
+  note: The PTP clock.
+
+1500 event_clock_role_set_to_pinned_primary_priority1_3
+  0 priority: 3 count
+  clock role set to pinned primary (priority1 {priority}), was pinned backup
+  clock role set to pinned primary (priority1 3), was pinned backup
+  note: The PTP clock.
+
+1501 event_clock_role_set_to_pinned_backup_priority1
+  0 priority: 3 count
+  clock role set to pinned backup (priority1 {priority}), was automatic (by quality)
+  clock role set to pinned backup (priority1 3), was automatic (by quality)
+  note: The PTP clock.
+
+1502 event_clock_role_set_to_pinned_backup_priority1_2
+  0 priority: 3 count
+  clock role set to pinned backup (priority1 {priority}), was pinned primary
+  clock role set to pinned backup (priority1 3), was pinned primary
+  note: The PTP clock.
+
+1503 event_clock_role_set_to_pinned_backup_priority1_3
+  0 priority: 3 count
+  clock role set to pinned backup (priority1 {priority}), was pinned backup
+  clock role set to pinned backup (priority1 3), was pinned backup
+  note: The PTP clock.
+
+1504 history_check_igmp_querier_not_looked_for_check_igmp
+  IGMP querier: not looked for. Check IGMP snooping on the switch
+  IGMP querier: not looked for. Check IGMP snooping on the switch
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1505 history_check_multicast_ptp_received
+  Multicast: PTP received
+  Multicast: PTP received
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1506 history_check_multicast_no_ptp_from_another_device_received
+  Multicast: no PTP from another device received yet
+  Multicast: no PTP from another device received yet
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1507 history_check_cable_network_interface_not_read
+  Cable: network interface not read
+  Cable: network interface not read
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1508 history_check_network_wi_fi_use_a_cable
+  Network: Wi-Fi. Use a cable
+  Network: Wi-Fi. Use a cable
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1509 history_check_cable_no_link_check_cable_and_switch
+  Cable: no link. Check cable and switch
+  Cable: no link. Check cable and switch
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1510 history_check_cable_speed_not_known
+  Cable: speed not known
+  Cable: speed not known
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1511 history_check_cable_mbit_s_use_a_port_and
+  0 speed: 3 count
+  Cable: {speed} Mbit/s. Use a port and cable of 1 Gbit/s
+  Cable: 3 Mbit/s. Use a port and cable of 1 Gbit/s
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1512 history_check_cable_mbit_s_energy_saving_eee_not
+  0 speed: 3 count
+  Cable: {speed} Mbit/s; energy saving (EEE) not read. Switch it off at the switch
+  Cable: 3 Mbit/s; energy saving (EEE) not read. Switch it off at the switch
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1513 history_check_ptp_clock_not_read_yet
+  PTP clock: not read yet
+  PTP clock: not read yet
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1514 history_check_ptp_clock_leader
+  PTP clock: leader
+  PTP clock: leader
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1515 history_check_ptp_clock_locked_to_the_leader
+  PTP clock: locked to the leader
+  PTP clock: locked to the leader
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1516 history_check_ptp_clock_not_locked_check_the_leader
+  PTP clock: not locked. Check the leader and the network
+  PTP clock: not locked. Check the leader and the network
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1517 history_check_ptp_clock_free_running_no_leader_check
+  PTP clock: free-running, no leader. Check the clock settings
+  PTP clock: free-running, no leader. Check the clock settings
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1518 history_check_ptp_clock_none_runs
+  PTP clock: none runs
+  PTP clock: none runs
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1519 history_check_sound_output_no_device_connect_or_choose
+  Sound output: no device. Connect or choose one
+  Sound output: no device. Connect or choose one
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1520 history_check_sound_card_stands_still_check_the_sound
+  Sound card: stands still. Check the sound device
+  Sound card: stands still. Check the sound device
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1521 history_check_sound_card_runs
+  Sound card: runs
+  Sound card: runs
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1522 history_check_sound_card_not_known_whether_it_runs
+  Sound card: not known whether it runs
+  Sound card: not known whether it runs
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1523 history_check_patch_file_not_saved_check_the_disk
+  Patch file: not saved. Check the disk and the file's rights
+  Patch file: not saved. Check the disk and the file's rights
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1524 history_check_patch_file_read_only_changes_are_lost
+  Patch file: read-only. Changes are lost at a restart
+  Patch file: read-only. Changes are lost at a restart
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1525 history_check_patch_file_pinned
+  Patch file: pinned
+  Patch file: pinned
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1526 history_check_patch_file_saved
+  Patch file: saved
+  Patch file: saved
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1527 history_check_patch_file_no_save_since_the_start
+  Patch file: no save since the start
+  Patch file: no save since the start
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1528 history_check_discovery_this_device_is_not_announced_check
+  Discovery: this device is not announced. Check the network
+  Discovery: this device is not announced. Check the network
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1529 history_check_discovery_devices_found
+  Discovery: devices found
+  Discovery: devices found
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1530 history_check_discovery_no_other_device_found
+  Discovery: no other device found
+  Discovery: no other device found
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1531 history_check_message_address_none_set
+  Message address: none set
+  Message address: none set
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1532 history_check_message_address_not_tried
+  Message address: not tried
+  Message address: not tried
+  note: A line of the panel Ready check: what was looked at, and what to do.
+
+1533 history_for_the_dante_output_blocks
+  0 source: 1 name
+  for the Dante output blocks, {source}
+  for the Dante output blocks, Stage box
+  note: A line of the history: a stream received.
+
+1534 history_not_played_sends_to_its_address_and
+  0 from: 2 literal
+  1 group: 2 literal
+  2 port: 3 count
+  3 source: 1 name
+  not played: {from} sends to its address ({group}:{port}), and the device that sent {source} is found at another address
+  not played: 192.0.2.20 sends to its address (192.0.2.20:3), and the device that sent Stage box is found at another address
+  note: A line of the history: a stream received.
+
+1535 history_not_played_sends_to_its_address_and_2
+  0 from: 2 literal
+  1 group: 2 literal
+  2 port: 3 count
+  3 source: 1 name
+  not played: {from} sends to its address ({group}:{port}), and it is another device than the one that sent {source}
+  not played: 192.0.2.20 sends to its address (192.0.2.20:3), and it is another device than the one that sent Stage box
+  note: A line of the history: a stream received.
+
+1536 history_not_played_sends_to_its_address_and_3
+  0 from: 2 literal
+  1 group: 2 literal
+  2 port: 3 count
+  3 source: 1 name
+  not played: {from} sends to its address ({group}:{port}), and nothing says that it is {source}
+  not played: 192.0.2.20 sends to its address (192.0.2.20:3), and nothing says that it is Stage box
+  note: A line of the history: a stream received.
+
+1537 history_not_played_is_one_of_several_that
+  0 from: 2 literal
+  1 group: 2 literal
+  2 port: 3 count
+  3 source: 1 name
+  not played: {from} is one of several that sends to its address ({group}:{port}), and nothing tells which is {source}
+  not played: 192.0.2.20 is one of several that sends to its address (192.0.2.20:3), and nothing tells which is Stage box
+  note: A line of the history: a stream received.
+
+1538 history_not_played_yet_sends_to_its_address
+  0 from: 2 literal
+  1 group: 2 literal
+  2 port: 3 count
+  3 source: 1 name
+  4 seconds: 3 count
+  not played yet: {from} sends to its address ({group}:{port}), and nothing says yet that it is {source}; played once it has sent for {seconds} s, if no other name is announced there
+  not played yet: 192.0.2.20 sends to its address (192.0.2.20:3), and nothing says yet that it is Stage box; played once it has sent for 3 s, if no other name is announced there
+  note: A line of the history: a stream received.
+
+1539 history_not_played_is_announced_at_its_address
+  0 other: 1 name
+  not played: {other} is announced at its address too, and nothing tells which of them sends
+  not played: Stage box is announced at its address too, and nothing tells which of them sends
+  note: A line of the history: a stream received.
+
+1540 history_not_played_its_address_was_s_before
+  0 other: 1 name
+  not played: its address was {other}'s before, and nothing tells which of them sends
+  not played: its address was Stage box's before, and nothing tells which of them sends
+  note: A line of the history: a stream received.
+
+1541 history_not_played_is_announced_from_another_address
+  0 source: 1 name
+  1 from: 2 literal
+  not played: {source} is announced from another address, {from}, which sends, and nothing tells whether it is the same device
+  not played: Stage box is announced from another address, 192.0.2.20, which sends, and nothing tells whether it is the same device
+  note: A line of the history: a stream received.
+
+1542 history_not_played_sends_to_its_addresses_and
+  0 from: 2 literal
+  1 source: 1 name
+  not played: {from} sends to its addresses, and is not the one that sent {source}
+  not played: 192.0.2.20 sends to its addresses, and is not the one that sent Stage box
+  note: A line of the history: a stream received.
+
+1543 history_and_others_send_to_s_address_and
+  0 from: 2 literal
+  1 source: 1 name
+  {from} and others send to {source}'s address, and nothing tells which of them is {source}: none is played
+  192.0.2.20 and others send to Stage box's address, and nothing tells which of them is Stage box: none is played
+  note: A line of the history: a stream received.
+
+1544 history_s_address_was_s_before_which_of
+  0 source: 1 name
+  1 other: 1 name
+  {source}'s address was {other}'s before: which of them sends there now cannot be told: not played
+  Stage box's address was Stage box's before: which of them sends there now cannot be told: not played
+  note: A line of the history: a stream received.
+
+1545 history_another_is_announced_at_by_staying_at
+  0 source: 1 name
+  1 group: 2 literal
+  2 port: 3 count
+  3 from: 2 literal
+  another {source} is announced, at {group}:{port} by {from}; staying at the address of its description
+  another Stage box is announced, at 192.0.2.20:3 by 192.0.2.20; staying at the address of its description
+  note: A line of the history: a stream received.
+
+1546 history_is_announced_at_its_address_too_playing
+  0 other: 1 name
+  {other} is announced at its address too; playing on
+  Stage box is announced at its address too; playing on
+  note: A line of the history: a stream received.
+
+1547 history_is_announced_by_for
+  0 source: 1 name
+  1 by: 2 literal
+  2 for: 2 literal
+  {source} is announced by {by}, for {for}
+  Stage box is announced by 192.0.2.20, for 192.0.2.20
+  note: A line of the history: a stream received.
+
+1548 history_is_announced_by_for_not_followed
+  0 source: 1 name
+  1 by: 2 literal
+  2 for: 2 literal
+  {source} is announced by {by}, for {for}: not followed
+  Stage box is announced by 192.0.2.20, for 192.0.2.20: not followed
+  note: A line of the history: a stream received.
+
+1549 history_played_by_its_address_is_announced_there
+  0 name: 1 name
+  played by its address: {name} is announced there
+  played by its address: Stage box is announced there
+  note: A line of the history: a stream received.
+
+1550 history_back_to
+  0 group: 2 literal
+  1 port: 3 count
+  back to {group}:{port}
+  back to 192.0.2.20:3
+  note: A line of the history: a stream received.
+
+1551 history_moved_to
+  0 group: 2 literal
+  1 port: 3 count
+  moved to {group}:{port}
+  moved to 192.0.2.20:3
+  note: A line of the history: a stream received.
+
+1552 history_joining_it_as_it_was_described
+  joining it as it was described
+  joining it as it was described
+  note: A line of the history: a stream received.
+
+1553 history_all_its_channels_are_sent
+  all its channels are sent
+  all its channels are sent
+  note: A line of the history: a stream received.
+
+1554 history_joined_on_ptp
+  joined on PTP
+  joined on PTP
+  note: A line of the history: a stream received.
+
+1555 history_another_unit_has_the_name
+  another unit has the name
+  another unit has the name
+  note: A line of the history: a stream received.
+
+1556 history_a_unit_that_cannot_be_told_to
+  a unit that cannot be told to be the same has the name
+  a unit that cannot be told to be the same has the name
+  note: A line of the history: a stream received.
+
+1557 history_unit_replaced
+  unit replaced
+  unit replaced
+  note: A line of the history: a stream received.
+
+1558 history_not_told_to_be_its_own
+  not told to be its own
+  not told to be its own
+  note: A line of the history: a stream received.
+
+1559 history_what_was_not_told_to_be_its
+  what was not told to be its own plays no more
+  what was not told to be its own plays no more
+  note: A line of the history: a stream received.
+
+1560 history_its_device_is_announced_from_another_address
+  its device is announced from another address: joining it again
+  its device is announced from another address: joining it again
+  note: A line of the history: a stream received.
+
+1561 history_nothing_speaks_against_what_plays
+  nothing speaks against what plays
+  nothing speaks against what plays
+  note: A line of the history: a stream received.
+
+1562 history_changing_over_to_its_device_at
+  0 address: 2 literal
+  changing over to its device at {address}
+  changing over to its device at 192.0.2.20
+  note: A line of the history: a stream received.
+
+1563 history_receiving_again_after_s
+  0 seconds: 3 count
+  receiving again after {seconds} s
+  receiving again after 3 s
+  note: A line of the history: a stream received.
+
+1564 history_missing_for_s_joining_again_and_every
+  0 seconds: 3 count
+  1 every: 3 count
+  missing for {seconds} s: joining again, and every {every} s while it stays missing
+  missing for 3 s: joining again, and every 3 s while it stays missing
+  note: A line of the history: a stream received.
+
+1565 history_silent_at_every_address_with_this_name
+  0 seconds: 3 count
+  silent at every address with this name: trying each in turn, at most every {seconds} s
+  silent at every address with this name: trying each in turn, at most every 3 s
+  note: A line of the history: a stream received.
+
+1566 history_its_sender_sends_channels_now_before_check
+  0 now: 3 count
+  1 before: 3 count
+  its sender sends {now} channels now, before {before}: check what plays, they may have moved
+  its sender sends 3 channels now, before 3: check what plays, they may have moved
+  note: A line of the history: a stream received.
+
+1567 history_channel_is_not_sent_now_playing_the
+  0 channels: 2 literal
+  channel {channels} is not sent now: playing the others
+  channel 192.0.2.20 is not sent now: playing the others
+  note: A line of the history: a stream received.
+
+1568 history_channels_are_not_sent_now_playing_the
+  0 channels: 2 literal
+  channels {channels} are not sent now: playing the others
+  channels 192.0.2.20 are not sent now: playing the others
+  note: A line of the history: a stream received.
+
+1569 history_held_no_room_for_its_audio_channels
+  0 channels: 3 count
+  held: no room for its audio: {channels} channels are used here
+  held: no room for its audio: 3 channels are used here
+  note: A line of the history: a stream received.
+
+1570 history_held_no_room_for_its_audio_channel
+  0 channels: 3 count
+  held: no room for its audio: {channels} channel is used here
+  held: no room for its audio: 3 channel is used here
+  note: A line of the history: a stream received.
+
+1571 history_resyncing_resyncs_in_the_last_10_s
+  0 resyncs: 3 count
+  resyncing: {resyncs} resyncs in the last 10 s
+  resyncing: 3 resyncs in the last 10 s
+  note: A line of the history: a stream received.
+
+1572 history_path_down
+  0 path: 3 count
+  path {path} down
+  path 3 down
+  note: A line of the history: a stream received.
+
+1573 history_path_back
+  0 path: 3 count
+  path {path} back
+  path 3 back
+  note: A line of the history: a stream received.
+
+1574 history_path_down_what_it_brings_disagrees_with
+  0 path: 3 count
+  1 other: 3 count
+  path {path} down: what it brings disagrees with path {other}
+  path 3 down: what it brings disagrees with path 3
+  note: A line of the history: a stream received.
+
+1575 history_path_down_another_sender_is_on_it
+  0 path: 3 count
+  1 from: 2 literal
+  path {path} down: another sender, {from}, is on it
+  path 3 down: another sender, 192.0.2.20, is on it
+  note: A line of the history: a stream received.
+
+1576 history_format_mismatch_channels_at_most_are_received
+  0 channels: 3 count
+  1 most: 3 count
+  format mismatch: {channels} channels, at most {most} are received
+  format mismatch: 3 channels, at most 3 are received
+  note: A line of the history: a stream received.
+
+1577 history_format_mismatch_hz
+  0 rate: 3 count
+  format mismatch: {rate} Hz
+  format mismatch: 3 Hz
+  note: A line of the history: a stream received.
+
+1578 history_format_mismatch_channel_of
+  0 channel: 3 count
+  1 channels: 3 count
+  format mismatch: channel {channel} of {channels}
+  format mismatch: channel 3 of 3
+  note: A line of the history: a stream received.
+
+1579 history_now_subscribed_to_was
+  0 source: 1 name
+  1 before: 1 name
+  now subscribed to {source} (was {before})
+  now subscribed to Stage box (was Stage box)
+  note: A line of the history: a stream received.
+
+1580 history_announcements_are_held_new_ones_are_not
+  0 most: 3 count
+  {most} announcements are held: new ones are not looked at until some go
+  3 announcements are held: new ones are not looked at until some go
+  note: A line of the history: a stream received.
+
+1581 history_not_received
+  not received
+  not received
+  note: A line of the history: a stream received.
+
+1582 history_not_switched_on
+  not switched on
+  not switched on
+  note: A line of the history: a stream received.
+
+1583 history_set_again_with_nothing_changed_s_after
+  0 seconds: 3 count
+  set again with nothing changed, {seconds} s after the last time: not joined again
+  set again with nothing changed, 3 s after the last time: not joined again
+  note: A line of the history: a stream received.
+
+1584 history_set_again_with_nothing_changed_s_after_2
+  0 seconds: 3 count
+  set again with nothing changed, {seconds} s after the last time: not opened again
+  set again with nothing changed, 3 s after the last time: not opened again
+  note: A line of the history: a stream received.
+
+1585 history_set_again_with_nothing_changed_joined_again
+  set again with nothing changed: joined again (a short break)
+  set again with nothing changed: joined again (a short break)
+  note: A line of the history: a stream received.
+
+1586 history_set_again_with_nothing_changed_opened_again
+  set again with nothing changed: opened again (a short break)
+  set again with nothing changed: opened again (a short break)
+  note: A line of the history: a stream received.
+
+1587 history_timed_by_ptp_domain
+  0 domain: 3 count
+  timed by PTP domain {domain}
+  timed by PTP domain 3
+  note: A line of the history: a stream sent.
+
+1588 history_timed_by_its_own_clock
+  timed by its own clock
+  timed by its own clock
+  note: A line of the history: a stream sent.
+
+1589 history_timed_by_its_own_clock_high_latency
+  timed by its own clock, high latency: the network is not wired, and the start options allow that
+  timed by its own clock, high latency: the network is not wired, and the start options allow that
+  note: A line of the history: a stream sent.
+
+1590 history_timed_by_its_own_clock_a_send
+  timed by its own clock: a send to a unicast address is packet-timed, wired or not
+  timed by its own clock: a send to a unicast address is packet-timed, wired or not
+  note: A line of the history: a stream sent.
+
+1591 history_unsupported_format_at_hz_frames_a_packet
+  0 encoding: 2 literal
+  1 rate: 3 count
+  2 frames: 3 count
+  unsupported format: {encoding} at {rate} Hz, {frames} frames a packet; only L24 at 48000 Hz, 48 frames a packet is sent
+  unsupported format: 192.0.2.20 at 3 Hz, 3 frames a packet; only L24 at 48000 Hz, 48 frames a packet is sent
+  note: A line of the history: a stream sent.
+
+1592 history_conflict_another_origin_announces_a_stream_at
+  0 group: 2 literal
+  1 port: 3 count
+  conflict: another origin announces a stream at {group}:{port}; not sent until another address is picked or that one goes
+  conflict: another origin announces a stream at 192.0.2.20:3; not sent until another address is picked or that one goes
+  note: A line of the history: a stream sent.
+
+1593 history_input_is_picked_and_the_input_device
+  0 input: 3 count
+  1 inputs: 3 count
+  input {input} is picked and the input device has {inputs} inputs
+  input 3 is picked and the input device has 3 inputs
+  note: A line of the history: a stream sent.
+
+1594 history_already_sends_to_s_address_not_sent
+  0 from: 2 literal
+  1 block: 1 name
+  {from} already sends to {block}'s address: not sent beside it
+  192.0.2.20 already sends to Stage box's address: not sent beside it
+  note: A line of the history: a stream sent.
+
+1595 history_sends_this_computer_stands_by
+  0 from: 2 literal
+  1 block: 1 name
+  {from} sends {block}: this computer stands by
+  192.0.2.20 sends Stage box: this computer stands by
+  note: A line of the history: a stream sent.
+
+1596 history_sends_too_one_of_the_two_gives
+  0 from: 2 literal
+  1 block: 1 name
+  {from} sends {block} too: one of the two gives way
+  192.0.2.20 sends Stage box too: one of the two gives way
+  note: A line of the history: a stream sent.
+
+1597 history_sends_to_s_address_no_more
+  0 from: 2 literal
+  1 block: 1 name
+  {from} sends to {block}'s address no more
+  192.0.2.20 sends to Stage box's address no more
+  note: A line of the history: a stream sent.
+
+1598 history_sends_to_s_address_too_goes_on
+  0 from: 2 literal
+  1 block: 1 name
+  {from} sends to {block}'s address too: {block} goes on
+  192.0.2.20 sends to Stage box's address too: Stage box goes on
+  note: A line of the history: a stream sent.
+
+1599 history_failed
+  failed
+  failed
+  note: A line of the history: a stream sent.
+
+1600 history_trying_again_every_s
+  0 seconds: 3 count
+  trying again every {seconds} s
+  trying again every 3 s
+  note: A line of the history: a stream sent.
+
+1601 history_listening_whether_somebody_else_sends_to
+  0 group: 2 literal
+  listening whether somebody else sends to {group}
+  listening whether somebody else sends to 192.0.2.20
+  note: A line of the history: a stream sent.
+
+1602 history_opening_again_at
+  0 group: 2 literal
+  1 port: 3 count
+  opening again at {group}:{port}
+  opening again at 192.0.2.20:3
+  note: A line of the history: a stream sent.
+
+1603 history_opening_again_on_the_same_session_and
+  opening again on the same session and group
+  opening again on the same session and group
+  note: A line of the history: a stream sent.
+
+1604 history_opening_to
+  0 group: 2 literal
+  1 port: 3 count
+  opening to {group}:{port}
+  opening to 192.0.2.20:3
+  note: A line of the history: a stream sent.
+
+1605 history_sending_to
+  0 group: 2 literal
+  1 port: 3 count
+  sending to {group}:{port}
+  sending to 192.0.2.20:3
+  note: A line of the history: a stream sent.
+
+1606 history_renamed_was
+  0 name: 1 name
+  1 before: 1 name
+  renamed "{name}" (was "{before}")
+  renamed "Stage box" (was "Stage box")
+  note: A line of the history: a stream sent.
+
+1607 history_now_sent_to_was
+  0 group: 2 literal
+  1 port: 3 count
+  2 was: 2 literal
+  3 was_port: 3 count
+  now sent to {group}:{port} (was {was}:{was_port})
+  now sent to 192.0.2.20:3 (was 192.0.2.20:3)
+  note: A line of the history: a stream sent.
+
+1608 history_now_carries_inputs
+  0 inputs: 2 literal
+  now carries inputs [{inputs}]
+  now carries inputs [192.0.2.20]
+  note: A line of the history: a stream sent.
+
+1609 history_inputs_was
+  0 inputs: 2 literal
+  1 before: 2 literal
+  inputs {inputs}, was {before}
+  inputs 192.0.2.20, was 192.0.2.20
+  note: A line of the history: a stream sent.
+
+1610 history_send_goes_to_for_the_session_from
+  0 send: 1 name
+  1 to: 2 literal
+  2 session: 2 literal
+  send "{send}" goes to {to}, for the session from {session}, while it is open
+  send "Stage box" goes to 192.0.2.20, for the session from 192.0.2.20, while it is open
+  note: A line of the history: a stream sent.
+
+1611 history_send_to_ended
+  0 send: 1 name
+  1 to: 2 literal
+  send "{send}" to {to} ended
+  send "Stage box" to 192.0.2.20 ended
+  note: A line of the history: a stream sent.
+
+1612 history_the_session_from_is_no_longer_open
+  0 session: 2 literal
+  the session from {session} is no longer open
+  the session from 192.0.2.20 is no longer open
+  note: A line of the history: a stream sent.
+
+1613 history_the_session_from_set_its_keep_alive
+  0 session: 2 literal
+  1 time: 3 count
+  2 most: 3 count
+  the session from {session} set its keep-alive to {time} ms, past the {most} s a send to a phone needs
+  the session from 192.0.2.20 set its keep-alive to 3 ms, past the 3 s a send to a phone needs
+  note: A line of the history: a stream sent.
+
+1614 history_the_session_from_turned_its_keep_alive
+  0 session: 2 literal
+  the session from {session} turned its keep-alive off, which a send to a phone needs
+  the session from 192.0.2.20 turned its keep-alive off, which a send to a phone needs
+  note: A line of the history: a stream sent.
+
+1615 history_send_in_the_patch_file_goes_to
+  0 send: 1 name
+  1 group: 2 literal
+  2 port: 3 count
+  send "{send}" in the patch file goes to the unicast address {group}:{port}; such a send is only an AES70 session's, so it is dropped (the next save leaves it out)
+  send "Stage box" in the patch file goes to the unicast address 192.0.2.20:3; such a send is only an AES70 session's, so it is dropped (the next save leaves it out)
+  note: A line of the history: a stream sent.
+
+1616 history_send_switched_off_it_would_now_send
+  0 send: 1 name
+  send "{send}" switched off: it would now send the sound device's input; switch it on to send that
+  send "Stage box" switched off: it would now send the sound device's input; switch it on to send that
+  note: A line of the history: a stream sent.
+
+1617 history_send_switched_off_with_no_virtual_card
+  0 send: 1 name
+  send "{send}" switched off: with no virtual card it would send the sound device's input (a microphone, say), which nobody switched on; switch it on to send that
+  send "Stage box" switched off: with no virtual card it would send the sound device's input (a microphone, say), which nobody switched on; switch it on to send that
+  note: A line of the history: a stream sent.
+
+1618 history_send_takes_input_which_is_back
+  0 send: 1 name
+  1 input: 3 count
+  send "{send}" takes input {input}, which is back
+  send "Stage box" takes input 3, which is back
+  note: A line of the history: a stream sent.
+
+1619 history_send_takes_input_which_is_kept_in
+  0 send: 1 name
+  1 input: 3 count
+  send "{send}" takes input {input}, which is kept in the patch, missing
+  send "Stage box" takes input 3, which is kept in the patch, missing
+  note: A line of the history: a stream sent.
+
+1620 history_channel_on_output_is_back
+  0 source: 1 name
+  1 channel: 3 count
+  2 output: 3 count
+  "{source}" channel {channel} on output {output} is back
+  "Stage box" channel 3 on output 3 is back
+  note: A line of the history: a stream sent.
+
+1621 history_channel_on_output_is_kept_in_the
+  0 source: 1 name
+  1 channel: 3 count
+  2 output: 3 count
+  "{source}" channel {channel} on output {output} is kept in the patch, missing
+  "Stage box" channel 3 on output 3 is kept in the patch, missing
+  note: A line of the history: a stream sent.
+
+1622 history_made_the_default_send_of_inputs_to
+  0 send: 1 name
+  1 inputs: 2 literal
+  2 group: 2 literal
+  3 port: 3 count
+  made the default send "{send}" of inputs [{inputs}] to {group}:{port}
+  made the default send "Stage box" of inputs [192.0.2.20] to 192.0.2.20:3
+  note: A line of the history: a stream sent.
+
+1623 history_dropout_without_audio_from
+  0 length: 4 duration, len
+  1 since: 2 literal
+  dropout: {length} without audio from {since}
+  dropout: 1.30 s without audio from 192.0.2.20
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1624 history_1_packet_received_packets_received
+  0 packets: 3 count
+  {packets, plural, one {1 packet received} other {{packets} packets received}}
+  3 packets received
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1625 history_lost_late_reordered
+  0 lost: 3 count
+  1 late: 3 count
+  2 reordered: 3 count
+  {lost} lost, {late} late, {reordered} reordered
+  3 lost, 3 late, 3 reordered
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1626 history_1_resync_resyncs
+  0 resyncs: 3 count
+  {resyncs, plural, one {1 resync} other {{resyncs} resyncs}}
+  3 resyncs
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1627 history_no_dropouts
+  no dropouts
+  no dropouts
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1628 history_1_dropout_dropouts
+  0 dropouts: 3 count
+  {dropouts, plural, one {1 dropout} other {{dropouts} dropouts}}
+  3 dropouts
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1629 history_without_audio_in_all
+  0 length: 4 duration, len
+  {length} without audio in all
+  1.30 s without audio in all
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1630 history_the_last_not_said_before_the_latest
+  0 length: 4 duration, len
+  1 dropouts: 3 count
+  2 since: 2 literal
+  the last {dropouts}, {length}, not said before, the latest from {since}
+  the last 3, 1.30 s, not said before, the latest from 192.0.2.20
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1631 history_1_packet_not_received_the_sender_may
+  0 packets: 3 count
+  {packets, plural, one {1 packet not received (the sender may have restarted)} other {{packets} packets not received (the sender may have restarted)}}
+  3 packets not received (the sender may have restarted)
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1632 history_1_packet_lost_packets_lost
+  0 packets: 3 count
+  {packets, plural, one {1 packet lost} other {{packets} packets lost}}
+  3 packets lost
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1633 history_1_packet_lost_by_then_packets_lost
+  0 packets: 3 count
+  {packets, plural, one {1 packet lost by then} other {{packets} packets lost by then}}
+  3 packets lost by then
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1634 history_too_late_to_play
+  0 packets: 3 count
+  {packets} too late to play
+  3 too late to play
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1635 history_the_sender_restarted_its_packet_numbers_jumped
+  the sender restarted (its packet numbers jumped)
+  the sender restarted (its packet numbers jumped)
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1636 history_the_sender_restarted
+  the sender restarted
+  the sender restarted
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1637 history_until_it_stopped_receiving
+  until it stopped receiving
+  until it stopped receiving
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1638 history_and_the_playout_resynced
+  and the playout resynced
+  and the playout resynced
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1639 history_while_its_packets_arrived
+  while its packets arrived
+  while its packets arrived
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1640 history_1_more_dropout_since_the_last_such
+  0 dropouts: 3 count
+  {dropouts, plural, one {1 more dropout since the last such line} other {{dropouts} more dropouts since the last such line}}
+  3 more dropouts since the last such line
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1641 history_the_latest_from
+  0 since: 2 literal
+  the latest from {since}
+  the latest from 192.0.2.20
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1642 history_stopped_receiving_after_s
+  0 seconds: 3 count
+  stopped receiving after {seconds} s
+  stopped receiving after 3 s
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1643 history_once_more_since_the_last_such_line
+  once more since the last such line
+  once more since the last such line
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1644 history_more_times_since_the_last_such_line
+  0 times: 3 count
+  {times} more times since the last such line
+  3 more times since the last such line
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1645 history_it_stopped_receiving_once_more_not_said
+  it stopped receiving once more, not said before
+  it stopped receiving once more, not said before
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1646 history_it_stopped_receiving_more_times_not_said
+  0 times: 3 count
+  it stopped receiving {times} more times, not said before
+  it stopped receiving 3 more times, not said before
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1647 history_removed_since_the_engine_started
+  removed: since the engine started
+  removed: since the engine started
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1648 history_the_engine_is_stopping_since_it_started
+  the engine is stopping: since it started
+  the engine is stopping: since it started
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1649 history_nothing_of_it_is_played_though_its
+  nothing of it is played, though its packets arrive
+  nothing of it is played, though its packets arrive
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1650 history_nothing_of_it_is_played_though_its_2
+  nothing of it is played, though its packets arrive, once more
+  nothing of it is played, though its packets arrive, once more
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1651 history_nothing_of_streams_is_played_though_their
+  0 streams: 3 count
+  1 names: 1 name
+  nothing of {streams} streams is played, though their packets arrive: {names}
+  nothing of 3 streams is played, though their packets arrive: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1652 history_nothing_of_more_streams_is_played_though
+  0 streams: 3 count
+  1 names: 1 name
+  nothing of {streams} more streams is played, though their packets arrive: {names}
+  nothing of 3 more streams is played, though their packets arrive: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1653 history_all_streams_are_played_again_after
+  0 streams: 3 count
+  1 length: 4 duration, len
+  2 names: 1 name
+  all {streams} streams are played again, after {length}: {names}
+  all 3 streams are played again, after 1.30 s: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1654 history_all_streams_are_played_again_or_received
+  0 streams: 3 count
+  1 length: 4 duration, len
+  2 names: 1 name
+  all {streams} streams are played again, or received no more, after {length}: {names}
+  all 3 streams are played again, or received no more, after 1.30 s: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1655 history_the_last_of_streams_is_played_again
+  0 streams: 3 count
+  1 length: 4 duration, len
+  2 names: 1 name
+  the last of {streams} streams is played again, after {length}: {names}
+  the last of 3 streams is played again, after 1.30 s: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1656 history_the_last_of_streams_is_played_again_2
+  0 streams: 3 count
+  1 length: 4 duration, len
+  2 names: 1 name
+  the last of {streams} streams is played again, or received no more, after {length}: {names}
+  the last of 3 streams is played again, or received no more, after 1.30 s: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1657 history_the_last_of_streams_are_played_again
+  0 left: 3 count
+  1 streams: 3 count
+  2 length: 4 duration, len
+  3 names: 1 name
+  the last {left} of {streams} streams are played again, after {length}: {names}
+  the last 3 of 3 streams are played again, after 1.30 s: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1658 history_the_last_of_streams_are_played_again_2
+  0 left: 3 count
+  1 streams: 3 count
+  2 length: 4 duration, len
+  3 names: 1 name
+  the last {left} of {streams} streams are played again, or received no more, after {length}: {names}
+  the last 3 of 3 streams are played again, or received no more, after 1.30 s: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1659 history_1_of_streams_is_played_again_are
+  0 back: 3 count
+  1 streams: 3 count
+  2 left: 3 count
+  3 names: 1 name
+  {back, plural, one {1 of {streams} streams is played again; {left} are not: {names}} other {{back} of {streams} streams are played again; {left} are not: {names}}}
+  3 of 3 streams are played again; 3 are not: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1660 history_1_of_streams_is_played_again_or
+  0 back: 3 count
+  1 streams: 3 count
+  2 left: 3 count
+  3 names: 1 name
+  {back, plural, one {1 of {streams} streams is played again, or received no more; {left} are not: {names}} other {{back} of {streams} streams are played again, or received no more; {left} are not: {names}}}
+  3 of 3 streams are played again, or received no more; 3 are not: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1661 history_1_of_streams_is_played_again_1
+  0 back: 3 count
+  1 streams: 3 count
+  2 names: 1 name
+  {back, plural, one {1 of {streams} streams is played again; 1 is not: {names}} other {{back} of {streams} streams are played again; 1 is not: {names}}}
+  3 of 3 streams are played again; 1 is not: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1662 history_1_of_streams_is_played_again_or_2
+  0 back: 3 count
+  1 streams: 3 count
+  2 names: 1 name
+  {back, plural, one {1 of {streams} streams is played again, or received no more; 1 is not: {names}} other {{back} of {streams} streams are played again, or received no more; 1 is not: {names}}}
+  3 of 3 streams are played again, or received no more; 1 is not: Stage box
+  note: A line of the history: how long nothing was heard, and the packets counted.
+
+1663 history_output_channel_was_channel
+  0 output: 3 count
+  1 name: 1 name
+  2 source: 1 name
+  3 channel: 3 count
+  4 was: 1 name
+  5 before: 3 count
+  output {output} ({name}): "{source}" channel {channel}, was "{was}" channel {before}
+  output 3 (Stage box): "Stage box" channel 3, was "Stage box" channel 3
+  note: A line of the history: what an output plays, after a change.
+
+1664 history_output_channel_was_nothing
+  0 output: 3 count
+  1 name: 1 name
+  2 source: 1 name
+  3 channel: 3 count
+  output {output} ({name}): "{source}" channel {channel}, was nothing
+  output 3 (Stage box): "Stage box" channel 3, was nothing
+  note: A line of the history: what an output plays, after a change.
+
+1665 history_output_nothing_was_channel
+  0 output: 3 count
+  1 name: 1 name
+  2 was: 1 name
+  3 before: 3 count
+  output {output} ({name}): nothing, was "{was}" channel {before}
+  output 3 (Stage box): nothing, was "Stage box" channel 3
+  note: A line of the history: what an output plays, after a change.
+
+1666 history_took_1_route_took_routes
+  0 routes: 3 count
+  {routes, plural, one {took 1 route} other {took {routes} routes}}
+  took 3 routes
+  note: A line of the history: what an output plays, after a change.
+
+1667 history_took_1_route_undo_took_routes_undo
+  0 routes: 3 count
+  {routes, plural, one {took 1 route (Undo)} other {took {routes} routes (Undo)}}
+  took 3 routes (Undo)
+  note: A line of the history: what an output plays, after a change.
+
+1668 history_took_1_route_nmos_channel_map_took
+  0 routes: 3 count
+  {routes, plural, one {took 1 route (NMOS channel map)} other {took {routes} routes (NMOS channel map)}}
+  took 3 routes (NMOS channel map)
+  note: A line of the history: what an output plays, after a change.
+
+1669 history_took_1_route_took_routes_2
+  0 routes: 3 count
+  1 set: 1 name
+  {routes, plural, one {took 1 route ({set})} other {took {routes} routes ({set})}}
+  took 3 routes (Stage box)
+  note: A line of the history: what an output plays, after a change.
+
+1670 history_set_saved
+  0 set: 1 name
+  set {set} saved
+  set Stage box saved
+  note: A line of the history: what an output plays, after a change.
+
+1671 history_set_deleted
+  0 set: 1 name
+  set {set} deleted
+  set Stage box deleted
+  note: A line of the history: what an output plays, after a change.
+
+1672 history_saved
+  saved
+  saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1673 history_kept_in_memory_only_read_only
+  kept in memory only (--read-only)
+  kept in memory only (--read-only)
+  note: A line of the history: the engine, its files and its sound devices.
+
+1674 history_nothing_is_changed
+  nothing is changed
+  nothing is changed
+  note: A line of the history: the engine, its files and its sound devices.
+
+1675 history_and_the_patch_is_saved_again
+  and the patch is saved again
+  and the patch is saved again
+  note: A line of the history: the engine, its files and its sound devices.
+
+1676 history_running_on_patch_toml_previous_in_its
+  running on patch.toml.previous in its place, so the last change may be lost
+  running on patch.toml.previous in its place, so the last change may be lost
+  note: A line of the history: the engine, its files and its sound devices.
+
+1677 history_nothing_is_written_in_this_mode_so
+  nothing is written in this mode, so the damaged file is left where it is
+  nothing is written in this mode, so the damaged file is left where it is
+  note: A line of the history: the engine, its files and its sound devices.
+
+1678 history_the_damaged_file_is_kept_as
+  0 file: 2 literal
+  the damaged file is kept as {file}
+  the damaged file is kept as 192.0.2.20
+  note: A line of the history: the engine, its files and its sound devices.
+
+1679 history_there_was_no_file_to_set_aside
+  there was no file to set aside
+  there was no file to set aside
+  note: A line of the history: the engine, its files and its sound devices.
+
+1680 history_but_the_patch_could_not_be_saved
+  but the patch could not be saved again
+  but the patch could not be saved again
+  note: A line of the history: the engine, its files and its sound devices.
+
+1681 history_so_the_next_start_reads_patch_toml
+  so the next start reads patch.toml.previous again
+  so the next start reads patch.toml.previous again
+  note: A line of the history: the engine, its files and its sound devices.
+
+1682 history_the_damaged_file_could_not_be_set
+  the damaged file could not be set aside
+  the damaged file could not be set aside
+  note: A line of the history: the engine, its files and its sound devices.
+
+1683 history_so_it_is_left_alone_and_changes
+  so it is left alone and changes are refused
+  so it is left alone and changes are refused
+  note: A line of the history: the engine, its files and its sound devices.
+
+1684 history_the_patch_file_could_not_be_read
+  the patch file could not be read
+  the patch file could not be read
+  note: A line of the history: the engine, its files and its sound devices.
+
+1685 history_starting_with_an_empty_patch_that_takes
+  starting with an empty patch that takes changes
+  starting with an empty patch that takes changes
+  note: A line of the history: the engine, its files and its sound devices.
+
+1686 history_the_bad_file_is_kept_as
+  0 file: 2 literal
+  the bad file is kept as {file}
+  the bad file is kept as 192.0.2.20
+  note: A line of the history: the engine, its files and its sound devices.
+
+1687 history_the_bad_file_is_kept_as_and
+  0 file: 2 literal
+  1 other: 2 literal
+  the bad file is kept as {file} and {other}
+  the bad file is kept as 192.0.2.20 and 192.0.2.20
+  note: A line of the history: the engine, its files and its sound devices.
+
+1688 history_starting_with_an_empty_patch_and_leaving
+  starting with an empty patch and leaving the file alone
+  starting with an empty patch and leaving the file alone
+  note: A line of the history: the engine, its files and its sound devices.
+
+1689 history_changes_are_refused
+  changes are refused
+  changes are refused
+  note: A line of the history: the engine, its files and its sound devices.
+
+1690 history_nothing_is_written_in_this_mode_changes
+  nothing is written in this mode (changes are kept in memory only, or refused when pinned)
+  nothing is written in this mode (changes are kept in memory only, or refused when pinned)
+  note: A line of the history: the engine, its files and its sound devices.
+
+1691 history_the_patch_file_was_changed_since_anyway
+  the patch file was changed since Anyway Route wrote it
+  the patch file was changed since Anyway Route wrote it
+  note: A line of the history: the engine, its files and its sound devices.
+
+1692 history_it_is_read_as_it_is_and
+  it is read as it is, and the next save writes a fresh checksum line
+  it is read as it is, and the next save writes a fresh checksum line
+  note: A line of the history: the engine, its files and its sound devices.
+
+1693 history_the_patch_file_is_version_read_as
+  0 version: 3 count
+  1 now: 3 count
+  the patch file is version {version}; read as version {now}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous)
+  the patch file is version 3; read as version 3, with no sends, and written so with the next save (the old file is kept as patch.toml.previous)
+  note: A line of the history: the engine, its files and its sound devices.
+
+1694 history_the_patch_file_is_version_read_as_2
+  0 version: 3 count
+  1 now: 3 count
+  the patch file is version {version}; read as version {now}, with the clock role automatic, and written so with the next save (the old file is kept as patch.toml.previous)
+  the patch file is version 3; read as version 3, with the clock role automatic, and written so with the next save (the old file is kept as patch.toml.previous)
+  note: A line of the history: the engine, its files and its sound devices.
+
+1695 history_something_already_exists_at_patch_toml_v
+  0 version: 3 count
+  something already exists at patch.toml.v{version}, so the version {version} bytes are not copied there
+  something already exists at patch.toml.v3, so the version 3 bytes are not copied there
+  note: A line of the history: the engine, its files and its sound devices.
+
+1696 history_and_with_the_first_save_the_version
+  0 version: 3 count
+  and with the first save the version {version} bytes are copied, once, to patch.toml.v{version}
+  and with the first save the version 3 bytes are copied, once, to patch.toml.v3
+  note: A line of the history: the engine, its files and its sound devices.
+
+1697 history_the_patch_file_is_version_now_which
+  0 version: 3 count
+  the patch file is version {version} now, which an Anyway Route before 0.1.0-beta.7 does not read
+  the patch file is version 3 now, which an Anyway Route before 0.1.0-beta.7 does not read
+  note: A line of the history: the engine, its files and its sound devices.
+
+1698 history_the_file_as_it_was_is_kept
+  0 file: 2 literal
+  1 copy: 2 literal
+  The file as it was is kept as {file}. To go back to an older Anyway Route: stop this one, copy {copy} over patch.toml, and start the older one; changes made since are lost
+  The file as it was is kept as 192.0.2.20. To go back to an older Anyway Route: stop this one, copy 192.0.2.20 over patch.toml, and start the older one; changes made since are lost
+  note: A line of the history: the engine, its files and its sound devices.
+
+1699 history_the_file_as_it_was_is_not
+  0 files: 3 count
+  The file as it was is not kept: there are {files} older ones beside it
+  The file as it was is not kept: there are 3 older ones beside it
+  note: A line of the history: the engine, its files and its sound devices.
+
+1700 history_the_sends_switched_off_below_are_still
+  the sends switched off below are still on in the file, and are switched off at the next start too
+  the sends switched off below are still on in the file, and are switched off at the next start too
+  note: A line of the history: the engine, its files and its sound devices.
+
+1701 history_the_default_send_could_not_be_saved
+  the default send could not be saved
+  the default send could not be saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1702 history_it_is_made_at_the_next_start
+  it is made at the next start that can save
+  it is made at the next start that can save
+  note: A line of the history: the engine, its files and its sound devices.
+
+1703 history_the_default_send_could_not_be_made
+  the default send could not be made
+  the default send could not be made
+  note: A line of the history: the engine, its files and its sound devices.
+
+1704 history_the_new_patch_could_not_be_saved
+  the new patch could not be saved
+  the new patch could not be saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1705 history_the_engine_is_now_named_was_saved
+  0 name: 1 name
+  1 before: 1 name
+  the engine is now named "{name}" (was "{before}"); saved
+  the engine is now named "Stage box" (was "Stage box"); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1706 history_the_engines_location_is_now_was_none
+  0 location: 1 name
+  the engine's location is now "{location}" (was none); saved
+  the engine's location is now "Stage box" (was none); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1707 history_the_engines_location_is_now_was_saved
+  0 location: 1 name
+  1 before: 1 name
+  the engine's location is now "{location}" (was "{before}"); saved
+  the engine's location is now "Stage box" (was "Stage box"); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1708 history_the_engines_location_was_cleared_was_saved
+  0 before: 1 name
+  the engine's location was cleared (was "{before}"); saved
+  the engine's location was cleared (was "Stage box"); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1709 history_the_streams_objects_label_is_now
+  0 label: 1 name
+  the streams object's label is now "{label}"
+  the streams object's label is now "Stage box"
+  note: A line of the history: the engine, its files and its sound devices.
+
+1710 history_the_device_objects_label_is_now
+  0 label: 1 name
+  the device object's label is now "{label}"
+  the device object's label is now "Stage box"
+  note: A line of the history: the engine, its files and its sound devices.
+
+1711 history_the_engine_objects_label_is_now
+  0 label: 1 name
+  the engine object's label is now "{label}"
+  the engine object's label is now "Stage box"
+  note: A line of the history: the engine, its files and its sound devices.
+
+1712 history_the_sound_device_is_now_as_the
+  0 device: 1 name
+  the sound device is now "{device}", as the program was told; saved
+  the sound device is now "Stage box", as the program was told; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1713 history_the_sound_input_device_is_now_as
+  0 device: 1 name
+  the sound input device is now "{device}", as the program was told; saved
+  the sound input device is now "Stage box", as the program was told; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1714 history_the_sound_device_has_outputs_saved
+  0 outputs: 3 count
+  the sound device has {outputs} outputs; saved
+  the sound device has 3 outputs; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1715 history_the_sound_input_device_has_inputs_saved
+  0 inputs: 3 count
+  the sound input device has {inputs} inputs; saved
+  the sound input device has 3 inputs; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1716 history_the_sound_card_is_now_the_systems
+  0 outputs: 3 count
+  1 inputs: 3 count
+  the sound card is now the system's virtual sound card: {outputs} outputs and {inputs} inputs, set from the routing page or over AES70; saved
+  the sound card is now the system's virtual sound card: 3 outputs and 3 inputs, set from the routing page or over AES70; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1717 history_the_sound_card_is_now_a_null
+  0 outputs: 3 count
+  1 inputs: 3 count
+  the sound card is now a null virtual card (no sound in or out of the machine): {outputs} outputs and {inputs} inputs, set from the routing page or over AES70; saved
+  the sound card is now a null virtual card (no sound in or out of the machine): 3 outputs and 3 inputs, set from the routing page or over AES70; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1718 history_the_sound_card_is_used_up_to
+  0 output: 3 count
+  the sound card is used up to its output {output}: routes on its others are gone
+  the sound card is used up to its output 3: routes on its others are gone
+  note: A line of the history: the engine, its files and its sound devices.
+
+1719 history_another_device_of_that_name_is_here
+  0 device: 1 name
+  {device}: another device of that name is here in its place (a spare, or the same one in another socket): what is routed to it plays on that
+  Stage box: another device of that name is here in its place (a spare, or the same one in another socket): what is routed to it plays on that
+  note: A line of the history: the engine, its files and its sound devices.
+
+1720 history_the_sound_output_is_not_offered_no
+  0 device: 1 name
+  1 most: 3 count
+  2 channels: 3 count
+  the sound output {device} is not offered: no more than {most} with {channels} channels are, and the others are there or in use
+  the sound output Stage box is not offered: no more than 3 with 3 channels are, and the others are there or in use
+  note: A line of the history: the engine, its files and its sound devices.
+
+1721 history_output_added_saved
+  0 output: 3 count
+  1 name: 1 name
+  output {output} added ("{name}"); saved
+  output 3 added ("Stage box"); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1722 history_input_added_saved
+  0 input: 3 count
+  1 name: 1 name
+  input {input} added ("{name}"); saved
+  input 3 added ("Stage box"); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1723 history_output_is_now_named_was_saved
+  0 output: 3 count
+  1 name: 1 name
+  2 before: 1 name
+  output {output} is now named "{name}" (was "{before}"); saved
+  output 3 is now named "Stage box" (was "Stage box"); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1724 history_input_is_now_named_was_saved
+  0 input: 3 count
+  1 name: 1 name
+  2 before: 1 name
+  input {input} is now named "{name}" (was "{before}"); saved
+  input 3 is now named "Stage box" (was "Stage box"); saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1725 history_output_removed_saved
+  0 output: 3 count
+  output {output} removed; saved
+  output 3 removed; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1726 history_input_removed_saved
+  0 input: 3 count
+  input {input} removed; saved
+  input 3 removed; saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1727 history_the_place_of_device_is_to_be
+  0 computer: 1 name
+  1 device: 2 literal
+  the place of {computer} (device {device}) is to be taken: looking for it on the network
+  the place of Stage box (device 192.0.2.20) is to be taken: looking for it on the network
+  note: A line of the history: the engine, its files and its sound devices.
+
+1728 history_the_place_is_not_taken
+  the place is not taken
+  the place is not taken
+  note: A line of the history: the engine, its files and its sound devices.
+
+1729 history_the_place_is_not_taken_that_computer
+  0 address: 2 literal
+  the place is not taken: that computer is still there, at {address}; nothing is changed
+  the place is not taken: that computer is still there, at 192.0.2.20; nothing is changed
+  note: A line of the history: the engine, its files and its sound devices.
+
+1730 history_it_could_not_be_saved
+  it could not be saved
+  it could not be saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1731 history_ptp_step_held_accepted_by_ms_domain
+  0 by: 5 decimal, d1
+  1 domain: 3 count
+  PTP step held accepted: by {by} ms, domain {domain}; the clock follows the leader's time from now on
+  PTP step held accepted: by 1.5 ms, domain 3; the clock follows the leader's time from now on
+  note: A line of the history: the engine, its files and its sound devices.
+
+1732 history_trusted_ptp_leaders_off_the_best_clock
+  trusted PTP leaders: off, the best clock heard leads
+  trusted PTP leaders: off, the best clock heard leads
+  note: A line of the history: the engine, its files and its sound devices.
+
+1733 history_trusted_ptp_leaders_only_may_lead_and
+  0 clocks: 2 literal
+  trusted PTP leaders: only {clocks} may lead (and this engine's own clock)
+  trusted PTP leaders: only 192.0.2.20 may lead (and this engine's own clock)
+  note: A line of the history: the engine, its files and its sound devices.
+
+1734 history_trusted_ptp_leaders_on_with_no_clock
+  trusted PTP leaders: on with no clock listed, only this engine's own clock may lead
+  trusted PTP leaders: on with no clock listed, only this engine's own clock may lead
+  note: A line of the history: the engine, its files and its sound devices.
+
+1735 history_from
+  0 file: 2 literal
+  from {file}
+  from 192.0.2.20
+  note: A line of the history: the engine, its files and its sound devices.
+
+1736 history_ravenna_sessions_are_not_looked_for
+  RAVENNA sessions are not looked for
+  RAVENNA sessions are not looked for
+  note: A line of the history: the engine, its files and its sound devices.
+
+1737 history_ravenna_sessions_found_the_most_this_engine
+  0 sessions: 3 count
+  RAVENNA: {sessions} sessions found, the most this engine holds: any more are not listed
+  RAVENNA: 3 sessions found, the most this engine holds: any more are not listed
+  note: A line of the history: the engine, its files and its sound devices.
+
+1738 history_ravenna_sessions_found_fewer_than_the_this
+  0 sessions: 3 count
+  1 most: 3 count
+  RAVENNA: {sessions} sessions found, fewer than the {most} this engine holds again
+  RAVENNA: 3 sessions found, fewer than the 3 this engine holds again
+  note: A line of the history: the engine, its files and its sound devices.
+
+1739 history_discovery_could_not_start
+  discovery could not start
+  discovery could not start
+  note: A line of the history: the engine, its files and its sound devices.
+
+1740 history_virtual_card_made_again_outputs
+  0 outputs: 3 count
+  virtual card made again: {outputs} outputs
+  virtual card made again: 3 outputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1741 history_virtual_card_made_again_with_outputs
+  0 outputs: 3 count
+  virtual card made again with {outputs} outputs
+  virtual card made again with 3 outputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1742 history_virtual_card_made_again_inputs
+  0 inputs: 3 count
+  virtual card made again: {inputs} inputs
+  virtual card made again: 3 inputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1743 history_virtual_card_opened_inputs
+  0 inputs: 3 count
+  virtual card opened: {inputs} inputs
+  virtual card opened: 3 inputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1744 history_virtual_card_opened_again_inputs
+  0 inputs: 3 count
+  virtual card opened again: {inputs} inputs
+  virtual card opened again: 3 inputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1745 history_output_device_lost
+  output device lost
+  output device lost
+  note: A line of the history: the engine, its files and its sound devices.
+
+1746 history_input_device_lost
+  input device lost
+  input device lost
+  note: A line of the history: the engine, its files and its sound devices.
+
+1747 history_output_device_opened_outputs
+  0 outputs: 3 count
+  output device opened: {outputs} outputs
+  output device opened: 3 outputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1748 history_output_device_opened_again_outputs
+  0 outputs: 3 count
+  output device opened again: {outputs} outputs
+  output device opened again: 3 outputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1749 history_output_device_opened
+  output device opened
+  output device opened
+  note: A line of the history: the engine, its files and its sound devices.
+
+1750 history_output_device_opened_again
+  output device opened again
+  output device opened again
+  note: A line of the history: the engine, its files and its sound devices.
+
+1751 history_input_device_opened_inputs
+  0 inputs: 3 count
+  input device opened: {inputs} inputs
+  input device opened: 3 inputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1752 history_input_device_opened_again_inputs
+  0 inputs: 3 count
+  input device opened again: {inputs} inputs
+  input device opened again: 3 inputs
+  note: A line of the history: the engine, its files and its sound devices.
+
+1753 history_the_outputs_could_not_be_saved
+  the outputs could not be saved
+  the outputs could not be saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1754 history_the_inputs_could_not_be_saved
+  the inputs could not be saved
+  the inputs could not be saved
+  note: A line of the history: the engine, its files and its sound devices.
+
+1755 history_the_engine_recovered_from_a_fault
+  the engine recovered from a fault
+  the engine recovered from a fault
+  note: A line of the history: the engine, its files and its sound devices.
+
+1756 history_the_engine_recovered_from_a_fault_while
+  the engine recovered from a fault while withdrawing the sends
+  the engine recovered from a fault while withdrawing the sends
+  note: A line of the history: the engine, its files and its sound devices.
+
+1757 history_while_closing_the_send_it_was_withdrawn
+  while closing the send; it was withdrawn
+  while closing the send; it was withdrawn
+  note: A line of the history: the engine, its files and its sound devices.
+
+1758 history_while_closing_the_send_and_again_withdrawing
+  while closing the send, and again withdrawing it
+  while closing the send, and again withdrawing it
+  note: A line of the history: the engine, its files and its sound devices.
+
+1759 history_sends_timed_by_ptp_wait_for_it
+  sends timed by PTP wait for it
+  sends timed by PTP wait for it
+  note: A line of the history: the engine, its files and its sound devices.
+
+1760 history_and_are_joined_by_this_computer
+  0 home: 1 name
+  1 other: 1 name
+  {home} and {other} are joined by this computer
+  Stage box and Stage box are joined by this computer
+  note: A line of the history: the engine, its files and its sound devices.
+
+1761 history_and_are_no_longer_joined
+  0 home: 1 name
+  1 other: 1 name
+  {home} and {other} are no longer joined
+  Stage box and Stage box are no longer joined
+  note: A line of the history: the engine, its files and its sound devices.
+
+1762 history_dante_output_blocks_are_carried_by
+  0 computer: 1 name
+  Dante output blocks are carried by {computer}
+  Dante output blocks are carried by Stage box
+  note: A line of the history: the Dante output blocks.
+
+1763 history_a_document_from_another_computer
+  a document from another computer
+  a document from another computer
+  note: A line of the history: the Dante output blocks.
+
+1764 history_a_document_from
+  0 computer: 1 name
+  a document from {computer}
+  a document from Stage box
+  note: A line of the history: the Dante output blocks.
+
+1765 history_a_document_from_from
+  0 computer: 1 name
+  1 address: 2 literal
+  a document from {computer} from {address}
+  a document from Stage box from 192.0.2.20
+  note: A line of the history: the Dante output blocks.
+
+1766 history_is_for_another_unit
+  0 block: 1 name
+  {block} is for another unit
+  Stage box is for another unit
+  note: A line of the history: the Dante output blocks.
+
+1767 history_was_changed_on_both_computers
+  0 block: 1 name
+  {block} was changed on both computers
+  Stage box was changed on both computers
+  note: A line of the history: the Dante output blocks.
+
+1768 history_added
+  0 block: 1 name
+  {block} added
+  Stage box added
+  note: A line of the history: the Dante output blocks.
+
+1769 history_added_channels_silent_until_something_is_routed
+  0 block: 1 name
+  1 channels: 3 count
+  {block} added, {channels} channels: silent until something is routed to it
+  Stage box added, 3 channels: silent until something is routed to it
+  note: A line of the history: the Dante output blocks.
+
+1770 history_added_channel_silent_until_something_is_routed
+  0 block: 1 name
+  1 channels: 3 count
+  {block} added, {channels} channel: silent until something is routed to it
+  Stage box added, 3 channel: silent until something is routed to it
+  note: A line of the history: the Dante output blocks.
+
+1771 history_delay_to_dante_ms
+  0 block: 1 name
+  1 delay: 3 count
+  {block}: delay to Dante {delay} ms
+  Stage box: delay to Dante 3 ms
+  note: A line of the history: the Dante output blocks.
+
+1772 history_renamed
+  0 before: 1 name
+  1 block: 1 name
+  {before} renamed {block}
+  Stage box renamed Stage box
+  note: A line of the history: the Dante output blocks.
+
+1773 history_channel_no_label
+  0 block: 1 name
+  1 channel: 3 count
+  {block} channel {channel}: no label
+  Stage box channel 3: no label
+  note: A line of the history: the Dante output blocks.
+
+1774 history_channel_labelled
+  0 block: 1 name
+  1 channel: 3 count
+  2 label: 1 name
+  {block} channel {channel} labelled {label}
+  Stage box channel 3 labelled Stage box
+  note: A line of the history: the Dante output blocks.
+
+1775 history_channel_channel
+  0 block: 1 name
+  1 channel: 3 count
+  2 source: 1 name
+  3 its: 3 count
+  {block} channel {channel}: {source} channel {its}
+  Stage box channel 3: Stage box channel 3
+  note: A line of the history: the Dante output blocks.
+
+1776 history_channel_nothing
+  0 block: 1 name
+  1 channel: 3 count
+  {block} channel {channel}: nothing
+  Stage box channel 3: nothing
+  note: A line of the history: the Dante output blocks.
+
+1777 history_its_home_is
+  0 block: 1 name
+  1 home: 1 name
+  {block}: its home is {home}
+  Stage box: its home is Stage box
+  note: A line of the history: the Dante output blocks.
+
+1778 history_channel_is_the_one_at_now_was
+  0 block: 1 name
+  1 channel: 3 count
+  2 source: 1 name
+  3 address: 2 literal
+  4 was: 2 literal
+  {block} channel {channel}: {source} is the one at {address} now, was the one at {was}
+  Stage box channel 3: Stage box is the one at 192.0.2.20 now, was the one at 192.0.2.20
+  note: A line of the history: the Dante output blocks.
+
+1779 history_set_up_in_dante_controller_as_a
+  0 block: 1 name
+  {block}: set up in Dante Controller, as a person said
+  Stage box: set up in Dante Controller, as a person said
+  note: A line of the history: the Dante output blocks.
+
+1780 history_to_be_set_up_in_dante_controller
+  0 block: 1 name
+  {block}: to be set up in Dante Controller
+  Stage box: to be set up in Dante Controller
+  note: A line of the history: the Dante output blocks.
+
+1781 history_more_changes
+  0 changes: 3 count
+  {changes} more changes
+  3 more changes
+  note: A line of the history: the Dante output blocks.
+
+1782 history_two_devices_are_named_this_is_the
+  0 source: 1 name
+  1 address: 2 literal
+  two devices are named {source}: this is the one at {address}
+  two devices are named Stage box: this is the one at 192.0.2.20
+  note: A line of the history: the Dante output blocks.
+
+1783 history_the_chain_of_the_dante_output_blocks
+  0 computers: 1 name, a list
+  the chain of the Dante output blocks is {computers}
+  the chain of the Dante output blocks is Stage box, Truck
+  note: A line of the history: the Dante output blocks.
+
+1784 history_the_chain_of_the_dante_output_blocks_2
+  0 computers: 1 name, a list
+  1 more: 3 count
+  the chain of the Dante output blocks is {computers} and {more} more
+  the chain of the Dante output blocks is Stage box, Truck and 3 more
+  note: A line of the history: the Dante output blocks.
+
+1785 history_the_order_of_the_dante_output_blocks
+  0 blocks: 1 name, a list
+  the order of the Dante output blocks is {blocks}
+  the order of the Dante output blocks is Stage box, Truck
+  note: A line of the history: the Dante output blocks.
+
+1786 history_the_order_of_the_dante_output_blocks_2
+  0 blocks: 1 name, a list
+  1 more: 3 count
+  the order of the Dante output blocks is {blocks} and {more} more
+  the order of the Dante output blocks is Stage box, Truck and 3 more
+  note: A line of the history: the Dante output blocks.
+
+1787 history_takes_over
+  0 computer: 1 name
+  1 blocks: 1 name, a list
+  {computer} takes over {blocks}
+  Stage box takes over Stage box, Truck
+  note: A line of the history: the Dante output blocks.
+
+1788 history_takes_over_and_more
+  0 computer: 1 name
+  1 blocks: 1 name, a list
+  2 more: 3 count
+  {computer} takes over {blocks} and {more} more
+  Stage box takes over Stage box, Truck and 3 more
+  note: A line of the history: the Dante output blocks.
+
+1789 history_takes_over_it_was_the_home_of
+  0 computer: 1 name
+  {computer} takes over: it was the home of every Dante output block it can carry
+  Stage box takes over: it was the home of every Dante output block it can carry
+  note: A line of the history: the Dante output blocks.
+
+1790 history_takes_the_place_of_one_below_it
+  0 block: 1 name
+  {block} takes the place of one below it
+  Stage box takes the place of one below it
+  note: A line of the history: the Dante output blocks.
+
+1791 history_the_dante_output_blocks_are_rebalanced_each
+  the Dante output blocks are rebalanced: each goes to its home, or where it fits best
+  the Dante output blocks are rebalanced: each goes to its home, or where it fits best
+  note: A line of the history: the Dante output blocks.
+
+1792 history_renamed_was_2
+  0 name: 1 name
+  Renamed: was {name}
+  Renamed: was Stage box
+  note: A line of the history: the Dante output blocks.
+
+1793 history_another_unit_answers_to_check_its_subscription
+  0 name: 1 name
+  Another unit answers to {name}. Check its subscription
+  Another unit answers to Stage box. Check its subscription
+  note: A line of the history: the Dante output blocks.
+
+1794 history_not_here
+  0 name: 1 name
+  {name}: not here
+  Stage box: not here
+  note: A line of the history: the Dante output blocks.
+
+1795 history_by_name_only_check
+  By name only: check
+  By name only: check
+  note: A line of the history: the Dante output blocks.
+
+1796 history_opened_late
+  opened late
+  opened late
+  note: A line of the history: the Dante output blocks.
+
+1797 history_removed
+  0 block: 1 name
+  {block} removed
+  Stage box removed
+  note: A Dante output block was taken away.
+
+1798 alert_its_packets_come_too_late_for_a
+  0 delay: 3 count
+  its packets come too late for a delay of {delay} ms; how late is not measured yet
+  its packets come too late for a delay of 3 ms; how late is not measured yet
+  note: Why a channel of a Dante output block loses audio.
+
+1799 alert_its_packets_come_too_late_for_a_2
+  0 delay: 3 count
+  its packets come too late for a delay of {delay} ms now and then: look at the network between it and this computer
+  its packets come too late for a delay of 3 ms now and then: look at the network between it and this computer
+  note: Why a channel of a Dante output block loses audio.
+
+1800 alert_its_packets_come_up_to_ms_late
+  0 late: 3 count
+  its packets come up to {late} ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
+  its packets come up to 3 ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
+  note: Why a channel of a Dante output block loses audio.
+
+1801 alert_about_of_its_audio_comes_too_late
+  0 share: 3 count
+  1 delay: 3 count
+  about {share} % of its audio comes too late for a delay of {delay} ms; how late is not measured yet
+  about 3 % of its audio comes too late for a delay of 3 ms; how late is not measured yet
+  note: Why a channel of a Dante output block loses audio.
+
+1802 alert_less_than_1_of_its_audio_comes
+  0 delay: 3 count
+  less than 1 % of its audio comes too late for a delay of {delay} ms; how late is not measured yet
+  less than 1 % of its audio comes too late for a delay of 3 ms; how late is not measured yet
+  note: Why a channel of a Dante output block loses audio.
+
+1803 alert_about_of_its_audio_comes_too_late_2
+  0 share: 3 count
+  1 delay: 3 count
+  about {share} % of its audio comes too late for a delay of {delay} ms now and then: look at the network between it and this computer
+  about 3 % of its audio comes too late for a delay of 3 ms now and then: look at the network between it and this computer
+  note: Why a channel of a Dante output block loses audio.
+
+1804 alert_less_than_1_of_its_audio_comes_2
+  0 delay: 3 count
+  less than 1 % of its audio comes too late for a delay of {delay} ms now and then: look at the network between it and this computer
+  less than 1 % of its audio comes too late for a delay of 3 ms now and then: look at the network between it and this computer
+  note: Why a channel of a Dante output block loses audio.
+
+1805 alert_about_of_its_audio_is_lost_on
+  0 share: 3 count
+  about {share} % of its audio is lost on its way: look at the network between it and this computer
+  about 3 % of its audio is lost on its way: look at the network between it and this computer
+  note: Why a channel of a Dante output block loses audio.
+
+1806 alert_less_than_1_of_its_audio_is
+  less than 1 % of its audio is lost on its way: look at the network between it and this computer
+  less than 1 % of its audio is lost on its way: look at the network between it and this computer
+  note: Why a channel of a Dante output block loses audio.
+
+1807 alert_the_packets_of_from_are_ms_late
+  0 block: 1 name
+  1 from: 2 literal
+  2 late: 3 count
+  the packets of {block} from {from} are {late} ms late, and a Dante receiver plays none of them: look at that computer's network and its load
+  the packets of Stage box from 192.0.2.20 are 3 ms late, and a Dante receiver plays none of them: look at that computer's network and its load
+  note: Why a channel of a Dante output block loses audio.
+
+1808 alert_is_sent_with_fewer_channels_than_are
+  0 source: 1 name
+  1 channels: 2 literal
+  2 last: 3 count
+  {source} is sent with fewer channels than are used here: channels {channels} and {last} are not there, and the outputs on it are silent. Its channels may have moved up: check what the others play
+  Stage box is sent with fewer channels than are used here: channels 192.0.2.20 and 3 are not there, and the outputs on it are silent. Its channels may have moved up: check what the others play
+  note: Why a channel of a Dante output block loses audio.
+
+1809 alert_sends_to_s_address_and_nothing_says
+  0 from: 2 literal
+  1 source: 1 name
+  {from} sends to {source}'s address, and nothing says that it is {source}: not played
+  192.0.2.20 sends to Stage box's address, and nothing says that it is Stage box: not played
+  note: Why a channel of a Dante output block loses audio.
+
+1810 history_channels_and_are_not_sent_now_playing
+  0 channels: 2 literal
+  1 last: 3 count
+  channels {channels} and {last} are not sent now: playing the others
+  channels 192.0.2.20 and 3 are not sent now: playing the others
+  note: A line of the history.
+
+1811 history_starting_with_an_empty_patch_that_takes_2
+  0 file: 2 literal
+  starting with an empty patch that takes changes; the bad file is kept as {file}
+  starting with an empty patch that takes changes; the bad file is kept as 192.0.2.20
+  note: A line of the history.
+
+1812 history_starting_with_an_empty_patch_that_takes_3
+  0 file: 2 literal
+  1 other: 2 literal
+  starting with an empty patch that takes changes; the bad file is kept as {file} and {other}
+  starting with an empty patch that takes changes; the bad file is kept as 192.0.2.20 and 192.0.2.20
+  note: A line of the history.
+
+1813 history_played_again_after
+  0 length: 4 duration, len
+  played again, after {length}
+  played again, after 1.30 s
+  note: A line of the history.
+
+1814 history_does_not_read_which_output_the_speakers
+  0 file: 2 literal
+  1 why: 2 literal
+  {file} does not read ({why}): which output the Speakers were is not known
+  192.0.2.20 does not read (192.0.2.20): which output the Speakers were is not known
+  note: A line of the history.
+
+1815 history_this_computer_has_a_new_identity_device
+  0 device: 2 literal
+  this computer has a new identity, device ID {device}; what it had is kept as *.before-place
+  this computer has a new identity, device ID 192.0.2.20; what it had is kept as *.before-place
+  note: A line of the history.
+
+1816 history_this_computer_has_taken_the_place_of
+  0 device: 2 literal
+  this computer has taken the place of device {device}; what it had is kept as *.before-place
+  this computer has taken the place of device 192.0.2.20; what it had is kept as *.before-place
+  note: A line of the history.
+
+1817 history_the_place_taken_in_could_not_be
+  0 file: 2 literal
+  the place taken in {file} could not be carried out
+  the place taken in 192.0.2.20 could not be carried out
+  note: A line of the history.
+
+1818 history_the_next_start_tries_again
+  the next start tries again
+  the next start tries again
+  note: A line of the history.
+
+1819 history_the_file_of_this_computers_place_does
+  0 file: 2 literal
+  the file of this computer's place, {file}, does not read
+  the file of this computer's place, 192.0.2.20, does not read
+  note: A line of the history.
+
+1820 history_whether_its_place_was_taken_is_not
+  whether its place was taken is not known from it
+  whether its place was taken is not known from it
+  note: A line of the history.
+
+1821 history_the_place_is_not_taken_it_could
+  the place is not taken: it could not be saved
+  the place is not taken: it could not be saved
+  note: A line of the history.
+
+1822 history_nobody_can_be_heard_at_its_address
+  nobody can be heard at its address
+  nobody can be heard at its address
+  note: A line of the history.
+
+1823 history_its_thread_did_not_end_within_ms
+  0 send: 1 name
+  1 time: 3 count
+  {send}: its thread did not end within {time} ms and was left behind; the send can go on without it
+  Stage box: its thread did not end within 3 ms and was left behind; the send can go on without it
+  note: A line of the history.
+
+1824 history_the_thread_left_behind_has_ended_after
+  0 send: 1 name
+  1 seconds: 5 decimal, d1
+  {send}: the thread left behind has ended, after {seconds} s
+  Stage box: the thread left behind has ended, after 1.5 s
+  note: A line of the history.
+
+1825 refused_the_rules_of_the_dante_output_blocks
+  0 rules: 2 literal
+  the rules {rules} of the Dante output blocks are not known here
+  the rules 192.0.2.20 of the Dante output blocks are not known here
+  note: Why a document of the Dante output blocks is not taken.

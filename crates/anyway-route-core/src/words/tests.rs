@@ -634,3 +634,120 @@ fn a_line_says_its_sentences_by_number() {
     assert_eq!(text.said().unwrap()[1], Said::as_it_is("os error 5"));
     assert_eq!(entry!(Error, Stream, "{} hums", b).said(), None);
 }
+
+/// Every `entry!` and `refusal!` of the files whose lines go to controllers, raised by a test or
+/// not: its words stand in a sentence with a number. Those of the log alone are named here.
+#[test]
+fn the_words_of_every_line_are_in_a_sentence_with_a_number() {
+    const LOG_ONLY: [&str; 8] = [
+        "writing the patch file took {} ms",
+        "a source of kind {}",
+        // The example of the macro itself.
+        "no packets from {}",
+        "via {}",
+        "(by {}{}{}{})",
+        "device ID: {} ({}{} for this run only: nothing is written beside the patch file)",
+        "device ID: {} ({}{} and kept in {})",
+        "device ID: {} ({}{}, but it cannot be kept in {}: {})",
+    ];
+    // Put together from a piece of a sentence each: a test raises all they can be.
+    const IN_PIECES: [&str; 7] = [
+        "took {} {}{}",
+        "{} of its audio comes {}",
+        "{} of its audio is lost on its way: look at the network between it and this computer",
+        "too late for a delay of {} ms; how late is not measured yet",
+        "too late for a delay of {} ms now and then: look at the network between it and this computer",
+        "{} is sent with fewer channels than are used here: {} are not there, and the outputs on it are silent. Its channels may have moved up: check what the others play",
+        "the patch file could not be read ({}); starting with an empty patch that takes changes; the bad file is kept as {}",
+    ];
+    const SIGNS: &[char] = &[' ', ',', '.', ':', ';', '(', ')', '[', ']'];
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() && !["tests", "words", "view", "log"].contains(&name.as_str()) {
+                files(&path, out);
+            } else if name.ends_with(".rs") && !name.contains("tests") {
+                out.push(path);
+            }
+        }
+    }
+    let table: String = table::ENGLISH
+        .iter()
+        .map(|(_, e)| format!("{e}\n"))
+        .collect();
+    let table = table.replace('"', "");
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut all = Vec::new();
+    files(&core.join("src"), &mut all);
+    files(&core.join("../anyway-route/src"), &mut all);
+    let mut lacks = String::new();
+    for path in all {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let code = text.split("\nmod tests {").next().unwrap();
+        for made in code
+            .split("entry!(")
+            .flat_map(|c| c.split("refusal!("))
+            .skip(1)
+        {
+            // The level, the area, and the form between quotes.
+            let Some((before, form)) = made.split_once('"') else {
+                continue;
+            };
+            if before.contains(')') || before.contains(';') {
+                continue;
+            }
+            let form = form.replace("\\\"", "");
+            let form = form.split('"').next().unwrap();
+            let form = form
+                .split("\\\n")
+                .map(str::trim_start)
+                .collect::<Vec<_>>()
+                .join("");
+            if LOG_ONLY.contains(&form.trim_start()) || IN_PIECES.contains(&form.as_str()) {
+                continue;
+            }
+            let mut words = form
+                .split(['{', '}'])
+                .step_by(2)
+                .map(|w| w.trim_matches(SIGNS));
+            if !words.all(|w| w.len() < 2 || table.contains(w)) {
+                lacks += &format!("{}: {form}\n", path.file_name().unwrap().display());
+            }
+        }
+    }
+    assert!(
+        lacks.is_empty(),
+        "no sentence in words/ has these words:\n{lacks}"
+    );
+}
+
+/// What reaches the history and the alerts as a text is read by its words.
+#[test]
+fn a_text_made_before_it_was_a_line_has_its_numbers() {
+    for text in [
+        "\"Studio\" (3b8a) says domain 3; this engine stays on 0 (--ptp-domain)",
+        "3b8a asks for a heartbeat only every 61 s, and a registry may drop the engine in between. Once one has, the engine sends one every 5 s",
+        "the registry 192.0.2.9:80 refuses this engine (400). Controllers there do not see it. The registry's own log says why.",
+        "the registry 192.0.2.9:80 refuses 5 of 9 entries: send Desk, send Mic, receiver Amp and 2 more (400, 500). Controllers there do not see them. The registry's own log says why. The engine is registered with 192.0.2.8:80 now, and has not sent them there either.",
+        "/a/patch.toml is missing; and cannot read /a/patch.toml.previous: denied",
+        "/a/patch.toml is 9000000 bytes, larger than a patch file can be (8388608 bytes): it is not read",
+        "/a/patch.toml does not match its checksum line (crc32 0a0b0c0d, the line says 00000001): edited by hand without removing the line, or damaged",
+        "\"Desk\" is over this device's limit: no room for its audio: 17 channels are used here, which take 9.5 MB, and 2.0 of its 16.0 MB for received audio are free",
+        "239.1.2.300 is not a group or address a send may use",
+        "dropout: 1.30 s without audio from 2027-01-01T00:00:00Z, 12 packets lost, 3 too late to play, the sender restarted, and the playout resynced; 2 more dropouts since the last such line, 45 ms without audio in all, the latest from 2027-01-01T00:00:00Z",
+        "stopped receiving after 12 s: 1070 packets received, 30 lost, 2 late, 0 reordered, 1 resync; 1 dropout, 30 ms without audio in all (the last 4, 1.00 s, not said before, the latest from 2027-01-01T00:00:00Z); 4 more times since the last such line",
+        "the engine is stopping: since it started, 1 packet received, 0 lost, 0 late, 0 reordered, 0 resyncs; no dropouts (it stopped receiving once more, not said before)",
+        "nothing of 5 streams is played, though their packets arrive: Stage 1, Stage 2, Stage 3 and 2 more",
+        "1 of 5 streams is played again; 4 are not: Stage 2, Stage 3, Stage 4 and 1 more",
+    ] {
+        let said = of_plain(text);
+        assert!(!said.is_empty(), "no numbers: {text}");
+        let english: Vec<String> = said.iter().filter_map(Said::english).collect();
+        assert_eq!(english.len(), said.len());
+        for one in &english {
+            let bare = one.trim_matches(['.', ' ']);
+            assert!(text.contains(bare), "{bare:?} is not in {text:?}");
+        }
+    }
+}

@@ -443,7 +443,9 @@ fn made_up(files: &Files) -> Vec<(String, String)> {
         let made = made.replace(" still on ", " immer noch auf ");
         let same = made == *english;
         let made = match same {
-            true if english.contains(", plural,") => english.replace("{count} ", "{count} Ü "),
+            true if english.contains(", plural,") => english
+                .replace("one {", "one {Ü ")
+                .replace("other {", "other {Ü "),
             true => format!("Ü {made}"),
             false => made,
         };

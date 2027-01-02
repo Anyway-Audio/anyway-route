@@ -312,7 +312,7 @@ impl Core {
                     Warn,
                     Engine,
                     "the place is not taken: that computer is still there, at {}; nothing is changed",
-                    line::other(at)
+                    line::id(at)
                 );
                 self.say(unix_ms, 0, line);
                 false

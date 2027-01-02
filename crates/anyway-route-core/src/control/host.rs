@@ -117,11 +117,8 @@ impl EngineHost<'_> {
         if let Some(line) = of_blocks.iter().find(|l| *l == text) {
             return line.numbers();
         }
-        let mut states = self.core.face_device_states().iter();
-        match states.any(|s| s.text == text) {
-            true => crate::words::of_plain(text),
-            false => Vec::new(),
-        }
+        // A device state, a check, the texts in the JSON of Networks: by their words.
+        crate::words::of_plain(text)
     }
 }
 

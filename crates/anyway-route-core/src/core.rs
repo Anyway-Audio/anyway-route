@@ -954,7 +954,7 @@ impl Core {
                     Clock,
                     "{} (from {})",
                     trusted_words(list),
-                    guards::GUARDS_FILE
+                    line::Built(guards::GUARDS_FILE)
                 ),
             );
         }
@@ -1351,7 +1351,7 @@ impl Core {
         }
         let on = !parts.is_empty();
         if on && !matches!(profile, Profile::Ordinary) {
-            parts.push("or start it with --profile ordinary".into());
+            parts.push("--profile ordinary raises these limits".into());
         }
         let detail = Line::joined(parts);
         let kind = AlertKind::PatchOverProfile;
@@ -1424,7 +1424,7 @@ impl Core {
                             "{}. The file as it was is kept as {}. To go back to an older Anyway Route: stop this one, copy {} over patch.toml, and start the older one; changes made since are lost",
                             head,
                             line::path(&kept),
-                            line::other(copy)
+                            line::Built(copy)
                         )
                     }
                     None => entry!(
@@ -2912,7 +2912,7 @@ impl Core {
                 Info,
                 Control,
                 "the {} object's label is now \"{}\"; {}",
-                line::other(of.key()),
+                of.key(),
                 line::name(&label),
                 kept
             ),

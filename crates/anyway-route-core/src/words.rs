@@ -40,14 +40,42 @@ pub mod told;
 
 pub(crate) use parts::{of_plain, part_entries, said};
 
-/// For whoever adds sentences: what has no number yet, by its words, in the file named there.
+/// A line, an event, a refusal or an alert's detail that a test raises needs its number: its words
+/// belong in `words/` (its README). With `ANYWAY_ROUTE_WITHOUT_NUMBER` set to a file, all that lack
+/// one are written there instead, and the texts given as a `String`, which may be a system's.
 #[cfg(test)]
-pub(crate) fn without_number(form: &str, text: &str) {
-    if let Some(path) = std::env::var_os("ANYWAY_ROUTE_WITHOUT_NUMBER") {
-        use std::io::Write;
-        let mut file = std::fs::File::options();
-        let file = file.append(true).create(true).open(path);
-        let _ = writeln!(file.unwrap(), "{form}\t{text}");
+pub(crate) fn without_number(made: &[line::Seg], text: &str) {
+    use std::{collections::BTreeSet, io::Write, sync::Mutex};
+    /// Words of tests, which no engine says.
+    const TESTS: [&str; 7] = [
+        "a",
+        "b",
+        "c",
+        "a line",
+        "again",
+        "still here",
+        "of another stream",
+    ];
+    static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let lacks = parts::lacks(made);
+    let Some(path) = std::env::var_os("ANYWAY_ROUTE_WITHOUT_NUMBER") else {
+        let a_string = matches!(made, [line::Seg::Other(_)]);
+        assert!(
+            a_string || lacks.is_empty() || TESTS.contains(&text),
+            "words/ lacks {lacks:?}, of: {text}"
+        );
+        return;
+    };
+    for shape in lacks {
+        if SEEN.lock().unwrap().insert(shape.clone()) {
+            let file = std::fs::File::options()
+                .append(true)
+                .create(true)
+                .open(&path);
+            let _ = file
+                .unwrap()
+                .write_all(format!("{shape}\t{text}\n").as_bytes());
+        }
     }
 }
 
@@ -233,6 +261,8 @@ pub enum How {
     /// `min0`: nanoseconds as whole minutes, to the nearest on the f64 value, an exact half to the
     /// even digit.
     Min0,
+    /// `len`: nanoseconds as seconds with two decimals from one second on, and as whole ms below it.
+    Len,
     /// `d1`: thousandths with one decimal, to the nearest on the f64 value, an exact half to the
     /// even digit.
     D1,
@@ -249,6 +279,7 @@ impl How {
             How::Us0 => "us0",
             How::S0 => "s0",
             How::Min0 => "min0",
+            How::Len => "len",
             How::D1 => "d1",
             How::D => "d",
         }
@@ -257,7 +288,7 @@ impl How {
     pub fn suits(self, kind: Kind) -> bool {
         match self {
             How::Plain => matches!(kind, Kind::Name | Kind::Literal | Kind::Count),
-            How::Ms1 | How::Us0 | How::S0 | How::Min0 => kind == Kind::Duration,
+            How::Ms1 | How::Us0 | How::S0 | How::Min0 | How::Len => kind == Kind::Duration,
             How::D1 | How::D => kind == Kind::Decimal,
         }
     }
@@ -271,6 +302,8 @@ impl How {
             How::Us0 => format!("{} µs", (n / 1e3).round() as i64),
             How::S0 => format!("{:.0} s", n / 1e9),
             How::Min0 => format!("{:.0} min", n / 6e10),
+            How::Len if d.number >= 1_000_000_000 => format!("{:.2} s", n / 1e9),
+            How::Len => format!("{:.0} ms", n / 1e6),
             How::D1 => format!("{:.1}", n / 1e3),
             How::D => format!("{}", n / 1e3),
         }

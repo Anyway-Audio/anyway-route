@@ -93,7 +93,6 @@
 1092	Speakers: no sound output here yet
 1093	App is not here
 1094	Card is not here
-1095 name	Stage box, and the first one is back
 1096 name* literal	not played, with no room for their audio: Stage box, Truck (all streams together may take 192.0.2.20 MB: use fewer of their channels here, or switch off others)
 1097 name* count literal	not played, with no room for their audio: Stage box, Truck and 3 more (all streams together may take 192.0.2.20 MB: use fewer of their channels here, or switch off others)
 1098 name*	playing in part, with no room for the audio of all the channels chosen: Stage box, Truck
@@ -103,8 +102,6 @@
 1102 name* count count count	not played: Stage box, Truck and 3 more (it plays 3 streams: switch off or remove 3 for them to play)
 1103 name* count count	not sent: Stage box, Truck (it sends 3: switch off or remove 3 for them to be sent)
 1104 name* count count count	not sent: Stage box, Truck and 3 more (it sends 3: switch off or remove 3 for them to be sent)
-1105	or start it with --profile ordinary
-1106 count	and 3 more
 1107 name	If it is the same device, route Stage box to the channel
 1108	If it is the right one, press It is the right one at the block, in Dante out
 1109	route the right one to the channel
@@ -112,7 +109,6 @@
 1111 literal literal name	192.0.2.20 plays, which no announcement gives, and 192.0.2.20 sends too, which Stage box is announced from
 1112 literal literal	a unit with no known ID at 192.0.2.20, session 192.0.2.20
 1113 literal literal	device 192.0.2.20 at 192.0.2.20
-1114	was
 1115 count	channel 3
 1116 name	Stage box: no audio arrives
 1117 name	two sources are named Stage box: route the right one again, or give one of them another name
@@ -164,8 +160,6 @@
 1163 name	the send "Stage box" has its address
 1164 count	this engine sends 3 Dante output blocks, the most: remove some
 1165 count	the Dante output blocks are made by rules 3, which this version does not know: it sends none
-1166 name	Stage box sends to the Dante devices
-1167	and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
 1168 name	Stage box sends other Dante output blocks and not this one, which its copy of them may not have: look there
 1169 count count count count	about 3 % of its audio comes too late for a delay of 3 ms: choose 3 ms (up to 3 ms late)
 1170 count count	about 3 % of its audio comes up to 3 ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
@@ -177,13 +171,9 @@
 1176 literal	192.0.2.20 is damaged
 1177 literal	192.0.2.20 cannot be read
 1178 literal count	192.0.2.20 is version 3, written by a newer Anyway Route: no Dante output block is sent, and none can be changed
-1179 name*	Stage box, Truck removed
-1180 name	by a document from Stage box
-1181	by a document from another computer
 1182 name*	on Stage box, Truck
 1183 name* count	on Stage box, Truck and 3 more
 1184	If it is the right one, press It is the right one at the block, in Dante out; if not, route the right one
-1185	by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
 1186 literal*	192.0.2.20
 1187 name literal count literal count	Stage box is announced at 192.0.2.20:3 and at 192.0.2.20:3 now, and nothing is received at the address it was set to
 1188 name literal	Another system has a Dante output block named like Stage box too, at 192.0.2.20
@@ -191,14 +181,6 @@
 1190	the copy before it is used, and no block can be changed
 1191	which devices the Dante output blocks carry is not saved
 1192	after a restart another one of the same name may be taken for one of them
-1193 name* name name*	the order of blocks was changed on two computers while they were apart. It is Stage box, Truck; Stage box chose Stage box, Truck. Choose again
-1194 name* count name*	the order of blocks was Stage box, Truck here; a document more than 3 changes ahead came, and it is Stage box, Truck now. Look whether that is right, and choose again
-1195 name	Stage box was changed on two engines while they were apart. It carries
-1196 name	Stage box chose
-1197	another computer chose
-1198	Route any channel of it again, as it should be, to settle it
-1199 name literal	by a document from Stage box from 192.0.2.20
-1200	by another computer's document
 1201 literal name	192.0.2.20 sends, and nothing says that it is Stage box
 1202	the copy before it is used, so the last change may be lost
 1203	the lines are lost, and their receivers are to be subscribed to new ones
@@ -216,10 +198,7 @@
 1215	a Dante output block cannot carry a Dante output block
 1216	a new identity is taken
 1217	a set was deleted
-1218	again
 1219	another engine of the chain is to send it: this one stands by
-1220	by a controller
-1221	by the engine
 1222	conflict: another source has this name; staying with the stream received
 1223	conflict: two sources have this name
 1224	disabled
@@ -271,3 +250,577 @@
 1270 name count count count	"Stage box" is over this device's limit. This device runs 3 streams and 3 are on: switch 3 off first
 1271 name count count count	"Stage box" is over this device's limit. This device runs 3 sends and 3 are on: switch 3 off first
 1272	engine stopping
+1095 literal literal	was device 192.0.2.20 at 192.0.2.20
+1105 literal	was device 192.0.2.20
+1106 literal	device 192.0.2.20
+1114 literal literal	was a unit with no known ID at 192.0.2.20, session 192.0.2.20
+1166 literal	was a unit with no known ID at 192.0.2.20
+1167 literal	was a unit with no known ID, session 192.0.2.20
+1179 literal	a unit with no known ID, session 192.0.2.20
+1180 literal	a unit with no known ID at 192.0.2.20
+1181	a unit with no known ID
+1185	was a unit with no known ID
+1193 count	3 more not listed
+1194	--profile ordinary raises these limits
+1195 name	Stage box, and the first one is back
+1196 name	Stage box sends to the Dante devices, and nothing is heard from it: switch it on, look there, or add this engine under Engines, in Dante out on the page
+1197 name	Stage box sends to the Dante devices, and it is not heard on the network: switch it on, or add this engine under Engines, in Dante out on the page
+1198 name	Stage box sends to the Dante devices, by that computer's ID, which is not this one's (it was set up again, or the folder is a copy): add this engine under Engines, in Dante out on the page
+1199 name* name	Stage box, Truck removed, by a document from Stage box
+1200 name* count name	Stage box, Truck and 3 more removed, by a document from Stage box
+1218 name* name literal	Stage box, Truck removed, by a document from Stage box from 192.0.2.20
+1220 name* count name literal	Stage box, Truck and 3 more removed, by a document from Stage box from 192.0.2.20
+1221 name*	Stage box, Truck removed, by a document from another computer
+1273 name* count	Stage box, Truck and 3 more removed, by a document from another computer
+1274 name*	Stage box, Truck removed, by another computer's document
+1275 name* count	Stage box, Truck and 3 more removed, by another computer's document
+1276 name	Stage box was changed on two engines while they were apart
+1277 count name count name count	channel 3: Stage box channel 3; the other version: Stage box channel 3
+1278 count name count	channel 3: nothing; the other version: Stage box channel 3
+1279 count name count	channel 3: Stage box channel 3; the other version: nothing
+1280	The two carry the same, and differ in name, labels, home or delay
+1281 name	The other version is from Stage box
+1282	The other version is from another computer
+1283	The other version is from this computer
+1284	Route any channel of it again, as it should be, to settle it
+1285 name	who carries the Dante output blocks was changed on two engines while they were apart. It is Stage box
+1287	Choose again
+1288	the order of blocks was changed on two computers while they were apart
+1289 name*	In use: Stage box, Truck
+1290 name* count	In use: Stage box, Truck and 3 more
+1291 name* count	The other version: Stage box, Truck and 3 more
+1292	In use: none named
+1293	The other version: none named
+1294 name count	Stage box was changed here, and a document more than 3 changes ahead came in its place
+1295 count	the order of blocks was changed here, and a document more than 3 changes ahead came in its place
+1296 name count name	Stage box was to carry the Dante output blocks, as chosen here; a document more than 3 changes ahead came, and it is Stage box now. Look whether that is right, and choose again
+1297	Look whether that is right, and route any channel of it again
+1298	Look whether that is right, and choose again
+1299 name count name count name count	Stage box channel 3: Stage box channel 3, was Stage box channel 3
+1300 name count name count	Stage box channel 3: Stage box channel 3, was nothing
+1301 name count name count	Stage box channel 3: nothing, was Stage box channel 3
+1302 literal	192.0.2.20 is missing
+1303 literal count count	192.0.2.20 is 3 bytes, larger than a patch file can be (3 bytes): it is not read
+1304 literal literal	cannot read 192.0.2.20: 192.0.2.20
+1305 literal literal	cannot parse 192.0.2.20: 192.0.2.20
+1306 literal literal	and cannot parse 192.0.2.20: 192.0.2.20
+1307 literal literal	and cannot read 192.0.2.20: 192.0.2.20
+1308 literal literal	192.0.2.20 contradicts itself: 192.0.2.20
+1309 literal count count	192.0.2.20 is version 3, newer than this program understands (3)
+1310 literal count	192.0.2.20 says version 3 but has a checksum line that cannot be read: edited by hand, or damaged
+1311 literal count literal literal	192.0.2.20 says version 3 but does not match its checksum line (crc32 192.0.2.20, the line says 192.0.2.20): edited by hand without removing the line, or damaged
+1312 literal	192.0.2.20 has a checksum line that cannot be read: edited by hand, or damaged
+1313 literal literal literal	192.0.2.20 does not match its checksum line (crc32 192.0.2.20, the line says 192.0.2.20): edited by hand without removing the line, or damaged
+1314	it could not be set aside, so changes are refused
+1315	nothing is written in this mode
+1316	the file is not damaged (it may be a newer program's), so it is left alone
+1317 count	3 damaged copies are kept already; remove them to let one more be kept
+1318	the patch file could not be read, so it is left alone
+1319 literal	it would not be read again (192.0.2.20); the last good file is kept
+1320 literal count	192.0.2.20 is larger than 3 bytes
+1321 literal name	192.0.2.20 has another address or session for Stage box
+1322 literal literal	192.0.2.20 could not be written: 192.0.2.20
+1323 name count count	Stage box says domain 3; this engine stays on 3 (--ptp-domain)
+1324 name count	Stage box asks for a heartbeat only every 3 s, and a registry may drop the engine in between. Once one has, the engine sends one every 5 s
+1325 name name	now Stage box, before Stage box. The engine may have been moved; its routes and sends are as they were
+1326 literal count	the registry 192.0.2.20 refuses this engine (3)
+1327 literal count count name* literal	the registry 192.0.2.20 refuses 3 of 3 entries: Stage box, Truck (192.0.2.20)
+1328 literal count count name* count literal	the registry 192.0.2.20 refuses 3 of 3 entries: Stage box, Truck and 3 more (192.0.2.20)
+1329	Controllers there do not see it
+1330	Controllers there see it as it was before
+1331	Controllers there do not see them
+1332	Controllers there see them as they were before
+1333	Controllers there do not see them, or see them as they were before
+1334	The registry's own log says why
+1335 literal	The engine is registered with 192.0.2.20 now, and has not sent it there either
+1336 literal	The engine is registered with 192.0.2.20 now, and has not sent them there either
+1337 name	Stage box leads too
+1338 name	Stage box says it leads, and gives no time
+1339	a name has no control characters
+1340 count	a name has at most 3 characters
+1341	a network needs a name
+1342	it is brought over already
+1343	no such stream
+1344	not one device sends a stream of this name
+1345	The files of this engine are fixed
+1346	the order is too long
+1347	the two networks need different names
+1348	the two times are further apart now than was shown: look again
+1349	this is not asked any more
+1350	too many streams are kept: remove one first
+1351	two networks are joined already
+1352 count count	3 of 3 in use
+1353 count	the stream has 3 channels
+1354 count	the name is longer than 3 bytes
+1355	the name holds a control character
+1356 count	the label is longer than 3 bytes
+1357	the label holds a control character
+1358 count	the identity is longer than 3 bytes
+1359	the identity holds a control character
+1360 count	the stream is longer than 3 bytes
+1361	the stream holds a control character
+1362 count	the output is longer than 3 bytes
+1363	the output holds a control character
+1364 count	the input is longer than 3 bytes
+1365	the input holds a control character
+1366 count	the device is longer than 3 bytes
+1367	the device holds a control character
+1368 count	the unit is longer than 3 bytes
+1369	the unit holds a control character
+1370 count	the model is longer than 3 bytes
+1371	the model holds a control character
+1372 count	the id is longer than 3 bytes
+1373	the id holds a control character
+1374 count	the encoding is longer than 3 bytes
+1375	the encoding holds a control character
+1376 count	the input device is longer than 3 bytes
+1377	the input device holds a control character
+1378	the output's name is empty
+1379	the input's name is empty
+1380	the location holds a control character (a newline, a tab, ...)
+1381	the location is only spaces
+1382 count	the location is longer than 3 bytes
+1383 count	the description is longer than 3 bytes
+1384 count	too many subscriptions (at most 3)
+1385 count	no output 3
+1386 count	no subscription or send 3
+1387	the stream name is empty
+1388 count	output 3 appears twice in the map
+1389 count	bad channel 3
+1390 count	bad id 3
+1391 count count	too many sends (at most 3, 3 of them to unicast addresses)
+1392 count	no input 3
+1393 count	a send takes 1 to 3 sources
+1394	another send has this name
+1395	the inputs are already set
+1396	the outputs are already set
+1397	the outputs and inputs are the hardware device's, fixed (only a virtual card's are set)
+1398 count	too many routes in one take (at most 3)
+1399 count	output 3 is named twice in one take
+1400 count	the stream named for output 3 has no name a stream may have
+1401 count	output 3 no longer plays what it did when the take was made up; nothing was changed
+1402 literal	192.0.2.20 is not a group or address a send may use
+1403	the port is 0
+1404	the patch is pinned (--pinned): the patch file decides, and changes are refused
+1405	this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned
+1406	the patch could not be saved
+1407	the trusted-leader list is refused
+1408 name count literal literal literal	"Stage box" is over this device's limit: no room for its audio: 3 channels are used here, which take 192.0.2.20 MB, and 192.0.2.20 of its 192.0.2.20 MB for received audio are free
+1409 count count	3 of 3 Dante output blocks in use
+1410 count	the Dante output blocks carry 3 different sources already, the most
+1411 count count count	there would be 3 Dante output blocks, and this engine sends 3: remove 3 first, or let another engine send them
+1412 count count count	the Dante output blocks would carry 3 different sources, and this engine receives 3 for them: take 3 away first, or let another engine send them
+1413 literal literal	the audio of the Dante output blocks' sources would take 192.0.2.20 MB, and this engine has 192.0.2.20 MB for it: use fewer of their channels, or let another engine send the blocks
+1414 name name literal	Stage box carries the other Stage box, the one at 192.0.2.20: take that away there first, or give one of the two another name
+1415	the Dante output blocks could not be saved
+1416	there is no such Dante output block
+1417 count	the Dante output block has no channel 3
+1418 count count	a Dante output block has 1 to 3 channels, not 3
+1419 count	a Dante output block has 1, 2, 4 or 8 channels, not 3
+1420 count	the delay is 5 or 10 ms, not 3
+1421 count	the chain is not one that can be: 1 to 3 engines, each once, one primary at most
+1422 name	it has a block already: Stage box
+1423	it announces no device ID, so it could not be told from another of its name
+1424	the stream's name is empty, too long or not text
+1425	the stream's description is empty, too long or not text
+1426	another device has that name by now
+1427 count	Looking for other blocks first (3 s)
+1428 literal	these are another system's blocks (192.0.2.20): to take them, remove the blocks here first
+1429 name	Stage box is not announced from there
+1430 name	it has another address, session or number for Stage box, which never change
+1431	its counts of changes are out of range
+1432	it has no blocks
+1433 count	it is longer than 3 bytes
+1434 name	another block has the address of Stage box too: remove one of the two first
+1435 name	Stage box carries the Dante output blocks: add it there
+1436 literal name	192.0.2.20 carries the Dante output blocks (Stage box): add it there. When that engine is off for good, its blocks are forgotten here within five minutes
+1437 literal	192.0.2.20 sends them, and one engine does: stop it there first, or switch it off
+1438 name	one engine carries the Dante output blocks, Stage box, and no document changes that
+1439	one engine carries the Dante output blocks: add them on the one that is to
+1440	this engine has no network address
+1441	this engine carries no Dante output blocks
+1442 count	a block's name is 1 to 3 bytes of text
+1443 count	a channel's label is up to 3 bytes of text, without a comma or a line break
+1444 name	a name like Stage box is taken: Dante Controller would list the two alike. Give the block another name
+1445 count count name	3 of 3 Dante output blocks on Stage box. Add a conductor, or put the block on another engine
+1446 count count name	3 of 3 Dante output channels on Stage box. Add a conductor, or put the block on another engine
+1447 name	it is the home of Stage box: give them another home first
+1448 name	it is the only engine that can carry Stage box: add another first
+1449 name	Stage box cannot send now: it has no PTP clock, or no wired network
+1450 name	no engine has room for Stage box and its sources, though those below it went silent
+1451 count	version 3 of the Dante output blocks is not known here
+1452	no Dante output block was added
+1453	no Dante output block was taken over
+1454	the chain of the Dante output blocks was not changed
+1455	the order of the Dante output blocks was not changed
+1456	who carries the Dante output blocks was not changed
+1457	the Dante output blocks were not changed
+1458	the Dante output block was not changed
+1459	the Dante output block was not removed
+1460 name count	Stage box channel 3 was not changed
+1461 name count	Stage box channel 3 was not labelled
+1462 count	channel 3 was not labelled
+1463 name	Stage box was not given another delay
+1464 name	Stage box was not given another home
+1465 name	Stage box was not renamed
+1466	a document of the Dante output blocks from another computer was not taken
+1467 name	a document of the Dante output blocks from Stage box was not taken
+1468 name literal	a document of the Dante output blocks from Stage box from 192.0.2.20 was not taken
+1469 name	Stage box did not take this engine's Dante output blocks
+1470 name	subscription "Stage box": added
+1471 name	subscription "Stage box": removed
+1472 name	subscription "Stage box": source set
+1473 name	subscription "Stage box": channels mapped
+1474 name	subscription "Stage box": enabled
+1475 name	subscription "Stage box": disabled
+1476 name	subscription "Stage box": renamed
+1477 name	subscription "Stage box": second path added
+1478 name	subscription "Stage box": second path removed
+1479 name	subscription "Stage box": delay set
+1480 name	subscription "Stage box": address set
+1481 name	subscription "Stage box": in the patch file
+1482 name	send "Stage box": added
+1483 name	send "Stage box": removed
+1484 name	send "Stage box": source set
+1485 name	send "Stage box": channels mapped
+1486 name	send "Stage box": enabled
+1487 name	send "Stage box": disabled
+1488 name	send "Stage box": renamed
+1489 name	send "Stage box": second path added
+1490 name	send "Stage box": second path removed
+1491 name	send "Stage box": delay set
+1492 name	send "Stage box": address set
+1493 name	send "Stage box": in the patch file
+1494 literal literal	PTP leader changed from 192.0.2.20 to 192.0.2.20
+1495	clock role set to automatic (by quality), was automatic (by quality)
+1496	clock role set to automatic (by quality), was pinned primary
+1497	clock role set to automatic (by quality), was pinned backup
+1498 count	clock role set to pinned primary (priority1 3), was automatic (by quality)
+1499 count	clock role set to pinned primary (priority1 3), was pinned primary
+1500 count	clock role set to pinned primary (priority1 3), was pinned backup
+1501 count	clock role set to pinned backup (priority1 3), was automatic (by quality)
+1502 count	clock role set to pinned backup (priority1 3), was pinned primary
+1503 count	clock role set to pinned backup (priority1 3), was pinned backup
+1504	IGMP querier: not looked for. Check IGMP snooping on the switch
+1505	Multicast: PTP received
+1506	Multicast: no PTP from another device received yet
+1507	Cable: network interface not read
+1508	Network: Wi-Fi. Use a cable
+1509	Cable: no link. Check cable and switch
+1510	Cable: speed not known
+1511 count	Cable: 3 Mbit/s. Use a port and cable of 1 Gbit/s
+1512 count	Cable: 3 Mbit/s; energy saving (EEE) not read. Switch it off at the switch
+1513	PTP clock: not read yet
+1514	PTP clock: leader
+1515	PTP clock: locked to the leader
+1516	PTP clock: not locked. Check the leader and the network
+1517	PTP clock: free-running, no leader. Check the clock settings
+1518	PTP clock: none runs
+1519	Sound output: no device. Connect or choose one
+1520	Sound card: stands still. Check the sound device
+1521	Sound card: runs
+1522	Sound card: not known whether it runs
+1523	Patch file: not saved. Check the disk and the file's rights
+1524	Patch file: read-only. Changes are lost at a restart
+1525	Patch file: pinned
+1526	Patch file: saved
+1527	Patch file: no save since the start
+1528	Discovery: this device is not announced. Check the network
+1529	Discovery: devices found
+1530	Discovery: no other device found
+1531	Message address: none set
+1532	Message address: not tried
+1533 name	for the Dante output blocks, Stage box
+1534 literal literal count name	not played: 192.0.2.20 sends to its address (192.0.2.20:3), and the device that sent Stage box is found at another address
+1535 literal literal count name	not played: 192.0.2.20 sends to its address (192.0.2.20:3), and it is another device than the one that sent Stage box
+1536 literal literal count name	not played: 192.0.2.20 sends to its address (192.0.2.20:3), and nothing says that it is Stage box
+1537 literal literal count name	not played: 192.0.2.20 is one of several that sends to its address (192.0.2.20:3), and nothing tells which is Stage box
+1538 literal literal count name count	not played yet: 192.0.2.20 sends to its address (192.0.2.20:3), and nothing says yet that it is Stage box; played once it has sent for 3 s, if no other name is announced there
+1539 name	not played: Stage box is announced at its address too, and nothing tells which of them sends
+1540 name	not played: its address was Stage box's before, and nothing tells which of them sends
+1541 name literal	not played: Stage box is announced from another address, 192.0.2.20, which sends, and nothing tells whether it is the same device
+1542 literal name	not played: 192.0.2.20 sends to its addresses, and is not the one that sent Stage box
+1543 literal name	192.0.2.20 and others send to Stage box's address, and nothing tells which of them is Stage box: none is played
+1544 name name	Stage box's address was Stage box's before: which of them sends there now cannot be told: not played
+1545 name literal count literal	another Stage box is announced, at 192.0.2.20:3 by 192.0.2.20; staying at the address of its description
+1546 name	Stage box is announced at its address too; playing on
+1547 name literal literal	Stage box is announced by 192.0.2.20, for 192.0.2.20
+1548 name literal literal	Stage box is announced by 192.0.2.20, for 192.0.2.20: not followed
+1549 name	played by its address: Stage box is announced there
+1550 literal count	back to 192.0.2.20:3
+1551 literal count	moved to 192.0.2.20:3
+1552	joining it as it was described
+1553	all its channels are sent
+1554	joined on PTP
+1555	another unit has the name
+1556	a unit that cannot be told to be the same has the name
+1557	unit replaced
+1558	not told to be its own
+1559	what was not told to be its own plays no more
+1560	its device is announced from another address: joining it again
+1561	nothing speaks against what plays
+1562 literal	changing over to its device at 192.0.2.20
+1563 count	receiving again after 3 s
+1564 count count	missing for 3 s: joining again, and every 3 s while it stays missing
+1565 count	silent at every address with this name: trying each in turn, at most every 3 s
+1566 count count	its sender sends 3 channels now, before 3: check what plays, they may have moved
+1567 literal	channel 192.0.2.20 is not sent now: playing the others
+1568 literal	channels 192.0.2.20 are not sent now: playing the others
+1569 count	held: no room for its audio: 3 channels are used here
+1570 count	held: no room for its audio: 3 channel is used here
+1571 count	resyncing: 3 resyncs in the last 10 s
+1572 count	path 3 down
+1573 count	path 3 back
+1574 count count	path 3 down: what it brings disagrees with path 3
+1575 count literal	path 3 down: another sender, 192.0.2.20, is on it
+1576 count count	format mismatch: 3 channels, at most 3 are received
+1577 count	format mismatch: 3 Hz
+1578 count count	format mismatch: channel 3 of 3
+1579 name name	now subscribed to Stage box (was Stage box)
+1580 count	3 announcements are held: new ones are not looked at until some go
+1581	not received
+1582	not switched on
+1583 count	set again with nothing changed, 3 s after the last time: not joined again
+1584 count	set again with nothing changed, 3 s after the last time: not opened again
+1585	set again with nothing changed: joined again (a short break)
+1586	set again with nothing changed: opened again (a short break)
+1587 count	timed by PTP domain 3
+1588	timed by its own clock
+1589	timed by its own clock, high latency: the network is not wired, and the start options allow that
+1590	timed by its own clock: a send to a unicast address is packet-timed, wired or not
+1591 literal count count	unsupported format: 192.0.2.20 at 3 Hz, 3 frames a packet; only L24 at 48000 Hz, 48 frames a packet is sent
+1592 literal count	conflict: another origin announces a stream at 192.0.2.20:3; not sent until another address is picked or that one goes
+1593 count count	input 3 is picked and the input device has 3 inputs
+1594 literal name	192.0.2.20 already sends to Stage box's address: not sent beside it
+1595 literal name	192.0.2.20 sends Stage box: this computer stands by
+1596 literal name	192.0.2.20 sends Stage box too: one of the two gives way
+1597 literal name	192.0.2.20 sends to Stage box's address no more
+1598 literal name	192.0.2.20 sends to Stage box's address too: Stage box goes on
+1599	failed
+1600 count	trying again every 3 s
+1601 literal	listening whether somebody else sends to 192.0.2.20
+1602 literal count	opening again at 192.0.2.20:3
+1603	opening again on the same session and group
+1604 literal count	opening to 192.0.2.20:3
+1605 literal count	sending to 192.0.2.20:3
+1606 name name	renamed "Stage box" (was "Stage box")
+1607 literal count literal count	now sent to 192.0.2.20:3 (was 192.0.2.20:3)
+1608 literal	now carries inputs [192.0.2.20]
+1609 literal literal	inputs 192.0.2.20, was 192.0.2.20
+1610 name literal literal	send "Stage box" goes to 192.0.2.20, for the session from 192.0.2.20, while it is open
+1611 name literal	send "Stage box" to 192.0.2.20 ended
+1612 literal	the session from 192.0.2.20 is no longer open
+1613 literal count count	the session from 192.0.2.20 set its keep-alive to 3 ms, past the 3 s a send to a phone needs
+1614 literal	the session from 192.0.2.20 turned its keep-alive off, which a send to a phone needs
+1615 name literal count	send "Stage box" in the patch file goes to the unicast address 192.0.2.20:3; such a send is only an AES70 session's, so it is dropped (the next save leaves it out)
+1616 name	send "Stage box" switched off: it would now send the sound device's input; switch it on to send that
+1617 name	send "Stage box" switched off: with no virtual card it would send the sound device's input (a microphone, say), which nobody switched on; switch it on to send that
+1618 name count	send "Stage box" takes input 3, which is back
+1619 name count	send "Stage box" takes input 3, which is kept in the patch, missing
+1620 name count count	"Stage box" channel 3 on output 3 is back
+1621 name count count	"Stage box" channel 3 on output 3 is kept in the patch, missing
+1622 name literal literal count	made the default send "Stage box" of inputs [192.0.2.20] to 192.0.2.20:3
+1623 duration literal	dropout: 1.30 s without audio from 192.0.2.20
+1624 count	3 packets received
+1625 count count count	3 lost, 3 late, 3 reordered
+1626 count	3 resyncs
+1627	no dropouts
+1628 count	3 dropouts
+1629 duration	1.30 s without audio in all
+1630 duration count literal	the last 3, 1.30 s, not said before, the latest from 192.0.2.20
+1631 count	3 packets not received (the sender may have restarted)
+1632 count	3 packets lost
+1633 count	3 packets lost by then
+1634 count	3 too late to play
+1635	the sender restarted (its packet numbers jumped)
+1636	the sender restarted
+1637	until it stopped receiving
+1638	and the playout resynced
+1639	while its packets arrived
+1640 count	3 more dropouts since the last such line
+1641 literal	the latest from 192.0.2.20
+1642 count	stopped receiving after 3 s
+1643	once more since the last such line
+1644 count	3 more times since the last such line
+1645	it stopped receiving once more, not said before
+1646 count	it stopped receiving 3 more times, not said before
+1647	removed: since the engine started
+1648	the engine is stopping: since it started
+1649	nothing of it is played, though its packets arrive
+1650	nothing of it is played, though its packets arrive, once more
+1651 count name	nothing of 3 streams is played, though their packets arrive: Stage box
+1652 count name	nothing of 3 more streams is played, though their packets arrive: Stage box
+1653 count duration name	all 3 streams are played again, after 1.30 s: Stage box
+1654 count duration name	all 3 streams are played again, or received no more, after 1.30 s: Stage box
+1655 count duration name	the last of 3 streams is played again, after 1.30 s: Stage box
+1656 count duration name	the last of 3 streams is played again, or received no more, after 1.30 s: Stage box
+1657 count count duration name	the last 3 of 3 streams are played again, after 1.30 s: Stage box
+1658 count count duration name	the last 3 of 3 streams are played again, or received no more, after 1.30 s: Stage box
+1659 count count count name	3 of 3 streams are played again; 3 are not: Stage box
+1660 count count count name	3 of 3 streams are played again, or received no more; 3 are not: Stage box
+1661 count count name	3 of 3 streams are played again; 1 is not: Stage box
+1662 count count name	3 of 3 streams are played again, or received no more; 1 is not: Stage box
+1663 count name name count name count	output 3 (Stage box): "Stage box" channel 3, was "Stage box" channel 3
+1664 count name name count	output 3 (Stage box): "Stage box" channel 3, was nothing
+1665 count name name count	output 3 (Stage box): nothing, was "Stage box" channel 3
+1666 count	took 3 routes
+1667 count	took 3 routes (Undo)
+1668 count	took 3 routes (NMOS channel map)
+1669 count name	took 3 routes (Stage box)
+1670 name	set Stage box saved
+1671 name	set Stage box deleted
+1672	saved
+1673	kept in memory only (--read-only)
+1674	nothing is changed
+1675	and the patch is saved again
+1676	running on patch.toml.previous in its place, so the last change may be lost
+1677	nothing is written in this mode, so the damaged file is left where it is
+1678 literal	the damaged file is kept as 192.0.2.20
+1679	there was no file to set aside
+1680	but the patch could not be saved again
+1681	so the next start reads patch.toml.previous again
+1682	the damaged file could not be set aside
+1683	so it is left alone and changes are refused
+1684	the patch file could not be read
+1685	starting with an empty patch that takes changes
+1686 literal	the bad file is kept as 192.0.2.20
+1687 literal literal	the bad file is kept as 192.0.2.20 and 192.0.2.20
+1688	starting with an empty patch and leaving the file alone
+1689	changes are refused
+1690	nothing is written in this mode (changes are kept in memory only, or refused when pinned)
+1691	the patch file was changed since Anyway Route wrote it
+1692	it is read as it is, and the next save writes a fresh checksum line
+1693 count count	the patch file is version 3; read as version 3, with no sends, and written so with the next save (the old file is kept as patch.toml.previous)
+1694 count count	the patch file is version 3; read as version 3, with the clock role automatic, and written so with the next save (the old file is kept as patch.toml.previous)
+1695 count	something already exists at patch.toml.v3, so the version 3 bytes are not copied there
+1696 count	and with the first save the version 3 bytes are copied, once, to patch.toml.v3
+1697 count	the patch file is version 3 now, which an Anyway Route before 0.1.0-beta.7 does not read
+1698 literal literal	The file as it was is kept as 192.0.2.20. To go back to an older Anyway Route: stop this one, copy 192.0.2.20 over patch.toml, and start the older one; changes made since are lost
+1699 count	The file as it was is not kept: there are 3 older ones beside it
+1700	the sends switched off below are still on in the file, and are switched off at the next start too
+1701	the default send could not be saved
+1702	it is made at the next start that can save
+1703	the default send could not be made
+1704	the new patch could not be saved
+1705 name name	the engine is now named "Stage box" (was "Stage box"); saved
+1706 name	the engine's location is now "Stage box" (was none); saved
+1707 name name	the engine's location is now "Stage box" (was "Stage box"); saved
+1708 name	the engine's location was cleared (was "Stage box"); saved
+1709 name	the streams object's label is now "Stage box"
+1710 name	the device object's label is now "Stage box"
+1711 name	the engine object's label is now "Stage box"
+1712 name	the sound device is now "Stage box", as the program was told; saved
+1713 name	the sound input device is now "Stage box", as the program was told; saved
+1714 count	the sound device has 3 outputs; saved
+1715 count	the sound input device has 3 inputs; saved
+1716 count count	the sound card is now the system's virtual sound card: 3 outputs and 3 inputs, set from the routing page or over AES70; saved
+1717 count count	the sound card is now a null virtual card (no sound in or out of the machine): 3 outputs and 3 inputs, set from the routing page or over AES70; saved
+1718 count	the sound card is used up to its output 3: routes on its others are gone
+1719 name	Stage box: another device of that name is here in its place (a spare, or the same one in another socket): what is routed to it plays on that
+1720 name count count	the sound output Stage box is not offered: no more than 3 with 3 channels are, and the others are there or in use
+1721 count name	output 3 added ("Stage box"); saved
+1722 count name	input 3 added ("Stage box"); saved
+1723 count name name	output 3 is now named "Stage box" (was "Stage box"); saved
+1724 count name name	input 3 is now named "Stage box" (was "Stage box"); saved
+1725 count	output 3 removed; saved
+1726 count	input 3 removed; saved
+1727 name literal	the place of Stage box (device 192.0.2.20) is to be taken: looking for it on the network
+1728	the place is not taken
+1729 literal	the place is not taken: that computer is still there, at 192.0.2.20; nothing is changed
+1730	it could not be saved
+1731 decimal count	PTP step held accepted: by 1.5 ms, domain 3; the clock follows the leader's time from now on
+1732	trusted PTP leaders: off, the best clock heard leads
+1733 literal	trusted PTP leaders: only 192.0.2.20 may lead (and this engine's own clock)
+1734	trusted PTP leaders: on with no clock listed, only this engine's own clock may lead
+1735 literal	from 192.0.2.20
+1736	RAVENNA sessions are not looked for
+1737 count	RAVENNA: 3 sessions found, the most this engine holds: any more are not listed
+1738 count count	RAVENNA: 3 sessions found, fewer than the 3 this engine holds again
+1739	discovery could not start
+1740 count	virtual card made again: 3 outputs
+1741 count	virtual card made again with 3 outputs
+1742 count	virtual card made again: 3 inputs
+1743 count	virtual card opened: 3 inputs
+1744 count	virtual card opened again: 3 inputs
+1745	output device lost
+1746	input device lost
+1747 count	output device opened: 3 outputs
+1748 count	output device opened again: 3 outputs
+1749	output device opened
+1750	output device opened again
+1751 count	input device opened: 3 inputs
+1752 count	input device opened again: 3 inputs
+1753	the outputs could not be saved
+1754	the inputs could not be saved
+1755	the engine recovered from a fault
+1756	the engine recovered from a fault while withdrawing the sends
+1757	while closing the send; it was withdrawn
+1758	while closing the send, and again withdrawing it
+1759	sends timed by PTP wait for it
+1760 name name	Stage box and Stage box are joined by this computer
+1761 name name	Stage box and Stage box are no longer joined
+1762 name	Dante output blocks are carried by Stage box
+1763	a document from another computer
+1764 name	a document from Stage box
+1765 name literal	a document from Stage box from 192.0.2.20
+1766 name	Stage box is for another unit
+1767 name	Stage box was changed on both computers
+1768 name	Stage box added
+1769 name count	Stage box added, 3 channels: silent until something is routed to it
+1770 name count	Stage box added, 3 channel: silent until something is routed to it
+1771 name count	Stage box: delay to Dante 3 ms
+1772 name name	Stage box renamed Stage box
+1773 name count	Stage box channel 3: no label
+1774 name count name	Stage box channel 3 labelled Stage box
+1775 name count name count	Stage box channel 3: Stage box channel 3
+1776 name count	Stage box channel 3: nothing
+1777 name name	Stage box: its home is Stage box
+1778 name count name literal literal	Stage box channel 3: Stage box is the one at 192.0.2.20 now, was the one at 192.0.2.20
+1779 name	Stage box: set up in Dante Controller, as a person said
+1780 name	Stage box: to be set up in Dante Controller
+1781 count	3 more changes
+1782 name literal	two devices are named Stage box: this is the one at 192.0.2.20
+1783 name*	the chain of the Dante output blocks is Stage box, Truck
+1784 name* count	the chain of the Dante output blocks is Stage box, Truck and 3 more
+1785 name*	the order of the Dante output blocks is Stage box, Truck
+1786 name* count	the order of the Dante output blocks is Stage box, Truck and 3 more
+1787 name name*	Stage box takes over Stage box, Truck
+1788 name name* count	Stage box takes over Stage box, Truck and 3 more
+1789 name	Stage box takes over: it was the home of every Dante output block it can carry
+1790 name	Stage box takes the place of one below it
+1791	the Dante output blocks are rebalanced: each goes to its home, or where it fits best
+1792 name	Renamed: was Stage box
+1793 name	Another unit answers to Stage box. Check its subscription
+1794 name	Stage box: not here
+1795	By name only: check
+1796	opened late
+1797 name	Stage box removed
+1798 count	its packets come too late for a delay of 3 ms; how late is not measured yet
+1799 count	its packets come too late for a delay of 3 ms now and then: look at the network between it and this computer
+1800 count	its packets come up to 3 ms late, too late for any delay: its sender sends late (an old one may), or the network between it and this computer holds it
+1801 count count	about 3 % of its audio comes too late for a delay of 3 ms; how late is not measured yet
+1802 count	less than 1 % of its audio comes too late for a delay of 3 ms; how late is not measured yet
+1803 count count	about 3 % of its audio comes too late for a delay of 3 ms now and then: look at the network between it and this computer
+1804 count	less than 1 % of its audio comes too late for a delay of 3 ms now and then: look at the network between it and this computer
+1805 count	about 3 % of its audio is lost on its way: look at the network between it and this computer
+1806	less than 1 % of its audio is lost on its way: look at the network between it and this computer
+1807 name literal count	the packets of Stage box from 192.0.2.20 are 3 ms late, and a Dante receiver plays none of them: look at that computer's network and its load
+1808 name literal count	Stage box is sent with fewer channels than are used here: channels 192.0.2.20 and 3 are not there, and the outputs on it are silent. Its channels may have moved up: check what the others play
+1809 literal name	192.0.2.20 sends to Stage box's address, and nothing says that it is Stage box: not played
+1810 literal count	channels 192.0.2.20 and 3 are not sent now: playing the others
+1811 literal	starting with an empty patch that takes changes; the bad file is kept as 192.0.2.20
+1812 literal literal	starting with an empty patch that takes changes; the bad file is kept as 192.0.2.20 and 192.0.2.20
+1813 duration	played again, after 1.30 s
+1814 literal literal	192.0.2.20 does not read (192.0.2.20): which output the Speakers were is not known
+1815 literal	this computer has a new identity, device ID 192.0.2.20; what it had is kept as *.before-place
+1816 literal	this computer has taken the place of device 192.0.2.20; what it had is kept as *.before-place
+1817 literal	the place taken in 192.0.2.20 could not be carried out
+1818	the next start tries again
+1819 literal	the file of this computer's place, 192.0.2.20, does not read
+1820	whether its place was taken is not known from it
+1821	the place is not taken: it could not be saved
+1822	nobody can be heard at its address
+1823 name count	Stage box: its thread did not end within 3 ms and was left behind; the send can go on without it
+1824 name decimal	Stage box: the thread left behind has ended, after 1.5 s
+1825 literal	the rules 192.0.2.20 of the Dante output blocks are not known here
+1286 name*	The other version: Stage box, Truck

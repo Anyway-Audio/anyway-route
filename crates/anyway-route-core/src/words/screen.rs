@@ -528,7 +528,6 @@ pub const PAGE_NOT_FOUND_2: &str = "not found";
 pub const PAGE_HAS_NO_CHANNEL: &str = "{value} has no channel {channel}";
 pub const PAGE_OUT_3: &str = "{value} Out {output}";
 pub const PAGE_AT_2: &str = "at {value}";
-pub const PAGE_DEVICE_2: &str = "device {value}";
 pub const PAGE_THE_SET_IS_NOT_THERE_ANY: &str = "The set is not there any more.";
 pub const PAGE_LOADING: &str = "Loading …";
 pub const PAGE_MATCHED_BY_NAME_ONLY: &str = "Matched by name only";
@@ -733,7 +732,6 @@ pub const PAGE_ENDS_WHAT_PLAYS_IT_IN_GOES: &str = "{name} ends. What plays it in
 pub const PAGE_ACCEPT_THIS_DEVICE: &str = "Accept this device";
 pub const PAGE_STREAMS_IN: &str = "Streams in {other}";
 pub const PAGE_FIND: &str = "Find";
-pub const PAGE_OF_IN_USE: &str = "{count} of {most} in use";
 pub const PAGE_NOT_POSSIBLE: &str = "Not possible: {why}";
 pub const PAGE_BROUGHT_OVER: &str = "Brought over";
 pub const PAGE_BRING_OVER: &str = "Bring over {first}–{min}";
@@ -910,7 +908,6 @@ pub const PAGE_REMOVE_3: &str = "Remove {name}";
 pub const PAGE_ADD_AN_ENGINE: &str = "Add an engine";
 pub const PAGE_HOME: &str = "Home";
 pub const PAGE_ADD: &str = "Add";
-pub const PAGE_ADDED: &str = "{value} added";
 pub const PAGE_IS_SILENT_FOR_A_MOMENT_WHILE: &str = "{name} is silent for a moment while its delay is changed to {ms} ms.";
 pub const PAGE_DELAY_MS: &str = "delay {ms} ms";
 pub const PAGE_CHANGE: &str = "Change";
@@ -1109,7 +1106,6 @@ pub const PAGE_MAKE_REPORT: &str = "Make report";
 pub const PAGE_NO_ENGINE_CHOSEN: &str = "No engine chosen";
 pub const PAGE_LOG_VERSIONS_COMPUTER_NETWORK_CLOCK_ROUTES: &str = "Log, versions, computer, network, clock, routes, alerts. Shown here before it is saved. Nothing is sent by this page.";
 pub const PAGE_NOT_CHECKED_COUNT: &str = "Not checked {count}";
-pub const PAGE_FROM_HOSTS: &str = "from {addresses}";
 pub const PAGE_SET_RESTORED: &str = "{name} restored";
 pub const PAGE_SET_REPLACED: &str = "{name} replaced";
 pub const PAGE_SET_DELETED: &str = "{name} deleted";
@@ -1147,6 +1143,7 @@ pub const PAGE_FOUND_BY_WORD: &str = "Found by";
 pub const PAGE_PLAYS_ON_WORD: &str = "Plays on";
 pub const PAGE_WORD_CONNECTED: &str = "connected";
 pub const PAGE_NOT_SEEN_BY_A_SET: &str = "Dante receivers, receivers of other makers, loudspeakers";
+pub const PAGE_AND_MORE: &str = "and {more} more";
 
 /// By tag, then by key.
 pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
@@ -1159,15 +1156,15 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("dante_not_reported", "whether the receiver plays it, no lookout has said"),
         ("dante_sent_by", "{computer} fires it"),
         ("dante_engine_away", "{computer} be beyond hail: what is fired is not known"),
-        ("dante_engine_no_clock", "{computer} has no PTP clock"),
+        ("dante_engine_no_clock", "Arr! {computer} has no PTP clock"),
         ("dante_sent", "Fired"),
         ("dante_sent_nothing", "Fired, silent: nothin’ be loaded yet"),
         ("dante_channel_silent", "Channel {channel} be silent: {why}"),
-        ("dante_channel_doubt", "Channel {channel}: {why}"),
+        ("dante_channel_doubt", "Arr! Channel {channel}: {why}"),
         ("dante_size", "{channels} ch"),
-        ("dante_two", "{a} and {b}"),
+        ("dante_two", "Arr! {a} and {b}"),
         ("dante_more", "{a} an’ {count} more"),
-        ("dante_limits", "Dante out: {blocks} of {most} blocks, {channels} of {most_channels} ch"),
+        ("dante_limits", "Arr! Dante out: {blocks} of {most} blocks, {channels} of {most_channels} ch"),
         ("dante_take_over_ask", "{computer} fires {blocks} from now on, at the same addresses. Each falls silent for about {ms} ms."),
         ("dante_take_over_one", "{computer} fires {blocks} from now on, at the same address. It falls silent for about {ms} ms."),
         ("dante_rebalance_ask", "Sail blocks back to their home ports, and the rest to where they fit best? Each block that moves falls silent for about {ms} ms."),
@@ -1183,9 +1180,9 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("dante_all_full", "Every hold be full. Add a conductor, or throw a block overboard."),
         ("dante_not_in_chain", "{computer} be not in the fleet that fires these blocks"),
         ("dante_other_system", "{computer} has Dante output blocks of her own, apart from these"),
-        ("dante_each_channel", "Each channel of the receiver"),
+        ("dante_each_channel", "Arr! Each channel of the receiver"),
         ("dante_subscribe", "shackle to a channel of {name}"),
-        ("dante_label_is", "{label} = {name}, channel {channel}"),
+        ("dante_label_is", "Arr! {label} = {name}, channel {channel}"),
         ("dante_flows", "A Dante vessel takes few AES67 flows: each block it takes from be one (an Ultimo takes 2). One block takes one of {most} berths on {computer}, whatever its size."),
         ("dante_remove_block_ask", "Throw {name} overboard? Its receivers fall silent. A new block has another address: shackle them again in Dante Controller."),
         ("page_press_locked", "Press LOCKED to take the helm"),
@@ -1227,8 +1224,8 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("app_code_silent_one", "The engine did not answer at any berth in her code. Do ye sail her waters?"),
         ("app_pair_elsewhere", "This phone cannot sail to that berth. Is she in the engine’s waters?"),
         ("app_more", "{count} more, arr"),
-        ("app_fewer", "Fewer"),
-        ("app_clock", "Clock"),
+        ("app_fewer", "Arr! Fewer"),
+        ("app_clock", "Arr! Clock"),
         ("app_clock_leads", "Steers"),
         ("app_clock_follow", "In her wake"),
         ("app_clock_off", "Adrift by"),
@@ -1264,14 +1261,14 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("app_clock_whose", "{device} and {count} more don’t say which clock they follow."),
         ("app_clock_which_one", "{device} leads, but don’t say as which clock."),
         ("app_clock_which", "{device} and {count} more lead, but don’t say as which clocks."),
-        ("app_clock_locked", "Locked"),
+        ("app_clock_locked", "Arr! Locked"),
         ("app_clock_locked_unnamed", "Locked, but will not say to which glass"),
         ("app_clock_unlocked", "Hears the bell, but be not locked"),
         ("app_clock_alone", "Hears no bell, sails by her own glass"),
         ("app_clock_off_unknown", "not told"),
         ("app_clock_not_said", "Speaks not of her clock"),
         ("app_clock_dante", "Dante vessel: speaks not of her clock"),
-        ("app_clock_no_answer", "Does not answer"),
+        ("app_clock_no_answer", "Arr! Does not answer"),
         ("app_clock_unnamed", "A glass without a name"),
         ("app_clock_numbered", "Glass {identity}"),
         ("app_clock_domain", "Waters {domain}"),
@@ -1676,7 +1673,6 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_has_no_channel", "{value} ’as no channel {channel}"),
         ("page_out_3", "{value} Out {output}, arr"),
         ("page_at_2", "Arr! at {value}"),
-        ("page_device_2", "Arr! device {value}"),
         ("page_the_set_is_not_there_any", "The set be not there any more."),
         ("page_loading", "Arr! Loading …"),
         ("page_matched_by_name_only", "Arr! Matched by name only"),
@@ -1881,7 +1877,6 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_accept_this_device", "Arr! Accept this device"),
         ("page_streams_in", "Arr! Streams in {other}"),
         ("page_find", "Arr! Find"),
-        ("page_of_in_use", "{count} o’ {most} in use"),
         ("page_not_possible", "Arr! Not possible: {why}"),
         ("page_brought_over", "Arr! Brought over"),
         ("page_bring_over", "Arr! Bring over {first}–{min}"),
@@ -2058,7 +2053,6 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_add_an_engine", "Arr! Add an engine"),
         ("page_home", "Arr! Home"),
         ("page_add", "Arr! Add"),
-        ("page_added", "{value} added, arr"),
         ("page_is_silent_for_a_moment_while", "{name} be silent for a moment while its delay be changed to {ms} ms."),
         ("page_delay_ms", "Arr! delay {ms} ms"),
         ("page_change", "Arr! Change"),
@@ -2273,7 +2267,6 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_ready_yes", "{count, plural, one {Ready: {count} fine device seen} other {Ready: {count} fine devices seen}}"),
         ("page_ready_unchecked", "{count, plural, one {Ready, {count} fine thing not checked} other {Ready, {count} fine things not checked}}"),
         ("page_not_checked_count", "Arr! Not checked {count}"),
-        ("page_from_hosts", "Arr! from {addresses}"),
         ("page_set_restored", "{name} restored, arr"),
         ("page_set_replaced", "{name} replaced, arr"),
         ("page_set_deleted", "{name} deleted, arr"),
@@ -2311,5 +2304,6 @@ pub const LANGUAGES: &[(&str, &[(&str, &str)])] = &[
         ("page_plays_on_word", "Arr! Plays on"),
         ("page_word_connected", "Arr! connected"),
         ("page_not_seen_by_a_set", "Dante receivers, receivers o’ other makers, loudspeakers"),
+        ("page_and_more", "an’ {more} more"),
     ]),
 ];

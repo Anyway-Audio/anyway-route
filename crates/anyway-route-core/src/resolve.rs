@@ -1344,15 +1344,20 @@ impl Sub {
         if same_device || self.vouched || (open && (own || given)) {
             return self.confirm("nothing speaks against what plays");
         }
-        let was = was.map(|w| entry!(Info, Stream, ", was {}", w));
         let line = entry!(
             Warn,
             Stream,
-            "{} sends, and nothing says that it is {}{}",
+            "{} sends, and nothing says that it is {}",
             from,
-            line::name(&self.name),
-            was
+            line::name(&self.name)
         );
+        let line = match was {
+            Some(was) => {
+                let was = entry!(Info, Stream, "was {}", was);
+                entry!(Warn, Stream, "{}, {}", line, was)
+            }
+            None => line,
+        };
         let text = line.clone();
         if !open {
             // In the place of another: its name announced there does not make it that one.
@@ -4419,7 +4424,8 @@ fn weigh_unit(
                 Likeness::Other => "another unit has the name",
                 _ => "a unit that cannot be told to be the same has the name",
             };
-            let units = entry!(Warn, Stream, "{}, was {}", now.words(), was);
+            let was = entry!(Info, Stream, "was {}", was);
+            let units = entry!(Warn, Stream, "{}, {}", now.words(), was);
             let line = entry!(Warn, Stream, "unit replaced: {}: {}", what, units);
             sub.set_flag(|f| &mut f.unit_replaced, true, line);
             sub.state.replaced = Some(units);

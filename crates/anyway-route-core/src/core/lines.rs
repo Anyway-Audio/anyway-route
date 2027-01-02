@@ -336,12 +336,17 @@ impl Lines {
             return;
         };
         let away = before.lines.iter().filter(|b| doc.line(b.uid).is_none());
-        let away: Vec<Words> = away.map(removed).collect();
+        let away: Vec<Words> = away.map(named).collect();
         if away.is_empty() {
             return self.store.before_seen();
         }
         let away = first_few(&away);
-        let text = entry!(Info, File, "{}, by another computer's document", away);
+        let text = entry!(
+            Info,
+            File,
+            "{} removed, by another computer's document",
+            away
+        );
         self.taken_away.push(text);
     }
 
@@ -462,8 +467,8 @@ fn own(line: &Line) -> Marked<String> {
     line::name(line.name.clone())
 }
 
-fn removed(line: &Line) -> Words {
-    entry!(Info, Control, "{} removed", named(line))
+fn removed(block: &Words) -> Words {
+    entry!(Info, Control, "{} removed", block)
 }
 
 /// The first few of `all`, and how many more.
@@ -491,21 +496,13 @@ fn changed_by(was: Option<&Document>, now: &Document) -> (Vec<Words>, Vec<Words>
     let (mut said, mut away) = (Vec::new(), Vec::new());
     for line in was.iter().flat_map(|d| &d.lines) {
         let Some(new) = now.line(line.uid) else {
-            away.push(removed(line));
+            away.push(named(line));
             continue;
         };
         for c in 1..=line.channels {
             let (a, b) = (carries(line, c), carries(new, c));
             if a != b {
-                said.push(entry!(
-                    Info,
-                    Control,
-                    "{} channel {}: {}, was {}",
-                    own(line),
-                    c,
-                    b,
-                    a
-                ));
+                said.push(channel_now(line, c, b, a));
             }
         }
         if line.receiver.device != new.receiver.device {
@@ -535,6 +532,18 @@ fn changed_by(was: Option<&Document>, now: &Document) -> (Vec<Words>, Vec<Words>
         }
     }
     (said, away)
+}
+
+fn channel_now(line: &Line, c: u16, now: Words, was: Words) -> Words {
+    entry!(
+        Info,
+        Control,
+        "{} channel {}: {}, was {}",
+        own(line),
+        c,
+        now,
+        was
+    )
 }
 
 /// "Stage amps: delay to Dante 10 ms".
@@ -1470,8 +1479,13 @@ impl Core {
         saved.map_err(|e| LineError::NotSaved(e.to_string()))?;
         (l.unsaved, l.saved_ms, l.file) = (false, Some(now_ms), None);
         if !away.is_empty() {
-            let away = first_few(&away);
-            let text = entry!(Info, File, "{}, by a document from {}", away, from);
+            let text = entry!(
+                Info,
+                File,
+                "{} removed, by a document from {}",
+                first_few(&away),
+                from
+            );
             l.taken_away.push(text);
         }
         for text in l.doc.iter().flat_map(|was| overtaken(was, &doc, l.own)) {
@@ -1506,7 +1520,7 @@ impl Core {
         }
         l.doc = Some(doc);
         self.notices.push(Notice::Lines);
-        said.splice(0..0, away);
+        said.splice(0..0, away.iter().map(removed));
         let more = said.len().saturating_sub(8 * NAMED);
         said.truncate(8 * NAMED);
         said.extend((more > 0).then(|| entry!(Info, Control, "{} more changes", more)));
@@ -2888,7 +2902,7 @@ impl Core {
             .map(|(key, all)| {
                 let more = all.len().saturating_sub(NAMED);
                 let text = Words::joined(all.into_iter().take(NAMED).collect());
-                let rest = (more > 0).then(|| entry!(Info, Stream, "; and {} more", more));
+                let rest = (more > 0).then(|| entry!(Info, Stream, "; {} more not listed", more));
                 (key, text.followed_by(rest.unwrap_or("".into())))
             })
             .collect();
@@ -2982,40 +2996,71 @@ impl Core {
             // Where both chose the same there is nothing to settle.
             let kept = doc.kept_lines.iter();
             for kept in kept.filter(|k| k.uid == line.uid && !k.says_the_same(line)) {
-                let text = entry!(
+                let mut said = vec![entry!(
                     Warn,
                     File,
-                    "{} was changed on two engines while they were apart. It carries {}; {} chose {}. Route any channel of it again, as it should be, to settle it",
-                    name,
-                    all_of(line),
-                    name_of(doc, kept.by, l.own),
-                    all_of(kept)
-                );
+                    "{} was changed on two engines while they were apart",
+                    name
+                )];
+                for c in 1..=line.channels.max(kept.channels) {
+                    let (its, other) = (carries(line, c), carries(kept, c));
+                    if its != other {
+                        said.push(entry!(
+                            Warn,
+                            File,
+                            "channel {}: {}; the other version: {}",
+                            c,
+                            its,
+                            other
+                        ));
+                    }
+                }
+                if said.len() == 1 {
+                    said.push(
+                        "The two carry the same, and differ in name, labels, home or delay".into(),
+                    );
+                }
+                said.push(version_from(doc, kept.by, l.own));
+                said.push("Route any channel of it again, as it should be, to settle it".into());
+                let text = sentences(&said);
                 out.push((AlertKind::LineVersions, text));
             }
         }
         let mut kept = doc.kept_chains.iter();
         if let Some(kept) = kept.find(|k| !k.says_the_same(&doc.chain)) {
-            let text = entry!(
-                Warn,
-                File,
-                "who carries the Dante output blocks was changed on two engines while they were apart. It is {}; {} chose {}. Choose again",
-                line::name(carrier(doc)),
-                name_of(doc, kept.by, l.own),
-                line::name(kept.computers.first().map_or("", |c| c.name.as_str()))
-            );
+            let other = kept.computers.first().map_or("", |c| c.name.as_str());
+            let text = sentences(&[
+                entry!(
+                    Warn,
+                    File,
+                    "who carries the Dante output blocks was changed on two engines while they were apart. It is {}",
+                    line::name(carrier(doc))
+                ),
+                entry!(Warn, File, "The other version: {}", line::name(other)),
+                version_from(doc, kept.by, l.own),
+                "Choose again".into(),
+            ]);
             out.push((AlertKind::LineVersions, text));
         }
         let mut kept = doc.kept_orders.iter();
         if let Some(kept) = kept.find(|k| k.blocks != doc.order.blocks) {
-            let text = entry!(
-                Warn,
-                File,
-                "the order of blocks was changed on two computers while they were apart. It is {}; {} chose {}. Choose again",
-                order_words(doc, &doc.order.blocks),
-                name_of(doc, kept.by, l.own),
-                order_words(doc, &kept.blocks)
-            );
+            let text = sentences(&[
+                "the order of blocks was changed on two computers while they were apart".into(),
+                entry!(
+                    Warn,
+                    File,
+                    "In use: {}",
+                    order_words(doc, &doc.order.blocks)
+                ),
+                entry!(
+                    Warn,
+                    File,
+                    "The other version: {}",
+                    order_words(doc, &kept.blocks)
+                ),
+                version_from(doc, kept.by, l.own),
+                "Choose again".into(),
+            ]);
             out.push((AlertKind::LineVersions, text));
         }
         for name in l.sources.keys() {
@@ -3061,7 +3106,6 @@ impl Core {
     }
 }
 
-/// A computer of the chain by its name; of another only the ID is known, which tells nobody anything.
 /// Another block of the document named like this one ([`name_key`]), as two engines apart may name
 /// them.
 fn twin<'a>(doc: &'a Document, line: &Line) -> Option<&'a Line> {
@@ -3070,22 +3114,25 @@ fn twin<'a>(doc: &'a Document, line: &Line) -> Option<&'a Line> {
     doc.lines.iter().find(like)
 }
 
-fn name_of(doc: &Document, id: Id, own: Id) -> Words {
+/// Who made the version that waits. Of a computer without a name only the ID is known, which tells
+/// nobody anything.
+fn version_from(doc: &Document, id: Id, own: Id) -> Words {
     let its = doc.chain.computers.iter().find(|c| c.id == id);
-    let its = its.map(|c| c.name.clone()).filter(|n| !n.is_empty());
-    let other = match id == own {
-        true => "this computer",
-        false => "another computer",
-    };
-    its.map_or(other.into(), |n| entry!(Info, File, "{}", line::name(n)))
+    match its.filter(|c| !c.name.is_empty()) {
+        Some(c) => entry!(
+            Info,
+            File,
+            "The other version is from {}",
+            line::name(c.name.clone())
+        ),
+        None if id == own => "The other version is from this computer".into(),
+        None => "The other version is from another computer".into(),
+    }
 }
 
-/// What every channel of a line carries, in words.
-fn all_of(line: &Line) -> Words {
-    let all: Vec<Words> = (1..=line.channels).map(|c| carries(line, c)).collect();
-    let all = entry!(Info, File, "{}", line::joined(&all, ", "));
-    // Names and channels mixed: shown as it is.
-    entry!(Info, File, "{}", line::other(all.as_str()))
+/// One after another, each whole.
+fn sentences(all: &[Words]) -> Words {
+    entry!(Warn, File, "{}", line::joined(all, ". "))
 }
 
 /// What was changed on this computer and is lost by the document `now` that came: it is too many
@@ -3094,26 +3141,35 @@ fn overtaken(was: &Document, now: &Document, here: Id) -> Vec<Words> {
     let (lines, chain) = was.overtaken(here, now);
     let lines = lines.into_iter().filter_map(|uid| {
         let (a, b) = (was.line(uid)?, now.line(uid)?);
-        Some(entry!(
+        let mut said = vec![entry!(
             Warn,
             File,
-            "{} carried {} here; a document more than {} changes ahead came, and it carries {} now. Look whether that is right, and route any channel of it again",
+            "{} was changed here, and a document more than {} changes ahead came in its place",
             own(b),
-            all_of(a),
-            MAX_BEFORE,
-            all_of(b)
-        ))
+            MAX_BEFORE
+        )];
+        for c in 1..=a.channels.max(b.channels) {
+            let (was, now) = (carries(a, c), carries(b, c));
+            if was != now {
+                said.push(channel_now(b, c, now, was));
+            }
+        }
+        said.push("Look whether that is right, and route any channel of it again".into());
+        Some(sentences(&said))
     });
     let mut out: Vec<Words> = lines.collect();
     if was.order_overtaken(here, now) {
-        out.push(entry!(
-            Warn,
-            File,
-            "the order of blocks was {} here; a document more than {} changes ahead came, and it is {} now. Look whether that is right, and choose again",
-            order_words(was, &was.order.blocks),
-            MAX_BEFORE,
-            order_words(now, &now.order.blocks)
-        ));
+        out.push(sentences(&[
+            entry!(
+                Warn,
+                File,
+                "the order of blocks was changed here, and a document more than {} changes ahead came in its place",
+                MAX_BEFORE
+            ),
+            entry!(Warn, File, "In use: {}", order_words(now, &now.order.blocks)),
+            entry!(Warn, File, "The other version: {}", order_words(was, &was.order.blocks)),
+            "Look whether that is right, and choose again".into(),
+        ]));
     }
     if chain {
         out.push(entry!(

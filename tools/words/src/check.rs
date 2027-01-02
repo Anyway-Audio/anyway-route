@@ -73,6 +73,7 @@ pub enum How {
     Us0,
     S0,
     Min0,
+    Len,
     D1,
     D,
 }
