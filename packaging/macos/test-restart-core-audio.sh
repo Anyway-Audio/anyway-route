@@ -361,6 +361,48 @@ world usage
 run sideways
 check usage "refused with status 2" is "$status" 2
 
+# 18. The product installer's uninstall.sh, its card part: it checks that Core Audio let the
+# driver go, as the single package's does. Every path it touches is moved into the test's world.
+product_uninstall() {
+  world "$1"
+  mkdir -p "$w/Library/Audio/Plug-Ins/HAL/Anyway.driver/Contents" "$w/usr/local/share"
+  printf '#!/bin/sh\necho 0\n' >"$w/bin/id"
+  printf '#!/bin/sh\necho audio.anyway.card\n' >"$w/bin/PlistBuddy"
+  printf '#!/bin/sh\necho root\n' >"$w/bin/stat"
+  printf '#!/bin/sh\necho "pkgutil $*" >>"%s"\n' "$w/state/calls" >"$w/bin/pkgutil"
+  chmod 0755 "$w/bin/id" "$w/bin/PlistBuddy" "$w/bin/stat" "$w/bin/pkgutil"
+  sed -e "s|^PATH=.*|PATH=$w/bin:/usr/bin:/bin|" \
+    -e "s|/usr/libexec/PlistBuddy|$w/bin/PlistBuddy|g" -e "s|/usr/bin/pgrep|$w/bin/pgrep|g" \
+    -e "s|/bin/kill |$w/bin/kill |g" -e "s|/usr/bin/killall|$w/bin/killall|g" \
+    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/bin/date|$w/bin/date|g" -e "s|/usr/bin/tr|tr|g" \
+    -e "s|/Library/Audio|$w/Library/Audio|g" -e "s|/usr/local|$w/usr/local|g" \
+    "$here/product/uninstall.sh" >"$w/uninstall.sh"
+  left=$(sed -e "s|$w|W|g" "$w/uninstall.sh" | grep -v -E '^[[:space:]]*#' |
+    grep -E '(^|[[:space:];(&|])/(usr/(s?bin|libexec)|s?bin)/' | grep -v -E '^#!|/bin/sh' || true)
+  if [ -n "$left" ]; then
+    echo "FAIL $1: commands not stood in for: $left"
+    exit 1
+  fi
+  echo 501 >"$w/state/helpers"
+}
+run_product() { out=$(sh "$w/uninstall.sh" card 2>&1) && status=0 || status=$?; }
+
+product_uninstall product-gone
+: >"$w/state/after-kickstart"
+run_product
+check product-gone "says the card is no longer listed" has "Core Audio restarted (killall); the Anyway Card is no longer listed"
+check product-gone "the driver is removed" test ! -e "$w/Library/Audio/Plug-Ins/HAL/Anyway.driver"
+
+product_uninstall product-hard
+: >"$w/state/after-kill"
+run_product
+check product-hard "ends the helper that survived" called "kill -9 501"
+check product-hard "says the harder step worked" has "Core Audio restarted (killall -9); the Anyway Card is no longer listed"
+
+product_uninstall product-stuck
+run_product
+check product-stuck "asks for a restart of the Mac" has "restart the Mac to finish the uninstall"
+
 # 15. Every script run as root sets its own PATH (sudo keeps the caller's).
 for f in "$here/restart-core-audio.sh" "$here/uninstall.sh" "$here/scripts/preinstall" "$here/scripts/postinstall" \
   "$here/put-back-driver.sh" "$here/start-console-agent.sh" "$here/product/card/postinstall" "$here/product/uninstall.sh"; do

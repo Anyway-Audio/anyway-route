@@ -127,7 +127,7 @@ The card is put in as the single package puts it (above): the same preinstall ke
 place aside, and the same scripts put it back if the new one is not there and check that Core
 Audio runs the new one. Both installers run `start-agent.sh` for the user at the screen only from
 a path no other user can write. The single package alone starts again the agents of other
-logged-in users, and its `uninstall.sh` alone checks that Core Audio let the removed driver go.
+logged-in users. Both `uninstall.sh` check that Core Audio let the removed driver go.
 
 One file, `anyway-<version>-aarch64-apple-darwin.pkg`, made with `productbuild` from three
 packages and a Distribution file (`packaging/macos/product/Distribution.in`). The first screen

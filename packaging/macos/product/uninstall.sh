@@ -38,8 +38,44 @@ if has card; then
   driver=/Library/Audio/Plug-Ins/HAL/Anyway.driver
   if [ -d "$driver" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$driver/Contents/Info.plist" 2>/dev/null)" = audio.anyway.card ]; then
     rm -rf "$driver"
-    /usr/bin/killall coreaudiod 2>/dev/null || echo "Core Audio was not restarted: the Anyway Card stays listed until: sudo killall coreaudiod"
     echo "removed the Anyway Card ($driver)"
+    # Core Audio restarted, and checked for about 10 s that no helper of the card is left;
+    # else its old helpers and Core Audio are ended once with SIGKILL (as packaging/macos/
+    # restart-core-audio.sh does after an install). Written out here, not run from a file under
+    # /usr/local, which a user may be able to write.
+    helper='^Core Audio Driver \(Anyway\.driver\)$'
+    # Core Audio's own helpers (user _coreaudiod), never another user's process of that name.
+    helpers() { /usr/bin/pgrep -U _coreaudiod -f "$helper" || true; }
+    before=$(helpers)
+    gone=no
+    # The step that worked, for the line that says so.
+    how=killall
+    # Core Audio ended (SIGTERM; launchd starts it again at once): not launchctl kickstart -k,
+    # which macOS refuses for coreaudiod with System Integrity Protection on (since 14.4).
+    /usr/bin/killall coreaudiod 2>/dev/null || true
+    for try in 1 2; do
+      end=$(($(/bin/date +%s) + 10))
+      while :; do
+        if [ -z "$(helpers)" ]; then gone=yes; break; fi
+        [ "$(/bin/date +%s)" -lt "$end" ] || break
+        /bin/sleep 0.5
+      done
+      [ "$gone" = no ] && [ "$try" = 1 ] || break
+      for p in $before; do
+        case "$p" in "" | *[!0-9]*) continue ;; esac
+        # Only a process that is still one of the helpers (a process ID can be reused).
+        case " $(helpers | /usr/bin/tr '\n' ' ') " in
+          *" $p "*) /bin/kill -9 "$p" 2>/dev/null || true ;;
+        esac
+      done
+      /usr/bin/killall -9 coreaudiod 2>/dev/null || true
+      how="killall -9"
+    done
+    if [ "$gone" = yes ]; then
+      echo "Core Audio restarted ($how); the Anyway Card is no longer listed."
+    else
+      echo "Core Audio still runs the Anyway Card's driver: restart the Mac to finish the uninstall."
+    fi
     # An engine that stays was on the card: it goes back to the sound device.
     if ! has engine && [ -x /usr/local/share/anyway-route/start-agent.sh ]; then
       user=$(stat -f %Su /dev/console 2>/dev/null || true)
