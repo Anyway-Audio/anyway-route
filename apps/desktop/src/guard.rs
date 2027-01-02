@@ -11,6 +11,7 @@
 //! From one engine's page to another's the way is over the app's own page, which says where it goes
 //! and stands until the new page is there. While a page is being left it has no wish that counts.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tauri::Url;
@@ -239,6 +240,45 @@ impl Saves {
     }
 }
 
+/// A download's file until the person says where it goes: in a new folder that only this user can
+/// read, and removed with its folder when dropped.
+pub struct Held(PathBuf);
+
+const HELD: &str = "anyway-save-";
+
+impl Held {
+    pub fn new(root: &Path, name: &str) -> Option<Held> {
+        let folder = root.join(format!("{HELD}{}", token()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&folder).ok()?;
+        Some(Held(folder.join(name)))
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.0
+    }
+
+    /// Removes what an earlier run left in `root`: one that ended with its dialog up.
+    pub fn sweep(root: &Path) {
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let ours = entry.file_name().to_string_lossy().starts_with(HELD);
+            // Not what a link of that name leads to.
+            if ours && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = self.0.parent().map(std::fs::remove_dir);
+    }
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
@@ -246,7 +286,7 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 }
 
 /// 128 bits nobody can guess, as hex.
-pub fn token() -> String {
+fn token() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the system's random numbers");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -403,6 +443,27 @@ mod tests {
         saves.answered(after(12), false);
         assert!(!saves.ask(after(13)) && !saves.ask(after(21)));
         assert!(saves.ask(after(23)));
+    }
+
+    #[test]
+    fn a_held_download_leaves_nothing_behind() {
+        let root = std::env::temp_dir().join(format!("anyway-held-test-{}", token()));
+        std::fs::create_dir(&root).unwrap();
+        // Dropped, as on every way out of a dialog.
+        let one = Held::new(&root, "a.txt").unwrap();
+        std::fs::write(one.file(), "x").unwrap();
+        let folder = one.file().parent().unwrap().to_path_buf();
+        drop(one);
+        assert!(!folder.exists());
+        // Left by a program that ended with its dialog up: gone at the next start.
+        let left = Held::new(&root, "b.txt").unwrap();
+        std::fs::write(left.file(), "x").unwrap();
+        let folder = left.file().parent().unwrap().to_path_buf();
+        std::mem::forget(left);
+        std::fs::create_dir(root.join("another")).unwrap();
+        Held::sweep(&root);
+        assert!(!folder.exists() && root.join("another").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

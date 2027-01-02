@@ -26,7 +26,7 @@ use crate::core::links::{Link, Links};
 use crate::core::page_life::{Away, End, Ends};
 use crate::core::words::clean;
 use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing, words};
-use crate::guard::{self, Ask, Go, Guard, Saves};
+use crate::guard::{Ask, Go, Guard, Held, Saves};
 use crate::menus::{self, Act, Item, Os, System};
 use crate::options::Options;
 use crate::place::{self, Place};
@@ -244,6 +244,8 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
             Err(e) => note!("whether the app runs already is not known: {e}"),
         }
     }
+    // After the look for another of the app: its dialog may be up.
+    Held::sweep(&std::env::temp_dir());
     let (bar, engines) = menu_bar(app)?;
     // macOS has one menu bar for the app, whatever its window is given.
     #[cfg(target_os = "macos")]
@@ -423,7 +425,7 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
 /// A download a page has begun, into a folder of the app's own until the person says where.
 struct Saving {
     url: Url,
-    held: PathBuf,
+    held: Held,
     name: String,
     /// Where the dialog opens.
     folder: Option<PathBuf>,
@@ -456,12 +458,12 @@ fn hold(app: &AppHandle, from: &Url, destination: &mut PathBuf) -> bool {
     if !lock(&shell.saves).ask(Instant::now()) {
         return false;
     }
-    let Some(held) = own_folder().map(|f| f.join(&name)) else {
+    let Some(held) = Held::new(&std::env::temp_dir(), &name) else {
         lock(&shell.saves).answered(Instant::now(), true);
         return false;
     };
     let folder = destination.parent().map(Path::to_path_buf);
-    destination.clone_from(&held);
+    *destination = held.file().to_path_buf();
     *lock(&shell.saving) = Some(Saving {
         url: from.clone(),
         held,
@@ -471,32 +473,31 @@ fn hold(app: &AppHandle, from: &Url, destination: &mut PathBuf) -> bool {
     true
 }
 
-/// A new folder that only this user can read.
-fn own_folder() -> Option<PathBuf> {
-    let folder = std::env::temp_dir().join(format!("anyway-save-{}", guard::token()));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&folder).ok()?;
-    Some(folder)
-}
+/// More than any report is (64 engines of 256 KiB).
+const MOST_SAVED: u64 = 64 << 20;
 
 /// Asks where `saving` is to go, if it has all come, and puts it there.
 fn offer(app: &AppHandle, saving: Saving, success: bool) {
+    // Still the page that began it, and of a report's size.
+    let shell = app.state::<Shell>();
+    let wanted = success
+        && lock(&shell.guard)
+            .may_save(&saving.url, &saving.name)
+            .is_some()
+        && std::fs::metadata(saving.held.file()).is_ok_and(|m| m.len() <= MOST_SAVED);
     let (done, held) = (app.clone(), saving.held);
     let put = move |to: Option<PathBuf>| {
         // The dialog has asked about a file that is there.
         let saved = to.is_some();
         if let Some(to) = to
-            && let Err(e) = std::fs::copy(&held, to)
+            && let Err(e) = std::fs::copy(held.file(), to)
         {
             note!("save: {e}");
         }
-        let _ = std::fs::remove_file(&held);
-        let _ = held.parent().map(std::fs::remove_dir);
+        drop(held);
         lock(&done.state::<Shell>().saves).answered(Instant::now(), saved);
     };
-    match app.get_webview_window(WINDOW).filter(|_| success) {
+    match app.get_webview_window(WINDOW).filter(|_| wanted) {
         Some(window) => where_to(&window, saving.folder.as_deref(), &saving.name, put),
         None => put(None),
     }
