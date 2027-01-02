@@ -825,6 +825,7 @@ button.name.set {
   border: 1px solid var(--fg);
   padding: 3px var(--u);
   margin-right: calc(2 * var(--u));
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -865,6 +866,8 @@ pre.report {
   margin: var(--u) 0 0;
   max-height: 400px;
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font: 11px/16px ui-monospace, monospace;
   user-select: text;
 }

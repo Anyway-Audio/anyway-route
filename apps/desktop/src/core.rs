@@ -6,8 +6,6 @@
 //! and the desktops; the shell draws them. A trait, so that the shell's tests can say what the
 //! core says (src/fake.rs).
 
-#[cfg_attr(not(any(test, feature = "fake-core")), allow(unused_imports))]
-pub use anyway_route_app::desktop::ClockPage;
 pub use anyway_route_app::desktop::{Config, Engine, Notice, Shown, View};
 pub use anyway_route_app::{alerts, links, page_life, words};
 

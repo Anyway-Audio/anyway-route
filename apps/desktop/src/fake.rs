@@ -30,7 +30,7 @@ struct Script {
     answered: Option<String>,
     trouble: Option<String>,
     brief: Option<String>,
-    clocks: Option<crate::core::ClockPage>,
+    clocks: Option<anyway_route_app::desktop::ClockPage>,
     /// Title and body, sent once each time the file is read.
     notices: Vec<(String, String)>,
 }

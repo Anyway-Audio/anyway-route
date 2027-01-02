@@ -4828,7 +4828,7 @@ dependencies = [
 [[patch.unused]]
 name = "anyway-card-bridge"
 version = "0.1.0-beta.18"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=4d992669769707e025098f0f8f693a6d62c95c70#4d992669769707e025098f0f8f693a6d62c95c70"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=c40e557a07472022360154e02a79cc9526476e81#c40e557a07472022360154e02a79cc9526476e81"
 
 [[patch.unused]]
 name = "anyway-control-web"
@@ -4838,9 +4838,9 @@ source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ee2cf1841db8b26
 [[patch.unused]]
 name = "anyway-stream"
 version = "0.1.0-beta.18"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=4d992669769707e025098f0f8f693a6d62c95c70#4d992669769707e025098f0f8f693a6d62c95c70"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=c40e557a07472022360154e02a79cc9526476e81#c40e557a07472022360154e02a79cc9526476e81"
 
 [[patch.unused]]
 name = "anyway-stream-audio"
 version = "0.1.0-beta.18"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=4d992669769707e025098f0f8f693a6d62c95c70#4d992669769707e025098f0f8f693a6d62c95c70"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=c40e557a07472022360154e02a79cc9526476e81#c40e557a07472022360154e02a79cc9526476e81"

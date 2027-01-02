@@ -668,6 +668,7 @@ impl Lock {
     }
 
     /// How many changes wait for TAKE.
+    #[cfg(feature = "listen")]
     pub(crate) fn waiting(&self) -> usize {
         self.take().planned().len()
     }
